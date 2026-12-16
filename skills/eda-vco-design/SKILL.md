@@ -5,7 +5,7 @@ description: Start here for LC VCO design, architecture upgrades, tuning, contro
 
 # VCO design workflow
 
-Run commands from the repository root with `S=./launch`; use a separate writable task directory `W` and Python 3.11+. Read [binding configuration](../../docs/BINDINGS.md) before real EDA execution. The bundled bindings, Class-B baselines and PSF fixtures are synthetic examples, not measured designs. Solver steps below require user-owned models, a configured runtime and authorized execution. Offline browsing and generation do not establish electrical performance.
+Run commands from the repository root with `S=./launch`; use a separate writable task directory `W` and Python 3.11+. Read [binding configuration](../../docs/BINDINGS.md) before real EDA execution. The bundled binding (`demo_a`), the Class-B example pack and the PSF fixtures are synthetic examples, not measured designs. Structure families other than the bundled `class_b` (Hegazi, Murphy, Lim, Guo, Du in the examples below) need their structure pack installed (`$S pack list`, [structure packs](../../docs/PACKS.md)); register your PDK first (`$S pdk list`, [new PDK](../../docs/NEW_PDK.md)). Solver steps below require user-owned models, a configured runtime and authorized execution. Offline browsing and generation do not establish electrical performance.
 
 ## Start a task
 

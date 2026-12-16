@@ -24,22 +24,116 @@ from .common import ROOT, read_json, write_json
 LOOKUP_DIR = ROOT / 'data' / 'lookup'
 
 
+
+def _has_aux(family):
+    """Any variant of the family has an aux (2f) register (design_recipe / template registers)."""
+    from .catalog import list_families, recipe
+    f = next((x for x in list_families() if x['id'] == family), None)
+    return bool(f) and any(recipe(family, v['id'])['aux_register'] for v in f['variants'])
+
+def known_limits():
+    """The known infeasible cells: a list of limit records, merged from the core part
+    data/lookup/limits.json and the installed structure packs' fragments (``provides.limits``,
+    packs/schematic/<family>/lookup/limits.json) in the core ``order`` (the original sequence)."""
+    from . import packs
+    p = LOOKUP_DIR / 'limits.json'
+    core = (read_json(p) or {}) if p.is_file() else {}
+    by = {}
+    for c in packs.collect('limits', 'schematic'):
+        rows = [x for x in ((c.value or {}).get('limits') or []) if x.get('family') == c.pack.family]
+        if rows:
+            by.setdefault(c.pack.family, []).extend(rows)
+    return list(core.get('limits') or []) + packs.ordered_rows(core.get('order'), by)
+
+
+def known_limit(pdk, family, variant, f0_hz, p_mw):
+    """The known limit matching a request (same PDK and structure, f0 within the record's f_tol, power at or below its
+    cap): the record with 'match', else None. family None matches nothing (the caller lists limits per structure)."""
+    if not family or not f0_hz or not p_mw:
+        return None
+    try:
+        from .spec import canonical_pdk
+        pdk = canonical_pdk(pdk)
+    except Exception:  # noqa: BLE001
+        pass
+    for x in known_limits():
+        if x.get('pdk') != pdk or x.get('family') != family or (variant and x.get('variant') != variant):
+            continue
+        if abs(float(f0_hz) / (float(x['f0_ghz']) * 1e9) - 1) <= float(x.get('f_tol', 0.1)) and float(p_mw) <= float(x['p_cap_mw']) * 1.0001:
+            return dict(x, match='same structure, f0 within %g %%, power <= %g mW' % (100 * float(x.get('f_tol', 0.1)), x['p_cap_mw']))
+    return None
+
+
+def table_ids():
+    """Lookup table ids of the current pointer (data/lookup/current.json ``tables``)."""
+    pointer = LOOKUP_DIR / 'current.json'
+    return list((read_json(pointer) or {}).get('tables') or []) if pointer.is_file() else []
+
+
+def table_descriptor(table_id):
+    p = LOOKUP_DIR / 'tables' / ('%s.json' % table_id)
+    return read_json(p) if p.is_file() else None
+
+
+def table_lines(table_id):
+    """The raw JSONL lines of a lookup table: the installed packs' fragments (packs/schematic/<family>/lookup/<table>/
+    <family>.jsonl) merged in the original row order of the core descriptor (data/lookup/tables/<table>.json)."""
+    from . import packs
+    by = {}
+    for c in packs.collect('lookup', 'schematic'):
+        if c.path is not None and c.path.parent.name == table_id and c.path.stem == c.pack.family:
+            by.setdefault(c.pack.family, []).extend(
+                line for line in c.path.read_text(encoding='utf-8').splitlines(keepends=True) if line.strip())
+    desc = table_descriptor(table_id) or {}
+    return packs.ordered_rows(desc.get('families'), by)
+
+
+def legacy_table_id(path):
+    """Table id of an old results file that now lives in pack fragments (descriptor ``legacy_path``), else None."""
+    text = str(path)
+    for base in (str(ROOT) + '/', '@repo/'):
+        if text.startswith(base):
+            text = text[len(base):]
+    tdir = LOOKUP_DIR / 'tables'
+    for p in sorted(tdir.glob('*.json')) if tdir.is_dir() else []:
+        d = read_json(p) or {}
+        lp = d.get('legacy_path')
+        if lp and (text == lp or text.endswith('/' + lp)):
+            return d.get('id')
+    # a table published as fragments (tools/publish_table.py): data/lookup/<id>/results.jsonl names it
+    parts = Path(text).parts
+    if len(parts) >= 2 and parts[-1] == 'results.jsonl' and (tdir / ('%s.json' % parts[-2])).is_file():
+        return parts[-2]
+    return None
+
+
 def _default_results():
+    """Sources of the current table: table ids (pack fragments) of current.json, or (older pointers) result files."""
     pointer = LOOKUP_DIR / 'current.json'
     if pointer.is_file():
         p = read_json(pointer)
+        if p.get('tables'):
+            return ['table:%s' % t for t in p['tables']]
         return [ROOT / x for x in p.get('results', [])]
     return sorted(LOOKUP_DIR.glob('*/results.jsonl'))
 
 
 def table_results(path=None):
+    """Rows of a lookup table: ``path`` (a results file; a moved one resolves through its table descriptor, e.g.
+    data/lookup/<table>/latest-results.jsonl) or the current table (data/lookup/current.json)."""
     files = [Path(path)] if path else _default_results()
     rows = []
     for f in files:
-        if f.is_file():
-            for line in f.read_text(encoding='utf-8').splitlines():
-                if line.strip():
-                    rows.append(json.loads(line))
+        if isinstance(f, str) and f.startswith('table:'):
+            lines = table_lines(f[6:])
+        elif Path(f).is_file():
+            lines = Path(f).read_text(encoding='utf-8').splitlines()
+        else:
+            tid = legacy_table_id(f)
+            lines = table_lines(tid) if tid else []
+        for line in lines:
+            if line.strip():
+                rows.append(json.loads(line))
     return rows
 
 
@@ -47,12 +141,16 @@ def _usable(r):
     return r.get('status') in ('pass', 'constraint_fail') and r.get('evaluation') and r['evaluation'].get('status') != 'failed'
 
 
+_STATUS_ORDER = {'pass': 0, 'constraint_fail': 1, 'failed': 1, 'infeasible': 2}
+
+
 def _dist(cell, f0_hz, p_mw):
     return abs(math.log(cell['f0_hz'] / f0_hz)) + 0.5 * abs(math.log(cell['p_cap_mw'] / p_mw))
 
 
 def rank(pdk, f0_hz, p_mw, pn_target_1m=None, results=None, allow_aux=True):
-    """Rank families by measured worst-case FoM@1MHz at the nearest table cells for this PDK."""
+    """Rank families at the nearest table cells for this PDK: known limit last, then the cell status (pass, then
+    constraint_fail / failed, then infeasible), then the measured worst-case FoM@1MHz."""
     from .spec import canonical_pdk
     pdk = canonical_pdk(pdk)
     rows = [r for r in (results if results is not None else table_results()) if r['cell']['pdk'] == pdk]
@@ -64,23 +162,33 @@ def rank(pdk, f0_hz, p_mw, pn_target_1m=None, results=None, allow_aux=True):
             fams.setdefault(key, []).append(r)
     out = []
     for (family, variant), recs in fams.items():
+        if not allow_aux and _has_aux(family):
+            continue
         near = sorted(recs, key=lambda r: _dist(r['cell'], f0_hz, p_mw))
         best = near[0]
         d = _dist(best['cell'], f0_hz, p_mw)
         ev = best.get('evaluation') or {}
         item = {'family': family, 'variant': variant, 'nearest_cell': best.get('key'), 'cell_distance': round(d, 3),
                 'cell_status': best.get('status'), 'reason': best.get('error') or (ev.get('reason') if ev else None)}
+        lim = known_limit(pdk, family, variant, f0_hz, p_mw)
+        if lim:
+            # a known infeasible cell under the current standard (data/lookup/limits.json): stated, not hidden
+            item['known_limit'] = {k: lim.get(k) for k in ('verdict', 'f0_ghz', 'p_cap_mw', 'needs', 'evidence', 'alternatives', 'match')}
         if _usable(best):
             fom = ev['fom_1m_worst']
             # FoM is roughly invariant with f0 and P: predict PN at the requested point
             pred = -(fom - 20 * math.log10(f0_hz / 1e6) + 10 * math.log10(p_mw))
             item.update(fom_worst={o: round(v, 2) for o, v in (ev.get('fom_worst') or {}).items()} or None,
-                        gain_lowest_code=(ev.get('gain') or {}).get('gm_rp'), table_ref=best.get('autosize_json'),
+                        gain_lowest_code=((ev.get('gain') or {}).get('gm_loop') if (ev.get('gain') or {}).get('gm_loop') is not None else (ev.get('gain') or {}).get('gm_rp')), table_ref=best.get('autosize_json'),
                         fom_1m_worst=round(fom, 2), pn_1m_worst_at_cell=round(ev['pn_1m_worst'], 2), tr_pct=round(ev['tr_pct'], 1),
                         p_max_mw=round(ev['p_max_mw'], 3), predicted_pn_1m_at_request=round(pred, 2),
                         margin_db=None if pn_target_1m is None else round(pn_target_1m - pred, 2))
         out.append(item)
-    out.sort(key=lambda x: -(x.get('fom_1m_worst') or -1e9))
+    # a structure with a known limit at this point goes behind the others (data/lookup/limits.json); then a nearest cell
+    # that passed before one that did not (constraint_fail / failed; under the PVT standard a constraint_fail missed the
+    # PVT band or H1), infeasible last; then the measured worst-code FoM@1MHz
+    out.sort(key=lambda x: (bool(x.get('known_limit')), _STATUS_ORDER.get(x.get('cell_status'), 1),
+                            -(x.get('fom_1m_worst') or -1e9)))
     return out
 
 
@@ -101,7 +209,7 @@ def seed_from_evidence(cell):
     (same pdk/family/variant, smallest log-distance in f and P), rescaled like a lookup seed."""
     from .evidence import load_points, default_indexes
     from .site import resolve
-    from .autosize import VDC_KNOB
+    from .autosize import uses_vdc_knob
     best = None
     for r in load_points(default_indexes()):
         if r.get('pdk') != cell['pdk'] or r.get('architecture') != cell['family'] or r.get('variant') != cell['variant']:
@@ -127,7 +235,7 @@ def seed_from_evidence(cell):
     for k in ('bank_cap_scale', 'aux_cap_scale'):
         if isinstance(params.get(k), (int, float)):
             params[k] = round(params[k] * ratio ** 0.5, 6)
-    if (cell['family'], cell['variant']) not in VDC_KNOB and isinstance(params.get('core_width_scale'), (int, float)):
+    if not uses_vdc_knob(cell['family'], cell['variant']) and isinstance(params.get('core_width_scale'), (int, float)):
         params['core_width_scale'] = round(params['core_width_scale'] * cell['p_cap_mw'] / r['power_mw'], 6)
     regs = {k: {'bits': v['bits'], 'value': v['value']} for k, v in proj['registers'].items()}
     out = {'parameters': params, 'registers': regs,
@@ -175,11 +283,15 @@ def table_rows(results, pdk=None):
         ds = r.get('design_summary') or {}
         core = ds.get('core_devices') or []
         row = {'key': r.get('key'), 'pdk': c['pdk'], 'family': c['family'], 'variant': c['variant'],
-               'f0_ghz': c['f0_hz'] / 1e9, 'p_cap_mw': c['p_cap_mw'], 'tr_min_pct': 100 * c['tr_min'] if c.get('tr_min') is not None else None,
+               'f0_ghz': c['f0_hz'] / 1e9, 'p_cap_mw': c['p_cap_mw'], 'tr_min_pct': 100 * c.get('tr_min_spec', c.get('tr_min')) if c.get('tr_min') is not None else None,
                'q': c.get('q_target'), 'status': r.get('status'), 'chosen_variant': ev.get('variant'),
                'reason': None if _usable(r) else (r.get('error') or ev.get('reason') or r.get('note') or '')[:200]}
         if _usable(r):
             row.update({'f_lo_ghz': ev['f_lo_hz'] / 1e9, 'f_hi_ghz': ev['f_hi_hz'] / 1e9, 'tr_pct': ev['tr_pct'], 'p_max_mw': ev['p_max_mw'],
+                        'p_center_mw': ev.get('p_center_mw'), 'vdd': ((r.get('design') or {}).get('parameters') or {}).get('vdd'),
+                        # fixed by the spec / command, or selected by the design (docs/RULES.md Supply); older records
+                        # carry no mode
+                        'vdd_mode': ('fixed' if c.get('vdd_fixed') else 'selected') if 'vdd_fixed' in c else None,
                         'codes': ev.get('codes_evaluated') or [x['code'] for x in ev.get('rows', [])],
                         'checks': ev.get('checks')})
             for o in OFFSETS:
@@ -187,7 +299,10 @@ def table_rows(results, pdk=None):
                 row['fom_worst_%s' % o] = (ev.get('fom_worst') or {}).get(o) if ev.get('fom_worst') else (
                     min(x['fom'][o] for x in ev['rows']) if ev.get('rows') else None)
             gvalid = bool(g) and not g.get('error') and g.get('valid') is not False
-            row.update({'gain_gm_rp_lowest_code': g.get('gm_rp') if gvalid else None, 'gain_margin_lowest_code': g.get('margin') if gvalid else None,
+            row.update({'gain_min_loop': (g.get('gm_loop') if g.get('gm_loop') is not None else g.get('gm_rp')) if gvalid else None,
+                        'gain_min_code': g.get('code'),
+                        'gain_legacy_aliases': 'deprecated: *_lowest_code keys refer to the selected minimum; see docs/METHODS.md',
+                        'gain_label': g.get('gain_label') or 'gm*Rp', 'gain_gm_rp_lowest_code': (g.get('gm_loop') if g.get('gm_loop') is not None else g.get('gm_rp')) if gvalid else None, 'gain_margin_lowest_code': g.get('margin') if gvalid else None,
                         'rp_lowest_code_ohm': g.get('rp_ohm') if gvalid else None, 'gain_valid': gvalid if g else None,
                         'gain_note': None if gvalid else (g.get('error') or g.get('warning') or ('loopgain valid=false (merge mismatch)' if g else 'not measured')),
                         'gain_class': g.get('class') if gvalid else 'invalid' if g else None, 'swing_max_v': sw.get('max_amp_v'), 'swing_min_v': sw.get('min_amp_v'),
@@ -216,7 +331,7 @@ def table_csv(rows):
     import io
     cols = ['key', 'pdk', 'family', 'variant', 'f0_ghz', 'p_cap_mw', 'tr_min_pct', 'q', 'status', 'chosen_variant', 'f_lo_ghz', 'f_hi_ghz', 'tr_pct',
             'p_max_mw'] + ['fom_worst_%s' % o for o in OFFSETS] + ['pn_worst_%s' % o for o in OFFSETS] + [
-            'gain_gm_rp_lowest_code', 'gain_margin_lowest_code', 'rp_lowest_code_ohm', 'gain_class', 'gain_valid', 'gain_note', 'swing_max_v', 'swing_min_v', 'swing_limit_v',
+            'gain_min_loop', 'gain_min_code', 'gain_label', 'gain_legacy_aliases', 'gain_gm_rp_lowest_code', 'gain_margin_lowest_code', 'rp_lowest_code_ohm', 'gain_class', 'gain_valid', 'gain_note', 'swing_max_v', 'swing_min_v', 'swing_limit_v',
             'core_type', 'core', 'bias', 'inductors_nh', 'vdc', 'main_bits', 'reason']
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=cols, extrasaction='ignore')
@@ -227,7 +342,7 @@ def table_csv(rows):
 
 
 def table_markdown_full(rows):
-    lines = ['| cell | status | band GHz (TR %) | P mW | FoM worst 10k/100k/1M/10M dB | gm·Rp (margin) @ lowest code | swing min–max/limit V | core | L nH |',
+    lines = ['| cell | status | band GHz (TR %) | P mW | FoM worst 10k/100k/1M/10M dB | min loop gain / actual code / metric | swing min–max/limit V | core | L nH |',
              '|---|---|---|---|---|---|---|---|---|']
     for r in sorted(rows, key=lambda x: (x['pdk'], x['family'], x['f0_ghz'], x['p_cap_mw'])):
         cell = '%s %s/%s %gG %gmW' % (r['pdk'], r['family'], r['variant'], r['f0_ghz'], r['p_cap_mw'])
@@ -235,7 +350,8 @@ def table_markdown_full(rows):
             lines.append('| %s | %s | %s | | | | | | |' % (cell, r['status'], (r.get('reason') or '')[:60]))
             continue
         fom = '/'.join('%.1f' % r['fom_worst_%s' % o] if r.get('fom_worst_%s' % o) is not None else '-' for o in OFFSETS)
-        gain = ('%.2f (%.2f)' % (r['gain_gm_rp_lowest_code'], r['gain_margin_lowest_code'])) if r.get('gain_gm_rp_lowest_code') else '-'
+        gv = r.get('gain_min_loop', r.get('gain_gm_rp_lowest_code'))
+        gain = ('%.2f / m%s / %s' % (gv, r.get('gain_min_code') if r.get('gain_min_code') is not None else '?', r.get('gain_label') or 'unknown')) if gv is not None else '-'
         sw = ('%.2f–%.2f/%.1f%s' % (r['swing_min_v'], r['swing_max_v'], r['swing_limit_v'], ' OVER' if r['swing_max_v'] > r['swing_limit_v'] else '')) if r.get('swing_limit_v') else '-'
         lines.append('| %s | %s | %.2f–%.2f (%.0f) | %.2f | %s | %s | %s | %s | %s |' % (
             cell, r['status'], r['f_lo_ghz'], r['f_hi_ghz'], r['tr_pct'], r['p_max_mw'], fom, gain, sw, r.get('core') or '', r.get('inductors_nh') or ''))
@@ -320,8 +436,20 @@ def cli_dispatch(args):
         out = {'request': {'pdk': pdk, 'f0_ghz': f0 / 1e9, 'power_mw': p, 'pn_1m_target': pn},
                'lookup_ranking': ranking,
                'evidence_nearby': {'status': ev['status'], 'best_per_architecture': ev['best_per_architecture'], 'near_misses': ev['near_misses'][:5]},
-               'how_to_use': 'Compare catalog variants using the measured FoM and margin. Use launch seed to prepare and measure a candidate. '
-                             'An empty ranking means no matching lookup cells are available. Table conditions: ' + _table_note()}
+               'how_to_use': 'Shortlist 1-2 families with the best measured FoM and positive margin; seed them (launch seed) and measure. '
+                             'A negative margin means the target is beyond the best design found so far for that family at this cell: '
+                             'pick a stronger family or relax the spec. Table conditions: ' + _table_note()}
+        if not ranking:
+            # a PDK without measured lookup rows (a newly registered PDK, docs/NEW_PDK.md): say so and list the
+            # installed structures, so the user picks one by the catalog and starts from the template seed
+            from .catalog import list_studio_families
+            from .spec import canonical_pdk
+            out['lookup_status'] = 'no_lookup_for_pdk'
+            out['lookup_note'] = ('no measured lookup for PDK %s: no ranking, known limits and warm seeds do not apply; '
+                                  'pick a structure from the catalog below, start it from the template seed (launch seed / '
+                                  'launch project --spec) and size it on this PDK' % canonical_pdk(pdk))
+            out['catalog'] = [{'family': f['id'], 'variants': [v['id'] for v in f.get('variants') or []]}
+                              for f in list_studio_families()]
         if getattr(args, 'task', None):
             from .knowledge import consult
             out['knowledge'] = consult(args.task, 'selection', {'pdk': pdk, 'frequency_ghz': f0 / 1e9, 'power_mw': p, 'stage': 'selection'})['cards']
@@ -344,8 +472,8 @@ def cli_dispatch(args):
                 project['overrides'] = s['overrides']
                 project['seed']['overrides_unscaled'] = sorted(s['overrides'])
                 project['seed']['note'] += '; device overrides copied WITHOUT scaling (%d instances): check them for the new f0/power' % len(s['overrides'])
-            from .autosize import VDC_KNOB
-            if (args.family, project['variant']) in VDC_KNOB:
+            from .autosize import uses_vdc_knob
+            if uses_vdc_knob(args.family, project['variant']):
                 project['seed']['note'] += '; vdc (tail/gate bias) copied from the source design: retune it for the power target (power is nonlinear in vdc)'
         else:
             project['seed'] = {'source_cell': None, 'note': 'no measured design for this family/PDK yet; template sizing'}

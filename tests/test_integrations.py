@@ -1,4 +1,5 @@
 """Real installed-tool contract tests; analytic inputs are explicitly fixtures."""
+import fixture_env  # noqa: F401 - test bindings, no user site
 import json
 import math
 from pathlib import Path

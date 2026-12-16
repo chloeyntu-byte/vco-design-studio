@@ -1,13 +1,19 @@
 {
   "schema": "vco.site.v1",
   "name": "user-provided",
-  "bindings": {
-    "my_devices": "/path/to/binding.json"
+  "binding_dirs": ["/path/to/my-bindings"],
+  "packs_dirs": ["/path/to/my-structure-packs"],
+  "pdk_workspaces": {
+    "my_pdk": "/path/to/virtuoso-workspace"
   },
+  "native_profile": "/path/to/native-profile.json",
   "kb": {
     "enabled": false
   },
-  "tools": {},
+  "tools": {
+    "flux": "/path/to/flux-studio",
+    "fmp": "/path/to/fitting-tool/fmp"
+  },
   "evidence_indexes": [],
   "sim_lock_command": []
 }

@@ -3,6 +3,7 @@
 Freeze documents below are input scaffolds for downstream interfaces, not new
 freeze-qualification claims. Real freeze acceptance remains owned by test_flow.
 """
+import fixture_env  # noqa: F401 - test bindings, no user site
 import datetime
 import json
 import os
@@ -53,7 +54,8 @@ Path('spectre.log').write_text('Offline PSF replay stub; no circuit was solved.\
                                           'PYTHONDONTWRITEBYTECODE': '1'})
         self.env.start(); site.reset_cache()
         self.project = default_project('class_b', 'nmos')
-        binding = read_json(ROOT / 'examples/bindings/demo_a.json')
+        self.project['bank_style'] = 'replicate'          # unit-cell bank (matching rule CT_R3U_*)
+        binding = read_json(ROOT / 'data/pdk_bindings/demo_a.json')
         binding['model_includes'] = [{'path': str(self.model), 'section': 'tt'}, {'path': str(self.model), 'section': 'res_tt'}]
         for role in binding['roles'].values():
             role['geometry_policy'] = 'preserve_verified'
@@ -89,7 +91,7 @@ Path('spectre.log').write_text('Offline PSF replay stub; no circuit was solved.\
         for file in results:
             row = flow._verify_result(file, manifest['physical_identity'], sha256(directory / 'circuit.scs'))
             evidence.append({k: row[k] for k in ('file', 'result_sha256', 'receipt_sha256', 'input_sha256', 'raw_evidence_sha256')})
-        freeze = {'candidate': self.cid, 'physical_identity': manifest['physical_identity'],
+        freeze = {'main_codes_complete': True, 'candidate': self.cid, 'physical_identity': manifest['physical_identity'],
                   'adopted_control_states': [{'main': {'bits': 4, 'value': c}} for c in (0, 15)],
                   'adopted_results': results, 'convergence_results': [], 'verified_evidence': evidence,
                   'scope': 'test input scaffold; no new physical qualification', 'not_qualified': ['PVT', 'layout']}
@@ -140,8 +142,8 @@ Path('spectre.log').write_text('Offline PSF replay stub; no circuit was solved.\
             stages.verify(self.task, 'pvt', candidate=self.cid, dry_run=True)
 
     def test_max_runs_rejects_before_generation_or_solver(self):
-        with self.assertRaisesRegex(ValueError, 'needs 90 runs'):
-            stages.verify(self.task, 'pvt', candidate=self.cid, codes=self.codes, max_runs=89)
+        with self.assertRaisesRegex(ValueError, r'needs \d+ runs, exceeds --max-runs 1\b'):
+            stages.verify(self.task, 'pvt', candidate=self.cid, codes=self.codes, max_runs=1)
         self.assertFalse((self.task / 'verification/pvt').exists())
         self.assertFalse((self.root / 'calls').exists())
         self.assertEqual(read_json(self.task / 'verification/status.json')['pvt']['status'], 'failed')
@@ -275,7 +277,7 @@ Path('spectre.log').write_text('Offline PSF replay stub; no circuit was solved.\
         p = self.cli('deliver', self.task, '--provisional')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         dest = self.task / 'delivery'
-        self.assertTrue((dest / 'report.md').read_text().splitlines()[0].startswith('# Unfrozen'))
+        self.assertIn('provisional', (dest / 'report.md').read_text().splitlines()[0].lower())
         self.assertTrue(read_json(dest / 'delivery.json')['provisional'])
         with self.assertRaises(FileExistsError):
             stages.deliver(self.task, provisional=True)

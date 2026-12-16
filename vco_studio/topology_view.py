@@ -1,6 +1,6 @@
 """Paper-style flat topology drawings that correspond one-to-one to the packaged schematic.
 
-Each variant has `data/schematic/<family>/<variant>.ui.json`: device glyphs placed like the
+Each variant has `packs/schematic/<family>/schematic/<variant>.ui.json` (its structure pack): device glyphs placed like the
 paper figure, wires, rail symbols and labels.  Every glyph names the schematic object it
 stands for (`ref`, e.g. "GM/MN1", "L_TANK", "CT_MAIN", "C0"); its terminal nets
 are looked up in the packaged graph, and the drawing is checked with the same connectivity
@@ -28,11 +28,15 @@ def _shown_path(path):
         return path.name
 
 
-def figure_dir():
-    """Folder with the user's own crops of the source figures (not distributed)."""
+def figure_dir(pack_dir=None):
+    """Folder with the crops of the source figures: ``$VCO_STUDIO_PAPER_FIGURES`` (the user's own crops) wins, else
+    the figures folder of the structure pack that indexes the paper, else data/papers/figures. Figures of real papers
+    are not distributed with this repository."""
     import os
     env = os.environ.get('VCO_STUDIO_PAPER_FIGURES')
-    return Path(env).expanduser() if env else PAPERS / 'figures'
+    if env:
+        return Path(env).expanduser()
+    return Path(pack_dir) if pack_dir else PAPERS / 'figures'
 
 # glyph terminal offsets (x, y) before mirroring/rotation; y down
 GLYPHS = {
@@ -113,6 +117,8 @@ def drawing_cell(spec, packaged):
             continue
         nets = resolve_ref(packaged, g['ref'])
         terms = g.get('terms', DEFAULT_TERMS[g['g']])
+        if 'RTN' in nets and 'N' not in nets:
+            terms = {p: ('RTN' if t == 'N' else t) for p, t in terms.items()}
         nodes = {}
         for gt, xy in pins.items():
             gterm = terms.get(gt)
@@ -155,12 +161,39 @@ def coverage(spec, packaged):
 
 
 def ui_spec_path(family, variant):
-    return S.pack_file(family, variant, '.ui.json') or S.SPEC_DIR / family / (variant + '.ui.json')
+    return S.pack_file(family, variant, '.ui.json') or S.SPEC_DIR / family / (variant + '.ui.json')  # missing: load_ui -> None
 
 
 def load_ui(family, variant):
     p = ui_spec_path(family, variant)
     return read_json(p) if p.is_file() else None
+
+
+def named_ui(spec, packaged):
+    if spec is None or packaged.get('naming') != 'v2':
+        return spec
+    from copy import deepcopy
+    from .naming import rename_text
+    family, variant = packaged['family'], packaged['variant']
+    out = deepcopy(spec)
+    for item in out['glyphs'] + out.get('wires', []) + out.get('labels', []):
+        if 'net' in item:
+            item['net'] = S.alias(item['net'], family, variant)
+        if 'ref' in item:
+            old, sep, member = item['ref'].partition('/')
+            top = S.alias(old, family, variant, 'instance')
+            item['ref'] = top + sep + member
+            inst = _top_inst(packaged, top)
+            if inst and inst['role'] == 'subckt' and not sep and 'terms' in item:
+                scope = inst['master']
+                if 'RTN' in inst['nodes']:
+                    scope += '_SE'
+                item['terms'] = {t: S.alias(name, family, variant, scope) for t, name in item['terms'].items()}
+        if item.get('label'):
+            item['label'] = rename_text(item['label'], family, variant)
+    for item in out.get('texts', []):
+        item['text'] = rename_text(item['text'], family, variant)
+    return out
 
 
 def packaged_for(family, variant, graph=None):
@@ -198,15 +231,16 @@ def check_ui(family, variant, spec=None):
 
 
 def papers_for(family, variant):
-    idx = read_json(PAPERS / 'index.json')
+    """Paper figures of a structure: the merged paper index (core part + each installed pack's papers/index.json)."""
+    from . import packs
     out = []
-    for p in idx['papers']:
+    for p in packs.papers():
         if p['family'] != family:
             continue
         for f in p['figures']:
             if variant in f.get('variants', []) or not f.get('variants'):
                 out.append(dict(f, citation=p['citation'], doi=p['doi'], paper=p['id'],
-                                path=str(figure_dir() / f['file'])))
+                                path=str(figure_dir(p.get('_figures_dir')) / f['file'])))
     return out
 
 
@@ -470,11 +504,23 @@ def _tk_viewer_class():
                 right = int(min(420, max(180, event.width * 0.30)))
                 self._panes.sashpos(0, event.width - right)
 
+        def clear(self):
+            """No structure selected (the last structure pack was removed)."""
+            self.family = self.variant = self.spec = self.packaged = None
+            self.figures = []
+            self.title.configure(text='')
+            self.figure_box.configure(values=[])
+            self.figure_box.set('')
+            self.notes.configure(text='')
+            self.canvas.delete('all')
+            self._show_figure()
+
         def set_variant(self, family, variant, graph=None):
             self.family, self.variant = family, variant
             self.spec = load_ui(family, variant)
             try:
                 self.packaged, _ = packaged_for(family, variant, graph)
+                self.spec = named_ui(self.spec, self.packaged)
             except Exception:
                 self.packaged = None
             self.figures = papers_for(family, variant)
@@ -605,7 +651,7 @@ def cli_register(sub):
     c.add_argument('action', choices=['check', 'render'])
     c.add_argument('family')
     c.add_argument('variant')
-    c.add_argument('--spec', help='drawing file (default data/schematic/<family>/<variant>.ui.json)')
+    c.add_argument('--spec', help='drawing file (default: the family pack, packs/schematic/<family>/schematic/<variant>.ui.json)')
     c.add_argument('--out', help='PNG path for render')
 
 

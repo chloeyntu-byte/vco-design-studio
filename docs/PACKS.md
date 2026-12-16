@@ -1,0 +1,121 @@
+# Structure packs
+
+A structure family (its topology templates, packaging specs, drawings and notes) lives in a **structure pack**: a
+self-contained folder with a `pack.json` manifest (schema `vco.pack.v1`,
+[data/schemas/vco.pack.v1.schema.json](../data/schemas/vco.pack.v1.schema.json)). An installed pack makes its family
+appear in the Studio, in the CLI (`launch catalog`, `baselines`, `describe`, `project` ...) and in the design flow.
+Without the pack the family is absent everywhere, and a project that names it is refused with `PackNotInstalled`.
+Code: `vco_studio/packs.py`.
+
+**What ships.** This repository bundles one pack: the **synthetic example** `packs/schematic/class_b` (variants `nmos`
+and `tail`). Every value in it (device sizes, losses, the magnet recipe) is fictional; it exists so that the program
+runs and can be tried without any real structure pack. Real structure packs are not part of this repository, and no
+lookup tables, evidence or coefficient rows ship with the example.
+
+## Layout on disk
+
+```
+<pack root>/
+  schematic/<family>/   id <family>          kind schematic
+  layout/<family>/      id <family>.layout   kind layout
+```
+
+Packs of kind `layout` carry layout-generator data. The layout generator is not part of this release: such a pack can
+be listed, but `launch pack verify` reports it as unusable and installing one that declares a layout api fails the api
+check.
+
+A schematic pack may hold:
+
+| path | content |
+|---|---|
+| `pack.json` | `id`, `kind`, `family`, `name` / `summary` (`en`, `zh`), `version`, `order` (UI order), `api` (`ds: ">=1.2.0"`), `requires`, `license`, `catalog` (`family` or `reference_baseline`), `ui` flags, `provides`, `files_sha256` |
+| `topologies/<variant>.json` | structure template (electrical graph, defaults) and `design_recipe` |
+| `schematic/<variant>.json`, `<variant>.ui.json` | packaging spec and paper-style drawing ([SCHEMATIC.md](SCHEMATIC.md)) |
+| `papers/index.json`, `papers/figures/*` | paper index fragment and figure crops (only for packs whose license allows it) |
+| `knowledge/structure.md`, `knowledge/cards/*.json` | structure notes and family-specific knowledge cards |
+| `concept.json` | concept overview drawn on the Studio mechanism page, per variant |
+| `magnets.json` | magnet recipes used as the stock structure of the passive-structure selection ([PASSIVE.md](PASSIVE.md)) |
+| `coefficients.json` | optional per-PDK / per-structure numbers the flow uses; without it the core defaults apply |
+| `selftest.json` | reference projects with expected identities (below) |
+| `hooks/__init__.py` | optional Python for behaviour that cannot be data (the example pack has none) |
+| `README.md`, `LICENSE` | what the pack is and its license |
+
+`ui` flags: `independent_aux: false` (no independent aux control in the Studio), `keep_target_cell: true` (keep
+`VCO_<family>_<variant>` as the Virtuoso cell name). `catalog: reference_baseline` lists the pack under
+`launch baselines` instead of `launch catalog`; both appear in the Studio structure picker.
+
+Other manifest sections read by core through `packs.setting(family, section, key, default)` (the default is the
+behaviour without the pack): `flags.*`, `native.*` and `guidance.{variant, mechanism, fallback}` (the mechanism
+candidates proposed by the noise guidance, in `fallback.rank` order).
+
+Shared data are merged from the core part and the packs (core first, then packs by id): knowledge cards, lookup table
+fragments, known limits, the evidence index, the paper index and magnet recipes. A logical reference to a pack file is
+written `pack:<id>/<rel>`.
+
+## Pack roots
+
+Roots are searched in order; the first pack with an id wins:
+
+1. `$VCO_PACKS_PATH` (`os.pathsep`-separated folders),
+2. `packs_dirs` in the site profile (`config/site.json` or `$VCO_SITE`; relative entries are repository-relative),
+3. `<repo>/packs` (bundled). `VCO_PACKS_BUNDLED=0` disables it.
+
+A pack shadowed by one with the same id in a higher-priority root is a warning (`launch pack list` shows both roots
+and each row's `shadows`). Two packs with one id at the same priority level are an error.
+
+`$VCO_STUDIO_SCHEMATIC_DIR` (`<dir>/<family>/<variant>[.ui].json`) still overrides a pack's packaging spec and
+drawing.
+
+## Commands
+
+```
+launch pack list                              installed packs (root, source, shadows), roots, duplicates, warnings, errors
+launch pack info <id>                         manifest, file count, files_sha256 digest, packs that require it
+launch pack verify <id> [--write-manifest] [--no-selftest] [--write-selftest]
+launch pack install <dir|zip> [--to ROOT] [--trust-code] [--force]
+launch pack remove <id> [--from ROOT] [--force]
+launch pack export <id> --out <zip>
+launch pack new <family> [--kind schematic|layout] [--to ROOT]
+```
+
+- `verify` checks the schema, `files_sha256`, the `api` requirement, every variant's design recipe, the coefficients
+  and, unless `--no-selftest`, the selftest. `--write-manifest` refreshes `files_sha256` first (after editing pack
+  files); `--write-selftest` records the selftest values first (maintainers, after a reviewed change).
+- `install` checks the schema, `api.ds`, `requires`, `files_sha256` and id clashes before copying. A pack that carries
+  Python (`*.py`, `provides.hooks`) runs code when used: `install` lists the files and needs `--trust-code`. `--force`
+  installs a second copy that shadows an existing one. Without `--to` the target is the first non-bundled root, else
+  the bundled one. A zip may not contain absolute or `..` paths.
+- `remove` is refused while another installed pack requires the id (`--force` overrides). `--from` picks the root
+  when the pack exists in several.
+- `export` writes a zip `<kind>/<family>/...` whose `pack.json` carries a fresh `files_sha256`; an existing output
+  file is refused.
+- `new` scaffolds an empty pack (`version 0.1.0`, `api.ds` = this version) for you to fill.
+
+**Selftest** (`selftest.json`, schema `vco.pack.schematic_selftest.v1`): each case names a `variant` and a `binding`
+(registered PDK id); `verify` builds `catalog.default_project(family, variant, binding)`, generates it (no simulation)
+and compares `graph_hash`, `physical_identity` and the SHA-256 of `circuit.scs` / `tb.scs`. A case whose binding's
+model files are not on the host is `skipped`, not failed. Without `selftest.json`, `--write-selftest` creates one case
+per variant on the default binding (`demo_a`).
+
+## Studio
+
+The header button **Structure packs** opens a dialog with the same functions: the installed packs (id, kind, family,
+version, source root, shadows / warnings, whether it carries code), install from a zip or a folder (asks before
+installing a pack with Python code), remove (asks; asks again when another pack requires it; asks for the root when a
+pack exists in several), verify (selftest included) and refresh. After install or remove the structure buttons and
+the variant list are rebuilt without a restart; when the current family was removed the Studio switches to the first
+remaining one.
+
+## Python API
+
+`packs.installed(kind)`, `packs.get(id)`, `packs.require(family, kind)` (raises `PackNotInstalled`, a `ValueError`),
+`packs.families(kind)`, `packs.setting(family, section, key, default)`, `packs.collect(resource, kind)`,
+`packs.papers()`, `packs.resolve(ref)` for `pack:<id>/<rel>` and `core:<rel>`, `packs.ref_of(path)`,
+`packs.reload()`; `Pack.path(rel)`, `Pack.variant(v)`, `Pack.coefficients()`, `Pack.hook(name, default)`,
+`Pack.provenance()`.
+
+## Identity and records
+
+No pack path or root enters `graph_hash`, `physical_identity` or `binding_identity`. Freeze and delivery records and native
+receipts record the packs used (`packs`: id, version, `files_sha256` digest, root) for
+provenance only; they are never hashed.

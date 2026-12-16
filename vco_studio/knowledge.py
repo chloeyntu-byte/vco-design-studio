@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import subprocess
 import time
-from functools import lru_cache
 from pathlib import Path
 
 from .common import ROOT, read_json
@@ -26,20 +25,42 @@ LIFECYCLE_BONUS = {'current': 3.0, 'provisional': 0.0}   # reviewed cards outran
 
 
 # ----------------------------------------------------------------------------------------- cards
-@lru_cache(maxsize=1)
-def load_cards():
+def card_files():
+    """[(path, logical ref)] of every card file: core data/knowledge/cards/*.json (ref = repo-relative path, as before),
+    then each installed schematic pack's ``provides.knowledge.cards`` glob (ref = ``pack:<id>/<rel>``), packs by id."""
+    from . import packs
+    out = [(f, str(f.relative_to(ROOT))) for f in sorted(CARD_DIR.glob('*.json'))] if CARD_DIR.is_dir() else []
+    for pack in sorted(packs.installed('schematic'), key=lambda p: p.id):
+        spec = (pack.provides.get('knowledge') or {}).get('cards') if isinstance(pack.provides.get('knowledge'), dict) else None
+        for f in (sorted(pack.dir.glob(spec)) if spec else []):
+            if f.is_file():
+                out.append((f, pack.ref(f.relative_to(pack.dir).as_posix())))
+    return out
+
+
+def _build_cards():
     cards = {}
-    if CARD_DIR.is_dir():
-        for f in sorted(CARD_DIR.glob('*.json')):
-            data = json.loads(f.read_text(encoding='utf-8'))
-            for card in (data if isinstance(data, list) else [data]):
-                card['_file'] = str(f.relative_to(ROOT))
-                cards[card['id']] = card
+    for f, ref in card_files():
+        data = json.loads(f.read_text(encoding='utf-8'))
+        for card in (data if isinstance(data, list) else [data]):
+            card['_file'] = ref
+            cards[card['id']] = card
     return cards
 
 
+def load_cards():
+    """Every curated card by id (core + installed structure packs); ``_file`` is the logical source (repo-relative path
+    or ``pack:<id>/<rel>``, resolvable with packs.resolve). Cached until the installed pack set changes."""
+    from . import packs
+    return packs.derived('knowledge.cards', _build_cards)
+
+
 def reset_cache():
-    load_cards.cache_clear()
+    from . import packs
+    packs.drop_derived('knowledge.cards')
+
+
+load_cards.cache_clear = reset_cache
 
 
 def validate_card(card):
@@ -138,10 +159,19 @@ def kb_search(query, mode='keyword', project=None, type=None, limit=5):
         args += ['--type', type]
     data = _kb(args, timeout=180 if mode != 'keyword' else None)
     hits = []
+    local = load_cards()
     for r in data.get('results', []):
-        hits.append({'id': r.get('id'), 'type': r.get('type'), 'title': r.get('title'), 'project': r.get('project'),
-                     'excerpt': (r.get('match') or {}).get('excerpt', '')[:300]})
-    return hits
+        h = {'id': r.get('id'), 'type': r.get('type'), 'title': r.get('title'), 'project': r.get('project'),
+             'excerpt': (r.get('match') or {}).get('excerpt', '')[:300]}
+        card = local.get(h['id'])
+        if card is not None:
+            # a mirrored card: the repository card (lifecycle, text) is the source of truth
+            h['lifecycle'] = card.get('lifecycle')
+            if card.get('lifecycle') == 'superseded':
+                h['superseded_by'] = card.get('superseded_by')
+        hits.append(h)
+    # superseded mirrors are not search answers: listed separately with their replacement
+    return [h for h in hits if h.get('lifecycle') != 'superseded'] + [dict(h, note='superseded: use ' + str(h.get('superseded_by'))) for h in hits if h.get('lifecycle') == 'superseded']
 
 
 def resolve_ids(ids):

@@ -14,14 +14,24 @@ def evaluate(project,candidate_dir,code_map,bank_ac_options=None,cancel_event=No
     for i,codes in enumerate(code_map):
         if cancel_event and cancel_event.is_set():raise InterruptedError('Representative evaluation cancelled')
         p=copy.deepcopy(project)
-        for name,value in codes.items():p['registers'][name]['value']=value
+        from .generator import set_codes
+        set_codes(p,codes)
         dest=Path(candidate_dir)/'representative'/('point_%03d'%i)
-        generate(p,dest);obs=evaluate_candidate(p,dest,cancel_event,log);observations.append(obs)
+        # power spec at the band-center point of the map (docs/RULES.md Power), per point only with power_scope every_code
+        every=(project.get('spec') or {}).get('power_scope')=='every_code'
+        generate(p,dest);obs=evaluate_candidate(p,dest,cancel_event,log,power_check=every);observations.append(obs)
         results.append(str(Path(obs['evidence']['path'])/'result.json'))
     ac=None
     if bank_ac_options:
         # Caller supplies physical bias and frequency assumptions; do not invent them.
         ac=bank_ac(candidate_dir,Path(candidate_dir)/'representative_bank_ac',cancel_event=cancel_event,log=log,**bank_ac_options)
+    spec=project.get('spec') or {}
+    if spec.get('power_max_mw') is not None and spec.get('power_scope')!='every_code':   # no band: center_point uses the measured band center
+        from .flow import center_point
+        done=[o for o in observations if o['status']=='completed']
+        c=center_point(done,spec,lambda o:o['evidence']['metrics'])
+        if c is not None and c['evidence']['metrics']['power_mw']>spec['power_max_mw']:
+            c['violations']=c.get('violations',[])+['power_center'];c['feasible']=False;c['total_violation']+=1
     failed=any(o['status']!='completed' for o in observations)
     violations=[{'controls':codes,'violations':o.get('violations',[]),'status':o['status']} for codes,o in zip(code_map,observations) if not o['feasible']]
     objectives=[max(o['objectives'][j] for o in observations) for j in range(2)]

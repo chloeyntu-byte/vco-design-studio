@@ -1,0 +1,432 @@
+"""Magnetic structure selection (docs/PASSIVE.md): Flux discovery, catalog -> form, class filtering, offline check,
+identity (graph_hash / physical_identity unchanged), records, CLI and the Studio dialog. Flux is the fake library below
+(no real Flux is needed); the structure is the bundled synthetic Class-B pack."""
+import fixture_env  # noqa: F401 - test bindings, no user site
+import copy
+import json
+import os
+import shutil
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from vco_studio import catalog, fluxlink, passive_select as ps
+
+
+FAKE_FLUX = textwrap.dedent('''
+    """Fake Flux for the DS tests: two structures per class, reason codes, offline check."""
+    def _p(name, part, typ, default, **kw):
+        return dict(name=name, label=name, part=part, type=typ, default=default, **kw)
+
+    BODY_L = [_p('inner_diameter', 'body', 'float', 100, min=30, max=1000, step=0.1, unit='um'),
+              _p('width', 'body', 'float', 8, min=0.1, max=100, step=0.1, unit='um'),
+              _p('turns', 'body', 'int', 2, min=1, max=8, step=1),
+              _p('leg_length', 'body', 'float', 45, min=5, max=500, step=0.1),
+              _p('terminal_gap', 'body', 'float', 12, min=0.1, max=200, step=0.1),
+              _p('center_tap', 'body', 'bool', False),
+              _p('tap_lead', 'body', 'enum', 'auto', options=['auto', 'routed', 'none']),
+              _p('pgs_enabled', 'pgs', 'bool', True), _p('pgs_width', 'pgs', 'float', 0.4, min=0.1, max=2),
+              _p('ring_enabled', 'ring', 'bool', True), _p('ring_width', 'ring', 'float', 5, min=0.1, max=100)]
+    BODY_T = [_p('inner_diameter', 'body', 'float', 70, min=30, max=1000),
+              _p('primary_turns', 'body', 'int', 2, min=1, max=8), _p('secondary_turns', 'body', 'int', 2, min=1, max=8),
+              _p('leg_placement', 'body', 'enum', 'opposite', options=['opposite', 'same_side_nested']),
+              _p('leg_pair_gap', 'body', 'float', 30, min=0.1, max=200, applies={'leg_placement': ['same_side_paired']}),
+              _p('leg_length', 'body', 'float', 45, min=5, max=500),
+              _p('primary_center_tap', 'body', 'bool', False), _p('secondary_center_tap', 'body', 'bool', False),
+              _p('pgs_enabled', 'pgs', 'bool', True), _p('ring_enabled', 'ring', 'bool', True)]
+    IDS = {'spiral_l': ('inductor', BODY_L, 'inductor_spiral'), 'sym_l': ('inductor', BODY_L, 'inductor_symmetric'),
+           'flat_t': ('transformer', BODY_T, 'transformer_coplanar'), 'stack_t': ('transformer', BODY_T, 'transformer_stacked')}
+
+    def catalog():
+        return {'schema': 'flux.catalog.v1', 'reason_codes': {'opposite_requires_equal_turns': 'Opposite legs need equal turns.'},
+                'structures': [dict(id=k, title=k, parameters=v[1], combinations=[]) for k, v in IDS.items()]}
+
+    def passive_registry():
+        lay_l = [dict(id='same_side', ports={'P': ['bottom', -1], 'N': ['bottom', 1]}, when=[], set={})]
+        lay_t = [dict(id='opposite', ports={'P1': ['bottom', 1], 'P2': ['bottom', -1], 'S1': ['top', -1], 'S2': ['top', 1]},
+                      when=[], set={'leg_placement': 'opposite'})]
+        return {'schema': 'flux.passive.registry.v1',
+                'classes': {'inductor': {'ports': ['P', 'N', 'CT']}, 'transformer': {'ports': ['P1', 'P2', 'S1', 'S2']}},
+                'shared': {'pgs': {'enabled': 'pgs_enabled', 'width': 'pgs_width'},
+                           'ring': {'enabled': 'ring_enabled', 'width': 'ring_width'}},
+                'structures': [dict(id=k, **{'class': v[0]}, symbol_shape=v[2], leg_fields=['terminal_gap', 'leg_length'],
+                                    ports=({'CT': {'switch': 'center_tap'}} if v[0] == 'inductor' else
+                                           {'PCT': {'switch': 'primary_center_tap'}, 'SCT': {'switch': 'secondary_center_tap'}}),
+                                    port_layouts=lay_l if v[0] == 'inductor' else lay_t,
+                                    model_pack={'status': 'available' if k in ('sym_l', 'flat_t') else 'planned'})
+                               for k, v in IDS.items()]}
+
+    def check(design, technology=None):
+        p = design.get('parameters') or {}
+        errors = []
+        if p.get('leg_placement') == 'opposite' and p.get('primary_turns') != p.get('secondary_turns'):
+            errors.append({'part': 'body', 'code': 'opposite_requires_equal_turns', 'message': 'unequal turns',
+                           'fields': ['leg_placement', 'primary_turns', 'secondary_turns']})
+        if design.get('model') not in IDS:
+            errors.append({'part': 'design', 'code': 'unknown_model', 'message': 'unknown', 'fields': []})
+        return {'ok': not errors, 'errors': errors, 'warnings': []}
+''')
+
+
+def _fake(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / 'flux_api.py').write_text(FAKE_FLUX)
+    return folder
+
+
+def _no_site():
+    return mock.patch.object(fluxlink, '_site_entry', lambda: None)
+
+
+def _display():
+    if not os.environ.get('DISPLAY'):
+        return False
+    try:
+        import tkinter as tk
+        r = tk.Tk()
+        r.destroy()
+        return True
+    except Exception:  # noqa: BLE001 - no usable display
+        return False
+
+
+class Discovery(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='fluxlink-'))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.ds = self.tmp / 'install' / 'vco-design-studio'
+        self.ds.mkdir(parents=True)
+        fluxlink.reset_cache()
+        self.addCleanup(fluxlink.reset_cache)
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('VCO_FLUX_PATH', None)
+
+    def test_order_inside_next_to_sibling_env_disabled(self):
+        with _no_site():
+            self.assertIsNone(fluxlink.discover(self.ds)['path'])
+            _fake(self.tmp / 'install' / 'transformer_generator')
+            _fake(self.tmp / 'install' / 'zz_other')
+            got = fluxlink.discover(self.ds)
+            self.assertEqual((got['source'], Path(got['path']).name), ('sibling folder', 'transformer_generator'))
+            self.assertEqual(len(got['ambiguous']), 2)
+            _fake(self.tmp / 'install' / 'flux')
+            self.assertEqual(fluxlink.discover(self.ds)['source'], '<DS root>/../flux')
+            _fake(self.ds / 'flux')
+            self.assertEqual(fluxlink.discover(self.ds)['source'], '<DS root>/flux')
+            os.environ['VCO_FLUX_PATH'] = str(self.tmp / 'install' / 'zz_other')
+            got = fluxlink.discover(self.ds)
+            self.assertEqual((got['source'], Path(got['path']).name), ('env VCO_FLUX_PATH', 'zz_other'))
+            os.environ['VCO_FLUX_PATH'] = ''
+            self.assertEqual(fluxlink.discover(self.ds)['source'], 'disabled')
+        with mock.patch.object(fluxlink, '_site_entry', lambda: str(self.tmp / 'install' / 'transformer_generator')):
+            os.environ.pop('VCO_FLUX_PATH')
+            self.assertEqual(fluxlink.discover(self.ds)['source'], 'site tools.flux')
+
+    def test_status_without_flux(self):
+        os.environ['VCO_FLUX_PATH'] = ''
+        st = fluxlink.status()
+        self.assertFalse(st['ok'])
+        self.assertIn(fluxlink.NOT_FOUND, st['message'])
+        with self.assertRaises(fluxlink.FluxUnavailable):
+            fluxlink.library()
+
+    def test_library_registry_form_classes_check(self):
+        flux = _fake(self.tmp / 'flux')
+        lib = fluxlink.library(flux)
+        self.assertIs(fluxlink.library(flux), lib)                          # cached per revision stamp
+        self.assertEqual(lib.structures('inductor'), ['spiral_l', 'sym_l'])
+        self.assertEqual(lib.structures('transformer'), ['flat_t', 'stack_t'])
+        self.assertEqual(lib.default_structure('inductor'), 'sym_l')
+        self.assertEqual(lib.structure_class('stack_t'), 'transformer')
+        prov = lib.provenance()
+        self.assertEqual(prov['catalog_sha256'], fluxlink.catalog_sha(lib.catalog))
+        self.assertTrue(prov['revision'].startswith('nogit-'))
+        self.assertIsNone(lib.sketch({'model': 'spiral_l'}))
+        form = ps.form(lib, 'spiral_l')
+        self.assertEqual([r['name'] for r in form['legs']], ['leg_length', 'terminal_gap'])
+        self.assertEqual([r['name'] for r in form['tap']], ['center_tap', 'tap_lead'])
+        self.assertEqual([(r['store'], r['key']) for r in form['pgs']], [('pgs', 'enabled'), ('pgs', 'width')])
+        t = ps.form(lib, 'flat_t')
+        row = next(r for r in t['legs'] if r['name'] == 'leg_pair_gap')
+        self.assertFalse(ps.applies(row, {'leg_placement': 'opposite'}))
+        self.assertTrue(ps.applies(row, {'leg_placement': 'same_side_paired'}))
+        bad = lib.check({'model': 'flat_t', 'parameters': {'leg_placement': 'opposite', 'primary_turns': 1,
+                                                            'secondary_turns': 2}})
+        self.assertEqual([e['code'] for e in bad['errors']], ['opposite_requires_equal_turns'])
+
+
+class Selection(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='psel-'))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        fluxlink.reset_cache()
+        self.lib = fluxlink.library(_fake(self.tmp / 'flux'))
+
+    def test_magnets_and_classes_from_the_graph(self):
+        for variant in ('nmos', 'tail'):
+            got = ps.magnets('class_b', variant)
+            self.assertEqual([(m['name'], m['class'], m['ports']) for m in got], [('L_TANK', 'inductor', ['P', 'N', 'CT'])])
+
+    def test_stock_from_the_pack_recipe(self):
+        st = ps.stock('class_b', 'nmos', 'L_TANK', 'inductor', self.lib)
+        self.assertEqual(st['structure'], 'differential_inductor')
+        self.assertIn('magnets.json', st['source'])
+
+    def test_normalize_class_and_structure_rules(self):
+        p = catalog.default_project('class_b', 'nmos', 'demo_a')
+        p['magnetics'] = {'L_TANK': {'structure': 'sym_l', 'params': {'turns': 3}}}
+        self.assertEqual(ps.normalize(p, self.lib)['L_TANK']['class'], 'inductor')
+        for bad in ({'L_TANK': {'structure': 'flat_t'}},                                      # wrong class
+                    {'L_TANK': {'structure': 'sym_l', 'class': 'transformer'}},               # class is the graph's
+                    {'L_XFMR': {'structure': 'stack_t'}},                                      # no such magnet
+                    {'L_TANK': {'structure': 'sym_l', 'params': {'nope': 1}}},                 # unknown parameter
+                    {'L_TANK': {'structure': 'sym_l', 'pgs': {'extent': 1}}},                  # unknown pgs field
+                    {'L_TANK': {'structure': 'sym_l', 'legs': {'layout': 'nowhere'}}},         # unknown port layout
+                    {'L_TANK': {'structure': 'sym_l', 'mode': 'loose'}}):
+            with self.subTest(bad=bad), self.assertRaises(ps.SelectionError):
+                ps.normalize(dict(p, magnetics=bad), self.lib)
+
+    def test_taps_fixed_by_the_topology(self):
+        pol = ps.tap_policy('class_b', 'nmos', 'L_TANK', self.lib)
+        self.assertEqual((pol['CT']['on'], pol['CT']['net']), (True, 'VDD'))
+        self.assertIn('CT on (to VDD)', ps.summary({}, 'class_b', 'nmos'))
+        d = ps.flux_design('class_b', 'nmos', 'L_TANK', {'class': 'inductor', 'structure': 'spiral_l'}, self.lib)
+        self.assertIs(d['parameters']['center_tap'], True)
+        p = catalog.default_project('class_b', 'nmos', 'demo_a')
+        with self.assertRaises(ps.SelectionError):                                  # the user cannot drop the tap
+            ps.normalize(dict(p, magnetics={'L_TANK': {'structure': 'spiral_l', 'params': {'center_tap': False}}}), self.lib)
+        nocap = copy.copy(self.lib)
+        nocap._registry = dict(self.lib._registry, spiral_l=dict(self.lib._registry['spiral_l'], ports={}))
+        self.assertIn('cannot give the centre tap CT', ps.tap_problem(nocap, 'spiral_l', pol))
+        with self.assertRaises(ps.SelectionError):
+            ps.normalize(dict(p, magnetics={'L_TANK': {'structure': 'spiral_l'}}), nocap)
+
+    def test_values_validated(self):
+        p = catalog.default_project('class_b', 'nmos', 'demo_a')
+        for bad in ({'L_TANK': {'structure': 'spiral_l', 'params': {'center_tap': 'yes'}}},
+                    {'L_TANK': {'structure': 'spiral_l', 'params': {'width': -1}}},             # range
+                    {'L_TANK': {'structure': 'spiral_l', 'params': {'turns': 2.5}}},            # int
+                    {'L_TANK': {'structure': 'spiral_l', 'pgs': {'enabled': 'hello'}}},         # bool
+                    {'L_TANK': {'structure': 'spiral_l', 'params': {'tap_lead': 'bogus'}}}):    # enum
+            with self.subTest(bad=bad), self.assertRaises(ps.SelectionError):
+                ps.normalize(dict(p, magnetics=bad), self.lib)
+        ok = ps.normalize(dict(p, magnetics={'L_TANK': {'structure': 'spiral_l', 'params': {'width': '9.5'},
+                                                        'legs': {'center_tap': True}}}), self.lib)
+        self.assertEqual(ok['L_TANK']['params'], {'width': '9.5'})
+
+    def test_check_reasons(self):
+        sel = {'L_TANK': {'class': 'inductor', 'structure': 'sym_l', 'params': {'turns': 2}}}
+        res = ps.check('class_b', 'nmos', sel, self.lib)['L_TANK']
+        self.assertTrue(res['ok'], res)
+
+    def test_digest_records_and_specs(self):
+        p = catalog.default_project('class_b', 'nmos', 'demo_a')
+        self.assertIsNone(ps.record(p, self.lib))
+        p['magnetics'] = {'L_TANK': {'structure': 'sym_l', 'pgs': {'enabled': False}, 'legs': {'leg_length': 20}}}
+        rec = ps.record(p, self.lib)
+        self.assertEqual(rec['switched'], ['L_TANK'])
+        self.assertEqual(rec['digest'], ps.digest(copy.deepcopy(rec['magnets'])))
+        self.assertEqual(rec['flux']['catalog_sha256'], self.lib.catalog_sha256)
+        specs = ps.switch_specs(p, self.lib)
+        self.assertEqual(specs['L_TANK']['structure'], 'sym_l')
+        self.assertEqual(specs['L_TANK']['overrides'], {'leg_length': 20})
+        other = dict(p, magnetics={'L_TANK': {'structure': 'sym_l', 'pgs': {'enabled': True}}})
+        self.assertNotEqual(ps.record(other, self.lib)['digest'], rec['digest'])
+
+    def test_set_items(self):
+        p = catalog.default_project('class_b', 'nmos', 'demo_a')
+        ps.set_item(p, 'magnetics.L_TANK.structure', 'sym_l')
+        ps.set_item(p, 'magnetics.L_TANK.params.turns', 2)
+        ps.set_item(p, 'magnetics.L_TANK.ring.enabled', False)
+        self.assertEqual(p['magnetics'], {'L_TANK': {'structure': 'sym_l', 'params': {'turns': 2},
+                                                     'ring': {'enabled': False}}})
+        ps.set_item(p, 'magnetics.L_TANK', None)
+        self.assertNotIn('magnetics', p)
+        with self.assertRaises(ps.SelectionError):
+            ps.set_item(p, 'magnetics.L_TANK.colour', 'red')
+
+    def test_outline_and_layout_compatibility(self):
+        from vco_studio import ui_passive
+        lay = self.lib.port_layouts('sym_l')[0]
+        prims = ui_passive.outline(self.lib, 'sym_l', {'inner_diameter': 100, 'width': 8, 'turns': 2,
+                                                       'pgs_enabled': True, 'ring_enabled': True}, lay)
+        self.assertEqual(sorted(p['text'] for p in prims if p['kind'] == 'text'), ['N', 'P'])
+        self.assertEqual(sum(p['kind'] == 'poly' for p in prims), 4)                     # 2 turns + PGS + ring
+        a = {'ports': {'P': ['bottom', 1], 'N': ['bottom', -1]}}
+        b = {'ports': {'P': ['bottom', -1], 'N': ['bottom', 1]}}
+        c = {'ports': {'P': ['top', -1], 'N': ['bottom', -1]}}
+        self.assertEqual(ps.compatible(a, a), 'R0')
+        self.assertEqual(ps.compatible(a, b), 'MY')
+        self.assertIsNone(ps.compatible(a, c))
+
+
+class Identity(unittest.TestCase):
+    """The structure choice never enters graph_hash / physical_identity; the manifest records it."""
+
+    def test_generate_with_and_without_selection(self):
+        from vco_studio import generator
+        tmp = Path(tempfile.mkdtemp(prefix='psel-gen-'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        lib = fluxlink.library(_fake(tmp / 'flux'))
+        p = catalog.default_project('class_b', 'tail', 'demo_a')
+        base = generator.generate(copy.deepcopy(p), tmp / 'a')
+        self.assertNotIn('passive_selection', base)
+        q = dict(copy.deepcopy(p), magnetics={'L_TANK': {'structure': 'spiral_l', 'params': {'turns': 3}}})
+        with mock.patch.object(fluxlink, 'library', return_value=lib):
+            sel = generator.generate(q, tmp / 'b')
+        for key in ('graph_hash', 'physical_identity', 'binding_hash'):
+            self.assertEqual(sel[key], base[key], key)
+        self.assertEqual(sel['files']['circuit.scs'], base['files']['circuit.scs'])
+        self.assertEqual(sel['passive_selection']['switched'], ['L_TANK'])
+        saved = json.loads((tmp / 'b' / 'project.json').read_text())
+        self.assertEqual(saved['magnetics']['L_TANK']['structure'], 'spiral_l')
+        # without Flux the selection is recorded structurally (flux null), the hashes do not move
+        with mock.patch.object(fluxlink, 'library', side_effect=fluxlink.FluxUnavailable('x')):
+            nf = generator.generate(copy.deepcopy(q), tmp / 'c')
+        self.assertIsNone(nf['passive_selection']['flux'])
+        self.assertEqual(nf['graph_hash'], base['graph_hash'])
+        # native export records the selection; the magnet cells keep their ideal model
+        from vco_studio import native
+        with mock.patch.object(fluxlink, 'library', return_value=lib):
+            r = native.export_generated(tmp / 'b', {'library': 'L', 'cell': 'C', 'workspace': str(tmp)}, tmp / 'n')
+        self.assertEqual(r['status'], 'prepared')
+        self.assertEqual(r['passive_selection']['applied'], 'not_applied')
+        self.assertTrue(any('selection recorded only' in x for x in r['limitations']))
+
+    def test_split_and_no_layout_are_not_part_of_this_release(self):
+        from vco_studio import native
+        from vco_studio.hierarchy import mode_of
+        with self.assertRaisesRegex(ValueError, 'layout chain'):
+            mode_of({'hierarchy': 'split'})
+        self.assertEqual(mode_of({}), 'flat')
+        with self.assertRaises(SystemExit):                    # no such option in this release
+            native.main(['export', '/nonexistent', '--library', 'L', '--cell', 'C', '--output', '/o', '--no-layout'])
+
+    def test_cli_set_and_passive_commands(self):
+        from vco_studio import cli
+        tmp = Path(tempfile.mkdtemp(prefix='psel-cli-'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        lib = fluxlink.library(_fake(tmp / 'flux'))
+        p = catalog.default_project('class_b', 'nmos', 'demo_a')
+        with mock.patch.object(fluxlink, 'library', return_value=lib):
+            out = cli._set_overrides(copy.deepcopy(p), ['magnetics.L_TANK.structure=spiral_l',
+                                                        'magnetics.L_TANK.pgs.enabled=false'])
+            self.assertEqual(out['magnetics'], {'L_TANK': {'class': 'inductor', 'structure': 'spiral_l',
+                                                           'pgs': {'enabled': False}}})
+            with self.assertRaises(cli.InvalidRequest):
+                cli._set_overrides(copy.deepcopy(p), ['magnetics.L_TANK.structure=flat_t'])
+            path = tmp / 'p.json'
+            path.write_text(json.dumps(out))
+            res, code = cli.dispatch(cli.build_parser().parse_args(['passive', 'check', str(path)]))
+            self.assertEqual(code, 0)
+            self.assertTrue(res['magnets']['L_TANK']['ok'])
+            res, code = cli.dispatch(cli.build_parser().parse_args(['passive', 'show', '--project', str(path)]))
+            self.assertEqual([m['selected'] for m in res['magnets']], ['spiral_l'])
+            res, code = cli.dispatch(cli.build_parser().parse_args(['passive', 'list', '--class', 'transformer']))
+            self.assertEqual([s['id'] for s in res['structures']], ['flat_t', 'stack_t'])
+
+
+class RuleExpressions(unittest.TestCase):
+    """DS evaluator of flux.rule_expr.v1 (Flux docs/FLUX_API.md "Rule expressions")."""
+
+    def test_semantics(self):
+        ev = ps.eval_rule
+        self.assertTrue(ev(True, {}))
+        self.assertTrue(ev({'all': []}, {}))
+        self.assertFalse(ev({'any': []}, {}))
+        self.assertTrue(ev({'param': 'a', 'eq': 2}, {'a': 2.0}))
+        self.assertFalse(ev({'param': 'a', 'eq': 1}, {'a': True}))            # booleans are not numbers
+        self.assertTrue(ev({'param': 'a', 'eq': None}, {'a': ''}))            # blank = null
+        self.assertTrue(ev({'param': 'a', 'eq': 5}, {}, {'a': 5}))            # defaults fill
+        self.assertFalse(ev({'param': 'a', 'lt': 3}, {'a': 'x'}))
+        self.assertTrue(ev({'param': 'a', 'in': ['x', 'y']}, {'a': 'y'}))
+        self.assertTrue(ev({'not': {'param': 'a', 'not_in': ['x']}}, {'a': 'x'}))
+        parity = {'term': {'mod': [{'min': [{'param': 'p'}, {'param': 's'}]}, 2]}, 'eq': 1}
+        self.assertTrue(ev(parity, {'p': 3, 's': 4}))
+        self.assertFalse(ev(parity, {'p': 2, 's': 4}))
+        self.assertTrue(ev({'term': {'abs': {'sub': [{'param': 'p'}, {'param': 's'}]}}, 'eq': 1}, {'p': 1, 's': 2}))
+        self.assertTrue(ev({'term': {'mod': [{'param': 'p'}, 0]}, 'eq': None}, {'p': 3}))
+        for bad in ({'param': 'a', 'eq': 1, 'ne': 2}, {'all': 1}, {'param': 'a', 'in': 1}, {'bogus': 1}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                ev(bad, {'a': 1})
+
+
+
+
+
+class TypedValues(unittest.TestCase):
+    def test_normalize_values(self):
+        nv = ps.normalize_value
+        self.assertEqual((nv('2', 'int'), nv('2.0', 'int'), nv('8.5', 'float'), nv('2.5', 'int')), (2, 2, 8.5, 2.5))
+        self.assertIsInstance(nv('2', 'int'), int)
+        self.assertEqual((nv('x', 'int'), nv(True, 'int'), nv('2', 'enum'), nv('', 'float')), ('x', True, '2', None))
+        self.assertTrue(ps.eval_rule({'param': 't', 'eq': 2}, {'t': '2'}, types={'t': 'int'}))
+        self.assertFalse(ps.eval_rule({'param': 't', 'eq': 2}, {'t': '2'}))
+        vals = ps.form_values({'primary_turns': 1, 'secondary_turns': None},
+                              {'primary_turns': 2, 'secondary_turns': 2, 'spacing': 8})
+        self.assertEqual((vals['primary_turns'], vals['secondary_turns'], vals['spacing']), (1, None, 8))
+
+
+@unittest.skipUnless(_display(), 'needs a display (Tk)')
+class Dialog(unittest.TestCase):
+    """Passive structures dialog: header button opens a Toplevel; OK writes ``magnetics`` and marks the design changed."""
+
+    def _app(self, tmp):
+        import tkinter as tk
+        from vco_studio.ui import StudioApp
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        return root, StudioApp(root, runtime=tmp / 'runtime')
+
+    def test_dialog_with_fake_flux(self):
+        tmp = Path(tempfile.mkdtemp(prefix='psel-ui-'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        lib = fluxlink.library(_fake(tmp / 'flux'))
+        status = {'ok': True, 'message': 'fake', 'discovery': {'path': lib.path, 'source': 'test'}}
+        with mock.patch.object(fluxlink, 'status', return_value=status), \
+                mock.patch.object(fluxlink, 'library', return_value=lib):
+            root, app = self._app(tmp)
+            app.apply_project(catalog.default_project('class_b', 'nmos', 'demo_a'))
+            rev = app.revision
+            d = app.open_passive().wait_loaded()
+            root.update()
+            self.assertEqual(list(d.tabs), ['L_TANK'])
+            t = d.tabs['L_TANK']
+            self.assertEqual(tuple(t['structure_box']['values']), ('spiral_l', 'sym_l'))      # class filtered
+            t['structure'].set('spiral_l')
+            d._structure_changed('L_TANK')
+            t['vars']['turns'].set('3')
+            self.assertTrue(d.validate()['L_TANK']['ok'])
+            self.assertEqual(str(t['widgets']['center_tap'].cget('state')), 'disabled')    # taps: topology
+            d.ok()
+            self.assertEqual(app.extra_project['magnetics']['L_TANK']['structure'], 'spiral_l')
+            self.assertEqual(app.collect_project()['magnetics']['L_TANK']['params'], {'turns': 3})
+            self.assertGreater(app.revision, rev)
+            self.assertIn('spiral_l', app.passive_summary.get())
+            d = app.open_passive().wait_loaded()
+            self.assertEqual(d.tabs['L_TANK']['structure'].get(), 'spiral_l')
+            d.reset('L_TANK')
+            d.ok()
+            self.assertNotIn('magnetics', app.collect_project())
+
+    def test_dialog_without_flux(self):
+        tmp = Path(tempfile.mkdtemp(prefix='psel-ui-'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with mock.patch.dict(os.environ, {'VCO_FLUX_PATH': ''}):
+            root, app = self._app(tmp)
+            app.apply_project(catalog.default_project('class_b', 'nmos', 'demo_a'))
+            d = app.open_passive().wait_loaded()
+            root.update()
+            self.assertIn(fluxlink.NOT_FOUND, d.status.get())
+            self.assertIn('L_TANK=differential_inductor', d.status.get())
+            self.assertEqual(str(d.ok_button.cget('state')), 'disabled')
+            d.cancel()
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -3,6 +3,7 @@ from pathlib import Path
 import datetime,json,subprocess,time,copy,math,re,os,fcntl,functools,inspect
 from contextlib import contextmanager
 from .common import read_json,write_json,sha256,evaluate_expression
+from .identities import matches_physical
 from .catalog import list_families,default_project
 
 
@@ -155,6 +156,7 @@ def add_candidate(workspace,project,reason='',evidence_ids=None):
     root=Path(workspace);state=read_json(root/'task.json')
     if state['completed']:raise ValueError('Frozen task; create a new revision task')
     p,inherited=_task_constraints(project,state['spec'])
+    p,raised=measurement_settings(p)
     enforcement=state['spec'].get('enforcement','guided')
     if enforcement=='strict':
         if not evidence_ids:raise ValueError('strict enforcement: flow-add needs at least one --evidence id (knowledge card, KB record or evidence point) that supports this candidate')
@@ -165,6 +167,7 @@ def add_candidate(workspace,project,reason='',evidence_ids=None):
     ident,dest=_allocate_directory(root/'candidates','candidate_',3,(row['id'] for row in state['candidates']))
     manifest=generate(p,dest)
     row={'id':ident,'directory':str(dest.resolve()),'graph_hash':manifest['graph_hash'],'family':p['family'],'variant':p.get('variant'),'reason':reason,'evidence_ids':evidence_ids or [],'inherited_task_requirements':inherited,'results':[],'disposition':'exploring'}
+    if raised:row['harmonics_raised']=raised
     state['candidates'].append(row);state['stage']='characterization';state['events'].append({'action':'add_candidate','id':ident,'time':time.time()});write_json(root/'task.json',state);return row
 
 def _strict_diagnosis_gate(root,state):
@@ -236,16 +239,22 @@ def budget_usage(state):
     files=set()
     for candidate in state['candidates']:
         files.update(path.resolve() for path in Path(candidate['directory']).rglob('receipt.json'))
+        files.update(path.resolve() for path in Path(candidate['directory']).rglob('solver-process.json'))
         for result in candidate.get('results',[]):
             receipt=Path(result).resolve().parent/'receipt.json'
             if receipt.exists():files.add(receipt)
+            process=receipt.parent/'solver-process.json'
+            if process.exists():files.add(process)
     runs={}
     unreadable=[]
     for file in sorted(files):
         try:receipt=read_json(file)
         except (OSError,ValueError):unreadable.append(str(file));continue
-        if receipt.get('schema')=='vco.run.v1' and receipt.get('pid') is not None:
-            ident=('hb',str(Path(receipt['cwd']).resolve()),receipt.get('pid'),receipt.get('start_epoch'))
+        if file.name == 'receipt.json' and (file.parent/'solver-process.json').exists():continue
+        if receipt.get('schema') == 'vco.solver.process.v1' and receipt.get('pid') is not None:
+            ident=('solver',str(Path(receipt['cwd']).resolve()),receipt['pid'])
+        elif receipt.get('schema') in ('vco.run.v1','vco.cm.run.v1') and receipt.get('pid') is not None:
+            ident=('solver',str(Path(receipt['cwd']).resolve()),receipt['pid'])
         elif receipt.get('schema')=='vco.probe.v1':
             ident=('probe',str(Path(receipt['cwd']).resolve()))
         elif all(key in receipt for key in ('run_dir','argv','exit_code','input_sha256','excitation')):
@@ -305,7 +314,8 @@ def sweep(workspace,candidate_id,code_map,timeout_s=180):
         raise ValueError('Sweep needs %d solver runs but only %d remain in the task budget; submit fewer codes'%(len(code_map),remaining))
     for codes in code_map:
         check_budget(state);p=copy.deepcopy(base)
-        for reg,value in codes.items():p['registers'][reg]['value']=int(value)
+        from .generator import set_codes
+        set_codes(p,{reg:int(value) for reg,value in codes.items()})
         _,dest=_allocate_directory(Path(c['directory'])/'code_grid','point_',4)
         generate(p,dest);r=run(dest,timeout_s=timeout_s);file=str(Path(r['path'])/'result.json');c['results'].append(file);results.append(file)
         rows.append(_row(file))
@@ -323,14 +333,17 @@ def sweep(workspace,candidate_id,code_map,timeout_s=180):
             summary['covers_band']=summary['center_ok'] and summary['tr_ok']
         else:
             summary['covers_band']=min(fs)*1e9<=lo and max(fs)*1e9>=hi
-        summary['power_ok']=max(ps)<=state['spec']['power_max_mw']
+        cp=center_point(measured,state['spec'],lambda r:{'frequency_hz':r['f_ghz']*1e9,'power_mw':r['p_mw']})
+        summary['p_center_mw']=cp['p_mw'] if cp else None
+        summary['power_ok']=(max(ps) if state['spec'].get('power_scope')=='every_code' else cp['p_mw'])<=state['spec']['power_max_mw']
     return {'candidate':candidate_id,'results':results,'table':rows,'summary':summary,'all_measured':len(measured)==len(rows),
             'qualification':'measured submitted code map; use flow-converge then flow-freeze for qualification'}
 
 
 @_locked_mutation()
-def converge(workspace,candidate_id,result_files,harmonics=21,tstab_ns=120,timeout_s=300):
-    """Re-simulate the same physical design and controls with different HB numerics (independent convergence)."""
+def converge(workspace,candidate_id,result_files,harmonics=None,tstab_ns=120,timeout_s=300):
+    """Re-simulate the same physical design and controls with different HB numerics (independent convergence): more
+    harmonics than the original (default converge_harmonics of it) and the given tstab."""
     root=Path(workspace);state=read_json(root/'task.json');c=_candidate(state,candidate_id)
     if not isinstance(result_files,list) or not result_files:raise ValueError('results must be a non-empty JSON list of result.json paths')
     from .generator import generate
@@ -343,14 +356,15 @@ def converge(workspace,candidate_id,result_files,harmonics=21,tstab_ns=120,timeo
         if r.get('status')!='measured':raise ValueError('Only measured results can be re-checked: '+str(file))
         generated=Path(r['receipt']['generated_dir'])
         p=read_json(generated/'project.json')
-        sim=dict(p.get('simulation',{}));
-        if int(sim.get('harmonics',15))==int(harmonics) and float(sim.get('tstab_ns',60))==float(tstab_ns):
-            raise ValueError('Convergence settings must differ from the original (harmonics/tstab); original uses harmonics=%s tstab_ns=%s'%(sim.get('harmonics',15),sim.get('tstab_ns',60)))
-        sim['harmonics']=int(harmonics);sim['tstab_ns']=float(tstab_ns);p['simulation']=sim
+        sim=dict(p.get('simulation',{}));h0=int(sim.get('harmonics',15))
+        h1=converge_harmonics(h0) if harmonics is None else int(harmonics)
+        if h1<=h0:
+            raise ValueError('Convergence check needs more HB harmonics than the original (harmonics=%s; tstab alone does not test the HB/hbnoise truncation): use --harmonics >= %s'%(h0,converge_harmonics(h0)))
+        sim['harmonics']=h1;sim['tstab_ns']=float(tstab_ns);p['simulation']=sim
         _,dest=_allocate_directory(Path(c['directory'])/'convergence','check_',4)
         generate(p,dest);rr=run(dest,timeout_s=timeout_s);new=str(Path(rr['path'])/'result.json')
         c['results'].append(new);out.append({'original':str(file),'check':new})
-        row=_row(new);row['original']=str(file)
+        row=_row(new);row['original']=str(file);row['harmonics']=[h0,h1]
         if rr.get('status')=='measured':
             m0=r['metrics'];m1=rr['metrics']
             row['delta']={'frequency_rel':abs(m1['frequency_hz']-m0['frequency_hz'])/m0['frequency_hz'],'power_rel':abs(m1['power_mw']-m0['power_mw'])/m0['power_mw'],
@@ -371,12 +385,30 @@ def mark(workspace,candidate_id,disposition,reason):
     return {'candidate':candidate_id,'disposition':disposition}
 
 
+def band_center_hz(spec):
+    if spec.get('center_hz') and (spec.get('band_mode')=='center_tr' or not spec.get('frequency_band_hz')):return spec['center_hz']
+    return sum(spec['frequency_band_hz'])/2 if spec.get('frequency_band_hz') else None
+
+def center_point(rows,spec,metrics=lambda r:r):
+    """The adopted point nearest the band center: where the power spec applies (docs/RULES.md Power; spec power_scope every_code checks every point instead)."""
+    ok=[r for r in rows if isinstance(metrics(r).get('frequency_hz'),(int,float))]
+    if not ok:return None
+    fc=band_center_hz(spec)
+    if fc is None:fc=(min(metrics(r)['frequency_hz'] for r in ok)+max(metrics(r)['frequency_hz'] for r in ok))/2   # no band in the spec: the measured band center
+    return min(ok,key=lambda r:abs(metrics(r)['frequency_hz']-fc))
+
+def center_power_violation(rows,spec,metrics=lambda r:r):
+    c=center_point(rows,spec,metrics)
+    return c is not None and isinstance(metrics(c).get('power_mw'),(int,float)) and metrics(c)['power_mw']>spec['power_max_mw']
+
 def assess_metrics(metrics,spec):
+    """Per-point checks: finite f/P and PN targets; power per point only with spec power_scope every_code (by default
+    the power spec is checked at the band-center point, center_power_violation)."""
     violations=[]
     for key in ('frequency_hz','power_mw'):
         value=metrics.get(key)
         if not isinstance(value,(int,float)) or not math.isfinite(value) or value<=0:violations.append('invalid_'+key)
-    if 'invalid_power_mw' not in violations and metrics['power_mw']>spec['power_max_mw']:violations.append('power')
+    if spec.get('power_scope')=='every_code' and 'invalid_power_mw' not in violations and metrics['power_mw']>spec['power_max_mw']:violations.append('power')
     for ofs,limit in spec.get('pn_targets_dbc_hz',{}).items():
         key='pn_'+str(int(ofs))+'_dbc_hz';value=metrics.get(key)
         if not isinstance(value,(int,float)) or not math.isfinite(value):violations.append('missing_or_invalid_'+key)
@@ -392,7 +424,18 @@ def status(workspace):
         for file in c['results']:
             try:r=read_json(file)
             except (OSError,ValueError):results.append({'status':'missing_evidence','file':file});continue
-            if r.get('physical_identity')!=manifest.get('physical_identity'):results.append({'status':'wrong_candidate','file':file});continue
+            recorded = r.get('physical_identity')
+            expected = manifest.get('physical_identity')
+            if recorded != expected:
+                try:
+                    generated = Path(r['receipt']['generated_dir'])
+                    source = read_json(generated/'manifest.json')
+                    matches = recorded == source.get('physical_identity') and matches_physical(generated, source, expected)
+                except (KeyError, TypeError, ValueError, OSError):
+                    matches = False
+                if not matches:
+                    results.append({'status':'wrong_candidate','file':file})
+                    continue
             violations=assess_metrics(r['metrics'],state['spec']) if r.get('status')=='measured' else ['simulation_failed']
             item={'status':r['status'],'violations':violations,'file':file}
             if any(v.startswith('pn_') or v.startswith('missing_or_invalid_pn_') for v in violations):
@@ -401,11 +444,31 @@ def status(workspace):
             results.append(item)
         report.append({'id':c['id'],'family':c['family'],'variant':c['variant'],'results':results,'disposition':c['disposition']})
     if not report:next_actions=['Use retrieved architecture mechanisms and specs to choose a small shortlist; save reasoning in DECISIONS.md.','Create a project via catalog and add candidate; original PDK seed is not a new-spec solution.']
-    elif any(any(r.get('violations') for r in c['results']) for c in report):next_actions=['Classify failing sample: domain/startup/loss/coverage/noise before repeated sweeps.','Use bank-ac/Cap Lab for C/G/Q and interval feasibility; external circuit optimizer for bounded parameter search; retrieve mechanism evidence for a new noise/return bottleneck.','Retain alternative mechanism or evidence-based exclusion; reserve final adopted-domain verification budget.']
+    elif any(any(r.get('violations') for r in c['results']) for c in report):next_actions=['Classify failing sample: domain/startup/loss/coverage/noise before repeated sweeps.','Use bank-ac/Cap Lab for C/G/Q and interval feasibility; the external circuit optimizer (launch optimize) for bounded parameter search; retrieve mechanism evidence for a new noise/return bottleneck.','Retain alternative mechanism or evidence-based exclusion; reserve final adopted-domain verification budget.']
     else:next_actions=['Obtain actual bank/core/return characterization as relevant; representative samples do not establish full band.','Calibrate realizable main/aux codes, then measure the entire adopted domain and key independent convergence points.']
     return {'workspace':str(root.resolve()),'stage':state['stage'],'completed':state['completed'],'spec':state['spec'],'knowledge':state['evidence'],'budget_usage':budget_usage(state),'candidates':report,'next_actions':next_actions,'qualification':'workflow status, not automatic architecture decision'}
 
 CONVERGENCE_DEFAULTS={'frequency_rel':0.001,'power_rel':0.01,'pn_abs_db':0.5}
+# HB harmonics of the delivery measurements (docs/RULES.md "Qualification"): every flow candidate
+# (regress, calibrate, flow-measure/sweep) is measured with at least MEASURE_HARMONICS (maxharms = hbnoise
+# maxsideband); the design stage keeps catalog.DEFAULT_HARMONICS (7). The independent check uses more harmonics than
+# its original (at least CONVERGE_HARMONICS); tstab alone is no check: doubling tstab changes
+# little, while a low harmonic count can move PN@10k by several dB; the effect fades as the count grows.
+MEASURE_HARMONICS=21
+CONVERGE_HARMONICS=31
+
+
+def converge_harmonics(original):
+    """Harmonics of the independent check of a result measured with `original` harmonics."""
+    return max(CONVERGE_HARMONICS,int(math.ceil(1.5*int(original))))
+
+
+def measurement_settings(project):
+    """The project with its HB harmonics raised to the delivery level (a copy, and the raise or None)."""
+    sim=dict(project.get('simulation') or {});h0=int(sim.get('harmonics',15))
+    if h0>=MEASURE_HARMONICS:return project,None
+    sim['harmonics']=MEASURE_HARMONICS;out=dict(project,simulation=sim)
+    return out,{'from':h0,'to':MEASURE_HARMONICS}
 
 
 def _code_identity(registers):
@@ -444,7 +507,6 @@ def _verify_result(file,physical,circuit_hash,hash_cache=None):
         return hash_cache[key]
     file=Path(file).resolve();r=read_json(file)
     if r.get('status')!='measured':raise ValueError('Unmeasured result '+str(file))
-    if r.get('physical_identity')!=physical:raise ValueError('Different geometry, binding, supply, temperature or register width')
     run=Path(r['path']).resolve()
     if file.parent!=run:raise ValueError('Result is not in its recorded run directory')
     receipt=read_json(run/'receipt.json')
@@ -453,13 +515,23 @@ def _verify_result(file,physical,circuit_hash,hash_cache=None):
         raise ValueError('Missing successful completed solver receipt')
     if Path(receipt['cwd']).resolve()!=run:raise ValueError('Run directory differs from receipt')
     generated=Path(receipt['generated_dir']);manifest=read_json(generated/'manifest.json');project=read_json(generated/'project.json')
-    if manifest.get('physical_identity')!=physical or r.get('graph_hash')!=manifest['graph_hash'] or receipt.get('graph_hash')!=manifest['graph_hash']:
+    if r.get('physical_identity')!=manifest.get('physical_identity') or r.get('graph_hash')!=manifest['graph_hash'] or receipt.get('graph_hash')!=manifest['graph_hash']:
         raise ValueError('Result does not match generated input identity')
+    if not matches_physical(generated, manifest, physical):
+        raise ValueError('Different geometry, binding, supply, temperature or register width')
     if _code_identity(r.get('registers'))!=_code_identity(project['registers']):raise ValueError('Result register code differs from generated project')
     for name,expected in manifest.get('files',{}).items():
         if checked_hash(generated/name)!=expected:raise ValueError('Generated file hash changed: '+name)
     for name,expected in manifest.get('model_files',{}).items():
         if checked_hash(name)!=expected:raise ValueError('Model evidence hash changed: '+name)
+    from .modeldeps import changed as _closure_changed
+    moved=_closure_changed(manifest.get('model_closure'),project.get('binding'))
+    if moved:raise ValueError('Model evidence include changed: '+', '.join(moved))
+    if manifest.get('passive_nport'):
+        raise ValueError('passive_nport designs (a frozen Passive_TOP n-port) are not part of this release')
+    if manifest.get('passive_model'):
+        from .passive_model import check_files as check_model_files
+        check_model_files(manifest['passive_model'], checked_hash)
     inputs=receipt.get('input_sha256',{})
     if not {'circuit.scs','tb.scs','models.scs'}.issubset(inputs):raise ValueError('Incomplete solver input hash receipt')
     for name,expected in inputs.items():
@@ -502,8 +574,40 @@ def _compare_convergence(baseline,independent,tolerances,spec):
             'baseline_settings':baseline['settings'],'independent_settings':independent['settings'],'errors':errors,'pn_errors_db':differences}
 
 
+def missing_main_codes(codes,bits):
+    """Main codes 0..2^bits-1 not present among adopted control codes (_code_identity JSON strings or dicts)."""
+    have=set()
+    for c in codes:
+        c=json.loads(c) if isinstance(c,str) else c
+        m=c.get('main')
+        have.add(int(m['value'] if isinstance(m,dict) else m))
+    return sorted(set(range(2**int(bits)))-have)
+
+def _supply_of(state):
+    from .gainmodel import spec_supply
+    return spec_supply(state.get('spec'), state.get('spec_warnings') or ())
+
+
+def _tail_of(candidate,states):
+    """The tail-resistor array of a frozen candidate (docs/RULES.md Tail resistor array): its table and the tail code of
+    every adopted control state (the table at its main code, the same at every PVT condition); None without the array."""
+    from . import tailres
+    rec=tailres.summary(read_json(Path(candidate)/'project.json'))
+    if not rec:return None
+    cm=rec.get('code_map') or {}
+    def main_code(s_):
+        # an adopted control state stores the main register as {'bits': n, 'value': code}; a bare
+        # code is accepted too
+        m=s_.get('main')
+        if isinstance(m,dict):m=m.get('value')
+        return None if m is None else str(int(m))
+    codes=[main_code(s_) for s_ in states if isinstance(s_,dict)]
+    rec['adopted_tail_codes']={k:cm.get(k) for k in codes if k is not None}
+    return rec
+
+
 @_locked_mutation()
-def freeze(workspace,candidate_id,adopted_results,convergence_results=None):
+def freeze(workspace,candidate_id,adopted_results,convergence_results=None,partial=False,design_reference=None):
     root=Path(workspace);state=read_json(root/'task.json')
     if state.get('completed'):raise ValueError('Task already frozen; create a new revision')
     c=next(x for x in state['candidates'] if x['id']==candidate_id);spec=state['spec']
@@ -516,9 +620,15 @@ def freeze(workspace,candidate_id,adopted_results,convergence_results=None):
     adopted=[_verify_result(file,physical,circuit_hash) for file in adopted_results]
     if len(adopted)<2:raise ValueError('Submitted frequency coverage needs more than one point')
     by_code={row['code']:row for row in adopted}
+    # delivery regresses every main code (design iterates on three; docs/RULES.md lookup conditions)
+    bits=int(read_json(candidate/'project.json')['registers']['main']['bits'])
+    missing=missing_main_codes([row['code'] for row in adopted],bits)
+    if missing and not partial:raise ValueError('Delivery needs every main code adopted (missing %s); sweep them with flow-sweep, or freeze --partial for a provisional result'%missing)
     if len(by_code)!=len(adopted):raise ValueError('Duplicate adopted control state')
     for row in adopted:
         if assess_metrics(row['result']['metrics'],spec):raise ValueError('Adopted point fails PN/power or finite metric checks: '+row['file'])
+    if center_power_violation(adopted,spec,lambda r:r['result']['metrics']):raise ValueError('Band-center adopted point exceeds power_max_mw')
+    power_row=center_point(adopted,spec,lambda r:r['result']['metrics'])
     from .magnetics import check_q
     graph=read_json(candidate/'graph.json');qchecks=[]
     for row in adopted:
@@ -532,6 +642,18 @@ def freeze(workspace,candidate_id,adopted_results,convergence_results=None):
     elif fs[0]>low or fs[-1]<high:raise ValueError('Measured endpoints do not cover requested band [%.6g, %.6g] Hz: measured [%.6g, %.6g]; if the requirement is center +- tolerance and TR >= x %%, write the spec with center_hz + tr_min_pct'%(low,high,fs[0],fs[-1]))
     gap=max(b-a for a,b in zip(fs,fs[1:]));maxgap=spec.get('max_step_hz')
     if maxgap is not None and gap>maxgap:raise ValueError('Measured adopted frequency gap exceeds limit')
+    # the code table against the design (docs/RULES.md "Code table (LUT) against the design"): the TT
+    # coverage, end states, direction and steps of the design's own code rule, and the design PVT points H2/H3 on the
+    # table's extreme states
+    table_check=None
+    if design_reference:
+        from .calibration import table_check as _table_check
+        table_check=_table_check([row['result'] for row in adopted],design_reference)
+        if not table_check['pass']:
+            raise ValueError('Code table does not keep the design band (%s): design TT range [%.6g, %.6g] Hz, table [%.6g, %.6g] Hz; '
+                             'design PVT points %s; re-calibrate with the design reference, or re-measure H2/H3 on the table extreme states'
+                             %(', '.join(table_check['violations']),design_reference['frequency_range_hz'][0],design_reference['frequency_range_hz'][1],
+                               fs[0],fs[-1],{k:(v['design_state'],v['table_state']) for k,v in table_check['pvt'].items()}))
     if not convergence_results:raise ValueError('Independent convergence evidence not supplied; retain provisional status')
     tolerances=dict(CONVERGENCE_DEFAULTS);overrides=spec.get('convergence_tolerances',{})
     if set(overrides)-set(tolerances):raise ValueError('Unknown convergence tolerance fields')
@@ -543,6 +665,9 @@ def freeze(workspace,candidate_id,adopted_results,convergence_results=None):
     for row in independent:
         if row['code'] not in by_code:raise ValueError('Convergence point has no matching adopted control state')
         if assess_metrics(row['result']['metrics'],spec):raise ValueError('Independent convergence point fails target constraints')
+        # the power acceptance control state keeps the strict limit in its independent re-check
+        if power_row is not None and row['code']==power_row['code'] and row['result']['metrics']['power_mw']>spec['power_max_mw']:
+            raise ValueError('Independent convergence point of the band-center control state exceeds power_max_mw')
         comparisons.append(_compare_convergence(by_code[row['code']],row,tolerances,spec))
     budget_state=copy.deepcopy(state)
     budget_candidate=next(row for row in budget_state['candidates'] if row['id']==candidate_id)
@@ -553,7 +678,22 @@ def freeze(workspace,candidate_id,adopted_results,convergence_results=None):
             'frequency_range_hz':[fs[0],fs[-1]],'max_step_hz':gap,'magnetic_q_checks':qchecks,'convergence_tolerances':tolerances,'convergence_comparisons':comparisons,
             'verified_evidence':[{key:row[key] for key in ('file','result_sha256','receipt_sha256','input_sha256','raw_evidence_sha256')} for row in adopted+independent],
             'budget_usage':budget_usage(budget_state),'scope':'Only the submitted adopted control-state grid at the recorded nominal conditions; independent convergence is established only for the matched listed states.',
-            'not_qualified':['unsubmitted codes','PVT coverage','tank or bank Q','startup','reliability','all-code convergence']}
+            'not_qualified':['unsubmitted codes','PVT coverage','tank or bank Q','startup','reliability','all-code convergence']+(['missing main codes %s (partial freeze, provisional)'%missing] if missing else []),
+            'main_codes_complete':not missing,'provisional':bool(missing),
+            # the supply: a requirement of the spec or selected by the design (docs/RULES.md Supply)
+            'supply':_supply_of(state),
+            'qualification':'provisional' if missing else 'qualified_tt_nominal'}
+    if design_reference:frozen.update(design_reference=design_reference,code_table_check=table_check)
+    tail=_tail_of(candidate,frozen['adopted_control_states'])
+    if tail:frozen['tail_r']=tail
+    if manifest.get('passive_model'):
+        # per-magnet pre-simulation models (docs/PASSIVE.md "Electrical model"): never a post-layout result
+        from .passive_model import report_line
+        pmod=manifest['passive_model']
+        frozen['passive_model']={'sha256':pmod.get('sha256'),'kinds':{m:e.get('kind') for m,e in (pmod.get('magnets') or {}).items()},'note':report_line(pmod)}
+        frozen['not_qualified'].append('post-layout passive (single-magnet models, ideal leg ties, no magnet coupling)')
+    from .packs import record_provenance
+    frozen=record_provenance(frozen,c.get('family'))
     write_json(root/'freeze.json',frozen);state['completed']=True;state['stage']='frozen';state['events'].append({'action':'freeze','candidate':candidate_id,'time':time.time(),'scope':frozen['scope']});write_json(root/'task.json',state);return frozen
 
 

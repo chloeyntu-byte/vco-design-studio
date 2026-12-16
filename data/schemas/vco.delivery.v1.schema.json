@@ -1,0 +1,449 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "vco.delivery.v1",
+  "title": "VCO design system delivery package (task/delivery/delivery.json)",
+  "description": "Contract between the console (launch run, deliver step) and the VCO delivery UI (vco_delivery.load). Sections are a path string, an object with path/dir/receipt, or inline; paths are relative to the delivery directory. Every item the chain could not produce is listed in `missing` ({item, reason}, items named like the UI checklist).",
+  "type": "object",
+  "required": [
+    "schema",
+    "candidate",
+    "provisional",
+    "qualification",
+    "created",
+    "spec",
+    "verdict",
+    "codes",
+    "lut",
+    "unresolved",
+    "files",
+    "design",
+    "netlist",
+    "schematic",
+    "testbench",
+    "maestro",
+    "maestro_compare",
+    "evidence",
+    "isf",
+    "verify",
+    "steps",
+    "decisions",
+    "chain",
+    "missing",
+    "report"
+  ],
+  "properties": {
+    "schema": {
+      "const": "vco.delivery.v1"
+    },
+    "candidate": {
+      "type": "string",
+      "description": "flow candidate id (task.json candidates)"
+    },
+    "provisional": {
+      "type": "boolean"
+    },
+    "qualification": {
+      "enum": [
+        "provisional",
+        "qualified_tt_nominal"
+      ]
+    },
+    "created": {
+      "type": "string"
+    },
+    "spec": {
+      "type": "object",
+      "description": "the task spec (validated)"
+    },
+    "spec_judgement": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "spec step: verdict ok/tight/unrealistic, items, basis rows"
+    },
+    "measured_frequency_range_hz": {
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "measured_max_step_hz": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "worst_metrics": {
+      "type": "object"
+    },
+    "codes": {
+      "type": "object",
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "const": "codes.csv"
+        },
+        "rows": {
+          "type": "integer"
+        },
+        "columns": {
+          "type": "array"
+        }
+      },
+      "description": "codes.csv: main, aux..., f_hz, power_mw, pn_<offset>, fom_<offset> (positive), gm_z21, amp_diff_peak_v, step_hz, kvco_hz_per_lsb, power_supply_mw, result"
+    },
+    "unresolved": {
+      "type": "array"
+    },
+    "verification": {
+      "type": "object"
+    },
+    "commands": {
+      "type": "object"
+    },
+    "evidence": {
+      "type": "object",
+      "required": [
+        "dir",
+        "files"
+      ],
+      "properties": {
+        "dir": {
+          "const": "evidence"
+        },
+        "files": {
+          "type": "array"
+        }
+      }
+    },
+    "files": {
+      "type": "object",
+      "description": "relative path -> sha256 of every file except delivery.json"
+    },
+    "design": {
+      "type": "object",
+      "required": [
+        "family",
+        "variant",
+        "pdk",
+        "parameters",
+        "registers",
+        "frozen",
+        "physical_identity"
+      ],
+      "properties": {
+        "family": {
+          "type": "string"
+        },
+        "variant": {
+          "type": "string"
+        },
+        "pdk": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parameters": {
+          "type": "object"
+        },
+        "registers": {
+          "type": "object"
+        },
+        "bias_table": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "frozen": {
+          "type": "boolean"
+        },
+        "physical_identity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "graph_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cell_status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "chosen_project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "design_summary of the cell record (devices, inductors, couplings, bank units)"
+        },
+        "freeze_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "pdk_check": {
+      "type": "object"
+    },
+    "lut": {
+      "type": "object",
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "const": "lut.json"
+        },
+        "rows": {
+          "type": "integer"
+        },
+        "constraints": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "method": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verdict": {
+          "enum": [
+            "lut_ok",
+            "lut_infeasible",
+            "missing_codes",
+            null
+          ]
+        }
+      },
+      "description": "lut.json: rows [{main, aux..., f_hz, power_mw, step_hz, result}], entries, constraints, method"
+    },
+    "schematic": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "type": "string"
+        },
+        "receipt": {
+          "const": "schematic/receipt.json"
+        }
+      }
+    },
+    "testbench": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "type": "string"
+        },
+        "receipt": {
+          "const": "testbench/receipt.json"
+        },
+        "history": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rdb": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "maestro": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "type": "string"
+        },
+        "rdb": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "history": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run": {
+          "type": "string"
+        }
+      }
+    },
+    "isf": {
+      "type": "object",
+      "required": [
+        "included"
+      ],
+      "properties": {
+        "included": {
+          "type": "boolean"
+        },
+        "dir": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "verify": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "todo",
+            "done",
+            "not_run",
+            "skipped",
+            "failed",
+            "blocked"
+          ]
+        }
+      }
+    },
+    "steps": {
+      "type": "object",
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "const": "steps.json"
+        },
+        "count": {
+          "type": "integer"
+        }
+      }
+    },
+    "decisions": {
+      "type": "object",
+      "required": [
+        "path",
+        "count"
+      ],
+      "properties": {
+        "path": {
+          "const": "decisions.jsonl"
+        }
+      }
+    },
+    "chain": {
+      "type": "object",
+      "description": "verdict of each chain step"
+    },
+    "missing": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "item",
+          "reason"
+        ],
+        "properties": {
+          "item": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "report": {
+      "const": "report.md"
+    },
+    "ui": {
+      "type": "object"
+    },
+    "control_states": {
+      "type": "array",
+      "description": "control states of the flow package (stages.deliver `codes`)"
+    },
+    "verified_results": {
+      "type": "array",
+      "description": "verified result hashes (stages.deliver `evidence`)"
+    },
+    "verdict": {
+      "type": "object",
+      "description": "status, checks, values, swing, gain of the design; code table, freeze and Maestro comparison verdicts"
+    },
+    "netlist": {
+      "type": "object",
+      "required": [
+        "dir",
+        "files"
+      ],
+      "properties": {
+        "dir": {
+          "const": "netlist"
+        },
+        "files": {
+          "type": "array"
+        }
+      }
+    },
+    "maestro_compare": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "const": "maestro_compare.csv"
+        },
+        "verdict": {
+          "enum": [
+            "consistent",
+            "deviations"
+          ]
+        },
+        "rows": {
+          "type": "array"
+        },
+        "attribution": {
+          "type": "array"
+        },
+        "tb_differences": {
+          "type": "array"
+        }
+      },
+      "description": "Spectre netlist vs Maestro per code; attribution of deviations; testbench differences; model check"
+    }
+  }
+}

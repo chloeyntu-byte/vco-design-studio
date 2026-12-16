@@ -1,4 +1,5 @@
 """Workflow contract tests. No solver is invoked or simulated as a real run."""
+import fixture_env  # noqa: F401 - test bindings, no user site
 import copy
 import os
 import datetime

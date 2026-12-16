@@ -58,6 +58,9 @@ def resolve(path):
     if path is None:
         return None
     text = str(path)
+    if text.startswith(('pack:', 'core:')):
+        from .packs import resolve as pack_resolve
+        return pack_resolve(text)
     s = load()
     if text.startswith('@'):
         name, _, rest = text[1:].partition('/')
@@ -72,6 +75,13 @@ def resolve(path):
                 target = Path(_expand(new)) / text[len(old.rstrip('/')) + 1:] if text != old else Path(_expand(new))
                 if target.exists():
                     return target
+    if not p.exists() and not (ROOT / p).exists():
+        # a structure file that moved into a structure pack (data/topologies/..., data/schematic/<family>/...,
+        # data/papers/figures/..., data/reference_baselines/...): alias table of the installed packs
+        from .packs import legacy_ref, resolve as pack_resolve
+        ref = legacy_ref(text)
+        if ref:
+            return pack_resolve(ref)
     return p
 
 
@@ -116,6 +126,8 @@ def runs_root():
 
 def tool_path(name):
     value = load()['tools'].get(name)
+    if isinstance(value, dict):          # {"root": ..., ...} entries
+        value = value.get('root')
     return Path(_expand(value)) if value else None
 
 
@@ -163,7 +175,20 @@ def describe():
         'cadence_env': cadence_env(),
         'runs_root': str(runs_root()),
         'kb_command': kb_command(),
-        'tools': {k: str(tool_path(k)) for k in s['tools']},
+        'tools': {k: str(tool_path(k)) for k in s['tools'] if tool_path(k) is not None},
         'evidence_indexes': [str(p) for p in evidence_indexes()],
         'evidence_failure_files': [str(p) for p in evidence_failure_files()],
+        'binding_dirs': [{'path': str(d), 'source': src} for d, src in _binding_dirs()],
+        'pdks': _pdk_ids(),
+        'pdk_workspaces': dict(s.get('pdk_workspaces') or {}),
     }
+
+
+def _binding_dirs():
+    from .pdkreg import binding_dirs
+    return binding_dirs()
+
+
+def _pdk_ids():
+    from .pdkreg import ids
+    return list(ids())

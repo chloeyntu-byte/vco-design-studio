@@ -1,4 +1,5 @@
 """loopgain helpers (no Spectre): DC node parsing and testbench port mapping."""
+import fixture_env  # noqa: F401 - test bindings, no user site
 import sys
 import tempfile
 import unittest

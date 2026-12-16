@@ -1,3 +1,4 @@
+import fixture_env  # noqa: F401 - test bindings, no user site
 import copy
 import os
 import tempfile
@@ -12,7 +13,6 @@ from vco_studio.common import write_json
 from vco_studio import schematic as S
 from vco_studio import topology_view as T
 
-EXAMPLE_PACK = str(Path(__file__).resolve().parents[1] / 'examples' / 'schematic-pack')
 
 
 def _module(packaged, kind_prefix):
@@ -50,8 +50,9 @@ class PackagingTest(unittest.TestCase):
         r = S.prepare('class_b', 'tail')
         p = copy.deepcopy(r['packaged'])
         gm = _module(p, 'GM')
-        gm['ports'] = [x for x in gm['ports'] if x['name'] != 'OUTP']
-        del next(i for i in p['instances'] if i.get('master') == gm['name'])['nodes']['OUTP']
+        port = gm['ports'][0]['name']
+        gm['ports'] = [x for x in gm['ports'] if x['name'] != port]
+        del next(i for i in p['instances'] if i.get('master') == gm['name'])['nodes'][port]
         self.assertFalse(S.equivalence(r['graph'], p, r['spec'])['equivalent'])
         e = {'name': 'top', 'ports': [{'name': 'P'}, {'name': 'N'}], 'parameters': {},
              'instances': [{'name': 'I', 'role': 'subckt', 'master': 'R', 'nodes': {'P': 'P', 'N': 'N'}, 'parameters': {'r': 1000}}],
@@ -100,6 +101,7 @@ class PackagingTest(unittest.TestCase):
         from vco_studio.catalog import default_project
         with ExitStack() as stack:
             use_two_banks(stack)
+            stack.enter_context(patch.object(S, 'pack_file', return_value=None))   # derived packaging of the test graph
             project = default_project('class_b', 'tail')
             project['registers'].update(main={'bits': 5, 'value': 0}, aux={'bits': 2, 'value': 0})
             result = S.prepare('class_b', 'tail', project=project)
@@ -140,8 +142,8 @@ class PackagingTest(unittest.TestCase):
 
 class TopologyDrawingTest(unittest.TestCase):
     def setUp(self):
-        self._env = os.environ.get('VCO_STUDIO_SCHEMATIC_DIR')
-        os.environ['VCO_STUDIO_SCHEMATIC_DIR'] = EXAMPLE_PACK
+        # the bundled synthetic pack (packs/schematic/class_b) provides the packaging spec and the drawing
+        self._env = os.environ.pop('VCO_STUDIO_SCHEMATIC_DIR', None)
 
     def tearDown(self):
         if self._env is None:
@@ -176,8 +178,13 @@ class TopologyDrawingTest(unittest.TestCase):
         figure = {'file': 'sample.png', 'variants': ['tail']}
         paper = {'id': 'sample', 'family': 'class_b', 'citation': 'Synthetic index fixture',
                  'doi': '10.0000/example', 'figures': [figure]}
-        with tempfile.TemporaryDirectory() as folder, patch.object(T, 'PAPERS', Path(folder)):
+        from vco_studio import packs
+        with tempfile.TemporaryDirectory() as folder:
             write_json(Path(folder) / 'index.json', {'schema': 'vco.papers.v1', 'papers': [paper]})
+            core = [({'schema': 'vco.papers.v1', 'papers': [paper]}, Path(folder) / 'index.json')]
+            stack = patch.dict(packs.CORE_RESOURCES, {'papers': lambda: core})
+            stack.start()
+            self.addCleanup(stack.stop)
             self.assertEqual(T.papers_for('class_b', 'nmos'), [])
             self.assertEqual(T.papers_for('other', 'tail'), [])
             match, = T.papers_for('class_b', 'tail')

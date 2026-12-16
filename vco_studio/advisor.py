@@ -13,17 +13,21 @@ from pathlib import Path
 from .common import read_json
 
 OFFSETS = (10000, 100000, 1000000, 10000000)
-CENTER_TOL = 0.02          # spec: center frequency within +-2 %
 AMP_LOW_FRAC = 0.4         # differential peak below 0.4*VDD -> current/loss limited
 FLICKER_SLOPE = 25.0       # dB/dec between 100k and 1M above this -> 1/f^3 corner above ~100 kHz
 
+
+
+def recipe_step(project):
+    from .catalog import recipe
+    return recipe(project['family'], project.get('variant'))['two_f']['step']
 
 def _pn(m, off):
     v = m.get('pn_%d_dbc_hz' % off)
     return v if isinstance(v, (int, float)) and math.isfinite(v) else None
 
 
-def diagnose(result, spec, project=None, band=None):
+def diagnose(result, spec, project=None, band=None, at_center=None):
     """Return a list of {code, detail, suggestion?} for one result dict (result.json content).
     band: sorted measured frequencies of the same candidate; with >= 2 codes the frequency check uses
     the measured band center instead of this single code (endpoints are not mistaken for centering errors)."""
@@ -33,7 +37,11 @@ def diagnose(result, spec, project=None, band=None):
         fc = result.get('failure_class') or ''
         err = result.get('error') or ''
         if fc == 'timeout' or 'timeout' in err.lower():
-            out.append({'code': 'TIMEOUT', 'detail': err, 'suggestion': 'raise --timeout (example HB/PN usually < 60 s); if it repeats, check tstab_ns and that frequency_guess_ghz is near the real oscillation'})
+            ti = result.get('timeout_info') or {}
+            where = (' (stopped in %s at %s of %s ns, %s s/ns)' % (ti.get('phase'), ti.get('tstab_ns_reached'), ti.get('tstab_ns'), ti.get('s_per_ns'))) if ti else ''
+            out.append({'code': 'TIMEOUT', 'detail': err + where, 'suggestion': 'in tstab with time advancing: a slow start (low margin) or a costly circuit, raise the limit for this structure or the startup gain; in the HB phase: convergence, check tstab_ns, harmonics and that frequency_guess_ghz is near the real oscillation'})
+        elif fc == 'pn_anomaly':
+            out.append({'code': 'PN_ANOMALY', 'detail': err, 'suggestion': 'hbnoise curve inconsistent across offsets in the run and its recheck (pn_check): numerical, not a design result; remeasure with another HB guess (frequency_guess_ghz) or harmonics'})
         elif fc == 'no_oscillation' or 'oscillation' in err:
             out.append({'code': 'NO_OSC', 'detail': err, 'suggestion': 'small-signal loop gain too low or wrong HB guess: raise core_width_scale / bias (vdc), check frequency_guess_ghz, check tank loss (loss_scale) and bank switch loading'})
         else:
@@ -51,7 +59,11 @@ def diagnose(result, spec, project=None, band=None):
     if spec.get('band_mode') == 'center_tr' and spec.get('center_hz'):
         fc = spec['center_hz']
     rel = (f - fc) / fc
-    if abs(rel) > CENTER_TOL:
+    # Fixed-band acceptance is edge coverage, not symmetry around its midpoint.
+    from .stages import band_ok
+    frequency_bad = (abs(rel) > spec.get('center_tolerance', .02)) if spec.get('band_mode') == 'center_tr' else (
+        not band_ok(band, spec) if band and len(band) >= 2 else not lo <= f <= hi)
+    if frequency_bad and (spec.get('band_mode') == 'center_tr' or not band or len(band) < 2):
         ratio = (f / fc) ** 2
         sug = {'LC_product_scale': round(ratio, 4)}
         if isinstance(p.get('L_scale'), (int, float)):
@@ -63,7 +75,11 @@ def diagnose(result, spec, project=None, band=None):
                     'suggestion': sug, 'note': 'single-code check until endpoints are measured' if basis == 'the current controls' else 'band-center check'})
     pw = m['power_mw']
     pmax = spec['power_max_mw']
-    if pw > pmax:
+    # the power spec holds at the band-center point (docs/RULES.md Power): an end code may draw more (per-code bias
+    # table). at_center comes from the caller's measured set (flow.center_point); a lone result is judged by itself.
+    if at_center is None:
+        at_center = True
+    if pw > pmax and (spec.get('power_scope') == 'every_code' or at_center):
         out.append({'code': 'P_HIGH', 'detail': 'P=%.3f mW > %.3f mW' % (pw, pmax),
                     'suggestion': {'current_scale': round(pmax / pw * 0.97, 4), 'how': 'lower tail bias vdc or core width; power ~ VDD*I'}})
     vdd = float(p.get('vdd') or spec.get('vdd_v') or 1.0)
@@ -79,7 +95,7 @@ def diagnose(result, spec, project=None, band=None):
             pass
     if isinstance(amp, (int, float)) and amp > 0.9 * vmax:
         out.append({'code': 'AMP_VLIMIT', 'detail': 'differential peak %.3f V >= 0.9*%.2f V (%s core limit: %s)' % (amp, vmax, ctype, 'VDD' if ctype == 'cmos' else '2*VDD'),
-                    'suggestion': 'voltage-limited: more current only adds core noise; lower the current (power) or raise tank impedance only if PN still improves'})
+                    'suggestion': 'near the voltage-limited regime: check waveform compression, periodic losses and PN before adding current; compare a lower-current or higher-Rp candidate by measured PN'})
     if isinstance(amp, (int, float)) and amp < AMP_LOW_FRAC * vmax:
         out.append({'code': 'AMP_LOW', 'detail': 'differential peak %.3f V < %.1f*%.2f V (%s core)' % (amp, AMP_LOW_FRAC, vmax, ctype),
                     'suggestion': 'current-limited or lossy tank: check bank off-state loading (bias resistor, switch size) with bank-ac, raise current if power allows, raise L (higher tank R)'})
@@ -171,28 +187,61 @@ def next_action(workspace, state, launch='launch'):
                      [], dict(ctx, stage='selection'), usage)
     cand = active[-1]
     rows = _latest_results(cand)
+    calibration = next((e for e in reversed(state.get('events', []))
+                        if e.get('action') == 'calibration' and e.get('id') == cand['id']), None)
+    # A selected LUT is authoritative. Otherwise use the latest nominal result per
+    # resolved control state, excluding independent numerical rechecks and failed
+    # calibration search trials (which are not an adopted domain).
+    events = state.get('events', [])
+    independent = {e.get('result') for e in events if e.get('action') == 'convergence_check'}
+    if calibration and calibration.get('spec_pass'):
+        report = read_json(calibration['report'])
+        adopted = set(report['adopted_results'])
+        rows = [(f, r) for f, r in rows if f in adopted]
+    else:
+        trials = {e.get('result') for e in events if e.get('action') == 'code_point' and e.get('calibration') and e.get('id') == cand['id']}
+        nominal = {}
+        for f, r in rows:
+            if f not in independent and f not in trials:
+                nominal[_controls(r)] = (f, r)
+        rows = list(nominal.values())
     project = read_json(Path(cand['directory']) / 'project.json')
     cctx = dict(ctx, family=cand.get('family'))
+    if not rows and calibration and recipe_step(project) == 'aux_per_code':
+        return _pack(root, 'regress_all_codes', 'no adopted LUT from calibration; continue per-code calibration',
+                     [lock + '%s flow-calibrate %s %s --codes all' % (launch, W, cand['id'])],
+                     [], dict(cctx, stage='coverage'), usage)
     if not rows:
         return _pack(root, 'measure', 'candidate %s has no measurement yet' % cand['id'],
                      [lock + '%s flow-measure %s %s' % (launch, W, cand['id'])], [], dict(cctx, stage='characterization'), usage)
     file, last = rows[-1]
     band = sorted(r['metrics']['frequency_hz'] for _, r in rows if r.get('status') == 'measured')
-    diag = diagnose(last, spec, project, band=band)
-    ok_rows = [r for _, r in rows if r.get('status') == 'measured']
-    if len(ok_rows) > 1:
-        # constraints apply to every adopted code: also diagnose the worst-power and worst-PN codes
-        worst_p = max(ok_rows, key=lambda r: r['metrics']['power_mw'])
-        worst_pn = max(ok_rows, key=lambda r: r['metrics'].get('pn_1000000_dbc_hz', -1e9))
-        seen = {d['code'] for d in diag}
-        for tag, wr in (('worst power code', worst_p), ('worst PN code', worst_pn)):
-            if wr is last:
-                continue
-            for d in diagnose(wr, spec, project, band=band):
-                if d['code'] not in seen and not d['code'].startswith('F_'):
-                    d = dict(d, from_code=tag, controls={k: v.get('value') for k, v in (wr.get('registers') or {}).items()})
-                    diag.append(d)
-                    seen.add(d['code'])
+    from .flow import assess_metrics
+    diag = []
+    worst = {}
+    from . import flow as _flow
+    center_row = _flow.center_point([r for _, r in rows if r.get('status') == 'measured'], spec, lambda r: r['metrics'])
+    for file_path, row in rows:
+        controls = {k: v.get('value') for k, v in (row.get('registers') or {}).items()}
+        diag.extend(dict(d, controls=controls, result=file_path) for d in diagnose(row, spec, project, band=band, at_center=row is center_row))
+        if row.get('status') == 'measured':
+            violations = assess_metrics(row.get('metrics', {}), spec)
+            if violations:
+                diag.append(dict(code='METRIC_FAIL', detail=violations, controls=controls, result=file_path))
+            for ofs in spec.get('pn_targets_dbc_hz', {}):
+                value = _pn(row['metrics'], int(ofs))
+                if ofs not in worst or value is None or (worst[ofs]['value'] is not None and value > worst[ofs]['value']):
+                    worst[ofs] = dict(value=value, result=file_path, controls=controls)
+    cctx['worst_per_offset'] = worst
+    picks = {x['result'] for x in worst.values()}
+    ok_rows = [(f, r) for f, r in rows if r.get('status') == 'measured']
+    if ok_rows:
+        # the power acceptance point: the band-center point (every_code: the maximum-power point)
+        if spec.get('power_scope') == 'every_code':
+            picks.add(max(ok_rows, key=lambda x: x[1]['metrics']['power_mw'])[0])
+        elif center_row is not None:
+            picks.add(next(f for f, r in ok_rows if r is center_row))
+    cctx['convergence_results'] = sorted(picks)
     codes = [d['code'] for d in diag]
     measured = [r for _, r in rows if r.get('status') == 'measured']
     if last.get('status') != 'measured':
@@ -201,12 +250,10 @@ def next_action(workspace, state, launch='launch'):
                       '%s project %s --variant %s --spec <spec> --set <param>=<value> --output <new.json>  then flow-add' % (launch, cand['family'], cand.get('variant'))],
                      diag, dict(cctx, stage='characterization', symptoms=codes), usage)
     fs = sorted(r['metrics']['frequency_hz'] for r in measured)
-    if spec.get('band_mode') == 'center_tr' and len(fs) >= 2:
-        c = (fs[0] + fs[-1]) / 2
-        covers = abs(c / spec['center_hz'] - 1) <= spec.get('center_tolerance', 0.02) and (fs[-1] - fs[0]) / c * 100 >= spec['tr_min_pct']
-    else:
-        covers = fs[0] <= lo and fs[-1] >= hi
-    hard = [c for c in codes if c in ('F_HIGH', 'F_LOW', 'P_HIGH', 'PN_FLICKER', 'PN_THERMAL', 'AMP_LOW')]
+    from .stages import band_ok
+    covers = band_ok(fs, spec)
+    # swing is diagnostic (no fixed swing acceptance, docs/RULES.md Swing) unless the spec states an amplitude minimum
+    hard = [c for c in codes if c in ('F_HIGH', 'F_LOW', 'P_HIGH', 'PN_FLICKER', 'PN_THERMAL', 'METRIC_FAIL') or (c == 'AMP_LOW' and spec.get('amplitude_min_v'))]
     upgrade = _upgrade_hint(spec, cand, last) if any(c.startswith('PN_') for c in codes) else None
     if upgrade:
         diag = diag + [upgrade]
@@ -216,15 +263,35 @@ def next_action(workspace, state, launch='launch'):
                       '%s select --task %s   # if the PN gap is larger than tuning can close, compare structures' % (launch, W),
                       '%s flow-mark %s %s rejected --reason "<why>"   # when abandoning this candidate' % (launch, W, cand['id'])],
                      diag, dict(cctx, stage='tuning', symptoms=codes), usage)
+    if not covers and calibration and recipe_step(project) == 'aux_per_code':
+        # a partial per-code calibration that does not cover the band yet: continue the calibration
+        return _pack(root, 'regress_all_codes', 'per-code aux calibration does not cover the band yet: calibrate every main code',
+                     [lock + '%s flow-calibrate %s %s --codes all' % (launch, W, cand['id'])],
+                     diag, dict(cctx, stage='coverage', symptoms=codes or ['REGRESS_ALL_CODES']), usage)
     if not covers:
         bits = project['registers'].get('main', {}).get('bits', 4)
         return _pack(root, 'sweep_endpoints', 'single-point pass; measure the band endpoints (main=0 and main=%d) to check coverage' % (2 ** bits - 1),
                      ['echo \'[{"main":0},{"main":%d}]\' > %s/ends.json' % (2 ** bits - 1, W),
                       lock + '%s flow-sweep %s %s --codes %s/ends.json' % (launch, W, cand['id'], W)],
                      diag, dict(cctx, stage='coverage', symptoms=codes or ['PASS_POINT']), usage)
-    if not any(e.get('action') == 'convergence_check' for e in state.get('events', [])):
+    bits = project['registers'].get('main', {}).get('bits', 4)
+    mains = {int(((r.get('registers') or {}).get('main') or {}).get('value', -1)) for r in measured}
+    missing = sorted(set(range(2 ** bits)) - mains)
+    from .catalog import recipe
+    per_code_aux = recipe(project['family'], project.get('variant'))['two_f']['step'] == 'aux_per_code'
+    calibrated = calibration and calibration.get('spec_pass') and calibration.get('main_codes_complete')
+    if per_code_aux and (missing or not calibrated):
+        return _pack(root, 'regress_all_codes', 'delivery calibrates aux independently at every main code with CM test and measured PN; jointly enforce the task spec',
+                     [lock + '%s flow-calibrate %s %s --codes all' % (launch, W, cand['id'])],
+                     diag, dict(cctx, stage='coverage', symptoms=codes or ['REGRESS_ALL_CODES'], missing_main_codes=missing), usage)
+    if missing:
+        return _pack(root, 'regress_all_codes', 'band covered at the representative codes; delivery regresses every main code (missing %d of %d)' % (len(missing), 2 ** bits),
+                     ['write [{"main":m} for every missing m] to %s/all.json (tracking registers follow the recipe)' % W,
+                      lock + '%s flow-sweep %s %s --codes %s/all.json' % (launch, W, cand['id'], W)],
+                     diag, dict(cctx, stage='coverage', symptoms=codes or ['REGRESS_ALL_CODES'], missing_main_codes=missing), usage)
+    if not _matched_convergence(cand, rows, state, spec):
         return _pack(root, 'converge', 'band covered and constraints met at the measured codes; add an intermediate-code sweep if max_step matters, then re-check worst points with different HB settings',
-                     ['write the adopted result.json paths to %s/adopted.json and the worst 1-2 of them to %s/picked.json' % (W, W),
+                     ['write adopted paths to %s/adopted.json and the deduplicated worst-per-target-offset plus power-acceptance (band-center) paths (convergence_results) to %s/picked.json' % (W, W),
                       lock + '%s flow-converge %s %s --results %s/picked.json' % (launch, W, cand['id'], W)],
                      diag, dict(cctx, stage='convergence'), usage)
     return _pack(root, 'freeze', 'convergence evidence exists; qualify the adopted grid',
@@ -233,14 +300,49 @@ def next_action(workspace, state, launch='launch'):
                  diag, dict(cctx, stage='delivery'), usage)
 
 
+def _controls(row):
+    import json
+    return json.dumps(row.get('registers') or {}, sort_keys=True)
+
+
+def _matched_convergence(candidate, rows, state, spec):
+    """Use freeze's actual evidence/settings comparison, never event existence alone."""
+    from . import flow
+    directory = Path(candidate['directory'])
+    try:
+        manifest = read_json(directory / 'manifest.json')
+        physical = manifest['physical_identity']
+        circuit_hash = flow.sha256(directory / 'circuit.scs')
+    except (OSError, ValueError, KeyError):
+        return False
+    adopted = {str(Path(f).resolve()): r for f, r in rows if r.get('status') == 'measured'}
+    center = flow.center_point(list(adopted.values()), spec, lambda r: r['metrics'])
+    tolerances = dict(flow.CONVERGENCE_DEFAULTS, **spec.get('convergence_tolerances', {}))
+    for e in reversed(state.get('events', [])):
+        if e.get('action') != 'convergence_check' or e.get('id') != candidate['id']: continue
+        original = str(Path(e.get('original', '')).resolve())
+        if original not in adopted: continue
+        try:
+            baseline = flow._verify_result(original, physical, circuit_hash)
+            check = flow._verify_result(e['result'], physical, circuit_hash)
+            if flow.assess_metrics(check['result']['metrics'], spec): continue
+            if adopted[original] is center and check['result']['metrics']['power_mw'] > spec['power_max_mw']: continue
+            flow._compare_convergence(baseline, check, tolerances, spec)
+            return True
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return False
+
+
 def _pack(root, action, why, commands, diagnosis, ctx, usage):
     from .knowledge import consult
     stage = ctx.pop('stage', action)
     warn = ctx.get('budget_warning')
-    k = consult(root, stage, {kk: vv for kk, vv in ctx.items() if kk != 'budget_warning'})
+    k = consult(root, stage, {kk: vv for kk, vv in ctx.items() if kk not in ('budget_warning', 'worst_per_offset', 'convergence_results')})
     ctx.pop('budget_warning', None)
     out_warn = ['no solver budget in the spec: add "budget": {"solver_processes": N} so the flow can pace the work'] if warn else []
     return {'action': action, 'why': why, 'commands': commands, 'diagnosis': diagnosis, 'warnings': out_warn,
+            'worst_per_offset': ctx.get('worst_per_offset', {}), 'convergence_results': ctx.get('convergence_results', []),
             'knowledge': k['cards'], 'budget': {k2: usage.get(k2) for k2 in ('solver_processes', 'solver_processes_remaining')},
             'note': 'Cards are pushed for this stage/symptom and recorded in knowledge/consults.jsonl; cite the card ids you act on in flow-add --evidence and DECISIONS.md.'}
 

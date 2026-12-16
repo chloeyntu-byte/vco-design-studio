@@ -1,3 +1,4 @@
+import fixture_env  # noqa: F401 - test bindings, no user site
 import json
 import os
 from pathlib import Path
@@ -14,10 +15,15 @@ class UserBindingTests(unittest.TestCase):
     def test_user_identifier_resolves_without_technology_aliases(self):
         with tempfile.TemporaryDirectory() as folder:
             profile=Path(folder)/'site.json'
-            binding=Path(__file__).resolve().parents[1]/'examples/bindings/demo_a.json'
-            profile.write_text(json.dumps({'bindings':{'my_devices':str(binding)}}))
+            bdir=Path(folder)/'bindings';bdir.mkdir()
+            data=json.loads((Path(__file__).resolve().parents[1]/'data/pdk_bindings/demo_a.json').read_text())
+            data['pdk']=dict(data['pdk'],id='my_devices',aliases=['My Devices'])
+            data['name']='my_devices'
+            (bdir/'my_devices.json').write_text(json.dumps(data))
+            profile.write_text(json.dumps({'binding_dirs':[str(bdir)]}))
+            from vco_studio import pdkreg
             with patch.dict(os.environ,{'VCO_SITE':str(profile)}):
-                site.reset_cache()
+                site.reset_cache();pdkreg.reset_cache()
                 try:
                     spec,_=validate({'pdk':'my_devices','frequency_band_hz':[7e9,9e9],'power_max_mw':5,'vdd_v':1.1})
                     project=default_project('class_b','nmos',spec=spec)
@@ -25,10 +31,11 @@ class UserBindingTests(unittest.TestCase):
                     self.assertEqual(project['pdk'],'my_devices')
                     self.assertEqual(project['parameters']['vdd'],1.1)
                     self.assertTrue(validate_graph(graph,resolved['binding'])['valid'])
+                    spec,_=validate({'pdk':'My Devices','frequency_band_hz':[7e9,9e9],'power_max_mw':5})
+                    self.assertEqual(spec['pdk'],'my_devices')
                 finally:
-                    site.reset_cache()
+                    site.reset_cache();pdkreg.reset_cache()
 
-    def test_existing_user_binding_file_is_a_valid_spec_identity(self):
-        binding=Path(__file__).resolve().parents[1]/'examples/bindings/demo_a.json'
-        spec,_=validate({'pdk':str(binding),'frequency_band_hz':[7e9,9e9],'power_max_mw':5,'vdd_v':1.1})
-        self.assertEqual(spec['pdk'],str(binding))
+    def test_unregistered_identifier_is_actionable(self):
+        with self.assertRaisesRegex(ValueError,'not registered.*launch pdk onboard'):
+            validate({'pdk':'nosuch','frequency_band_hz':[7e9,9e9],'power_max_mw':5})

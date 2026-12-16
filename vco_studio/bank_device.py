@@ -1,0 +1,130 @@
+"""PDK device selection for the bank MSW.
+
+Three choices (project ``switch_device``):
+
+* ``nmos`` (default): the binding's ``nmos`` role;
+* ``switch_lvt``: a dedicated low-Vt switch role the binding declares itself as ``bank_switch_role`` (a role entry like
+  ``roles.nmos``; optional ``grid`` for the fabrication grid and ``junction`` {end_m, spacing_m} for macro CDF geometry);
+* ``rf_lvt_constructed``: a binding ``bank_switch`` block naming a program-built model file (historical projects).
+"""
+import copy
+import re
+from pathlib import Path
+
+from .common import ROOT, read_json
+
+ROLE = 'bank_switch_lvt'
+MODEL = 'switch_lvt'
+RF = 'nmos'
+LEGACY = 'rf_lvt_constructed'
+LEGACY_SCHEMA = 'vco.project.v1'
+PROJECT_SCHEMA = 'vco.project.v2'
+DEVICES = (RF, MODEL, LEGACY)
+
+
+def selection(project):
+    device = project.get('switch_device')
+    if device is None and project.get('schema') in (None, LEGACY_SCHEMA):
+        return None
+    if device not in DEVICES:
+        raise ValueError('switch_device must be one of %s, got %r' % (', '.join(DEVICES), device))
+    return device
+
+
+def supports_logic_lvt(binding):
+    """Does the binding declare a dedicated low-Vt bank switch role (``bank_switch_role``)?"""
+    return isinstance(binding, dict) and isinstance(binding.get('bank_switch_role'), dict) \
+        and bool(binding.get('fabrication'))
+
+
+def project_default(binding):
+    return MODEL if supports_logic_lvt(binding) else RF
+
+
+def resolve(project, binding):
+    device = selection(project)
+    if device is None:
+        return binding
+    if device == LEGACY:
+        if not binding.get('bank_switch'):
+            raise ValueError('switch_device=rf_lvt_constructed requires a historical RF-LVT binding')
+        return binding
+    if device == MODEL and not supports_logic_lvt(binding):
+        raise ValueError('switch_device=%s requires a binding that declares bank_switch_role' % MODEL)
+    out = copy.deepcopy(binding)
+    legacy = out.pop('bank_switch', None) or {}
+    legacy_name = Path(legacy.get('include', '')).name
+    out['model_includes'] = [row for row in out.get('model_includes', [])
+                             if Path(row['path']).name != legacy_name
+                             and not Path(row['path']).name.endswith('_rf_lvt.scs')]
+    if device == RF:
+        out.get('roles', {}).pop(ROLE, None)
+        (out.get('fabrication') or {}).get('grid', {}).pop(ROLE, None)
+        return out
+    data = copy.deepcopy(binding['bank_switch_role'])
+    grid = data.pop('grid', None)
+    out['roles'][ROLE] = data
+    if grid is not None:
+        out['fabrication'].setdefault('grid', {})[ROLE] = grid
+    return out
+
+
+def select(project, graphs, migration):
+    model = selection(project)
+    if model != MODEL:
+        return
+    for graph in graphs:
+        if not graph['name'].startswith('CT_R3U_'):
+            continue
+        for inst in graph['instances']:
+            if inst['role'] != 'nmos' or inst.get('ideal'):
+                continue
+            inst['binding_role'] = ROLE
+            inst['target_model'] = model
+            inst.pop('model_override', None)
+            migration.append({
+                'instance': graph['name'] + '/' + inst['name'],
+                'policy': 'foundry_bank_switch', 'from_model': inst.get('source_model'), 'to_model': model,
+            })
+
+
+def add_cdf_geometry(graph, binding=None):
+    """Fill a switch macro's explicit junction and layout-dependent parameters after snapping geometry, from the
+    switch role's ``junction`` {end_m, spacing_m} (bank_switch_role); nothing without it."""
+    junction = (((binding or {}).get('roles') or {}).get(ROLE) or {}).get('junction') if isinstance(binding, dict) else None
+    if not junction:
+        return
+    end, spacing = float(junction['end_m']), float(junction['spacing_m'])
+    for cell in graph.get('subcircuits', []):
+        for inst in cell['instances']:
+            if inst.get('binding_role') != ROLE:
+                continue
+            p = inst['parameters']
+            # the binding's junction geometry, WPE off. The width in the junction equations is per finger.
+            w, nf = p['w'], int(p['nf'])
+            source_inner = (nf - 1) // 2
+            drain_inner = nf // 2
+            source_edges = 2 if nf % 2 == 0 else 1
+            drain_edges = 2 - source_edges
+            p.update(sa=end, sb=end, sd=spacing, sca=0, scb=0, scc=0)
+            for suffix, inner, edges in (('s', source_inner, source_edges), ('d', drain_inner, drain_edges)):
+                depth = inner * spacing + edges * end
+                p['a' + suffix] = w * depth
+                p['p' + suffix] = 2 * (depth + (inner + edges) * w)
+                p['nr' + suffix] = spacing / (2 * nf * w)
+
+
+def netlist_parameters(inst):
+    p = inst.get('parameters', {})
+    if inst.get('binding_role') != ROLE:
+        return p
+    values = {key: value for key, value in p.items() if key != 'w'}
+    values['total_w'] = p['w'] * p['nf']
+    return values
+
+
+def cdl_parameters(inst):
+    p = inst['parameters']
+    if inst.get('binding_role') != ROLE:
+        return p
+    return dict(p, total_m=p['nf'] * p['m'])

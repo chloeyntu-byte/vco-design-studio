@@ -1,6 +1,6 @@
 # Schematic packaging, symbols and top-level plans
 
-The simulation graph (`data/topologies/...`) stays flat at the top and is never edited for
+The simulation graph (the topology template of the structure pack) stays flat at the top and is never edited for
 drawing. `vco_studio/schematic.py` packages it into a reusable hierarchy for Virtuoso and the
 UI, following a conventional Class-B VCO cell hierarchy (top → gm core, capacitor array → unit →
 inverter, inductor, tail):
@@ -34,11 +34,12 @@ and the top symbol's bit pins are regenerated in the drawn column.
 
 ## Structure packs
 
-Per-variant packaging, symbols, top-level plans and topology drawings live in **structure packs**:
-`<family>/<variant>.json` and `<family>/<variant>.ui.json`. Packs are user-provided and are not
-part of this repository; point `VCO_STUDIO_SCHEMATIC_DIR` at one or more pack folders (separated by
-`:`), searched before `data/schematic/`. `examples/schematic-pack/` contains one textbook example
-(`class_b/nmos`).
+Per-variant packaging, symbols, top-level plans and topology drawings come from the family's **structure pack**
+(`schematic/<variant>.json` and `schematic/<variant>.ui.json` inside the pack, see [PACKS.md](PACKS.md)).
+`VCO_STUDIO_SCHEMATIC_DIR` (one or more folders separated by `os.pathsep`, each laid out
+`<dir>/<family>/<variant>[.ui].json`) overrides the pack's files. The bundled synthetic example pack
+`packs/schematic/class_b` carries a packaging spec and drawing for `nmos`; its `tail` variant has none and is derived
+automatically. Real structure packs are not part of this repository.
 
 Without a pack the packaging is derived from the circuit graph: every magnetic structure (windings
 joined by couplings, with their series/parallel loss) becomes an inductor cell, every cross-coupled
@@ -50,10 +51,36 @@ Other files:
 - `data/schematic/master_symbols.json` — pin positions of the analogLib/basic masters. Other
   masters get placeholder geometry for previews; native export probes the masters of the resolved
   binding and lays out with their real pin positions.
-- `data/papers/index.json` — source figures (paper, figure, physical PDF page, crop box) of the five
-  families. Images are not distributed; put your own crops in `data/papers/figures/` or set
-  `VCO_STUDIO_PAPER_FIGURES`. The papers and their figures remain under their publishers'
-  copyright; this repository's licence does not cover them.
+- `data/papers/index.json` — core part of the paper index (empty); each structure pack may carry its own
+  `papers/index.json` fragment (paper, figure, physical PDF page, crop box). Images are not distributed with this
+  repository; set `VCO_STUDIO_PAPER_FIGURES` to a folder with your own crops. Papers and their figures remain under
+  their publishers' copyright; this repository's licence does not cover them.
+
+Hierarchy: this release exports the packaged hierarchy described above (project `hierarchy` = `flat`). The
+Active_TOP / Passive_TOP split belongs to the layout chain, which is not included; a project or design that asks for
+`split` is refused.
+
+## Bank styles
+
+Project option `bank_style` (one value for every register, or `{register: style}`; `--set bank_style=...`,
+`launch schematic check|preview|describe ... --bank-style S`):
+
+| style | bit k of `CT_<REG>` | capacitor per side | switch / bias R / inverter |
+|---|---|---|---|
+| `replicate` | 2^k identical units `U<k>_<j>` | unit capacitor | one per unit |
+| `replicate_mcap` (default of new projects) | one cell per bit, instance `IB<k>` | unit capacitor at `m = 2^k` | one per bit, sized × 2^k |
+| `scaled` | one cell per bit, instance `IB<k>` | capacitor strip(s) grown from the unit | one per bit, sized × 2^k |
+
+A project, frozen design or record **without** the key is read as `replicate`, so its `graph_hash` and results do not
+change.
+
+## Capacitor kind
+
+Project option `capacitor`: `"mom"` | `"mim"` for every capacitor, or `{"array": k, "fixed": k, "decap": k}` (a
+missing group = `mim`); `--set capacitor=mom`, `launch schematic ... --capacitor mom|mim`. New projects state
+`"mom"`; a project without the key is read as `mim`. MOM devices need the binding's `fabrication.mom` capability
+([NEW_PDK.md](NEW_PDK.md)); a PDK without a MOM device may declare `fabrication.mom_fallback: "mim"` (MOM requests are
+then built as MIM and the receipt says so). Bindings without fabrication rules keep ideal capacitors.
 
 ## Commands
 
@@ -62,6 +89,7 @@ Other files:
 ./launch schematic check    <family> <variant> [--spec F]   # equivalence + connectivity
 ./launch schematic preview  <family> <variant> [--spec F] --out DIR [--all]
 ./launch topology  check    <family> <variant>              # UI drawing vs packaged schematic
+./launch schematic cdl <generated_dir> --out F [--cell C]     # LVS source netlist (CDL) of a generated design
 ```
 
 `check` extracts nets from the plan geometry with the schematic editor's rules: wire endpoints

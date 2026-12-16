@@ -1,4 +1,5 @@
 """Safety and electrical round-trip regressions; live receipts are separate."""
+import fixture_env  # noqa: F401 - test bindings, no user site
 import copy
 import json
 from pathlib import Path

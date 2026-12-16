@@ -1,3 +1,4 @@
+import fixture_env  # noqa: F401 - test bindings, no user site
 import copy,json,tempfile,unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -58,12 +59,12 @@ class AuditTests(unittest.TestCase):
    accepted,rejected=qualify_bands([path],[point,second],'1000000');self.assertEqual(accepted[0]['worst_fom_db'],170)
  def test_tail_has_direct_current_source_and_no_aux(self):
   graph,project=make_graph(default_project('class_b','tail'))
-  source_connections={(i['name'], pin) for i in graph['instances'] for pin, net in i['nodes'].items() if net=='S'}
+  source_connections={(i['name'], pin) for i in graph['instances'] for pin, net in i['nodes'].items() if net=='SN'}   # naming v2
   self.assertEqual(source_connections,{('MB','d'),('MN1','s'),('MN2','s')})
   self.assertEqual(set(project['registers']),{'main'})
  def test_same_named_model_different_source_requires_policy(self):
   from vco_studio.common import read_json,ROOT
-  b=read_json(ROOT/'examples/bindings/demo_a.json');b['model_includes']=[{'path':'/tmp/other-process.scs','section':'tt'}]
+  b=read_json(ROOT/'data/pdk_bindings/demo_a.json');b['model_includes']=[{'path':'/tmp/other-process.scs','section':'tt'}]
   for role in b['roles'].values():role.pop('geometry_policy',None)
   with self.assertRaisesRegex(ValueError,'Same model name'):make_graph(default_project('class_b',binding=b))
 

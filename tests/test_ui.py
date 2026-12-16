@@ -1,3 +1,4 @@
+import fixture_env  # noqa: F401 - test bindings, no user site
 import copy
 import json
 import os

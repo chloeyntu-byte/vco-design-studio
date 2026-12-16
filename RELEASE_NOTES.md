@@ -1,4 +1,41 @@
-# VCO Design Studio v1.1.1
+# VCO Design Studio v1.2.0
+
+v1.2.0 turns the Studio into a framework of installable **structure packs** and **registered PDKs**, and adds a
+**magnetic structure selection** with **per-magnet pre-simulation models**.
+
+- **Structure packs**: `launch pack list|info|verify|install|remove|export|new` and a Structure packs dialog. Only a
+  synthetic Class-B example pack ships (`packs/schematic/class_b`, fictional values); real structure packs are not
+  part of this repository.
+- **PDK registry**: a PDK is its binding. `launch pdk list|check|onboard` reports what a binding lacks; supply levels come
+  from the binding; identities are path-independent; an uncalibrated PDK gets no fitted magnetic views.
+- **Passive structures**: choose the structure of each inductor / transformer cell (Passive structures… dialog,
+  `launch passive ...`, project field `magnetics`). Centre taps follow the topology; the GND pin follows the shield.
+  The structure library needs Flux Studio v1.3.0 or later (it ships `flux_api.py`); without Flux the Studio runs
+  degraded: the pack's default magnets stay, `launch passive check` exits 1 and `handoff` exits 2, ideal and imported EM models work.
+- **Per-magnet models**: ideal / quick / em / em_fit per magnet (`launch passive model|handoff|import-snp|fit|adopt`);
+  geometry differences are warnings you confirm; native export writes per-magnet views with `--magnet-views`.
+- **Calibration from the binding**: device-dependent prediction coefficients (oscillating power of self-biased cores,
+  tail-resistor stage) are read from the binding's optional `calibration` section; none ships, and without it those
+  predictions are off or use the generic form (docs/BINDINGS.md "Calibration").
+- **Supply rule**: free-VDD design levels never exceed the binding's `vdd_max` (`pdk check` reports a larger
+  `vdd_design.max`; generation clips the grid). `pdk check --purpose simulate` tells a readable placeholder model file
+  apart from one that defines device models.
+
+Requirements: Python 3.11+ and Tk 8.6.
+
+Limitations: native export is the packaged (flat) hierarchy only. The split hierarchy, `--no-layout` and the layout chain are not included.
+Quick and fitted magnet models need a calibration declared by your binding. No real PDK binding, structure pack,
+lookup table or evidence ships.
+
+Incompatible changes: only the `demo_a` example binding remains (`data/pdk_bindings/demo_a.json`), and the site key
+`bindings` is replaced by `binding_dirs`. `data/baselines/` and `examples/schematic-pack/` moved into the bundled
+example pack. See CHANGELOG.md for migration.
+
+Product page and narrated film: https://rf-fieldwork.com/vco/?lang=en
+
+---
+
+## Previous release: v1.1.1
 
 **Compare and tune the five structures in your browser: [VCO Structure Lab](https://rf-fieldwork.pages.dev/vco-lab/?lang=en).**
 Each structure sits on a tuning bench backed by more than 400 harmonic-balance and phase-noise simulations
@@ -39,6 +76,6 @@ All bundled device names, geometry, domain limits and PSF-format samples are fic
 
 The Class-B files in `data/baselines/class_b/` are rewritten synthetic examples with `provenance.kind: synthetic_example`, not measured baselines. Their component values support software demonstration only.
 
-See README.md for the offline quick start, docs/BINDINGS.md for user configuration and docs/KNOWLEDGE_REVIEW.md for card-level publication decisions.
+See README.md for the offline quick start and docs/BINDINGS.md for user configuration (including the optional calibration section).
 
 Agent skills include the public specification-to-delivery workflow and specialist diagnosis, control calibration and qualification criteria. Measurement indexes and failure ledgers come only from user configuration. Optional external integrations are documented in README; the external circuit optimizer uses the public `optimizer` site/action/receipt identifier. Validation of this revision discovered 114 tests: 107 passed and 7 optional installed-tool tests skipped.

@@ -16,7 +16,7 @@ import threading
 
 def _tool_roots():
     from . import site
-    return {name: site.tool_path(name) or Path('/nonexistent/' + name) for name in ('optimizer', 'caplab', 'z11')}
+    return {name: site.tool_path(name) or Path('/nonexistent/' + name) for name in ('optimizer', 'caplab', 'z11', 'isf', 'tbgen')}
 
 
 TOOL_ROOTS = _tool_roots()
@@ -64,12 +64,17 @@ def available_tools():
 def _load(generated_dir):
     root = Path(generated_dir).resolve()
     data = {name: json.loads((root / (name + '.json')).read_text()) for name in ('project', 'graph', 'manifest')}
+    if (root / 'binding.json').is_file():
+        data['binding'] = json.loads((root / 'binding.json').read_text())
     if data['graph'].get('schema') != 'vco.graph.v1':
         raise ValueError('Expected a generated vco.graph.v1 design')
     from .common import electrical_hash
-    data['graph_hash'] = electrical_hash(data['graph'])
-    if data['manifest'].get('graph_hash') not in (None, data['graph_hash']):
+    from .identities import graph_hashes
+    recorded = data['manifest'].get('graph_hash')
+    binding = data.get('binding', data['project'].get('binding'))
+    if recorded is not None and recorded not in graph_hashes(data['graph'], binding if isinstance(binding, dict) else None):
         raise ValueError('Generated graph does not match manifest identity')
+    data['graph_hash'] = recorded or electrical_hash(data['graph'])
     data['generated_dir'] = str(root)
     data['input_files'] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in root.iterdir()
                            if p.is_file() and p.name in ('project.json', 'graph.json', 'manifest.json', 'binding.json', 'circuit.scs', 'registers.json')}
@@ -137,6 +142,19 @@ def numeric(value, parameters):
     return answer
 
 
+def _pdk_passive_value(instance, data):
+    """Analytic value of a PDK capacitor / resistor that carries geometry instead of 'c' / 'r'."""
+    if instance['role'] == 'cap':
+        from .fabrication import fixed_cap_value
+        return fixed_cap_value(instance)
+    if instance['role'] == 'res':
+        from .bankpre import r_ohm
+        binding = data.get('binding') or data['project'].get('binding')
+        r = r_ohm(instance, binding if isinstance(binding, dict) else None)
+        return r / float(instance.get('parameters', {}).get('m', 1) or 1) if r else None
+    return None
+
+
 def _passives(data, port, selected_instances=None):
     graph = data['graph']
     nets = {net for inst in graph['instances'] for net in inst.get('nodes', {}).values()}
@@ -154,7 +172,15 @@ def _passives(data, port, selected_instances=None):
             continue
         kind, parameter, scale = supported[instance['role']]
         values = instance.get('parameters', {})
-        value = numeric(values.get(parameter, values.get('coupling')) if kind == 'K' else values[parameter], graph.get('parameters', {}))
+        if kind in ('C', 'R') and parameter not in values:
+            # PDK device of a manufacturable graph (fabrication.py): fixed MIM -> its modelled value
+            # (fixed_cap.device_c_f), poly resistor -> the binding's resistance model; omitted when unknown
+            value = _pdk_passive_value(instance, data)
+            if value is None:
+                omitted.append(instance['name'])
+                continue
+        else:
+            value = numeric(values.get(parameter, values.get('coupling')) if kind == 'K' else values[parameter], graph.get('parameters', {}))
         if kind != 'K' and value <= 0:
             raise ValueError('Passive values must be positive: ' + instance['name'])
         chosen.append({'id': instance['name'], 'kind': kind, 'value': value * scale,
@@ -348,14 +374,15 @@ def _optimize(data, output, evaluate, cancel_event, log, variables, budget=12, b
               algorithm='bayesian_optimization', seed=1, parameters=None):
     if not callable(evaluate):
         raise ValueError('external circuit optimizer requires an explicit project evaluator callback; no default synthetic objective')
-    if algorithm not in ('random', 'differential_evolution', 'nsga2', 'bayesian_optimization'):
+    module = _module('optimizer', 'circuit_optimizer.optimizers')
+    if algorithm not in getattr(module, 'ALGORITHMS', ('random', 'differential_evolution', 'nsga2', 'bayesian_optimization')):
         raise ValueError('Unsupported external circuit optimizer algorithm')
     if not 1 <= int(budget) <= 100000 or not 1 <= int(batch_size) <= int(budget):
         raise ValueError('Invalid optimization budget/batch size')
     names = [v['parameter_id'] for v in variables]
     if len(names) != len(set(names)) or not set(names).issubset(data['graph'].get('parameters', {})):
         raise ValueError('Variables must uniquely name existing shared graph parameters')
-    module = _module('optimizer', 'circuit_optimizer.optimizers')
+
     optimizer = module.PopulationGenerator(variables, algorithm=algorithm, seed=seed, parameters=parameters)
     from .generator import generate
     history = []
@@ -415,7 +442,9 @@ def _optimize(data, output, evaluate, cancel_event, log, variables, budget=12, b
     best = min(feasible_rows, key=rank) if feasible_rows else None
     best_unqualified = min(completed, key=rank) if completed and not feasible_rows else None
     outcome = 'feasible_candidates_available' if feasible_rows else 'all_completed_candidates_infeasible' if completed else 'no_completed_evaluations'
+    engine_pkg = _module('optimizer', 'circuit_optimizer')
     return {'sources': [_source(module), _source(_module('optimizer', 'circuit_optimizer.metrics')), _source(_module('optimizer', 'circuit_optimizer.engineering'))], 'engine': 'circuit_optimizer.optimizers.PopulationGenerator',
+            'engine_version': getattr(engine_pkg, '__version__', None),
             'status': 'completed' if completed else 'failed', 'outcome': outcome,
             'algorithm': algorithm, 'seed': seed, 'evaluations': len(history), 'best': best, 'best_unqualified': best_unqualified,
             'completed_evaluations': len(completed), 'feasible_evaluations': len(feasible_rows),
@@ -442,3 +471,82 @@ def export_caplab(generated_dir, output_dir, port, **options):
 
 def z11_analyze(generated_dir, output_dir, port, frequencies_hz, **options):
     return execute_action(action_spec('z11', generated_dir, output_dir, port=port, frequencies_hz=frequencies_hz, **options))
+
+
+def prepare_isf(generated, output, *, open_ui=False, gm=None, native_binding=None, completeness="L-d"):
+    """Export a private DUT and build the requested VCO testbench level."""
+    import uuid
+    from . import site, native
+    from .pdk import load_profile
+    if completeness not in ('L-a', 'L-b', 'L-c', 'L-d'):
+        raise ValueError('Unknown testbench completeness level: ' + str(completeness))
+    if open_ui and completeness != 'L-d':
+        raise ValueError('Opening ISF Explorer requires L-d')
+    generated=Path(generated).resolve();output=Path(output).resolve()
+    if output.exists() and any(output.iterdir()):raise FileExistsError('ISF output must be new or empty')
+    output.mkdir(parents=True,exist_ok=True)
+    tbroot=TOOL_ROOTS['tbgen']
+    binding=copy.deepcopy(native_binding or json.loads((generated/'binding.json').read_text()))
+    native_profile=site.load().get('isf_native',{})
+    if any(not row.get('library') for row in binding.get('roles',{}).values()):
+        if not native_profile.get('binding'):raise ValueError('Select a native PDK binding in site.isf_native.binding')
+        resolved=json.loads(Path(native_profile['binding']).read_text())
+        resolved['model_includes']=binding['model_includes'];binding=resolved
+    source_cds=Path(binding.get('cds_lib') or native_profile.get('cds_lib') or str(Path(binding.get('workspace',''))/'cds.lib')).resolve()
+    if not source_cds.is_file():raise ValueError('Select a readable source cds.lib in site.isf_native.cds_lib')
+    token=uuid.uuid4().hex[:12]
+    dutlib='ISF_DUT_'+token; tblib='ISF_TB_'+token
+    dutpath=output/'dut'/'oa'/dutlib
+    dutpath.parent.mkdir(parents=True)
+    # The validated native flat exporter preserves occurrence names from tb.scs.
+    graph=json.loads((generated/'graph.json').read_text())
+    export=output/'dut';target=dict(library=dutlib,cell='VCO_DUT',library_path=str(dutpath))
+    body,expected,mapping,_=native.build_script(graph,binding,target,export)
+    # VCO TB Generator owns the private native process and resource locks.
+    tbgen = _module('tbgen', 'vco_tbgen')
+    from vco_tbgen.native import execute
+    profile = load_profile(fallback=binding.get('profile'))
+    runtime = {key: profile[key] for key in ('virtuoso', 'environment_script', 'timeout_seconds', 'min_free_bytes')
+               if key in profile}
+    runtime['min_free_bytes'] = max(2 * 1024**3, runtime.get('min_free_bytes', 0))
+    receipt = execute("simulator('spectre)\n" + body, export/'native', str(source_cds), dutlib, runtime=runtime)
+    receipt['connectivity'] = native._verify_readback(export, expected, graph, mapping)
+    _write(export/'export-receipt.json', receipt)
+    cds = output/'source-cds.lib'
+    cds.write_text('INCLUDE '+json.dumps(str(source_cds))+'\nDEFINE '+dutlib+' '+json.dumps(str(dutpath))+'\n')
+    dut = dict(lib=dutlib, cell='VCO_DUT', view='schematic')
+    maestro = dict(lib=tblib, cell='VCO_ISF' if completeness == 'L-d' else 'VCO_TB',
+                   view='maestro', test='HB_ISF' if completeness == 'L-d' else 'HB_OSCILLATOR')
+    if completeness == 'L-a':
+        prepared = tbgen.dut_only(dut, str(cds), workspace=output, runtime=runtime)
+    elif completeness in ('L-b', 'L-c'):
+        spec = tbgen.from_design_lab(generated, dut=dut, workspace=output, cds_lib=cds,
+                                     library_path=output/'oa'/tblib, maestro=maestro, completeness=completeness)
+        spec['runtime'] = runtime
+        _write(output/'tbgen-spec.json', spec)
+        prepared = tbgen.materialize(spec)
+    else:
+        prepared = None
+    if prepared is not None:
+        _write(output/'tbgen-prepared.json', prepared)
+        return dict(schema='vco.tb-handoff.v1', tool='tbgen', status=prepared['status'],
+                    completeness=completeness, output=str(output), dut=dut, prepared=prepared)
+
+    api = _module('isf', 'isf_tool.api')
+    overrides = dict(extensions=dict(tbgen_spec=dict(runtime=runtime)))
+    if gm:overrides['gm']=dict(target_instance=gm)
+    response=api.prepare_from_design_lab(str(generated),workspace=str(output),dut=dut,
+            cds_lib=str(cds),library_path=str(output/'oa'/tblib),maestro=maestro,
+            tbgen_root=str(tbroot),overrides=overrides)
+    _write(output/'isf-prepare.json',response)
+    result=dict(schema='vco.isf-handoff.v1',tool='isf',status=response['status'],prepare=response,output=str(output),completeness=completeness)
+    if response['status'] == 'ready':
+        prepared = api.materialize(response['spec_path'], spec_hash=response['spec_hash'])
+        _write(output/'isf-materialized.json', prepared)
+        result['materialized'] = prepared
+        if prepared['status'] != 'prepared':
+            result['status'] = 'failed'
+    if open_ui and result['status'] != 'failed':
+        result['ui']=api.open_ui(response['spec_path'],workspace=str(output))
+        if result['ui']['status']!='opened':result['status']='failed'
+    return result

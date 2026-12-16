@@ -1,0 +1,482 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "vco.pack.v1",
+  "title": "Structure pack manifest (pack.json)",
+  "description": "One structure family = one schematic pack (id <family>) and optionally one layout pack (id <family>.layout; layout packs need the layout generator, not part of this release). docs/PACKS.md. Paths in provides are relative to the pack folder.",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "kind",
+    "family",
+    "name",
+    "summary",
+    "version",
+    "order",
+    "provides"
+  ],
+  "properties": {
+    "schema": {
+      "const": "vco.pack.v1"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "schematic",
+        "layout"
+      ]
+    },
+    "family": {
+      "type": "string"
+    },
+    "name": {
+      "$ref": "#/definitions/text"
+    },
+    "summary": {
+      "$ref": "#/definitions/text"
+    },
+    "version": {
+      "type": "string"
+    },
+    "order": {
+      "type": "integer"
+    },
+    "api": {
+      "type": "object",
+      "properties": {
+        "ds": {
+          "type": "string"
+        },
+        "layout": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "requires": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "license": {
+      "type": "string"
+    },
+    "catalog": {
+      "enum": [
+        "family",
+        "reference_baseline"
+      ],
+      "description": "schematic packs: listed by catalog.list_families (family) or catalog.list_reference_baselines (reference_baseline); both appear in the Studio picker"
+    },
+    "qualification": {
+      "type": "string"
+    },
+    "ui": {
+      "type": "object",
+      "properties": {
+        "independent_aux": {
+          "type": "boolean",
+          "description": "false: the UI never offers an independent aux register control (structures without one)"
+        },
+        "keep_target_cell": {
+          "type": "boolean",
+          "description": "true: the UI keeps the project's VCO_<family>_<variant> target cell instead of vco_design"
+        }
+      },
+      "additionalProperties": false
+    },
+    "flags": {
+      "type": "object",
+      "description": "schematic-side flow flags read by core (packs.setting)",
+      "properties": {
+        "split": {
+          "type": "boolean",
+          "description": "false: the family has no split floorplan (used by the layout chain, not part of this release)"
+        },
+        "frozen_pilot_bank_order": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "variants whose bank contact order is frozen for a Passive_TOP n-port (layout chain, not part of this release)"
+        },
+        "passive_nport_tuned_c0": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "variants whose top-level C0 may be retuned with a Passive_TOP n-port attached (layout chain, not part of this release)"
+        },
+        "passive_nport_tuned_caps": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "description": "variant -> further top-level fixed capacitors (besides C0) retuned together with C0 when the variant is in passive_nport_tuned_c0"
+        }
+      },
+      "additionalProperties": false
+    },
+    "native": {
+      "type": "object",
+      "description": "native export settings (vco_studio.native)",
+      "properties": {
+        "magnetic_styles": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "description": "variant -> bank styles whose flat magnetic export is resolved through the layout generator (not part of this release)"
+        },
+        "expected_magnets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "magnetic cells a flat layout receipt must carry (default IND_TANK)"
+        }
+      },
+      "additionalProperties": false
+    },
+    "guidance": {
+      "type": "object",
+      "description": "mechanism proposal of guidance.noise_actions",
+      "required": [
+        "variant",
+        "mechanism"
+      ],
+      "properties": {
+        "variant": {
+          "type": "string"
+        },
+        "mechanism": {
+          "type": "string"
+        },
+        "fallback": {
+          "type": "object",
+          "properties": {
+            "rank": {
+              "type": "integer"
+            },
+            "when": {
+              "enum": [
+                "always",
+                "aux",
+                "no_aux"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "legacy_paths": {
+      "type": "object",
+      "description": "old repo-relative path (prefix ending in /) -> path in this pack; alias table for stored paths of old run directories",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "files_sha256": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "provides": {
+      "type": "object",
+      "properties": {
+        "variants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/variant"
+          }
+        },
+        "papers": {
+          "type": "string"
+        },
+        "knowledge": {
+          "type": "object",
+          "properties": {
+            "structure": {
+              "type": "string"
+            },
+            "cards": {
+              "type": [
+                "string",
+                "array"
+              ]
+            }
+          }
+        },
+        "evidence": {
+          "type": [
+            "string",
+            "array",
+            "object"
+          ]
+        },
+        "lookup": {
+          "type": [
+            "string",
+            "array",
+            "object"
+          ]
+        },
+        "limits": {
+          "type": [
+            "string",
+            "array",
+            "object"
+          ]
+        },
+        "baselines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "variants": {
+                "type": "array"
+              }
+            }
+          }
+        },
+        "coefficients": {
+          "type": "string"
+        },
+        "concept": {
+          "type": "string",
+          "description": "concept.json: per-variant concept overview of drawing.ConceptViewer"
+        },
+        "magnets": {
+          "type": [
+            "string",
+            "array",
+            "object"
+          ]
+        },
+        "hooks": {
+          "type": "string"
+        },
+        "hooks_used": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "docs": {
+          "type": [
+            "string",
+            "array",
+            "object"
+          ]
+        },
+        "skills": {
+          "type": [
+            "string",
+            "array",
+            "object"
+          ]
+        },
+        "selftest": {
+          "type": "string"
+        },
+        "templates": {
+          "type": [
+            "string",
+            "array"
+          ]
+        },
+        "template_chains": {
+          "type": "object",
+          "description": "layout packs: derived template chains (documentation; extends is authoritative)",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "template_generators": {
+          "type": [
+            "string",
+            "array",
+            "object"
+          ],
+          "description": "layout packs: recipes generators/<name>.json (schema vco.layout.template_generator.v1: core generator, outputs [{function, template, seed, sha256}]); launch pack verify re-generates and compares"
+        },
+        "fixtures": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "layout packs: test fixtures owned by the family"
+        },
+        "mechanisms": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "params": {
+          "type": [
+            "string",
+            "object"
+          ]
+        },
+        "modules": {
+          "type": [
+            "string",
+            "array"
+          ]
+        },
+        "net_vocab": {
+          "type": [
+            "string",
+            "object"
+          ]
+        },
+        "rule_overrides": {
+          "type": [
+            "string",
+            "array",
+            "object"
+          ]
+        },
+        "split": {
+          "type": "object",
+          "properties": {
+            "supported": {
+              "type": "boolean"
+            },
+            "pin_modes": {
+              "type": "array"
+            },
+            "interface_fixtures": {
+              "type": "array"
+            }
+          }
+        },
+        "regress_rows": {
+          "type": [
+            "string",
+            "array"
+          ]
+        }
+      }
+    }
+  },
+  "additionalProperties": true,
+  "definitions": {
+    "text": {
+      "type": "object",
+      "properties": {
+        "zh": {
+          "type": "string"
+        },
+        "en": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "en"
+          ]
+        },
+        {
+          "required": [
+            "zh"
+          ]
+        }
+      ],
+      "description": "Display text: English (en) and/or Chinese (zh); at least one."
+    },
+    "variant": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/definitions/text"
+        },
+        "topology": {
+          "type": "string"
+        },
+        "schematic": {
+          "type": "string"
+        },
+        "ui": {
+          "type": "string"
+        },
+        "template": {
+          "type": "string"
+        },
+        "base_variant": {
+          "type": "string"
+        },
+        "mechanisms": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "engine": {
+          "enum": [
+            "v1",
+            "v2"
+          ]
+        },
+        "modules_api": {
+          "type": "boolean"
+        },
+        "independent_aux": {
+          "type": "boolean"
+        },
+        "pdk_templates": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "layout packs: PDK id -> template of this variant for a design of that PDK; every other PDK uses template"
+        }
+      }
+    }
+  }
+}

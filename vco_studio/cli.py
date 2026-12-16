@@ -10,6 +10,7 @@ Exit codes (stable contract for agents and scripts):
 """
 import argparse
 import json
+import re
 import math
 import signal
 import sys
@@ -71,15 +72,15 @@ def build_parser():
     c = cmd('spec-check', 'validate a spec JSON and print the normalized form + warnings')
     c.add_argument('spec')
     cmd('spec-fields', 'list every spec field with type and meaning')
-    cmd('catalog', 'list available topology families and variants')
-    c = cmd('bindings', 'list fictional example bindings; user bindings are configured separately')
+    cmd('catalog', 'list the installed topology families (structure packs) and their variants')
+    c = cmd('bindings', 'list the PDK model bindings: shipped with the program and registered by the site (launch pdk list)')
     c.add_argument('--pdk')
-    cmd('baselines', 'list synthetic Class-B example baselines (not measured)')
-    c = cmd('describe', 'describe one family/variant (mechanism, controls, defaults)')
-    c.add_argument('family')
-    variant = c.add_mutually_exclusive_group()
-    variant.add_argument('variant_positional', nargs='?', metavar='variant')
-    variant.add_argument('--variant')
+    cmd('baselines', 'list installed reference baselines (Class-B pack)')
+    c = cmd('describe', 'describe one family/variant (mechanism, controls, defaults); without a family: the tool '
+            'self-description of the tool contract v1 (launch describe --json)')
+    c.add_argument('family', nargs='?')
+    c.add_argument('--variant')
+    c.add_argument('--json', action='store_true', help='JSON output (always JSON; accepted for the tool contract)')
 
     c = cmd('evidence-query', 'find measured points near a condition; returns matches, peaks, and nearest excluded points with their deltas')
     c.add_argument('--architecture')
@@ -102,13 +103,22 @@ def build_parser():
     c.add_argument('--real-bank', action='store_true')
     c.add_argument('--output', required=True)
 
+    c = cmd('native', 'native Virtuoso schematic export: launch native export|workspace ... (docs/SCHEMATIC.md)')
+    c.add_argument('argv', nargs='*', help='arguments of python -m vco_studio.native')
+    c = cmd('project-edit', 'edit an existing project: parameters/registers (--set), instance overrides (--override), simulation settings (--simulation)')
+    c.add_argument('project')
+    c.add_argument('--output', required=True)
+    c.add_argument('--set', action='append', default=[], metavar='KEY=VALUE')
+    c.add_argument('--override', action='append', default=[], metavar='SUBCKT/INST:PARAM=VALUE',
+                   help="instance override, e.g. --override CT_R3U_main/R0:l=3e-4 (absolute value, applied after scaling)")
+    c.add_argument('--simulation', action='append', default=[], metavar='KEY=VALUE', help='e.g. --simulation harmonics=21 --simulation tstab_ns=90')
     c = cmd('project', 'create a project JSON for a family/variant on a PDK binding (inherits spec conditions when --spec is given)')
     c.add_argument('family')
     c.add_argument('--variant')
-    c.add_argument('--binding', help='user binding JSON path or configured id; demo_a..demo_d are fictional')
+    c.add_argument('--binding', help='binding JSON path, or a registered PDK id / alias (launch pdk list)')
     c.add_argument('--spec', help='spec JSON: inherit pdk/vdd/temp/center frequency/bits')
     c.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
-                   help='override parameters.KEY or registers.NAME.bits/value, e.g. --set L_scale=1.2 --set main.bits=5')
+                   help='override parameters.KEY, registers.NAME.bits/value, bank_style, capacitor, switch_device, naming or magnetics.<M>.structure|mode|params.<p>|legs.<p>|pgs.<k>|ring.<k> (docs/PASSIVE.md), e.g. --set L_scale=1.2 --set main.bits=5 --set bank_style=scaled')
     c.add_argument('--output', required=True)
     c = cmd('generate', 'generate netlist/testbench/manifest for a project into a NEW directory')
     c.add_argument('project')
@@ -166,11 +176,12 @@ def build_parser():
     c.add_argument('candidate')
     c.add_argument('--codes', required=True, help='JSON file: [{"main":0}, {"main":15}, ...]')
     c.add_argument('--timeout', type=_positive_float, default=300)
-    c = cmd('flow-converge', 're-run listed results with tighter HB settings (harmonics/tstab) to create independent convergence evidence')
+    c = cmd('flow-converge', 're-run listed results with more HB harmonics (and tstab) to create independent convergence evidence')
     c.add_argument('workspace')
     c.add_argument('candidate')
     c.add_argument('--results', required=True, help='JSON list of result.json paths to re-check')
-    c.add_argument('--harmonics', type=int, default=21)
+    c.add_argument('--harmonics', type=int, default=None,
+                   help='HB harmonics of the check, more than the original (default max(31, 1.5 x original), flow.converge_harmonics)')
     c.add_argument('--tstab-ns', type=_positive_float, default=120)
     c.add_argument('--timeout', type=_positive_float, default=300)
     c = cmd('flow-freeze', 'qualify the adopted control-state grid (coverage, constraints, independent convergence)')
@@ -178,6 +189,9 @@ def build_parser():
     c.add_argument('candidate')
     c.add_argument('--results', required=True)
     c.add_argument('--convergence', required=True)
+    c.add_argument('--partial', action='store_true', help='allow a subset of main codes (provisional; delivery needs all codes)')
+    c.add_argument('--design-ref', default=None, help='JSON design code-rule reference (calibration.design_reference, optional '
+                   'pvt_points H2/H3): the table must keep the design band and end states')
 
     c = cmd('diagnose', 'environment check (python, spectre, site, families)')
     c.add_argument('--workspace', default='.')
@@ -185,6 +199,7 @@ def build_parser():
     c.add_argument('--workspace')
     c.add_argument('--project')
     c.add_argument('--runtime')
+    c.add_argument('--page', choices=['topology', 'viewer', 'guide', 'tools'], help='page to show first')
     from . import cli_ext
     cli_ext.register(sub)
     return p
@@ -222,6 +237,82 @@ def _set_overrides(project, items):
             parsed = json.loads(value)
         except ValueError:
             parsed = value
+        if key == 'naming':
+            from .naming import version
+            project[key] = version({key: parsed})
+            continue
+        if key == 'hierarchy':
+            # Active_TOP / Passive_TOP: flat (default) | split (needs naming v2)
+            if parsed not in ('flat', 'split'):
+                raise InvalidRequest('hierarchy must be flat or split, got %r' % (parsed,))
+            project['hierarchy'] = parsed
+            continue
+        if key == 'bank_style':
+            # bank construction (docs/SCHEMATIC.md "Bank styles"): replicate | replicate_mcap | scaled
+            from .generator import BANK_STYLES
+            if parsed not in BANK_STYLES:
+                raise InvalidRequest('bank_style must be one of %s, got %r' % (' | '.join(BANK_STYLES), parsed))
+            project['bank_style'] = parsed
+            continue
+        if key == 'switch_device':
+            from .bank_device import PROJECT_SCHEMA, selection
+            project[key] = selection({'schema': PROJECT_SCHEMA, key: parsed})
+            continue
+        if key == 'capacitor':
+            # capacitor kind (docs/SCHEMATIC.md "Capacitor kind"): mom | mim, or {"array"|"fixed"|"decap": kind}
+            from .fabrication import capacitor_kinds
+            try:
+                capacitor_kinds({'capacitor': parsed})
+            except ValueError as exc:
+                raise InvalidRequest(str(exc))
+            project['capacitor'] = parsed
+            continue
+        if key in ('capacitor_unit', 'switch_unit'):
+            # MOM bank unit (docs/SCHEMATIC.md "Capacitor unit"): {"nh": N} | {"aspect": a} [+ "tol"];
+            # per-bit bank switch split (docs/SCHEMATIC.md "Switch unit"): {"nf_max": N}; null removes the key
+            from .fabrication import capacitor_unit
+            from .generator import switch_unit
+            try:
+                (capacitor_unit if key == 'capacitor_unit' else switch_unit)({key: parsed})
+            except ValueError as exc:
+                raise InvalidRequest(str(exc))
+            if parsed is None:
+                project.pop(key, None)
+            else:
+                project[key] = parsed
+            continue
+        if key == 'magnetics' or key.startswith('magnetics.'):
+            # magnetic structure selection (docs/PASSIVE.md): magnetics.<M>.structure / mode / params|legs|pgs|ring.<k>
+            from .passive_select import SelectionError, set_item
+            try:
+                set_item(project, key, parsed)
+            except SelectionError as exc:
+                raise InvalidRequest(str(exc))
+            continue
+        if key == 'simulation.passive_model' or key.startswith('simulation.passive_model.'):
+            # per-magnet pre-simulation model (docs/PASSIVE.md "Electrical model"):
+            # simulation.passive_model.magnets.<M>.kind=ideal|quick|em|em_fit, .magnets.<M>=null, =null
+            from .passive_model import ModelError, set_item as model_set_item
+            try:
+                model_set_item(project, key, parsed)
+            except ModelError as exc:
+                raise InvalidRequest(str(exc))
+            continue
+        prefix = 'simulation.initial_conditions.'
+        if key.startswith(prefix) and key[len(prefix):]:
+            project.setdefault('simulation', {}).setdefault('initial_conditions', {})[key[len(prefix):]] = parsed
+            continue
+        if key.startswith('simulation.'):
+            sub = key[len('simulation.'):]
+            if not sub or '.' in sub:
+                raise InvalidRequest('unknown simulation key %r (one level: simulation.<k>; nested: '
+                                     'simulation.passive_model.magnets.<M>.kind, simulation.initial_conditions.<node>)' % key)
+            project.setdefault('simulation', {})[sub] = parsed
+            continue
+        if key.startswith('parameters.'):
+            key = key[len('parameters.'):]          # the same as the bare parameter name
+        elif key.startswith('registers.'):
+            key = key[len('registers.'):]           # registers.<reg>.<field> = <reg>.<field>
         if '.' in key:
             reg, field = key.split('.', 1)
             if reg not in project['registers'] or field not in ('bits', 'value'):
@@ -231,6 +322,20 @@ def _set_overrides(project, items):
             if key not in project['parameters']:
                 raise InvalidRequest('unknown parameter %r; known: %s' % (key, ', '.join(sorted(project['parameters']))))
             project['parameters'][key] = parsed
+    from .naming import normalize_initial_conditions
+    normalize_initial_conditions(project)
+    if project.get('magnetics'):
+        from . import fluxlink, passive_select
+        try:
+            lib = passive_select.library_for(project)
+        except (fluxlink.FluxUnavailable, OSError):
+            lib = None
+        try:
+            project['magnetics'] = passive_select.normalize(project, lib, strict=lib is not None)
+        except passive_select.SelectionError as exc:
+            raise InvalidRequest(str(exc))
+        if not project['magnetics']:
+            project.pop('magnetics')
     return project
 
 
@@ -251,9 +356,20 @@ def dispatch(args):
         return {'fields': describe(), 'example': EXAMPLE}, EXIT_OK
     if c == 'bindings':
         from .spec import canonical_pdk
-        out = read_json(ROOT / 'examples/bindings/index.json')
+        from . import pdkreg
+        out = read_json(ROOT / 'data/pdk_bindings/index.json')
         for b in out['bindings']:
             b['file'] = str((ROOT / b['file']).resolve()) if not Path(b['file']).is_absolute() else b['file']
+        # every registered binding (site binding_dirs, $VCO_BINDINGS_PATH; docs/NEW_PDK.md), shipped ones first
+        reg = pdkreg.registry()
+        for pid, e in sorted(reg['pdks'].items()):
+            row = next((x for x in out['bindings'] if x['pdk'] == pid), None)
+            if row is None:
+                out['bindings'].append({'pdk': pid, 'file': e['file'], 'source': e['source'], 'aliases': e['aliases'],
+                                        'scope': 'site binding (launch pdk check for its capabilities)'})
+            elif Path(row['file']).resolve() != Path(e['file']).resolve():
+                row['shadowed_by'] = e['file']
+        out['registry_shadowed'] = reg['shadowed']
         if args.pdk:
             key = canonical_pdk(args.pdk)
             out['bindings'] = [x for x in out['bindings'] if x['pdk'] == key]
@@ -267,8 +383,10 @@ def dispatch(args):
         from .catalog import list_reference_baselines
         return list_reference_baselines(), EXIT_OK
     if c == 'describe':
+        if not args.family:
+            raise ValueError('describe needs a family (launch catalog lists them)')
         from .catalog import get_variant
-        out = get_variant(args.family, args.variant or args.variant_positional)
+        out = get_variant(args.family, args.variant or getattr(args, 'variant_positional', None))
         out.pop('graph', None)
         return out, EXIT_OK
     if c == 'evidence-query':
@@ -285,8 +403,42 @@ def dispatch(args):
         with Path(args.output).open('x') as f:
             f.write(json.dumps(out, allow_nan=False) + '\n')
         return out, EXIT_OK
+    if c == 'project-edit':
+        if Path(args.output).exists():
+            raise FileExistsError('Project already exists: %s (choose a new --output)' % args.output)
+        out = _set_overrides(read_json(args.project), args.set)
+        for item in args.override:
+            m = re.match(r'^([^/:]+/[^/:]+):([A-Za-z_][\w]*)=(.+)$', item)
+            if not m:
+                raise InvalidRequest('--override expects SUBCKT/INST:PARAM=VALUE, got %r' % item)
+            path, par, val = m.groups()
+            try:
+                val = json.loads(val)
+            except ValueError:
+                pass
+            out.setdefault('overrides', {}).setdefault(path, {})[par] = val
+        for item in args.simulation:
+            if '=' not in item:
+                raise InvalidRequest('--simulation expects KEY=VALUE, got %r' % item)
+            k, v = item.split('=', 1)
+            if '.' in k:
+                # a nested key (passive_model.magnets.<M>.kind, initial_conditions.<node>) goes through --set rules,
+                # never a flat key with dots
+                _set_overrides(out, ['simulation.%s=%s' % (k[len('simulation.'):] if k.startswith('simulation.') else k, v)])
+                continue
+            try:
+                v = json.loads(v)
+            except ValueError:
+                pass
+            out.setdefault('simulation', {})[k] = v
+        from .naming import normalize_initial_conditions
+        normalize_initial_conditions(out)
+        from .generator import make_graph
+        make_graph(json.loads(json.dumps(out)))          # validates the overrides against the template
+        write_json(args.output, out)
+        return out, EXIT_OK
     if c == 'project':
-        from .catalog import default_project
+        from .catalog import default_project, new_project_hierarchy
         if Path(args.output).exists():
             raise FileExistsError('Project already exists: %s (choose a new --output)' % args.output)
         spec = None
@@ -295,6 +447,8 @@ def dispatch(args):
             spec, _ = validate(read_json(args.spec))
         out = default_project(args.family, args.variant, args.binding, spec=spec)
         out = _set_overrides(out, args.set)
+        if not any(key.partition('=')[0] == 'hierarchy' for key in (args.set or [])):
+            out['hierarchy'] = new_project_hierarchy(out['family'], out['variant'], out['naming'], out['binding'])
         write_json(args.output, out)
         return out, EXIT_OK
     if c == 'generate':
@@ -353,7 +507,8 @@ def dispatch(args):
             out = flow.converge(args.workspace, args.candidate, read_json(args.results), args.harmonics, args.tstab_ns, args.timeout)
             return out, (EXIT_OK if out.get('all_measured') else EXIT_MEASURE_FAILED)
         if c == 'flow-freeze':
-            return flow.freeze(args.workspace, args.candidate, read_json(args.results), read_json(args.convergence)), EXIT_OK
+            return flow.freeze(args.workspace, args.candidate, read_json(args.results), read_json(args.convergence), partial=args.partial,
+                               design_reference=read_json(args.design_ref) if args.design_ref else None), EXIT_OK
     if c == 'diagnose':
         from .site import describe
         from .catalog import list_families
@@ -363,7 +518,8 @@ def dispatch(args):
         return out, EXIT_OK
     if c == 'gui':
         from .ui import main as gui
-        return {'status': 'closed', 'exit': gui(workspace=args.workspace, project=args.project, runtime=args.runtime)}, EXIT_OK
+        return {'status': 'closed', 'exit': gui(workspace=args.workspace, project=args.project, runtime=args.runtime,
+                                                page=args.page)}, EXIT_OK
     from . import cli_ext
     return cli_ext.dispatch(args)
 
@@ -398,7 +554,25 @@ def main(argv=None):
     except ValueError:
         pass
     parser = build_parser()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    tail = None
+    if argv[:1] == ['native']:
+        # `launch native export|workspace ...`: the native Virtuoso schematic export (docs/SCHEMATIC.md),
+        # the same as `python -m vco_studio.native ...`
+        from . import native
+        try:
+            return native.main(argv[1:]) or EXIT_OK
+        except (ValueError, FileExistsError, FileNotFoundError, KeyError) as exc:
+            return _error('invalid_request', exc, EXIT_INVALID)
+        except Exception as exc:  # noqa: BLE001 - CLI boundary
+            return _error('operational', exc, EXIT_ERROR)
+    if argv[:2] == ['step', 'tool'] and '--' in argv:
+        # `launch step tool <name> --task T -- <tool arguments>`: the arguments after -- go to the tool unparsed
+        i = argv.index('--')
+        argv, tail = argv[:i], argv[i + 1:]
     args = parser.parse_args(argv)
+    if tail is not None:
+        args.argv = list(args.argv or []) + tail
     from .runner import SolverInterrupted
     try:
         payload, code = dispatch(args)

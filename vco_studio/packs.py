@@ -1,0 +1,1109 @@
+"""Structure packs: the registry of installed structure families (docs/PACKS.md, schema ``vco.pack.v1``).
+
+One structure family = one *schematic* pack (``<root>/schematic/<family>/``, id ``<family>``) and, later, one *layout*
+pack (``<root>/layout/<family>/``, id ``<family>.layout``). Each pack folder holds a ``pack.json`` manifest and the
+family's files (topologies, schematic draw/ui specs, paper figures, structure notes ...).
+
+Pack roots, searched in order (first hit wins per id; a pack shadowed from a lower-priority root is a warning listed by
+``launch pack list`` with both roots; two packs with one id at the same priority level are an error):
+  1. ``$VCO_PACKS_PATH`` (os.pathsep-separated),
+  2. ``packs_dirs`` of the site profile (config/site.json or $VCO_SITE; relative entries are repo-relative),
+  3. ``<repo>/packs`` (bundled; disabled with ``VCO_PACKS_BUNDLED=0``).
+
+    packs.installed(kind=None)        -> [Pack] in UI order (order, id)
+    packs.get(id)                     -> Pack or None
+    packs.require(family, kind)       -> Pack, else PackNotInstalled(family, kind)
+    packs.families(kind='schematic')  -> [Pack] ordered by ``order``
+    packs.collect(resource, kind=None)-> [Contribution] core part first, then packs by id
+    packs.resolve(ref)                -> Path of ``pack:<id>/<rel>``, ``core:<rel>`` or a legacy repo path
+    packs.reload()                    -> drop the cache (tests, UI after install/remove)
+
+Pack paths never enter a design identity (graph_hash, physical_identity, binding_identity, template hashes, job keys);
+logical references use ``pack:<id>/<rel>``. ``Pack.provenance()`` is for records only (never hashed).
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import zipfile
+from collections import namedtuple
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCHEMA = 'vco.pack.v1'
+SCHEMA_FILE = ROOT / 'data' / 'schemas' / 'vco.pack.v1.schema.json'
+KINDS = ('schematic', 'layout')
+BUNDLED = ROOT / 'packs'
+MANIFEST = 'pack.json'
+_ID = re.compile(r'^[a-z][a-z0-9_]*(\.layout)?$')
+
+Contribution = namedtuple('Contribution', 'owner pack value path')
+
+
+class PackNotInstalled(ValueError, LookupError):
+    """A structure family (or one of its packs) is not installed. Subclass of ValueError so every existing
+    `unknown family` handler (CLI invalid_request, audit scripts) keeps catching it."""
+
+    def __init__(self, family, kind='schematic', detail=None):
+        self.family, self.kind = family, kind
+        self.pack_id = pack_id(family, kind)
+        msg = ('Unknown topology family: %s; ' % family) if kind == 'schematic' else ''
+        msg += 'structure pack %s (pack %r, kind %s) is not installed' % (family, self.pack_id, kind)
+        if detail:
+            msg += ': ' + detail
+        msg += ('. Install it with `launch pack install <dir|zip>` or add its pack root to $VCO_PACKS_PATH or '
+                'config/site.json packs_dirs; `launch pack list` shows what is installed.')
+        super().__init__(msg)
+
+
+def pack_id(family, kind='schematic'):
+    return family + '.layout' if kind == 'layout' and not str(family).endswith('.layout') else family
+
+
+# ------------------------------------------------------------------------------------------------ roots
+
+def bundled_enabled():
+    return os.environ.get('VCO_PACKS_BUNDLED', '1').strip().lower() not in ('0', 'no', 'false', 'off')
+
+
+def roots():
+    """[(label, Path)] in search order."""
+    out = []
+    for p in os.environ.get('VCO_PACKS_PATH', '').split(os.pathsep):
+        if p.strip():
+            out.append(('env', Path(p).expanduser()))
+    try:
+        from .site import load
+        site_dirs = load().get('packs_dirs') or []
+    except Exception:  # noqa: BLE001 - a broken site profile must not hide the bundled packs
+        site_dirs = []
+    for p in site_dirs:
+        q = Path(str(p).replace('@repo', str(ROOT))).expanduser()
+        out.append(('site', q if q.is_absolute() else ROOT / q))
+    if bundled_enabled():
+        out.append(('bundled', BUNDLED))
+    seen, uniq = set(), []
+    for label, p in out:
+        key = str(p.resolve()) if p.exists() else str(p)
+        if key not in seen:
+            seen.add(key)
+            uniq.append((label, p))
+    return uniq
+
+
+# ------------------------------------------------------------------------------------------------ Pack
+
+class Pack:
+    def __init__(self, directory, manifest, root, source):
+        self.dir = Path(directory)
+        self.manifest = manifest
+        self.root = Path(root)
+        self.source = source
+        self.id = manifest['id']
+        self.kind = manifest['kind']
+        self.family = manifest['family']
+        self.version = manifest.get('version', '0.0.0')
+        self.order = manifest.get('order', 1000)
+        self.provides = manifest.get('provides') or {}
+        self._hooks = None
+
+    def __repr__(self):
+        return 'Pack(%s %s @ %s)' % (self.id, self.version, self.dir)
+
+    def text(self, key, lang='en'):
+        v = self.manifest.get(key)
+        if isinstance(v, dict):
+            return v.get(lang) or v.get('en') or v.get('zh') or next((x for x in v.values() if x), '')
+        return v or ''
+
+    def path(self, rel):
+        """Absolute path of a file inside the pack (no escape outside the pack folder)."""
+        rel = str(rel)
+        p = (self.dir / rel).resolve()
+        base = self.dir.resolve()
+        if p != base and base not in p.parents:
+            raise ValueError('path %r escapes pack %s' % (rel, self.id))
+        return p
+
+    def ref(self, rel):
+        return 'pack:%s/%s' % (self.id, str(rel).lstrip('/'))
+
+    def variants(self):
+        return list(self.provides.get('variants') or [])
+
+    def variant(self, variant=None):
+        """The variant entry (default: the first one); ValueError for an unknown variant."""
+        vs = self.variants()
+        if not vs:
+            raise ValueError('pack %s declares no variants' % self.id)
+        if variant is None:
+            return vs[0]
+        hit = next((v for v in vs if v['id'] == variant), None)
+        if hit is None:
+            raise ValueError('Unknown family variant: %s (pack %s has %s)' % (variant, self.id, ', '.join(v['id'] for v in vs)))
+        return hit
+
+    def file_for(self, variant, key):
+        """Path of a variant's file (``topology``, ``schematic``, ``ui``, ``template``) or None when not declared."""
+        rel = self.variant(variant).get(key)
+        return self.path(rel) if rel else None
+
+    def template(self, variant):
+        """Layout template of a variant (layout packs): ``variants[].template`` or ``templates/<variant>.json``."""
+        try:
+            rel = self.variant(variant).get('template')
+        except ValueError:
+            rel = None
+        p = self.path(rel or 'templates/%s.json' % variant)
+        if not p.is_file():
+            raise FileNotFoundError('pack %s has no layout template for variant %s (%s)' % (self.id, variant, p))
+        return p
+
+    def coefficients(self):
+        """Per-PDK x structure numbers (``provides.coefficients`` -> coefficients.json); {} when absent (part B)."""
+        rel = self.provides.get('coefficients')
+        if not rel:
+            return {}
+        p = self.path(rel)
+        return json.loads(p.read_text(encoding='utf-8')) if p.is_file() else {}
+
+    def hook(self, name, default=None):
+        """A named hook of this pack's Python module (``provides.hooks``), or ``default``."""
+        mod = self._hook_module()
+        return getattr(mod, name, default) if mod is not None else default
+
+    def _hook_module(self):
+        if self._hooks is not None:
+            return self._hooks or None
+        rel = self.provides.get('hooks')
+        if not rel:
+            self._hooks = False
+            return None
+        init = self.path(rel)
+        if init.is_dir():
+            init = init / '__init__.py'
+        name = 'vco_packs.' + self.id.replace('.', '_')
+        if 'vco_packs' not in sys.modules:
+            import types
+            pkg = types.ModuleType('vco_packs')
+            pkg.__path__ = []
+            sys.modules['vco_packs'] = pkg
+        spec = importlib.util.spec_from_file_location(name, init, submodule_search_locations=[str(init.parent)])
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+        self._hooks = mod
+        return mod
+
+    def has_code(self):
+        return bool(self.provides.get('hooks')) or any(self.dir.rglob('*.py'))
+
+    def manifest_digest(self):
+        """sha256 of the files manifest (canonical JSON of files_sha256); None when the pack has none."""
+        files = self.manifest.get('files_sha256')
+        if not files:
+            return None
+        return hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+    def provenance(self):
+        """Record of the pack used (autosize.json, freeze.json, delivery.json, native receipts). Never hashed."""
+        return {'id': self.id, 'kind': self.kind, 'version': self.version, 'files_sha256': self.manifest_digest(),
+                'root': str(self.root), 'source': self.source}
+
+    def summary_row(self):
+        return {'id': self.id, 'kind': self.kind, 'family': self.family, 'version': self.version, 'order': self.order,
+                'name': self.text('name'), 'variants': [v['id'] for v in self.variants()], 'root': str(self.root),
+                'source': self.source, 'path': str(self.dir), 'hooks': bool(self.provides.get('hooks'))}
+
+
+# ------------------------------------------------------------------------------------------------ discovery + cache
+
+_CACHE = {'sig': None, 'state': None}
+
+
+def _scan_candidates():
+    out = []
+    for label, root in roots():
+        for kind in KINDS:
+            kdir = root / kind
+            if not kdir.is_dir():
+                continue
+            for d in sorted(kdir.iterdir()):
+                m = d / MANIFEST
+                if m.is_file():
+                    out.append((label, root, kind, d, m))
+    return out
+
+
+def _signature():
+    sig = [os.environ.get('VCO_PACKS_PATH', ''), bundled_enabled()]
+    for label, root in roots():
+        sig.append(str(root))
+        for kind in KINDS:
+            kdir = root / kind
+            try:
+                sig.append(kdir.stat().st_mtime_ns)
+            except OSError:
+                sig.append(None)
+                continue
+            for d in sorted(kdir.iterdir()):
+                try:
+                    sig.append((d.name, (d / MANIFEST).stat().st_mtime_ns))
+                except OSError:
+                    pass
+    return tuple(sig)
+
+
+def _schema():
+    return json.loads(SCHEMA_FILE.read_text(encoding='utf-8'))
+
+
+def validate_manifest(manifest, directory=None, kind=None):
+    """Errors of one pack.json ([] = valid): JSON schema + id/kind/folder agreement + declared files exist."""
+    from .schemacheck import validate
+    errs = validate(manifest, _schema()) if isinstance(manifest, dict) else ['$: not an object']
+    if errs:
+        return errs
+    if manifest['id'] != pack_id(manifest['family'], manifest['kind']):
+        errs.append('id %r must be %r for kind %s' % (manifest['id'], pack_id(manifest['family'], manifest['kind']), manifest['kind']))
+    if kind is not None and manifest['kind'] != kind:
+        errs.append('pack of kind %s found under %s/' % (manifest['kind'], kind))
+    if directory is not None:
+        if Path(directory).name != manifest['family']:
+            errs.append('folder %s does not match family %s' % (Path(directory).name, manifest['family']))
+        for v in (manifest.get('provides') or {}).get('variants') or []:
+            for key in ('topology', 'schematic', 'ui', 'template'):
+                if v.get(key) and not (Path(directory) / v[key]).is_file():
+                    errs.append('variant %s: %s file %s missing' % (v['id'], key, v[key]))
+            for pdk, rel in (v.get('pdk_templates') or {}).items():
+                if not (Path(directory) / rel).is_file():
+                    errs.append('variant %s: pdk_templates.%s file %s missing' % (v['id'], pdk, rel))
+    return errs
+
+
+def _load():
+    sig = _signature()
+    if _CACHE['sig'] == sig and _CACHE['state'] is not None:
+        return _CACHE['state']
+    found, errors, duplicates, warnings = {}, [], [], []
+    for label, root, kind, d, m in _scan_candidates():
+        try:
+            manifest = json.loads(m.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as exc:
+            errors.append({'path': str(d), 'error': 'unreadable pack.json: %s' % exc})
+            continue
+        errs = validate_manifest(manifest, d, kind)
+        if errs:
+            errors.append({'path': str(d), 'error': '; '.join(errs)})
+            continue
+        if manifest['id'] in found:
+            first = found[manifest['id']]
+            # a pack in a higher-priority root (env before site before bundled) shadows the lower one: a warning, listed
+            # with both roots; two packs with one id at the same priority level are an error
+            same_level = first.source == label
+            duplicates.append({'id': manifest['id'], 'used': str(first.dir), 'used_root': str(first.root),
+                               'used_source': first.source, 'shadowed': str(d), 'shadowed_root': str(root),
+                               'shadowed_source': label, 'level': 'error' if same_level else 'warning'})
+            if same_level:
+                errors.append({'path': str(d), 'error': 'duplicate pack id %s at the same priority level (%s; used: %s)'
+                               % (manifest['id'], label, first.dir)})
+            else:
+                warnings.append({'path': str(d), 'warning': 'pack %s (%s root %s) is shadowed by %s (%s root %s)'
+                                 % (manifest['id'], label, root, first.dir, first.source, first.root)})
+            continue
+        found[manifest['id']] = Pack(d, manifest, root, label)
+    # a pack whose requirement is missing is unusable (a layout pack without its schematic pack): reported, not loaded
+    changed = True
+    while changed:
+        changed = False
+        for p in list(found.values()):
+            for req in p.manifest.get('requires') or []:
+                if req['id'] not in found:
+                    errors.append({'path': str(p.dir), 'error': 'pack %s requires %s, which is not installed (pack not '
+                                   'loaded)' % (p.id, req['id'])})
+                    found.pop(p.id, None)
+                    changed = True
+                    break
+    state = {'packs': found, 'errors': errors, 'duplicates': duplicates, 'warnings': warnings, 'derived': {}}
+    _CACHE.update(sig=sig, state=state)
+    return state
+
+
+def reload():
+    _CACHE.update(sig=None, state=None)
+    from . import site
+    site.reset_cache()
+
+
+def _sorted(items):
+    return sorted(items, key=lambda p: (p.order, p.id))
+
+
+def installed(kind=None):
+    return _sorted(p for p in _load()['packs'].values() if kind is None or p.kind == kind)
+
+
+def get(id):
+    return _load()['packs'].get(id)
+
+
+def has(family, kind='schematic'):
+    return get(pack_id(family, kind)) is not None
+
+
+def require(family, kind='schematic'):
+    p = get(pack_id(family, kind))
+    if p is None:
+        raise PackNotInstalled(family, kind)
+    return p
+
+
+def families(kind='schematic'):
+    return installed(kind)
+
+
+def errors():
+    return list(_load()['errors'])
+
+
+def warnings():
+    """Non-fatal registry notes: packs shadowed by a pack of the same id in a higher-priority root."""
+    return list(_load()['warnings'])
+
+
+def derived(name, build):
+    """``build()`` cached until the installed pack set changes (merged cards, coefficient tables ...)."""
+    cache = _load()['derived']
+    if name not in cache:
+        cache[name] = build()
+    return cache[name]
+
+
+def drop_derived(name=None):
+    st = _CACHE['state']
+    if st is not None:
+        if name is None:
+            st['derived'].clear()
+        else:
+            st['derived'].pop(name, None)
+
+
+def setting(family, section, key, default=None):
+    """A per-family setting of the schematic pack manifest (``pack.json`` ``<section>.<key>``), ``default`` when the pack
+    or the setting is absent. Sections: ``ui`` (UI flags), ``flags`` (flow flags), ``native`` (native export),
+    ``guidance`` (mechanism proposal)."""
+    pack = get(pack_id(family, 'schematic')) if family else None
+    if pack is None:
+        return default
+    return (pack.manifest.get(section) or {}).get(key, default)
+
+
+# ------------------------------------------------------------------------------------------------ shared resources
+
+# Core part of each merged resource: name -> callable returning a list of (value, path). Part B registers cards,
+# evidence, lookup, limits ...; layout registers regress_rows, net_vocab, modules.
+CORE_RESOURCES = {}
+
+
+def register_core(name, provider):
+    CORE_RESOURCES[name] = provider
+
+
+def _load_file(p):
+    if p.suffix == '.jsonl':
+        return [json.loads(line) for line in p.read_text(encoding='utf-8').splitlines() if line.strip()]
+    if p.suffix == '.json':
+        return json.loads(p.read_text(encoding='utf-8'))
+    return p.read_text(encoding='utf-8')
+
+
+def _expand(pack, spec):
+    """Contributions of one ``provides`` entry: a relative file path (loaded), a glob (each file), a list of those, or
+    inline data."""
+    if isinstance(spec, str):
+        if any(ch in spec for ch in '*?['):
+            return [(_load_file(p), p) for p in sorted(pack.dir.glob(spec)) if p.is_file()]
+        p = pack.path(spec)
+        if p.is_file():
+            return [(_load_file(p), p)]
+        if p.is_dir():
+            return [(None, p)]
+        return [(spec, None)]
+    if isinstance(spec, list) and spec and all(isinstance(x, str) for x in spec):
+        out = []
+        for x in spec:
+            out += _expand(pack, x)
+        return out
+    return [(spec, None)]
+
+
+def collect(resource, kind=None):
+    """Every contribution to a shared resource: the core part first, then each installed pack by id."""
+    out = []
+    provider = CORE_RESOURCES.get(resource)
+    if provider is not None:
+        for value, path in provider():
+            out.append(Contribution('core', None, value, path))
+    for p in sorted((p for p in _load()['packs'].values() if kind is None or p.kind == kind), key=lambda p: p.id):
+        if resource in p.provides:
+            for value, path in _expand(p, p.provides[resource]):
+                out.append(Contribution(p.id, p, value, path))
+    return out
+
+
+def _core_papers():
+    p = ROOT / 'data' / 'papers' / 'index.json'
+    return [(json.loads(p.read_text(encoding='utf-8')), p)] if p.is_file() else []
+
+
+register_core('papers', _core_papers)
+
+
+def papers():
+    """Merged paper records (vco.papers.v1 ``papers`` lists); each figure path is resolved to the owning pack."""
+    out = []
+    for c in collect('papers', 'schematic'):
+        if not isinstance(c.value, dict):
+            continue
+        base = (c.path.parent if c.path else ROOT / 'data' / 'papers')
+        for paper in c.value.get('papers') or []:
+            out.append(dict(paper, _figures_dir=str(base / 'figures'), _owner=c.owner))
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ coefficients / hooks
+
+ANY_PDK = '*'
+
+
+def coefficient_table(key):
+    """{pdk: {'<family>/<variant>' | '<family>': value}} of one coefficient over the installed schematic packs (pack id
+    order). ``coefficients.json`` schema: ``{pdk | "*": {"<family>/<variant>" | "family": {key: value}}}``; a pack's
+    ``family`` entry is keyed by its family id, entries naming another family are ignored (``verify`` reports them);
+    top-level keys starting with ``_`` are notes."""
+    def build():
+        out = {}
+        for p in sorted(installed('schematic'), key=lambda p: p.id):
+            for pdk, by in sorted(p.coefficients().items()):
+                if pdk.startswith('_') or not isinstance(by, dict):
+                    continue
+                for struct, vals in by.items():
+                    if not isinstance(vals, dict) or key not in vals:
+                        continue
+                    if struct != 'family' and struct.split('/')[0] != p.family:
+                        continue
+                    out.setdefault(pdk, {})[p.family if struct == 'family' else struct] = vals[key]
+        return out
+    return derived('coefficients:' + key, build)
+
+
+def coefficient_errors(pack):
+    errs = []
+    for pdk, by in pack.coefficients().items():
+        if pdk.startswith('_'):
+            continue
+        if not isinstance(by, dict):
+            errs.append('coefficients[%s] must be an object' % pdk)
+            continue
+        for struct in by:
+            if struct != 'family' and struct.split('/')[0] != pack.family:
+                errs.append('coefficients[%s][%s] names another family than %s' % (pdk, struct, pack.family))
+    return errs
+
+
+try:
+    from collections.abc import Mapping as _Mapping
+except ImportError:  # pragma: no cover
+    from collections import Mapping as _Mapping
+
+
+class CoefficientTable(_Mapping):
+    """Read-only, live view of one per-structure coefficient: the core values (defaults, the no-pack fallback) updated
+    with the installed packs' values. ``pdk=None``: ``{pdk: {structure: value}}``; ``pdk='*'`` (PDK-independent):
+    ``{structure: value}``. Re-read when the installed pack set changes."""
+
+    def __init__(self, key, core=None, pdk=None):
+        self.key, self.core, self.pdk = key, dict(core or {}), pdk
+
+    def _data(self):
+        def build():
+            t = coefficient_table(self.key)
+            if self.pdk is not None:
+                return dict(self.core, **t.get(self.pdk, {}))
+            out = {k: dict(v) if isinstance(v, dict) else v for k, v in self.core.items()}
+            for pdk, by in t.items():
+                if isinstance(out.get(pdk), dict):
+                    out[pdk].update(by)
+                else:
+                    out[pdk] = dict(by)
+            return out
+        return derived(('coefficient-view', self.key, self.pdk, json.dumps(self.core, sort_keys=True)), build)
+
+    def __getitem__(self, k):
+        return self._data()[k]
+
+    def __iter__(self):
+        return iter(self._data())
+
+    def __len__(self):
+        return len(self._data())
+
+    def __repr__(self):
+        return 'CoefficientTable(%s: %r)' % (self.key, self._data())
+
+
+def hook(family, name, default=None):
+    """Hook point ``name`` of a family's schematic pack (``provides.hooks`` module attribute), else the core ``default``."""
+    p = get(pack_id(family, 'schematic')) if family else None
+    return p.hook(name, default) if p is not None else default
+
+
+def ordered_rows(order, rows_by_owner):
+    """Merge per-owner row lists back into one list: ``order`` is the owner of each row in the original sequence
+    (core table descriptors keep it), so the merged list repeats the original order; rows of owners that are not
+    installed are skipped, rows beyond ``order`` (new packs, new rows) follow in owner order."""
+    its = {k: iter(v) for k, v in rows_by_owner.items()}
+    out = []
+    for owner in order or []:
+        it = its.get(owner)
+        if it is None:
+            continue
+        for row in it:
+            out.append(row)
+            break
+    for owner in sorted(its):
+        out.extend(its[owner])
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ references
+
+def resolve(ref):
+    """Path of a logical reference ``pack:<id>/<rel>`` / ``core:<rel>``, or of a legacy repo path that moved into a pack
+    (alias table built from each pack's ``legacy_paths``). Anything else is returned as a Path unchanged."""
+    text = str(ref)
+    if text.startswith('pack:'):
+        pid, _, rel = text[5:].partition('/')
+        p = get(pid)
+        if p is None:
+            fam, _, kind = pid.partition('.')
+            raise PackNotInstalled(fam, kind or 'schematic', 'reference %s' % text)
+        return p.path(rel)
+    if text.startswith('core:'):
+        return ROOT / text[5:]
+    path = Path(text)
+    if path.exists():
+        return path
+    alias = legacy_ref(text)
+    return resolve(alias) if alias else path
+
+
+def legacy_ref(path):
+    """``pack:<id>/<rel>`` for an old repo path (absolute under the repo, or repo-relative) whose file moved into a pack,
+    else None."""
+    text = str(path)
+    for base in (str(ROOT) + '/', '@repo/'):
+        if text.startswith(base):
+            text = text[len(base):]
+            break
+    else:
+        if Path(text).is_absolute():
+            # an old checkout elsewhere (…/vco-design-system/data/…): match on the repo-relative tail
+            m = re.search(r'/((?:data|docs)/.*)$', text)
+            if not m:
+                return None
+            text = m.group(1)
+    text = text.lstrip('./') if text.startswith('./') else text
+    for alias, target in alias_table().items():
+        if text == alias or (alias.endswith('/') and text.startswith(alias)):
+            return target + text[len(alias):] if alias.endswith('/') else target
+    return None
+
+
+def alias_table():
+    """Old repo-relative path (or prefix ending in /) -> ``pack:<id>/<rel>`` of every installed pack."""
+    out = {}
+    for p in installed():
+        for old, rel in (p.manifest.get('legacy_paths') or {}).items():
+            out[old] = p.ref(rel)
+    return dict(sorted(out.items(), key=lambda kv: -len(kv[0])))
+
+
+def ref_of(path):
+    """Logical reference of a file inside an installed pack (``pack:<id>/<rel>``) or the repo (``core:<rel>``)."""
+    p = Path(path).resolve()
+    for pack in installed():
+        base = pack.dir.resolve()
+        if base in p.parents:
+            return pack.ref(p.relative_to(base).as_posix())
+    if ROOT in p.parents:
+        return 'core:' + p.relative_to(ROOT).as_posix()
+    return str(path)
+
+
+def provenance(families_or_packs):
+    """Provenance list for records (never hashed): one entry per pack id, sorted."""
+    out = {}
+    for item in families_or_packs:
+        p = item if isinstance(item, Pack) else get(item)
+        if p is not None:
+            out[p.id] = p.provenance()
+    return [out[k] for k in sorted(out)]
+
+
+def record_provenance(record, family):
+    """``record`` with ``packs``: provenance of the schematic and layout packs of ``family`` (records only; never part of a
+    hash). Unchanged when the family has no installed pack."""
+    if not family or not isinstance(record, dict):
+        return record
+    prov = [p.provenance() for p in (get(pack_id(family, 'schematic')), get(pack_id(family, 'layout'))) if p is not None]
+    return dict(record, packs=prov) if prov else record
+
+
+def provenance_for(family, kind='schematic'):
+    p = get(pack_id(family, kind)) if family else None
+    return [p.provenance()] if p is not None else []
+
+
+# ------------------------------------------------------------------------------------------------ manifest / verify
+
+def file_manifest(directory):
+    """{relpath: sha256} of every file in a pack folder except pack.json and caches."""
+    d = Path(directory)
+    out = {}
+    for p in sorted(d.rglob('*')):
+        if not p.is_file() or p.name == MANIFEST or '__pycache__' in p.parts or p.suffix == '.pyc':
+            continue
+        out[p.relative_to(d).as_posix()] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return out
+
+
+def check_files(directory, manifest):
+    files = manifest.get('files_sha256')
+    if not files:
+        return ['files_sha256 missing']
+    have = file_manifest(directory)
+    errs = ['missing file %s' % k for k in sorted(set(files) - set(have))]
+    errs += ['unlisted file %s' % k for k in sorted(set(have) - set(files))]
+    errs += ['sha256 mismatch %s' % k for k in sorted(set(files) & set(have)) if files[k] != have[k]]
+    return errs
+
+
+def _api_ok(manifest):
+    from .site import version
+
+    def t(v):
+        return tuple(int(x) for x in re.findall(r'\d+', v)[:3])
+    errs = []
+    for key, what, have in (('ds', 'design system', version), ('layout', 'layout api', _layout_api)):
+        want = (manifest.get('api') or {}).get(key)
+        if not want:
+            continue
+        m = re.match(r'^\s*>=\s*([0-9.]+)\s*$', want)
+        if not m:
+            errs.append('unsupported api.%s requirement %r' % (key, want))
+        elif t(have()) < t(m.group(1)):
+            errs.append('needs %s %s, this is %s' % (what, want, have()))
+    return errs
+
+
+def _layout_api():
+    """Layout packs need the layout generator, which is not part of this release: no layout api version."""
+    return '0'
+
+
+def verify(id, selftest=True):
+    """Schema + files_sha256 + declared files + api check of an installed pack. Schematic packs: also every variant's
+    recipe, the coefficients and, with ``selftest``, the selftest (regenerate the reference projects, generator only).
+    Layout packs: also the static layout checks (mechanisms, hooks, extends, rows) and, with ``selftest``, the selftest
+    (Python plan only, no EDA)."""
+    p = get(id)
+    if p is None:
+        fam, _, kind = id.partition('.')
+        raise PackNotInstalled(fam, kind or 'schematic')
+    errs = validate_manifest(p.manifest, p.dir, p.kind) + check_files(p.dir, p.manifest) + _api_ok(p.manifest)
+    checks = {'schema': not validate_manifest(p.manifest, p.dir, p.kind), 'files_sha256': not check_files(p.dir, p.manifest),
+              'api': not _api_ok(p.manifest), 'selftest': 'not_declared'}
+    if p.kind == 'schematic':
+        from . import catalog
+        bad = []
+        for v in p.variants():
+            try:
+                catalog.recipe(p.family, v['id'])
+            except Exception as exc:  # noqa: BLE001 - reported
+                bad.append('%s: %s' % (v['id'], exc))
+        checks['recipes'] = not bad
+        errs += bad
+        cerr = coefficient_errors(p)
+        checks['coefficients'] = not cerr
+        errs += cerr
+    out = {}
+    if p.kind == 'schematic':
+        if selftest and p.provides.get('selftest'):
+            st = schematic_selftest(p)
+            checks['selftest'] = st['status']
+            out['selftest'] = st
+            errs += ['selftest case %s differs' % c for c in st.get('failed') or []]
+        elif p.provides.get('selftest'):
+            checks['selftest'] = 'skipped'
+    if p.kind == 'layout':
+        # layout packs hold layout-generator data; the generator is not part of this release
+        checks['layout'] = 'unavailable'
+        errs.append('layout pack %s: the layout generator is not part of this release' % p.id)
+    return dict({'schema': 'vco.pack.verify.v1', 'id': p.id, 'status': 'ok' if not errs else 'failed', 'checks': checks,
+                 'errors': errs, 'pack': p.summary_row()}, **out)
+
+
+SELFTEST_FILE = 'selftest.json'
+SELFTEST_SCHEMA = 'vco.pack.schematic_selftest.v1'
+NETLIST_FILES = ('circuit.scs', 'tb.scs')
+
+
+def _schematic_case(p, case, work):
+    """Generate one selftest case (generator only, no simulation): graph_hash, physical_identity, netlist sha256."""
+    from . import catalog, generator
+    project = catalog.default_project(p.family, case['variant'], case.get('binding', _default_binding()))
+    for k, v in (case.get('project_overrides') or {}).items():
+        project[k] = v
+    binding = project.get('binding')
+    data = json.loads(Path(binding).read_text(encoding='utf-8')) if isinstance(binding, str) else (binding or {})
+    data = generator.expand_model_paths(data)      # site tokens such as @repo/ in model include paths
+    missing = sorted({str(i['path']) for i in data.get('model_includes') or [] if not Path(str(i['path'])).is_file()})
+    if missing:                                    # a host without this PDK's model files: cannot generate, not a failure
+        return {'skipped': 'model files of binding %s not on this host: %s' % (case.get('binding', _default_binding()), missing[0])}
+    dest = Path(work) / case['id']
+    try:
+        generator.generate(project, str(dest))
+    except Exception as exc:  # noqa: BLE001 - reported as the case result
+        return {'error': '%s: %s' % (type(exc).__name__, exc)}
+    m = json.loads((dest / 'manifest.json').read_text(encoding='utf-8'))
+    return {'graph_hash': m.get('graph_hash'), 'physical_identity': m.get('physical_identity'),
+            'netlist_sha256': {n: hashlib.sha256((dest / n).read_bytes()).hexdigest() for n in NETLIST_FILES}}
+
+
+def _default_binding():
+    from .catalog import DEFAULT_BINDING
+    return DEFAULT_BINDING
+
+
+def schematic_selftest(p, write=False):
+    """Selftest of a schematic pack (``provides.selftest``, schema ``vco.pack.schematic_selftest.v1``): regenerate each
+    reference project (``catalog.default_project(family, variant, binding)``, generator only, no simulation) and compare
+    graph_hash, physical_identity and the sha256 of circuit.scs / tb.scs with the recorded values. A case whose PDK model
+    files are not on this host is ``skipped`` (never a failure). ``write``: record the values (creates the file with one
+    case per variant on the default binding and declares it in pack.json when absent; maintainers, after a reviewed change)."""
+    rel = p.provides.get('selftest')
+    if not rel and not write:
+        return {'status': 'not_declared', 'cases': []}
+    f = p.path(rel or SELFTEST_FILE)
+    if f.is_file():
+        doc = json.loads(f.read_text(encoding='utf-8'))
+    else:
+        doc = {'schema': SELFTEST_SCHEMA,
+               'note': 'launch pack verify %s: default project of each case (catalog.default_project(family, variant, '
+                       'binding)), generator only (no simulation); graph_hash, physical_identity and sha256 of '
+                       'circuit.scs / tb.scs. Record with `launch pack verify %s --write-selftest` only after a reviewed '
+                       'structure / generator change.' % (p.id, p.id),
+               'cases': [{'id': '%s-%s' % (v['id'], _default_binding()), 'variant': v['id'], 'binding': _default_binding()}
+                         for v in p.variants()]}
+    work = Path(tempfile.mkdtemp(prefix='vco-pack-selftest-'))
+    rows, bad, skipped = [], [], []
+    try:
+        for case in doc.get('cases') or []:
+            got = _schematic_case(p, case, work)
+            want = case.get('expect') or {}
+            if 'skipped' in got:
+                rows.append({'id': case['id'], 'ok': None, 'skipped': got['skipped'], 'expect': want})
+                skipped.append(case['id'])
+                continue
+            if write and 'error' not in got:
+                case['expect'] = want = got
+            ok = 'error' not in got and got == want
+            rows.append({'id': case['id'], 'ok': ok, 'got': got, 'expect': want})
+            if not ok:
+                bad.append(case['id'])
+    finally:
+        shutil.rmtree(str(work), ignore_errors=True)
+    if write:
+        f.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+        if not rel:
+            m = json.loads((p.dir / MANIFEST).read_text(encoding='utf-8'))
+            m.setdefault('provides', {})['selftest'] = SELFTEST_FILE
+            _write_manifest(p.dir / MANIFEST, m)
+            reload()
+    status = 'failed' if bad else ('skipped' if skipped and len(skipped) == len(rows) else 'ok')
+    return {'status': status, 'failed': bad, 'skipped': skipped, 'cases': rows}
+
+
+def write_selftest(id):
+    """Record the selftest values of a pack (schematic: generator goldens; layout: plan goldens), then files_sha256."""
+    p = get(id)
+    if p is None:
+        raise PackNotInstalled(*id.partition('.')[::2])
+    if p.kind == 'layout':
+        raise ValueError('layout pack %s: the layout generator is not part of this release' % id)
+    schematic_selftest(p, write=True)
+    return write_manifest(id)
+
+
+def write_manifest(id):
+    """Refresh files_sha256 of a pack in place (maintainers, after editing pack files)."""
+    p = get(id)
+    if p is None:
+        raise PackNotInstalled(*id.partition('.')[::2])
+    m = json.loads((p.dir / MANIFEST).read_text(encoding='utf-8'))
+    m['files_sha256'] = file_manifest(p.dir)
+    _write_manifest(p.dir / MANIFEST, m)
+    reload()
+    return {'id': id, 'files': len(m['files_sha256'])}
+
+
+def _write_manifest(path, m):
+    Path(path).write_text(json.dumps(m, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+
+# ------------------------------------------------------------------------------------------------ install / remove / export
+
+def _default_target_root():
+    for label, root in roots():
+        if label != 'bundled':
+            return root
+    return BUNDLED
+
+
+def _source_dir(src, tmp):
+    src = Path(src)
+    if src.is_file() and zipfile.is_zipfile(src):
+        with zipfile.ZipFile(src) as z:
+            for n in z.namelist():
+                if n.startswith('/') or '..' in Path(n).parts:
+                    raise ValueError('unsafe path in pack zip: %s' % n)
+            z.extractall(tmp)
+        hits = sorted(Path(tmp).rglob(MANIFEST), key=lambda p: len(p.parts))
+        if not hits:
+            raise ValueError('no pack.json in %s' % src)
+        return hits[0].parent
+    if (src / MANIFEST).is_file():
+        return src
+    raise ValueError('not a pack folder or zip (no pack.json): %s' % src)
+
+
+def source_info(src):
+    """What a pack folder / zip is before installing it (UI confirmation): id, kind, family, version and the Python
+    files it carries (installing those needs ``trust_code``). No checks beyond reading pack.json; ``install`` checks."""
+    with tempfile.TemporaryDirectory(prefix='vco-pack-') as tmp:
+        d = _source_dir(src, tmp)
+        m = json.loads((d / MANIFEST).read_text(encoding='utf-8'))
+        code = sorted(p.relative_to(d).as_posix() for p in d.rglob('*.py'))
+    return {'id': m.get('id'), 'kind': m.get('kind'), 'family': m.get('family'), 'version': m.get('version'),
+            'requires': [r.get('id') for r in m.get('requires') or []], 'code': code}
+
+
+def locations(id):
+    """Every pack root holding a pack with this id (the used one first, then shadowed copies): [(source, root, dir)]."""
+    st = _load()
+    out = []
+    p = st['packs'].get(id)
+    if p is not None:
+        out.append((p.source, str(p.root), str(p.dir)))
+    for d in st['duplicates']:
+        if d['id'] == id:
+            out.append((d['shadowed_source'], d['shadowed_root'], d['shadowed']))
+    return out
+
+
+def install(src, to=None, trust_code=False, force=False):
+    with tempfile.TemporaryDirectory(prefix='vco-pack-') as tmp:
+        d = _source_dir(src, tmp)
+        m = json.loads((d / MANIFEST).read_text(encoding='utf-8'))
+        errs = validate_manifest(m)
+        if errs:
+            raise ValueError('invalid pack.json: ' + '; '.join(errs))
+        errs = check_files(d, m) + _api_ok(m)
+        if errs:
+            raise ValueError('pack %s failed checks: %s' % (m['id'], '; '.join(errs)))
+        for req in m.get('requires') or []:
+            if get(req['id']) is None:
+                raise ValueError('pack %s requires %s, which is not installed' % (m['id'], req['id']))
+        code = sorted(p.relative_to(d).as_posix() for p in d.rglob('*.py'))
+        if code and not trust_code:
+            raise ValueError('pack %s carries Python code (%s): installing it runs that code; re-run with --trust-code '
+                             'after reviewing it' % (m['id'], ', '.join(code)))
+        existing = get(m['id'])
+        if existing is not None and not force:
+            raise FileExistsError('pack %s is already installed at %s (use pack remove first, or --force to shadow)'
+                                  % (m['id'], existing.dir))
+        root = Path(to) if to else _default_target_root()
+        dest = root / m['kind'] / m['family']
+        if dest.exists():
+            raise FileExistsError('target exists: %s' % dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(d, dest)
+    reload()
+    in_path = any(Path(r).resolve() == root.resolve() for _, r in roots())
+    return {'status': 'installed', 'id': m['id'], 'version': m.get('version'), 'path': str(dest), 'root': str(root),
+            'hooks': code, 'root_searched': in_path,
+            'note': None if in_path else 'root %s is not searched: add it to $VCO_PACKS_PATH or site packs_dirs' % root}
+
+
+def dependents(id):
+    return sorted(p.id for p in installed() if any(r['id'] == id for r in p.manifest.get('requires') or []))
+
+
+def remove(id, root=None, force=False):
+    if root is not None:
+        cand = [(lbl, r) for lbl, r in roots() if Path(r).resolve() == Path(root).resolve()] or [('given', Path(root))]
+        fam, _, kind = id.partition('.')
+        kind = kind or 'schematic'
+        target = Path(cand[0][1]) / kind / fam
+        if not (target / MANIFEST).is_file():
+            raise PackNotInstalled(fam, kind, 'not found under %s' % root)
+    else:
+        p = get(id)
+        if p is None:
+            fam, _, kind = id.partition('.')
+            raise PackNotInstalled(fam, kind or 'schematic')
+        target = p.dir
+    deps = dependents(id)
+    if deps and not force:
+        raise ValueError('pack %s is required by %s; remove those first or use --force' % (id, ', '.join(deps)))
+    shutil.rmtree(target)
+    reload()
+    return {'status': 'removed', 'id': id, 'path': str(target), 'dependents_left': deps}
+
+
+def export(id, out):
+    p = get(id)
+    if p is None:
+        fam, _, kind = id.partition('.')
+        raise PackNotInstalled(fam, kind or 'schematic')
+    m = json.loads((p.dir / MANIFEST).read_text(encoding='utf-8'))
+    m['files_sha256'] = file_manifest(p.dir)
+    out = Path(out)
+    if out.exists():
+        raise FileExistsError(str(out))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    prefix = '%s/%s/' % (p.kind, p.family)
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr(prefix + MANIFEST, json.dumps(m, ensure_ascii=False, indent=2) + '\n')
+        for rel in m['files_sha256']:
+            z.write(p.dir / rel, prefix + rel)
+    return {'status': 'exported', 'id': id, 'out': str(out), 'files': len(m['files_sha256']),
+            'files_sha256': hashlib.sha256(json.dumps(m['files_sha256'], sort_keys=True, separators=(',', ':')).encode()).hexdigest()}
+
+
+def new(family, kind='schematic', to=None):
+    if not re.match(r'^[a-z][a-z0-9_]*$', family):
+        raise ValueError('family id must match [a-z][a-z0-9_]*')
+    root = Path(to) if to else _default_target_root()
+    dest = root / kind / family
+    if dest.exists():
+        raise FileExistsError(str(dest))
+    pid = pack_id(family, kind)
+    m = {'schema': SCHEMA, 'id': pid, 'kind': kind, 'family': family,
+         'name': {'zh': family, 'en': family}, 'summary': {'zh': '', 'en': ''}, 'version': '0.1.0', 'order': 1000,
+         'api': {'ds': '>=' + _ds_version()}, 'requires': [] if kind == 'schematic' else [{'id': family, 'version': '>=0.1.0'}],
+         'license': 'UNLICENSED', 'provides': {'variants': []}}
+    if kind == 'schematic':
+        (dest / 'topologies').mkdir(parents=True)
+        (dest / 'schematic').mkdir()
+    else:
+        (dest / 'templates').mkdir(parents=True)
+    m['files_sha256'] = file_manifest(dest)
+    _write_manifest(dest / MANIFEST, m)
+    reload()
+    return {'status': 'created', 'id': pid, 'path': str(dest),
+            'next': 'add variants to provides.variants (topology/schematic/ui files), then `launch pack verify %s --write-manifest`' % pid}
+
+
+def _ds_version():
+    from .site import version
+    return '.'.join(version().split('.')[:2] + ['0'])
+
+
+def listing():
+    st = _load()
+    return {'schema': 'vco.pack.list.v1', 'roots': [{'source': l, 'path': str(r), 'exists': r.is_dir()} for l, r in roots()],
+            'packs': [dict(p.summary_row(), shadows=[d['shadowed'] for d in st['duplicates'] if d['id'] == p.id])
+                      for p in installed()], 'duplicates': st['duplicates'], 'warnings': st['warnings'],
+            'errors': st['errors'], 'status': 'ok' if not st['errors'] else 'error'}
+
+
+def info(id):
+    p = get(id)
+    if p is None:
+        fam, _, kind = id.partition('.')
+        raise PackNotInstalled(fam, kind or 'schematic')
+    out = dict(p.summary_row(), manifest={k: v for k, v in p.manifest.items() if k != 'files_sha256'},
+               files=len(p.manifest.get('files_sha256') or {}), files_sha256=p.manifest_digest(),
+               required_by=dependents(p.id))
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ CLI
+
+def cli_register(sub):
+    c = sub.add_parser('pack', help='structure packs: list / info / verify / install / remove / export / new',
+                       description='Structure packs (one family = one schematic pack + one layout pack).')
+    ps = c.add_subparsers(dest='pack_command', metavar='<pack command>')
+    ps.required = True
+    ps.add_parser('list', help='installed packs, pack roots, duplicates and errors')
+    x = ps.add_parser('info', help='manifest of one pack')
+    x.add_argument('id')
+    x = ps.add_parser('verify', help='schema, files_sha256, api and recipe checks of one pack + its selftest '
+                      '(schematic: generator goldens, no simulation; layout: layout checks + Python plan goldens)')
+    x.add_argument('id')
+    x.add_argument('--write-manifest', action='store_true', help='refresh files_sha256 first (maintainers)')
+    x.add_argument('--no-selftest', action='store_true', help='skip the selftest (schematic: regenerate the reference '
+                   'projects; layout: plans)')
+    x.add_argument('--write-selftest', action='store_true', help='record the selftest values first, then refresh '
+                   'files_sha256 (maintainers, after a reviewed structure / template / generator change)')
+    x = ps.add_parser('install', help='install a pack folder or zip into a pack root')
+    x.add_argument('source')
+    x.add_argument('--to', help='pack root (default: first $VCO_PACKS_PATH / site packs_dirs root, else bundled)')
+    x.add_argument('--trust-code', action='store_true', help='required when the pack carries Python hooks')
+    x.add_argument('--force', action='store_true', help='install even when the id is installed elsewhere (shadowing)')
+    x = ps.add_parser('remove', help='remove an installed pack')
+    x.add_argument('id')
+    x.add_argument('--from', dest='root', help='pack root to remove it from (default: where it is resolved)')
+    x.add_argument('--force', action='store_true', help='remove even when another pack requires it')
+    x = ps.add_parser('export', help='zip a pack (writes files_sha256 into the zipped pack.json)')
+    x.add_argument('id')
+    x.add_argument('--out', required=True)
+    x = ps.add_parser('new', help='scaffold a new pack')
+    x.add_argument('family')
+    x.add_argument('--kind', choices=KINDS, default='schematic')
+    x.add_argument('--to', help='pack root')
+
+
+def cli_dispatch(args):
+    if getattr(args, 'command', None) != 'pack':
+        return None
+    c = args.pack_command
+    if c == 'list':
+        out = listing()
+        return out, (0 if out['status'] == 'ok' else 1)
+    if c == 'info':
+        return info(args.id), 0
+    if c == 'verify':
+        if getattr(args, 'write_selftest', False):
+            write_selftest(args.id)
+        elif args.write_manifest:
+            write_manifest(args.id)
+        out = verify(args.id, selftest=not getattr(args, 'no_selftest', False))
+        return out, (0 if out['status'] == 'ok' else 1)
+    if c == 'install':
+        return install(args.source, args.to, trust_code=args.trust_code, force=args.force), 0
+    if c == 'remove':
+        return remove(args.id, args.root, force=args.force), 0
+    if c == 'export':
+        return export(args.id, args.out), 0
+    if c == 'new':
+        return new(args.family, args.kind, args.to), 0
+    raise ValueError('unknown pack command %s' % c)

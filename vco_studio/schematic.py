@@ -1,7 +1,7 @@
 """Schematic packaging: hierarchy, symbols, placement, wires, preview and checks.
 
 The electrical graph used for simulation is never modified.  A per-variant
-packaging spec (data/schematic/<family>/<variant>.json) groups top-level
+packaging spec (packs/schematic/<family>/schematic/<variant>.json) groups top-level
 primitives into reusable modules (inductor, gm core, bias, arrays), and gives
 the top-level placement and wiring.  `package()` returns an ordinary graph
 (subcircuits + instances + ports) whose flattened netlist is proven identical
@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 
 from .common import ROOT, read_json
+from . import naming
 
 GRID = 0.0625
 SPEC_DIR = ROOT / 'data' / 'schematic'
@@ -60,18 +61,30 @@ def place_point(inst, x, y):
 # ---------------------------------------------------------------- spec / packaging
 
 def pack_dirs():
-    """Structure-pack folders, searched in order: $VCO_STUDIO_SCHEMATIC_DIR (os.pathsep list), data/schematic."""
+    """Override folders searched before the installed structure packs: $VCO_STUDIO_SCHEMATIC_DIR (os.pathsep list),
+    each laid out <dir>/<family>/<variant>[.ui].json."""
     import os
-    dirs = [Path(p).expanduser() for p in os.environ.get('VCO_STUDIO_SCHEMATIC_DIR', '').split(os.pathsep) if p]
-    return dirs + [SPEC_DIR]
+    return [Path(p).expanduser() for p in os.environ.get('VCO_STUDIO_SCHEMATIC_DIR', '').split(os.pathsep) if p]
+
+
+_PACK_KEYS = {'.json': 'schematic', '.ui.json': 'ui'}
 
 
 def pack_file(family, variant, suffix='.json'):
+    """Packaging spec (.json) or drawing (.ui.json) of a structure: $VCO_STUDIO_SCHEMATIC_DIR overrides first, then the
+    family's schematic pack (packs/schematic/<family>/schematic/<variant>...). None when neither has it."""
     for d in pack_dirs():
         p = d / family / (variant + suffix)
         if p.is_file():
             return p
-    return None
+    from . import packs
+    pack = packs.get(family)
+    if pack is None or pack.kind != 'schematic' or variant not in [v['id'] for v in pack.variants()]:
+        return None
+    key = _PACK_KEYS.get(suffix)
+    rel = pack.variant(variant).get(key) if key else None
+    p = pack.path(rel) if rel else pack.path('schematic/' + variant + suffix)
+    return p if p.is_file() else None
 
 
 def spec_path(family, variant):
@@ -108,7 +121,8 @@ def auto_spec(graph):
             mem += [x for x in ('RSL' + w[1:], w, 'RPL' + w[1:]) if x in names]
         mem += [i['name'] for i in insts if i['role'] == 'mutual' and i['parameters']['ind1'] in members]
         tag = str(k + 1) if len(groups) > 1 else ''
-        modules.append({'name': 'L' + ('_' + tag if tag else '_IND'), 'cell': 'IND' + ('_' + tag if tag else ''),
+        # a single magnet is the tank (L_TANK / IND_TANK, the names the structure packs use); several are numbered
+        modules.append({'name': 'L_' + (tag or 'TANK'), 'cell': 'IND_' + (tag or 'TANK'),
                         'kind': 'inductor', 'members': mem, 'ports': None})
     mos = [i for i in insts if i['role'] in ('nmos', 'pmos')]
     used = set()
@@ -179,16 +193,32 @@ def package(graph, spec):
         bound = set(ports.values())
         if not (set(external) <= bound <= inner_nets):
             raise ValueError('Module %s ports %s must bind every external net %s (extra ports may expose internal nets only)' % (mod['name'], sorted(bound), external))
-        if len(bound) != len(ports):
-            raise ValueError('Module %s binds one net to two ports' % mod['name'])
+        # split ports: one net exposed as several ports (e.g. the two coil centre taps PCT / SCT of a
+        # transformer that the graph joins in one node MID); every member terminal on that net is
+        # assigned to the port whose 'port_members' list holds the member, the parent joins the ports.
+        split = mod.get('port_members') or {}
+        dup = {n for n in bound if sum(1 for v in ports.values() if v == n) > 1}
+        for net in dup:
+            names = [p for p, v in ports.items() if v == net]
+            if any(p not in split for p in names):
+                raise ValueError('Module %s binds one net to two ports' % mod['name'])
+            users = {m for p in names for m in split[p]}
+            on_net = {i['name'] for i in inner if net in _nets_of(i)}
+            if users != on_net or sum(len(split[p]) for p in names) != len(users):
+                raise ValueError('Module %s port_members of %s must list every member on %s exactly once (%s)'
+                                 % (mod['name'], names, net, sorted(on_net)))
+        if set(split) - {p for p, v in ports.items() if v in dup}:
+            raise ValueError('Module %s port_members names ports that do not share a net' % mod['name'])
         order = mod.get('port_order') or sorted(ports)
         if sorted(order) != sorted(ports):
             raise ValueError('Module %s port_order differs from ports' % mod['name'])
-        inv = {net: port for port, net in ports.items()}
+        inv = {net: port for port, net in ports.items() if net not in dup}
+        member_port = {(m, ports[p]): p for p in split for m in split[p]}
         sub_instances = []
         for inst in inner:
             item = copy.deepcopy(inst)
-            item['nodes'] = {k: inv.get(str(v), str(v)) for k, v in inst['nodes'].items()}
+            item['nodes'] = {k: member_port.get((inst['name'], str(v)), inv.get(str(v), str(v)))
+                             for k, v in inst['nodes'].items()}
             sub_instances.append(item)
         sub = {'name': mod['cell'], 'ports': [{'name': p, 'direction': 'inputOutput'} for p in order],
                'instances': sub_instances, 'parameters': {}, 'kind': mod.get('kind', 'module')}
@@ -323,6 +353,26 @@ def flatten(graph):
                 out[prefix + inst['name']] = {'role': inst['role'], 'params': params, 'nodes': nodes,
                                               'ideal': bool(inst.get('ideal'))}
     walk(graph, '', {}, top_env)
+    shorts = [path for path, dev in out.items() if dev['role'] == 'short']
+    if shorts:
+        # Ideal branches are exact zero-voltage ties. Prefer a top-level port
+        # as the representative so equivalence also checks external terminals.
+        aliases = {}
+        ports = {p['name'] for p in graph['ports']}
+        def root(net):
+            while net in aliases:
+                net = aliases[net]
+            return net
+        for path in shorts:
+            p, n = (root(v) for v in out.pop(path)['nodes'].values())
+            if p != n:
+                if n in ports and p not in ports:
+                    p, n = n, p
+                if p in ports and n in ports:
+                    raise ValueError('Ideal view shorts together two top ports: %s / %s' % (p, n))
+                aliases[n] = p
+        for dev in out.values():
+            dev['nodes'] = {term: root(net) for term, net in dev['nodes'].items()}
     return out
 
 
@@ -332,13 +382,16 @@ def _path_normalizer(packaged, spec):
     rename = {v: k for k, v in spec.get('rename', {}).items()}
     inner = {cell: {v: k for k, v in ren.items()} for cell, ren in spec.get('rename_in', {}).items()}
     subs = {s['name']: s for s in packaged.get('subcircuits', [])}
+    by_cell = {s['name']: {i['name']: i for i in s['instances']} for s in [packaged] + list(subs.values())}
 
     def norm(path):
         parts = path.split('.')
         res = []
         g = packaged
+        if packaged.get('hierarchy') == 'split' and parts[0] in ('Active_TOP', 'Passive_TOP') and len(parts) > 1:
+            g = subs[by_cell[g['name']][parts.pop(0)]['master']]
         for i, part in enumerate(parts):
-            inst = next((x for x in g['instances'] if x['name'] == part), None)
+            inst = by_cell[g['name']].get(part)
             cell = g['name']
             if i == 0 and part in mods:
                 g = subs[inst['master']] if inst else g
@@ -572,7 +625,72 @@ def sym_diff_inductor(ports=('P', 'N', 'CT'), rx=0.75, ry=0.75, legs=0.375, gap=
     return {'shapes': shapes, 'pins': pins}
 
 
-def sym_two_terminal_inductor(ports=('P', 'N'), title='L'):
+def _bbox_pts(pts):
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _scaled(pts, f, c):
+    return [[snap(c[0] + (x - c[0]) * f), snap(c[1] + (y - c[1]) * f)] for x, y in pts]
+
+
+def _cross_mark(x, y, d=0.0625):
+    return [{'t': 'line', 'pts': [[x - d, y - d], [x + d, y + d]], 'layer': 'device'},
+            {'t': 'line', 'pts': [[x - d, y + d], [x + d, y - d]], 'layer': 'device'}]
+
+
+def restyle_magnet(sym, shape, outlines=None):
+    """A magnetic symbol redrawn for the structure's symbol shape (Flux contract: one fixed port set per class, the
+    shape per structure). The pins, pin stubs and labels stay; each winding outline (a 'device' polyline of six or more
+    points that touches no pin, or the given ``outlines`` indices) is redrawn for ``shape``:
+
+    * ``inductor_symmetric``: the outline with a crossover mark opposite its opening;
+    * ``inductor_spiral``: the outline plus an inner turn (0.6 x) joined to its second end: a spiral;
+    * ``transformer_coplanar``: every outline kept (windings interleaved in one plane), crossover marks;
+    * ``transformer_stacked``: every outline drawn at the largest outline's size (windings on top of each other, offset
+      by a hair), joined back to its original ends;
+    * any other id: the outline kept;
+    plus a small caption of the shape. Returns a new symbol dict."""
+    s = copy.deepcopy(sym)
+    pins = [tuple(v) for v in s['pins'].values()]
+
+    def touches(sh):
+        return any(abs(p[0] - q[0]) < 1e-6 and abs(p[1] - q[1]) < 1e-6 for p in sh.get('pts') or [] for q in pins)
+    idx = outlines if outlines is not None else [k for k, sh in enumerate(s['shapes'])
+                                                  if sh.get('t') == 'line' and len(sh.get('pts') or []) >= 6 and not touches(sh)]
+    if not idx:
+        return s
+    rings = [s['shapes'][k]['pts'] for k in idx]
+    boxes = [_bbox_pts(r) for r in rings]
+    big = max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+    keep = [sh for k, sh in enumerate(s['shapes']) if k not in set(idx)]
+    new = []
+    for n, (ring, b) in enumerate(zip(rings, boxes)):
+        c = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
+        top_open = ring[0][1] > c[1] and ring[-1][1] > c[1]
+        far_y = b[1] if top_open else b[3]
+        if shape == 'transformer_stacked':
+            f = (big[2] - big[0]) / max(b[2] - b[0], 1e-9)
+            d = GRID if n % 2 else -GRID
+            moved = [[snap(x + d), snap(y + d)] for x, y in _scaled(ring, f, c)]
+            new.append({'t': 'line', 'pts': moved, 'layer': 'device'})
+            new.append({'t': 'line', 'pts': [moved[0], ring[0]], 'layer': 'device'})
+            new.append({'t': 'line', 'pts': [moved[-1], ring[-1]], 'layer': 'device'})
+            continue
+        new.append({'t': 'line', 'pts': ring, 'layer': 'device'})
+        if shape == 'inductor_spiral':
+            inner = _scaled(ring, 0.6, c)
+            new.append({'t': 'line', 'pts': inner, 'layer': 'device'})
+            new.append({'t': 'line', 'pts': [inner[-1], ring[-1]], 'layer': 'device'})
+        elif shape in ('inductor_symmetric', 'transformer_coplanar'):
+            new.extend(_cross_mark(c[0], far_y))
+    caption = shape.split('_', 1)[-1].upper()
+    new.append(_lbl(snap((big[0] + big[2]) / 2.0), snap(big[1] + (big[3] - big[1]) * 0.8), caption, 0.05, 'centerCenter', 'device'))
+    s['shapes'] = keep + new
+    return s
+
+
+def sym_two_terminal_inductor(ports=('P', 'N'), title='LT'):
     """Single winding drawn as a vertical coil: P on top, N at bottom."""
     p, n = ports
     shapes = [{'t': 'line', 'pts': [[0, 0], [0, -0.125]], 'layer': 'device'},
@@ -593,7 +711,7 @@ def master_symbols():
 
 
 def ideal_master(role):
-    return {'cap': 'analogLib/cap', 'res': 'analogLib/res', 'ind': 'analogLib/ind', 'mutual': 'analogLib/mind'}.get(role)
+    return {'cap': 'analogLib/cap', 'res': 'analogLib/res', 'ind': 'analogLib/ind', 'mutual': 'analogLib/mind', 'short': 'analogLib/iprobe'}.get(role)
 
 
 TERM_ALIASES = {'p': 'PLUS', 'n': 'MINUS', 'd': 'D', 'g': 'G', 's': 'S', 'b': 'B'}
@@ -605,7 +723,7 @@ def primitive_pins(inst, binding, geometry):
         key = ideal_master(inst['role'])
         terms = {'p': 'PLUS', 'n': 'MINUS'} if inst['role'] != 'mutual' else {}
     else:
-        b = binding['roles'][inst['role']]
+        b = binding['roles'][inst.get('binding_role') or inst['role']]
         key = b['library'] + '/' + b['cell']
         terms = b['terminals']
     geo = geometry.get(key)
@@ -740,8 +858,12 @@ def connectivity_check(cell):
         name = sorted(names)[0] if names else None
         for m in members:
             actual_net[m] = name
+    def bound(inst):
+        # a graph terminal the bound master does not have (a 2-terminal PDK capacitor for the graph's p/n/b cap):
+        # it is not drawn and not netlisted (the binding's netlist_terminal_order), so it is not checked
+        return {t: n for t, n in inst['nodes'].items() if 'pins' not in inst or t in inst['pins']}
     for inst in cell['instances']:
-        for term, net in inst['nodes'].items():
+        for term, net in bound(inst).items():
             got = actual_net.get((inst['name'], term), None)
             if got is None:
                 # unnamed group: fine only if every member of the group expects one common net and it is not split
@@ -758,7 +880,7 @@ def connectivity_check(cell):
     # each net must be one group (no splits)
     expected_groups = {}
     for inst in cell['instances']:
-        for term, net in inst['nodes'].items():
+        for term, net in bound(inst).items():
             expected_groups.setdefault(str(net), set()).add(find(('t', inst['name'], term)))
     for net, roots in expected_groups.items():
         named_roots = by_net.get(net, set())
@@ -777,23 +899,393 @@ INNER_RENAME = {'inv': {'M0': 'MP', 'M1': 'MN'},
                 'CT_R3U_aux': {'M0': 'MSW', 'I0': 'INV', 'R1': 'RBN', 'C2': 'CP'}}
 
 
+SCALED_CELL_RE = re.compile(r'CT_R3B(\d+)_(main|aux)$')
+INV_X_RE = re.compile(r'inv_x(\d+)$')
+
+
+def cell_suffix(name):
+    """Schematic cell suffix of a shared graph subcircuit: replicate units CTU_<REG>, scaled bit cells CTB<k>_<REG>
+    (bank_style scaled, docs/SCHEMATIC.md "Bank styles"), inverters INV / INV_X<n>; None for family cells."""
+    if name in CELL_SUFFIX:
+        return CELL_SUFFIX[name]
+    m = SCALED_CELL_RE.match(name)
+    if m:
+        return 'CTB%s_%s' % (m.group(1), m.group(2).upper())
+    m = INV_X_RE.match(name)
+    if m:
+        return 'INV_X' + m.group(1)
+    return None
+
+
 def default_spec_parts(graph):
     """Cell suffixes and inner instance names shared by every family."""
     cells, inner = {}, {}
     for sub in graph.get('subcircuits', []):
-        if sub['name'] in CELL_SUFFIX:
-            cells[sub['name']] = CELL_SUFFIX[sub['name']]
-        if sub['name'] in INNER_RENAME:
-            inner[CELL_SUFFIX[sub['name']]] = INNER_RENAME[sub['name']]
+        suffix = cell_suffix(sub['name'])
+        if suffix:
+            cells[sub['name']] = suffix
+        m = SCALED_CELL_RE.match(sub['name']) or INV_X_RE.match(sub['name'])
+        key = ('CT_R3U_' + m.group(2)) if m and sub['name'].startswith('CT_R3B') else ('inv' if m else sub['name'])
+        if key in INNER_RENAME:
+            inner[suffix] = INNER_RENAME[key]
         if re.fullmatch(r'CT_R3_(main|aux)', sub['name']):
-            inner[CELL_SUFFIX[sub['name']]] = {i['name']: 'U' + i['name'][1:] for i in sub['instances']}
+            # replicate: I<bit>_<j> -> U<bit>_<j>; per-bit cells keep IB<k> (an instance B<k> collides with the bit
+            # pin/net B<k>: Virtuoso Check warnings)
+            inner[CELL_SUFFIX[sub['name']]] = {i['name']: (i['name'] if re.fullmatch(r'IB\d+', i['name']) else 'U' + i['name'][1:])
+                                               for i in sub['instances']}
     return cells, inner
+
+
+def alias(name, family, variant, scope='top'):
+    """Translate a v1 schematic name to v2 in the given scope."""
+    return naming.translate(name, family, variant, scope)
+
+
+def reverse_alias(name, family, variant, scope='top'):
+    return naming.translate(name, family, variant, scope, reverse=True)
+
+
+def override_path(path, graph):
+    """Resolve a packaged cell/device knob to its existing electrical-graph key."""
+    import warnings
+    family, variant = graph['family'], graph['variant']
+    scope, device = path.split('/', 1)
+    cells, inner = default_spec_parts(graph)
+    sub = next((s for s in graph['subcircuits'] if cells.get(s['name']) == scope), None)
+    if sub is not None:
+        renames = {new: old for old, new in inner.get(scope, {}).items()}
+        if scope == 'CTU_AUX':
+            names = {i['name'] for i in sub['instances']}
+            for old in names & {'R0', 'C3', 'R1'}:
+                v1 = INNER_RENAME['CT_R3U_aux'].get(old, old)
+                v2 = alias(v1, family, variant, 'aux_unit')
+                renames[v2] = old
+        current = sub['name'] + '/' + renames.get(device, device)
+    else:
+        spec = load_spec(family, variant, graph)
+        module = next((m for m in spec.get('modules', []) if m['name'] == scope), None)
+        if not module or device not in module['members']:
+            return path
+        current = graph['name'] + '/' + device
+    warnings.warn(f'{family}/{variant}: {path} is an alias for {current}', stacklevel=2)
+    return current
+
+
+def _rename_symbol(sym, rename):
+    if 'pins' in sym:
+        sym['pins'] = {rename(p): xy for p, xy in sym['pins'].items()}
+    for shape in sym.get('shapes', []):
+        if shape['t'] == 'label':
+            shape['text'] = rename(shape['text'])
+    for key in ('pins', 'ports'):
+        if key in sym.get('args', {}):
+            sym['args'][key] = [rename(p) for p in sym['args'][key]]
+
+
+def _v2_spec(graph, spec):
+    family, variant = graph['family'], graph['variant']
+    used = {}
+
+    def renamed(old, scope, prefix=''):
+        new = alias(old, family, variant, scope)
+        if new != old:
+            used[prefix + old] = prefix + new
+        return new
+
+    def net(old):
+        return alias(old, family, variant)
+
+    def inst(old):
+        return renamed(old, 'instance')
+
+    spec['rename'] = {old: inst(new) for old, new in spec.get('rename', {}).items()}
+    for mod in spec.get('modules', []):
+        ports = mod.get('ports')
+        if ports is None:
+            continue
+        cell = mod['cell']
+
+        def port(old):
+            return renamed(old, cell, cell + '/')
+
+        mod['ports'] = {port(p): net(n) for p, n in ports.items()}
+        order = mod.get('port_order', sorted(ports))
+        if cell == 'IND_XFMR':
+            mod['port_order'] = ['P1', 'P2', 'PCT', 'S1', 'S2', 'SCT']
+        elif cell == 'IND_HEAD':
+            mod['port_order'] = ['P', 'N', 'CT']
+        else:
+            mod['port_order'] = [port(p) for p in order]
+        if 'port_members' in mod:
+            mod['port_members'] = {port(p): members for p, members in mod['port_members'].items()}
+        if cell in spec.get('symbols', {}):
+            _rename_symbol(spec['symbols'][cell], port)
+
+    plan = spec.get('top')
+    if plan:
+        plan['instances'] = {inst(k): v for k, v in plan['instances'].items()}
+        plan['pins'] = {net(k): v for k, v in plan.get('pins', {}).items()}
+        for item in plan.get('labels', []) + plan.get('wires', []):
+            if 'net' in item:
+                item['net'] = net(item['net'])
+    if spec.get('top_symbol'):
+        _rename_symbol(spec['top_symbol'], net)
+    spec['naming_aliases'] = used
+
+
+def _tail_spec(graph, spec):
+    """Packaging of a design with a tail-resistor array (vco_studio/tailres.py): the core sources left the rail for
+    the array's source net (SN / SP; Hegazi voltage: the tail inductor's ground end TAIL), so a module whose members
+    now touch that net exposes it as one more port (named after the net) next to its rail port (still the bulk), and
+    a module that no longer touches the rail binds its rail port to the new net. Symbols: the cross-pair keeps the rail
+    pin where the paper plan wires it and puts the source pin in the free bulk slot; a box symbol gets the pin in the
+    first free slot on the rail side. The array cells and bypass capacitors are generated instances (free column)."""
+    rec = graph.get('tail_r')
+    if not rec:
+        return
+    insts = {i['name']: i for i in graph['instances']}
+    for side, row in sorted(rec['sides'].items()):
+        net, rail = row['net'], row['rail']
+        for mod in spec.get('modules', []):
+            members = [insts[m] for m in mod['members'] if m in insts]
+            inner = set()
+            for i in members:
+                inner |= {str(v) for v in i.get('nodes', {}).values()}
+            ports = mod.get('ports')
+            if net not in inner or ports is None:
+                continue
+            if rail not in inner:
+                for p, n in list(ports.items()):
+                    if n == rail:
+                        ports[p] = net
+                        # the paper plan wires that pin to the rail: drop that wire (plan_layout 'detach'), the
+                        # pin gets an automatic stub labelled with the new net
+                        if spec.get('top'):
+                            spec['top'].setdefault('detach', []).append({'inst': mod['name'], 'pin': p, 'net': rail})
+                continue
+            if net in ports.values():
+                continue
+            rail_port = next((p for p, n in ports.items() if n == rail), None)
+            ports[net] = net
+            if mod.get('port_order'):
+                mod['port_order'] = list(mod['port_order']) + [net]
+            sym = spec.get('symbols', {}).get(mod['cell'])
+            if sym is None:
+                continue
+            kind = sym.get('generator')
+            if kind == 'cross_pair':
+                pins = list(sym.get('args', {}).get('pins') or ['OUTP', 'OUTN', 'S', 'B'])
+                if pins[3] is not None:
+                    raise ValueError('tail_r: symbol of %s has no free bulk slot' % mod['cell'])
+                pins[3] = net
+                sym.setdefault('args', {})['pins'] = pins
+            elif kind == 'box':
+                where = 'B' if side == 'n' else 'T'
+                used = {slot for s_, slot in sym['pins'].values() if s_ == where}
+                slot = next(k for k in range(16) if k not in used)
+                sym['pins'][net] = [where, slot]
+            else:
+                raise ValueError('tail_r: cannot add pin %s to the %s symbol of %s' % (net, kind or 'explicit', mod['cell']))
+            if rail_port is None:
+                raise ValueError('tail_r: module %s has no %s port' % (mod['cell'], rail))
+
+
+def _v2_cells(graph, spec):
+    """Name bank interfaces after packaging, preserving the original Spectre cell interfaces."""
+    aux_units = {s['name'] for s in graph['subcircuits']
+                 if re.fullmatch(r'CT(?:U|B\d+)_AUX', s['name'])}
+    single_ended = bool(aux_units) and all(naming.single_ended_aux(s) for s in graph['subcircuits'] if s['name'] in aux_units)
+    aux = aux_units | {'CT_AUX'} if single_ended else set()
+    used = spec['naming_aliases']
+
+    def bank_node(cell, node):
+        if cell in aux and node == 'N':
+            used[cell + '/N'] = cell + '/RTN'
+            return 'RTN'
+        return node
+
+    from .names_table import port_direction
+    for cell in [graph] + graph['subcircuits']:
+        suffix = '' if cell is graph else cell['name']
+        bank = bool(re.fullmatch(r'CT(?:U|B\d+)?_(MAIN|AUX)', suffix))
+        if bank:
+            order = {'P': 0, 'N': 1, 'SW': 2, 'VDD': 99, 'VSS': 100}
+            cell['ports'].sort(key=lambda p: order[p['name']] if p['name'] in order else 30 - int(p['name'][1:]))
+        for p in cell['ports']:
+            p['name'] = bank_node(suffix, p['name'])
+            p['direction'] = port_direction(suffix, p['name'])
+        for i in cell['instances']:
+            i['nodes'] = {bank_node(i.get('master'), term): bank_node(suffix, net)
+                          for term, net in i['nodes'].items()}
+
+
+GROUND_PORT = 'GND'
+MAGNET_PORT_REVISION = 2          # 1: no GND pin; 2: GND pin when PGS or ring (shielded())
+
+
+def shielded(params):
+    """Does a Flux design carry PGS or a GND ring? Flux semantics: an absent switch means on (legacy designs)."""
+    return bool((params or {}).get('pgs_enabled', True)) or bool((params or {}).get('ring_enabled', True))
+
+
+def attach_ground(graph, net, *, scope=None):
+    """Give every Flux magnet cell with ``flux_inductor.ground_port`` its GND port and connect it on the instances of
+    ``scope`` (default the graph's top) to ``net``. Returns the instance names connected."""
+    subs = {g['name']: g for g in graph.get('subcircuits', [])}
+    grounded = {n for n, g in subs.items() if (g.get('flux_inductor') or {}).get('ground_port')}
+    for n in grounded:
+        g = subs[n]
+        port = g['flux_inductor']['ground_port']
+        if port not in [p['name'] for p in g['ports']]:
+            g['ports'].append({'name': port, 'direction': 'inputOutput'})
+            g['flux_inductor']['ports'] = list(g['flux_inductor']['ports']) + [port]
+    holder = graph if scope is None else subs[scope]
+    done = []
+    for inst in holder['instances']:
+        if inst.get('master') in grounded:
+            inst['nodes'][subs[inst['master']]['flux_inductor']['ground_port']] = net
+            done.append(inst['name'])
+    return done
+
+
+def _add_ground_pin(sym, name=GROUND_PORT):
+    """A GND pin with a stub on the symbol's right (else left / below), clear of the other pins."""
+    s = copy.deepcopy(sym)
+    pts = [p for sh in s['shapes'] for p in (sh.get('pts') or [])] + [list(v) for v in s['pins'].values()]
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    cy = snap((y0 + y1) / 2.0)
+    taken = {(round(v[0], 6), round(v[1], 6)) for v in s['pins'].values()}
+    for (ax, bx, anchor) in ((x1, snap(x1 + 0.25), 'centerLeft'), (x0, snap(x0 - 0.25), 'centerRight')):
+        if (round(bx, 6), round(cy, 6)) not in taken:
+            s['shapes'].append({'t': 'line', 'pts': [[ax, cy], [bx, cy]], 'layer': 'device'})
+            s['shapes'].append(_lbl(bx + (0.05 if anchor == 'centerLeft' else -0.05), cy + 0.06, name, 0.05,
+                                    anchor, 'pin'))
+            s['pins'][name] = [bx, cy]
+            return s
+    by = snap(y0 - 0.25)
+    s['shapes'].append({'t': 'line', 'pts': [[x1, y0], [x1, by]], 'layer': 'device'})
+    s['shapes'].append(_lbl(x1 + 0.05, by, name, 0.05, 'centerLeft', 'pin'))
+    s['pins'][name] = [x1, by]
+    return s
+
+
+def _flux_inductor(sub, request, *, hidden_tap=False):
+    """Use the layout's Flux request and keep the ideal winding's electrical values."""
+    ports = [p['name'] for p in sub['ports']]
+    if set(ports) != set(request['ports'].values()):
+        raise ValueError('%s: schematic ports %s differ from layout Flux ports %s'
+                         % (sub['name'], ports, list(request['ports'].values())))
+    params = request['params']
+    # Flux contract: the class (registry, carried by the request) decides the ideal model and the fit topology, not
+    # the structure name; without a class the port set decides (a winding pair P1 / S1 is a transformer)
+    cls = request.get('class') or ('transformer' if {'P1', 'S1'} <= set(request['ports']) else 'inductor')
+    transformer = cls == 'transformer'
+    center_tap = bool(params.get('center_tap', False)) and not hidden_tap
+    if not transformer and center_tap != ('CT' in ports):
+        raise ValueError('%s: Flux center tap differs from the schematic interface' % sub['name'])
+    cdf = []
+
+    def param(name, default, group, prompt, label=None, numeric=True, editable=True):
+        cdf.append(dict(name=name, default=default, group=group, prompt=prompt,
+                        label=label, numeric=numeric, editable=editable))
+        return name
+
+    param('flux_structure', request['model'], 'Structure', 'Flux structure', numeric=False, editable=False)
+    geometry_labels = {'inner_diameter': 'ID', 'width': 'W', 'spacing': 'S'}
+    for name, value in params.items():
+        numeric = type(value) in (int, float)
+        param(name, str(value).lower() if isinstance(value, bool) else value,
+              'Geometry' if numeric else 'Structure', name.replace('_', ' ').capitalize(),
+              geometry_labels.get(name), numeric=numeric, editable=numeric)
+
+    if request.get('legs'):
+        for role, layer in request['layers'].items():
+            param('layer_' + role, layer, 'Geometry', role.replace('_', ' ').capitalize() + ' layer', numeric=False)
+        for leg, geometry in sorted(request['legs'].items()):
+            param('leg_length_' + leg.lower() + '_um', geometry['length_um'], 'Geometry', leg + ' interface length (um)')
+            if geometry.get('path_um'):
+                param('path_' + leg.lower() + '_um', json.dumps(geometry['path_um'], separators=(',', ':')),
+                      'Geometry', leg + ' interface path (TOP um)', numeric=False, editable=False)
+
+    devices = {item['name']: item for item in sub['instances']}
+    if transformer:
+        for device in devices.values():
+            for key, value in device['parameters'].items():
+                if type(value) in (int, float):
+                    name = '%s_%s' % (device['name'].lower(), key)
+                    device['parameters'][key] = param(name, value, 'Ideal', device['name'] + ' ' + key)
+    else:
+        for winding, suffix in (('DA', '_p'), ('DB', '_n')) if 'LDA' in devices else (('T', ''),):
+            branch = {'_p': ' (P half)', '_n': ' (N half)', '': ''}[suffix]
+            for prefix, key, name, prompt, label in (
+                ('L', 'l', 'l', 'Inductance (H)', 'L' + suffix),
+                ('RSL', 'r', 'rs', 'Series loss (ohm)', None),
+                ('RPL', 'r', 'rp', 'Parallel loss (ohm)', None),
+            ):
+                values = devices[prefix + winding]['parameters']
+                values[key] = param(name + suffix, values[key], 'Ideal', prompt + branch, label)
+        if 'KDADB' in devices:
+            values = devices['KDADB']['parameters']
+            values['coupling'] = param('k', values['coupling'], 'Ideal', 'Signed half-winding coupling')
+    param('snp_file', '', 'Nport', 'Touchstone file', numeric=False)
+    param('fmp_pack', '', 'Bookkeeping', 'Model pack ID', numeric=False)
+    sub['parameters'] = {p['name']: p['default'] for p in cdf if p['group'] == 'Ideal'}
+    # fmp model pack of the structure, or of a structure of the same class when its own is not available yet
+    # (registry model_pack status; the request's ``fit``)
+    fit = request.get('fit') or {}
+    fit_structure = fit.get('structure') or request['model']
+    fit_options = {'tap': center_tap, 'pgs': params.get('pgs_enabled', True),
+                   'ring': params.get('ring_enabled', True), 'tied': params.get('pgs_connect_ring', False)}
+    topology = 'sym_pi_skin_ct' if center_tap else 'sym_pi_skin'
+    fit_port_map = {port: port for port in ports}
+    if transformer:
+        ptap = 'PCT' in request['ports']
+        stap = 'SCT' in request['ports']
+        fit_options.pop('tap')
+        fit_options.update(ptap=ptap, stap=stap)
+        topology = 'coupled_pi_skin_ct' if ptap or stap else 'coupled_pi_skin'
+        fit_port_map = dict(request['ports'])
+    sub['flux_inductor'] = {'structure': request['model'], 'class': cls, 'symbol_shape': request.get('symbol_shape'),
+                            'switched': bool(request.get('switched')), 'fit_proxy': bool(fit.get('proxy')),
+                            'center_tap': center_tap,
+                            'layout_flux': request, 'cdf': cdf, 'ports': ports,
+                            'fit_structure': fit_structure, 'fit_options': fit_options,
+                            'fit_port_map': fit_port_map, 'topology': topology}
+    if hidden_tap:
+        sub['flux_inductor']['hidden_ideal_tap'] = True
+    if shielded(params):
+        # magnetic port revision 2 (docs/PASSIVE.md "GND pin"): a magnet with PGS or a GND ring has a GND pin; it is
+        # added by attach_ground() once the net it goes to is known (flat: VSS; split: Passive_TOP's PGS_GND)
+        sub['flux_inductor']['ground_port'] = GROUND_PORT
+    if 'restyle_symbol' in request:
+        sub['flux_inductor']['restyle_symbol'] = request['restyle_symbol']
 
 
 def package_variant(graph, spec):
     """Package with the shared naming (array/inverter cells) plus the family spec."""
     cells, inner = default_spec_parts(graph)
     full = copy.deepcopy(spec)
+    v2 = naming.version(graph) == 'v2'
+    if v2:
+        _v2_spec(graph, full)
+        for sub in graph['subcircuits']:
+            unit = naming.UNIT.fullmatch(sub['name'])
+            if not unit or unit[1] != 'aux':
+                continue
+            renames = inner[cells[sub['name']]]
+            if naming.single_ended_aux(sub):
+                renames = dict(renames, R1='RBP')
+                full['naming_aliases'][cells[sub['name']] + '/RBN'] = cells[sub['name']] + '/RBP'
+            else:
+                renames = dict(renames)
+                for name in sorted({i['name'] for i in sub['instances']} & {'R0', 'C3'}):
+                    new = alias(name, graph['family'], graph['variant'], 'aux_unit')
+                    renames[name] = new
+                    if name != new:
+                        full['naming_aliases'][cells[sub['name']] + '/' + name] = cells[sub['name']] + '/' + new
+            inner[cells[sub['name']]] = renames
+    _tail_spec(graph, full)
     full.setdefault('rename_in', {})
     for k, v in inner.items():
         full['rename_in'].setdefault(k, {}).update(v)
@@ -811,6 +1303,8 @@ def package_variant(graph, spec):
         r = full['rename_in'].get(sub['name'], {})
         for inst in sub['instances']:
             inst['name'] = r.get(inst['name'], inst['name'])
+    if v2:
+        _v2_cells(g, full)
     return g, full
 
 
@@ -822,19 +1316,20 @@ def equivalence_variant(electrical, packaged, full_spec):
 
 # ---------------------------------------------------------------- symbols per cell
 
-def _inv_symbol():
-    s = symbol_box('INV', {'IN': ('L', 0), 'OUT': ('R', 0), 'VDD': ('T', 1), 'VSS': ('B', 1)}, title='INV', w=0.75, h=0.75)
+def _inv_symbol(name='INV'):
+    s = symbol_box(name, {'IN': ('L', 0), 'OUT': ('R', 0), 'VDD': ('T', 1), 'VSS': ('B', 1)}, title=name, w=0.75, h=0.75)
     s['shapes'] += [{'t': 'poly', 'pts': [[0.2, 0.2], [0.2, -0.2], [0.5, 0.0]], 'layer': 'device'},
                     {'t': 'ellipse', 'box': [0.5, -0.04, 0.58, 0.04], 'layer': 'device'}]
     return s
 
 
-BIT_RE = re.compile(r'(main|aux)_B(\d+)$')
+# register bits drawn as a column: bank registers (naming.BIT) and the tail-resistor code (tailres.py)
+BIT_RE = re.compile(r'(MAIN|AUX|TAIL)_B(\d+)', re.IGNORECASE)
 
 
 def _bit_order(name):
     m = BIT_RE.match(name)
-    return (0 if m.group(1) == 'main' else 1, -int(m.group(2)))
+    return ({'main': 0, 'aux': 1}.get(m.group(1).lower(), 2), -int(m.group(2)))
 
 
 def adapt_symbol_bits(sym, ports):
@@ -912,10 +1407,10 @@ def cell_symbol(sub, spec):
     elif sub['name'] in ('CT_MAIN', 'CT_AUX'):
         bits = len([p for p in ports if re.fullmatch(r'B\d+', p)])
         s = sym_cap_array(sub['name'][3:].lower(), bits)
-    elif sub['name'] in ('CTU_MAIN', 'CTU_AUX'):
+    elif sub['name'] in ('CTU_MAIN', 'CTU_AUX') or re.fullmatch(r'CTB\d+_(MAIN|AUX)', sub['name']):
         s = symbol_box(sub['name'], {'P': ('L', 0), 'N': ('R', 0), 'SW': ('T', 0), 'VDD': ('T', 2), 'VSS': ('B', 1)}, title=sub['name'], w=1.0, h=0.75)
-    elif sub['name'] == 'INV':
-        s = _inv_symbol()
+    elif sub['name'] == 'INV' or re.fullmatch(r'INV_X\d+', sub['name']):
+        s = _inv_symbol(sub['name'])
     else:
         left = [p for p in ports if p not in ('VDD', 'VSS')]
         pins = {}
@@ -926,6 +1421,29 @@ def cell_symbol(sub, spec):
         if 'VSS' in ports:
             pins['VSS'] = ('B', 1)
         s = symbol_box(sub['name'], pins)
+    if 'RTN' in ports and 'N' in s['pins']:
+        _rename_symbol(s, lambda p: 'RTN' if p == 'N' else p)
+    if 'flux_inductor' in sub:
+        flux = sub['flux_inductor']
+        tapped = flux['center_tap']
+        if flux.get('hidden_ideal_tap'):
+            s = sym_diff_inductor(ports=('P', 'N', None), title='DIFF')
+        if flux.get('restyle_symbol', flux.get('switched')) and flux.get('symbol_shape'):
+            s = restyle_magnet(s, flux['symbol_shape'])        # Flux contract: another structure, same ports
+        for sh in s['shapes']:
+            if sh.get('text') in ('1-turn diff', '1T'):
+                sh['text'] = 'DIFF-CT' if tapped else 'OCT'
+        labels = [p for p in flux['cdf'] if p['label']]
+        for index, param in enumerate(labels):
+            sh = _lbl(0, -0.25 - index * 0.065 if tapped or flux.get('hidden_ideal_tap') else -0.43 - index * 0.055,
+                      'cdsParam(%d)' % (index + 1), 0.04, 'upperCenter', 'annotate')
+            if not tapped and not flux.get('hidden_ideal_tap'):
+                sh['xy'][0] = 0.4375
+            sh['label_type'] = 'ILLabel'
+            sh['preview_text'] = '%s=%s' % (param['label'], param['default'])
+            s['shapes'].append(sh)
+        if flux.get('ground_port') in ports and flux['ground_port'] not in s['pins']:
+            s = _add_ground_pin(s, flux['ground_port'])
     if sorted(s['pins']) != sorted(ports):
         raise ValueError('Symbol pins %s differ from cell ports %s for %s' % (sorted(s['pins']), sorted(ports), sub['name']))
     return s
@@ -938,7 +1456,7 @@ def _master_key(inst, binding):
         return '@' + inst['master']
     if inst.get('ideal') or inst['role'] == 'mutual':
         return ideal_master(inst['role'])
-    b = binding['roles'][inst['role']]
+    b = binding['roles'][inst.get('binding_role') or inst['role']]
     return b['library'] + '/' + b['cell']
 
 
@@ -947,7 +1465,7 @@ def _terms(inst, binding):
         return {k: k for k in inst['nodes']}
     if inst.get('ideal') or inst['role'] == 'mutual':
         return {'p': 'PLUS', 'n': 'MINUS'} if inst['role'] != 'mutual' else {}
-    return binding['roles'][inst['role']]['terminals']
+    return binding['roles'][inst.get('binding_role') or inst['role']]['terminals']
 
 
 GENERIC_PINS = {
@@ -1065,8 +1583,27 @@ def auto_stubs(cell, binding, geo, skip=()):
             d = _stub_dir(inst, term)
             q = (round(xy[0] + 0.25 * d[0], 6), round(xy[1] + 0.25 * d[1], 6)) if d else _stub(inst['pins'], term)
             net = '0' if inst['nodes'][term] == '0' else str(inst['nodes'][term])
-            cell['wires'].append({'net': net, 'pts': [list(xy), list(q)], 'auto': True})
             vertical = abs(q[0] - xy[0]) < 1e-9
+            axis = int(vertical)
+            # Cadence may drop labels when opposing stubs overlap, even
+            # if the graph assigns the same net to both terminals.
+            for wire in cell['wires']:
+                if wire['net'] != net or not wire.get('auto'):
+                    continue
+                a, b = wire['pts'][0], wire['pts'][-1]
+                if a[1 - axis] != b[1 - axis] or a[1 - axis] != xy[1 - axis]:
+                    continue
+                lo, hi = sorted((a[axis], b[axis]))
+                start, finish = sorted((xy[axis], q[axis]))
+                if max(lo, start) >= min(hi, finish):
+                    continue
+                boundary = lo if xy[axis] < q[axis] else hi
+                if abs(boundary - xy[axis]) >= GRID:
+                    q = list(q)
+                    if abs(boundary - xy[axis]) > GRID:
+                        boundary += -GRID if xy[axis] < boundary else GRID
+                    q[axis] = boundary
+            cell['wires'].append({'net': net, 'pts': [list(xy), list(q)], 'auto': True})
             cell['labels'].append({'net': net, 'xy': list(q), 'orient': 'R90' if vertical else 'R0'})
 
 
@@ -1090,7 +1627,8 @@ def auto_layout(sub, binding, geo, shapes_by_key, kind=None):
     if sub['name'] in ('CT_MAIN', 'CT_AUX'):
         by_bit = {}
         for inst in items:
-            bit = int(re.match(r'U(\d+)_', inst['name']).group(1))
+            m = re.match(r'U(\d+)_|IB(\d+)$', inst['name'])
+            bit = int(m.group(1) or m.group(2))
             by_bit.setdefault(bit, []).append(inst)
         rows = [by_bit[b] for b in sorted(by_bit, reverse=True)]
     else:
@@ -1128,22 +1666,76 @@ def auto_layout(sub, binding, geo, shapes_by_key, kind=None):
     return cell
 
 
+def _pin_touches(item, pins, wires):
+    """(wrong, right): pins of a placed instance that land on a plan wire of another net / of their own net."""
+    wrong = right = 0
+    for term, q in pins.items():
+        net = item['nodes'].get(term)
+        for w in wires:
+            pts = [tuple(x) for x in w['pts']]
+            if any(_on_segment(tuple(q), a, b) for a, b in zip(pts, pts[1:])):
+                if w.get('net') in (None, net):
+                    right += 1
+                else:
+                    wrong += 1
+    return wrong, right
+
+
+def _fit_orient(item, binding, geo, wires):
+    """A PDK master whose pins sit elsewhere than the plan assumed (e.g. a PMOS wrapper symbol with D on top like an NMOS, the plan
+    was drawn for a PMOS with S on top): when the plan orientation lands a pin on a wire of another net, use the
+    orientation that lands every pin on its own net (plan orientation first). Unchanged when the plan fits."""
+    wrong, right = _pin_touches(item, item['pins'], wires)
+    if not wrong:
+        return item
+    best = None
+    for orient in ORIENTS:
+        cand = dict(item, orient=orient)
+        pins = _placed_pins(cand, binding, geo)
+        w, r = _pin_touches(item, pins, wires)
+        if not w and r >= right and (best is None or r > best[0]):
+            best = (r, orient, pins)
+    if best is not None:
+        item['orient'], item['pins'] = best[1], best[2]
+        item['orient_fit'] = 'master pins differ from the plan symbol: %s' % best[1]
+    return item
+
+
 def plan_layout(sub, plan, binding, geo):
     """Top-level layout from an explicit plan: placements, wires, labels, pins."""
     insts = []
+    # instances the generator adds (fabrication.py: second half of a split fixed cap, DECAP) are not in the
+    # paper-figure plan: they go into a free column right of the plan, connected by label stubs
+    planned_x = [pl['xy'][0] for pl in plan['instances'].values()] + [q[0] for w in plan.get('wires', []) for q in w['pts']]
+    gen_x, gen_y = snap(max(planned_x or [0]) + 2.0), snap(max([pl['xy'][1] for pl in plan['instances'].values()] or [0]))
     for inst in sub['instances']:
-        if inst['name'] not in plan['instances']:
-            raise ValueError('Plan has no placement for %s' % inst['name'])
-        pl = plan['instances'][inst['name']]
+        if inst['name'] not in plan['instances'] or inst.get('generated'):
+            if not inst.get('generated'):
+                raise ValueError('Plan has no placement for %s' % inst['name'])
+            pl = {'xy': [gen_x, gen_y], 'orient': 'R0'}
+            gen_y = snap(gen_y - 2.5)
+        else:
+            pl = plan['instances'][inst['name']]
         item = {'name': inst['name'], 'master': _master_key(inst, binding), 'role': inst['role'],
                 'xy': [snap(pl['xy'][0]), snap(pl['xy'][1])], 'orient': pl.get('orient', 'R0'), 'nodes': inst['nodes'], 'ideal': inst.get('ideal')}
         if item['orient'] not in ORIENTS:
             raise ValueError('Invalid orientation for %s' % inst['name'])
         item['pins'] = _placed_pins(item, binding, geo)
+        _fit_orient(item, binding, geo, plan.get('wires', []))
         insts.append(item)
     extra = set(plan['instances']) - {i['name'] for i in sub['instances']}
     if extra:
         raise ValueError('Plan places unknown instances %s' % sorted(extra))
+    if plan.get('detach'):
+        # pins whose net the generator changed (tail-resistor array, _tail_spec): plan wires of the old net that end
+        # on such a pin are dropped
+        spots = {}
+        for d in plan['detach']:
+            it = next(i for i in insts if i['name'] == d['inst'])
+            spots[tuple(round(v, 6) for v in it['pins'][d['pin']])] = d['net']
+        on = lambda q: tuple(round(snap(v), 6) for v in q)
+        plan = dict(plan, wires=[w for w in plan.get('wires', [])
+                                 if not any(spots.get(on(q)) == w.get('net') for q in (w['pts'][0], w['pts'][-1]))])
     cell = {'instances': insts, 'wires': [], 'labels': [], 'pins': [], 'notes': plan.get('notes', [])}
     ports_now = {p['name'] for p in sub['ports']}
     plan_bits = {w.get('net') for w in plan.get('wires', [])} | {l['net'] for l in plan.get('labels', [])} | set(plan.get('pins', {}))
@@ -1159,8 +1751,20 @@ def plan_layout(sub, plan, binding, geo):
         pts = [[snap(x), snap(y)] for x, y in w['pts']]
         cell['wires'].append({'net': w.get('net'), 'pts': pts})
     for lab in plan.get('labels', []):
-        cell['labels'].append({'net': lab['net'], 'xy': [snap(lab['xy'][0]), snap(lab['xy'][1])]})
-    ports = [p['name'] for p in sub['ports']]
+        cell['labels'].append(dict(lab, xy=[snap(lab['xy'][0]), snap(lab['xy'][1])]))
+    bank_supply_pins = {i['pins']['VDD'] for i in insts if i['nodes'].get('VDD') == 'VDDB'}
+    if bank_supply_pins:
+        # The paper plans use a separate labelled VDD stub for each array.
+        labels = {tuple(lab['xy']): lab for lab in cell['labels'] if lab['net'] == 'VDD'}
+        for wire in cell['wires']:
+            if wire['net'] != 'VDD' or len(wire['pts']) != 2:
+                continue
+            a, b = map(tuple, wire['pts'])
+            if b in bank_supply_pins:
+                a, b = b, a
+            if a in bank_supply_pins and b in labels:
+                wire['net'] = labels[b]['net'] = 'VDDB'
+    ports = {p['name']: p.get('direction', 'inputOutput') for p in sub['ports']}
     placed = plan.get('pins', {})
     unknown = set(placed) - set(ports)
     if unknown:
@@ -1174,7 +1778,7 @@ def plan_layout(sub, plan, binding, geo):
     for name in ports:
         if name in placed:
             xy = [snap(placed[name]['xy'][0]), snap(placed[name]['xy'][1])]
-            cell['pins'].append({'name': name, 'xy': xy, 'direction': 'inputOutput'})
+            cell['pins'].append({'name': name, 'xy': xy, 'direction': ports[name], 'orient': placed[name].get('orient', 'R0')})
             if placed[name].get('stub', True) and not any(tuple(xy) == tuple(p) for w in cell['wires'] for p in (w['pts'][0], w['pts'][-1])):
                 d = placed[name].get('side', 'L')
                 q = [snap(xy[0] + (0.5 if d == 'L' else -0.5)), xy[1]]
@@ -1183,7 +1787,7 @@ def plan_layout(sub, plan, binding, geo):
         else:
             xy = [auto_x, snap(max(ys) - 0.375 * k)]
             k += 1
-            cell['pins'].append({'name': name, 'xy': xy, 'direction': 'inputOutput'})
+            cell['pins'].append({'name': name, 'xy': xy, 'direction': ports[name]})
             q = [snap(xy[0] + 0.5), xy[1]]
             cell['wires'].append({'net': name, 'pts': [xy, q], 'auto': True})
             cell['labels'].append({'net': name, 'xy': q})
@@ -1307,7 +1911,17 @@ def build_layout(packaged, full_spec, binding, geometry=None):
     top_sub = {'name': packaged['name'], 'ports': packaged['ports']}
     if top_sym_spec:
         if top_sym_spec.get('generator') is None:
-            top_sym_spec = adapt_symbol_bits(top_sym_spec, [p['name'] for p in packaged['ports']])
+            ports = [p['name'] for p in packaged['ports']]
+            top_sym_spec = adapt_symbol_bits(top_sym_spec, ports)
+            if 'VDDB' in ports and 'VDDB' not in top_sym_spec['pins']:
+                top_sym_spec = copy.deepcopy(top_sym_spec)
+                x, y = top_sym_spec['pins']['VDD']
+                x = snap(x + 0.5)
+                top_sym_spec['pins']['VDDB'] = [x, y]
+                top_sym_spec['shapes'].extend([
+                    {'t': 'line', 'pts': [[x, y], [x, y - 0.25]], 'layer': 'device'},
+                    _lbl(x, y - 0.25, 'VDDB', 0.0625, 'upperCenter', 'pin'),
+                ])
         top_sym = cell_symbol(top_sub, {'symbols': {packaged['name']: top_sym_spec}})
     else:
         top_sym = cell_symbol(top_sub, {})
@@ -1380,7 +1994,7 @@ def render_cell(layout, cell_name, path, scale=110, margin=1.0, view='schematic'
                     pts.append(tf(mx, my))
                 prims.append(('line', pts, color))
             elif sh['t'] == 'label':
-                prims.append(('text', (tf(*sh['xy']), sh['text'], sh.get('just', 'centerCenter'), sh.get('h', 0.0625)), lab_c if sh.get('layer') == 'pin' else color))
+                prims.append(('text', (tf(*sh['xy']), sh.get('preview_text', sh['text']), sh.get('just', 'centerCenter'), sh.get('h', 0.0625)), lab_c if sh.get('layer') == 'pin' else color))
 
     if view == 'symbol':
         sym = cell['symbol']
@@ -1479,10 +2093,14 @@ def render_cell(layout, cell_name, path, scale=110, margin=1.0, view='schematic'
 
 # ---------------------------------------------------------------- one-call entry
 
-def prepare(family, variant, project=None, spec=None, binding=None, geometry=None, graph=None):
+def prepare(family, variant, project=None, spec=None, binding=None, geometry=None, graph=None,
+            magnetic_requests=None, decap=None, split_interface=None, logical_split_cell=None):
     """Electrical graph -> packaged graph + layout + checks for one variant.
 
-    Pass `graph` (+ `binding`) to package an already generated design (graph.json)."""
+    Pass graph and binding to package an already generated design.
+    magnetic_requests maps cell suffixes to Flux requests for native views.
+    decap applies the layout DECAP after verifying equivalence to the input graph.
+    """
     from .generator import make_graph
     from .catalog import default_project
     if graph is None:
@@ -1497,11 +2115,47 @@ def prepare(family, variant, project=None, spec=None, binding=None, geometry=Non
         binding = generic_binding()
     spec = spec if spec is not None else load_spec(family, variant, graph)
     packaged, full = package_variant(graph, spec)
+    if split_interface is not None or logical_split_cell is not None:
+        raise ValueError('The Active_TOP / Passive_TOP split belongs to the layout chain, which is not part of this release')
+    for sub in packaged['subcircuits']:
+        if sub['name'] in (magnetic_requests or {}):
+            request = magnetic_requests[sub['name']]
+            inst = next(i for i in packaged['instances'] if i.get('master') == sub['name'])
+            hidden_tap = False
+            if hidden_tap:
+                # The ideal half windings still share their original internal node.
+                sub['ports'] = [p for p in sub['ports'] if p['name'] != 'CT']
+                inst['nodes'].pop('CT')
+                request['ports'] = {port: term for port, term in request['ports'].items() if term != 'CT'}
+                for winding in sub['instances']:
+                    winding['nodes'] = {term: 'TAP' if node == 'CT' else node for term, node in winding['nodes'].items()}
+            _flux_inductor(sub, request, hidden_tap=hidden_tap)
+    # magnetic port revision 2: a shielded magnet's GND pin on the chip ground
+    attach_ground(packaged, 'VSS')
     eq = equivalence_variant(graph, packaged, full)
+    decap_applied = None
+    if decap is not None:
+        from .lvs_cdl import apply_decap
+        decap_applied = apply_decap(packaged, binding, decap)
+    split = None
     layout = build_layout(packaged, full, binding, geometry)
     conn = check_layout(layout)
-    return {'graph': graph, 'packaged': packaged, 'spec': full, 'layout': layout, 'binding': binding,
-            'equivalence': eq, 'connectivity': conn, 'ok': eq['equivalent'] and conn['ok']}
+    from .names_table import build_names
+    names = build_names(graph, packaged, full, binding, family, variant)
+    names['hierarchy'] = 'flat'
+    return {'graph': graph, 'packaged': packaged, 'names': names, 'spec': full, 'layout': layout, 'binding': binding,
+            'split': split, 'interface': split_interface, 'magnet_ports': magnet_ports(packaged),
+            'equivalence': eq, 'decap_override': decap_applied, 'connectivity': conn, 'ok': eq['equivalent'] and conn['ok']}
+
+
+def magnet_ports(packaged, note=None):
+    """Record of the magnetic port revision: {revision, ground: {cell: port}, note}."""
+    out = {'revision': MAGNET_PORT_REVISION,
+           'ground': {g['name']: g['flux_inductor']['ground_port'] for g in packaged.get('subcircuits', [])
+                      if (g.get('flux_inductor') or {}).get('ground_port')}}
+    if note:
+        out['note'] = note
+    return out
 
 
 # ---------------------------------------------------------------- CLI
@@ -1510,7 +2164,7 @@ def describe(prep):
     """Text summary of the top cell for plan authors: masters, nets, R0 pin offsets."""
     lay = prep['layout']
     top = prep['packaged']
-    geo = {}
+    classes = {n['name']: n['class'] for n in prep['names']['nets'] if not n['path']}
     lines = ['TOP CELL %s  ports: %s' % (top['name'], ' '.join(p['name'] for p in top['ports'])), '',
              'Top-level instances (pin offsets are master-relative, orientation R0; apply orient then add xy):']
     for inst in top['instances']:
@@ -1519,20 +2173,41 @@ def describe(prep):
             pins = sym['pins']
             kind = 'module ' + inst['master']
         else:
-            key = ideal_master(inst['role']) if inst.get('ideal') else prep['binding']['roles'][inst['role']]['library'] + '/' + prep['binding']['roles'][inst['role']]['cell']
+            rb = None if inst.get('ideal') else prep['binding']['roles'][inst.get('binding_role') or inst['role']]
+            key = ideal_master(inst['role']) if inst.get('ideal') else rb['library'] + '/' + rb['cell']
             ms = master_symbols().get(key, {})
-            terms = {'p': 'PLUS', 'n': 'MINUS'} if inst.get('ideal') else prep['binding']['roles'][inst['role']]['terminals']
+            terms = {'p': 'PLUS', 'n': 'MINUS'} if inst.get('ideal') else rb['terminals']
             pins = {t: ms.get('pins', {}).get(a) for t, a in terms.items()}
             kind = key + (' %s' % inst.get('parameters', {}).get('c', '') if inst['role'] == 'cap' else '')
         lines.append('  %-10s %s' % (inst['name'], kind))
         for t, net in inst['nodes'].items():
-            lines.append('      %-8s net=%-10s pin@%s' % (t, net, pins.get(t)))
+            lines.append('      %-8s net=%-10s class=%-9s pin@%s' % (t, net, classes[net], pins.get(t)))
     lines.append('')
     lines.append('Module symbols (current spec); IND_* symbols may be redesigned in the plan:')
     for sub in prep['packaged']['subcircuits']:
         if any(i['role'] == 'subckt' and i['master'] == sub['name'] for i in top['instances']):
             lines.append('  %-10s ports %s' % (sub['name'], [p['name'] for p in sub['ports']]))
     return '\n'.join(lines)
+
+
+def _cli_project(args):
+    """Project for describe/check/preview: --project file and/or --bank-style on the variant default."""
+    project = read_json(args.project) if getattr(args, 'project', None) else None
+    style = getattr(args, 'bank_style', None)
+    version = getattr(args, 'naming', None)
+    capacitor = getattr(args, 'capacitor', None)
+    if style or version or capacitor:
+        if project is None:
+            from .catalog import default_project
+            project = default_project(args.family, args.variant)
+        project = dict(project)
+        if style:
+            project['bank_style'] = style
+        if version:
+            project['naming'] = version
+        if capacitor:
+            project['capacitor'] = capacitor
+    return project
 
 
 def main(argv=None):
@@ -1543,14 +2218,18 @@ def main(argv=None):
         c = sp.add_parser(name)
         c.add_argument('family')
         c.add_argument('variant')
-        c.add_argument('--spec', help='packaging spec file (default data/schematic/<family>/<variant>.json)')
+        c.add_argument('--spec', help='packaging spec file (default: the family pack, packs/schematic/<family>/schematic/<variant>.json)')
+        c.add_argument('--naming', choices=('v1', 'v2'))
+        c.add_argument('--project', help='project JSON (default: the variant default project)')
+        c.add_argument('--bank-style', choices=['replicate', 'replicate_mcap', 'scaled'], help='bank_style of the project (docs/SCHEMATIC.md)')
+        c.add_argument('--capacitor', choices=['mom', 'mim'], help='capacitor kind of every group (docs/SCHEMATIC.md "Capacitor kind")')
         if name == 'preview':
             c.add_argument('--out', required=True)
             c.add_argument('--all', action='store_true', help='also render every module cell')
             c.add_argument('--scale', type=int, default=110)
     a = ap.parse_args(argv)
     spec = read_json(a.spec) if a.spec else None
-    prep = prepare(a.family, a.variant, spec=spec)
+    prep = prepare(a.family, a.variant, project=_cli_project(a), spec=spec)
     if a.cmd == 'describe':
         print(describe(prep))
         return 0
@@ -1581,10 +2260,21 @@ if __name__ == '__main__':
 def cli_register(sub):
     h = 'schematic packaging of a variant: describe the top level, check equivalence/connectivity, render previews'
     c = sub.add_parser('schematic', help=h, description=h)
-    c.add_argument('action', choices=['describe', 'check', 'preview'])
-    c.add_argument('family')
-    c.add_argument('variant')
-    c.add_argument('--spec', help='packaging spec file (default data/schematic/<family>/<variant>.json)')
+    c.add_argument('action', choices=['describe', 'check', 'preview', 'cdl'],
+                   help='cdl: LVS source of a generated design (`schematic cdl <generated_dir> --out F`)')
+    c.add_argument('family', help='family, or the generated design directory for cdl')
+    c.add_argument('variant', nargs='?')
+    c.add_argument('--cell', default='VCO_DUT', help='cdl: top cell name (as given to the native export)')
+    c.add_argument('--svrf', help='cdl: LVS BOX fragment file (default <out stem>.lvsbox.svrf)')
+    c.add_argument('--decap-from', help='cdl: a vco.layout.decap.v1 file whose DECAP configuration (units, columns) the '
+                                       'DECAP subcircuit follows')
+    c.add_argument('--spec', help='packaging spec file (default: the family pack, packs/schematic/<family>/schematic/<variant>.json)')
+    c.add_argument('--naming', choices=('v1', 'v2'), help='describe/check/preview: override project naming version')
+    c.add_argument('--project', help='describe/check/preview: project JSON (default: the variant default project)')
+    c.add_argument('--bank-style', choices=['replicate', 'replicate_mcap', 'scaled'],
+                   help='describe/check/preview: bank_style of the project (docs/SCHEMATIC.md "Bank styles")')
+    c.add_argument('--capacitor', choices=['mom', 'mim'],
+                   help='describe/check/preview: capacitor kind of every group (docs/SCHEMATIC.md "Capacitor kind")')
     c.add_argument('--out', help='preview output folder (required for preview)')
     c.add_argument('--all', action='store_true', help='preview every module cell too')
 
@@ -1593,10 +2283,17 @@ def cli_dispatch(args):
     if args.command != 'schematic':
         return None
     from .cli import EXIT_OK, EXIT_INVALID
+    if args.action == 'cdl':
+        if not args.out:
+            raise ValueError('cdl needs --out F')
+        from .lvs_cdl import write
+        return write(args.family, args.out, cell=args.cell, svrf=args.svrf, decap=args.decap_from), EXIT_OK
+    if not args.variant:
+        raise ValueError('%s needs <family> <variant>' % args.action)
     if args.action == 'preview' and not args.out:
         raise ValueError('preview needs --out')
     spec = read_json(args.spec) if args.spec else None
-    prep = prepare(args.family, args.variant, spec=spec)
+    prep = prepare(args.family, args.variant, project=_cli_project(args), spec=spec)
     if args.action == 'describe':
         return describe(prep), EXIT_OK
     report = {'equivalence': prep['equivalence'],

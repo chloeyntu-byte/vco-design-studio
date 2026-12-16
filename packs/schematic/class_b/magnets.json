@@ -1,0 +1,41 @@
+{
+  "schema": "vco.flux-pilot-magnets.v1",
+  "source": {
+    "id": "synthetic-example",
+    "note": "Fictional magnet recipe for the synthetic example pack; not from any real design."
+  },
+  "magnets": {
+    "class_b/nmos": {
+      "L_TANK": {
+        "case": "example",
+        "model": "differential_inductor",
+        "parameters": {
+          "turns": 2,
+          "inner_diameter": 120.0,
+          "width": 10.0,
+          "spacing": 2.0,
+          "leg_length": 20.0,
+          "center_tap": true,
+          "pgs_enabled": false,
+          "ring_enabled": false
+        }
+      }
+    },
+    "class_b/tail": {
+      "L_TANK": {
+        "case": "example",
+        "model": "differential_inductor",
+        "parameters": {
+          "turns": 2,
+          "inner_diameter": 120.0,
+          "width": 10.0,
+          "spacing": 2.0,
+          "leg_length": 20.0,
+          "center_tap": true,
+          "pgs_enabled": false,
+          "ring_enabled": false
+        }
+      }
+    }
+  }
+}

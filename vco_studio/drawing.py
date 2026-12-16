@@ -1,4 +1,5 @@
 """Electrical graph viewer. Every symbol and named wire comes from the shared graph."""
+import json
 import tkinter as tk
 from tkinter import ttk, font as tkfont
 
@@ -232,8 +233,23 @@ def concept_model(variant):
         nodes = {k: collapse.get(v, v) for k, v in item.get('nodes', {}).items()}
         components.append(dict(item, nodes=nodes))
     return {'family': variant['family'], 'variant': variant['id'], 'components': components,
+            'naming': graph.get('naming', 'v1'),
             'omitted': ['MOS body wiring', 'digital decoder/control pin wiring', 'explicit winding loss resistors'],
             'collapsed_loss_nodes': collapse}
+
+
+def concept_spec(family, variant):
+    """Concept overview layout of a structure (``concept.json`` of its schematic pack, per variant): node positions, MOS
+    placements, description, branch offsets. Without one (no pack, no entry): an empty layout (title and text only)."""
+    from . import packs
+    pack = packs.get(family) if family else None
+    data = {}
+    if pack is not None and pack.provides.get('concept'):
+        p = pack.path(pack.provides['concept'])
+        if p.is_file():
+            data = json.loads(p.read_text(encoding='utf-8')).get(variant) or {}
+    return {'nodes': data.get('nodes') or {}, 'mos': data.get('mos') or {}, 'notes': data.get('notes', ''),
+            'pair_offsets': data.get('pair_offsets') or {}, 'name_offsets': data.get('name_offsets') or {}}
 
 
 class ConceptViewer(ttk.Frame):
@@ -299,7 +315,7 @@ class ConceptViewer(ttk.Frame):
         c = self.canvas
         c.delete('all')
         self.factor = 1
-        variant = self.model['variant']
+        family, variant = self.model['family'], self.model['variant']
         components = self.model['components']
         names = {item['name']: item for item in components}
         wire = fw.SERIES[0]
@@ -313,14 +329,22 @@ class ConceptViewer(ttk.Frame):
             return c.create_text(x, y, **kw)
         def line(*coords, color=wire, width=2, dash=None):
             return c.create_line(*coords, fill=color, width=width, dash=dash or ())
-        # The two variants share the tank and core. Only the tail variant uses S and VDC.
-        nodes = {'VDD': (500, 105), 'OUTP': (270, 260), 'OUTN': (730, 260),
-                 'S': (500, 535), 'VDC': (330, 625), 'VSS': (500, 720)}
-        mos = {'MN1': (270, 450), 'MN2': (730, 450), 'MB': (500, 625)}
-        text(24, 20, 'Class-B / ' + variant, anchor='nw', title=True)
+        # These are layout coordinates only. Every component endpoint below is
+        # read from the shared graph, including floating MID/T1/T2 and bias nets.
+        spec = concept_spec(family, variant)
+        nodes = {k: tuple(v) for k, v in spec['nodes'].items()}
+        mos = {k: tuple(v) for k, v in spec['mos'].items()}
+        notes = spec['notes']
+        if self.model['naming'] == 'v2':
+            from .naming import rename_text, translate
+            nodes = {translate(net, family, variant): xy for net, xy in nodes.items()}
+            notes = rename_text(notes, family, variant)
+        text(24, 20, family.upper() + ' / ' + variant, anchor='nw', title=True)
         self.description.configure(state='normal')
         self.description.delete('1.0', 'end')
-        self.description.insert('1.0', 'Main: differential tuning bank. Dashed lines show winding coupling.\n'
+        self.description.insert('1.0', (notes + '\n' if notes else '') +
+                                'Main: differential tuning bank; aux: only an independent harmonic control that really '
+                                'exists. Dashed lines show winding coupling (signs and values: the graph).\n'
                                 'The diagram omits bulk terminals, digital wires and winding losses.')
         self.description.configure(state='disabled')
         positions = {}
@@ -357,6 +381,8 @@ class ConceptViewer(ttk.Frame):
             text(cx+px*28,cy+py*28,label,color=color)
             positions[item['name']] = (cx,cy)
         repeated={}
+        pair_offsets = {tuple(sorted(k.split(','))): v for k, v in (spec.get('pair_offsets') or {}).items()}
+        name_offsets = dict(spec.get('name_offsets') or {})
         for item in components:
             if item['role'] not in ('ind','cap','res','subckt'):
                 continue
@@ -366,20 +392,30 @@ class ConceptViewer(ttk.Frame):
                 continue
             key=tuple(sorted(pair));index=repeated.get(key,0);repeated[key]=index+1
             offset = index*65
-            if key == ('OUTN', 'OUTP'):
-                offset = -45 + index * 90
+            # Main and aux arrays span the real endpoint pair; no invented returns (structure pack concept.json:
+            # pair_offsets / name_offsets).
+            if key in pair_offsets:
+                offset = pair_offsets[key] + index*65
+            if item['name'] in name_offsets:
+                offset = name_offsets[item['name']]
+            if item['name'] == 'CB':
+                offset = -80
             branch(item,nodes[pair[0]],nodes[pair[1]],offset)
         # Active devices: real gate net is printed at gate lead. A thin routed
         # wire makes the cross-coupling / drain-gate feedback explicit.
-        for name,(x,y) in mos.items():
+        for name,placement in mos.items():
+            x,y=placement[0],placement[1]
+            orientation=placement[2] if len(placement)>2 else 1      # 1 = NMOS, -1 = PMOS (concept.json)
             item=names.get(name)
             if not item:
                 continue
             d,g,s=(item['nodes'][p] for p in ('d','g','s'))
-            dpoint=(x,y-38);spoint=(x,y+38)
+            dpoint=(x,y-orientation*38);spoint=(x,y+orientation*38)
             line(x-8,y-23,x-8,y+23);line(x-17,y-23,x-17,y+23)
             line(x-8,y-18,x,y-18,x,y-38);line(x-8,y+18,x,y+18,x,y+38)
             line(x-17,y,x-50,y)
+            if item['role']=='pmos':
+                c.create_oval(x-29,y-5,x-19,y+5,fill=fw.PLOT_BG,outline=wire,width=2)
             for net,point in ((d,dpoint),(s,spoint)):
                 target=nodes[net]
                 line(*point,*target)

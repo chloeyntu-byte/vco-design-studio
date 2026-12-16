@@ -1,22 +1,31 @@
 """Small file-based measured evidence index; no inferred universal bounds."""
 import json, math
 from pathlib import Path
-from .common import read_json, sha256
+from .common import ROOT, read_json, sha256
 
 SCHEMA = 'vco.evidence-point.v1'
+SCHEMA_INDEX = 'vco.evidence-index.v1'
 
 
 class EvidenceUnavailable(OSError):
     """Raw evidence is not reachable here (moved/archived); distinct from a failed audit."""
 
-def canonical_pdk(value):
-    """Normalize explicit user identities without guessing technology aliases."""
-    import re
-    if value is None:
-        return None
-    text = str(value).strip().lower()
-    return text if re.fullmatch(r'[a-z][a-z0-9_-]*', text) else None
+# fixed PDK name aliases (none shipped: the registry's ids and pdk.aliases are the only names, docs/NEW_PDK.md)
+PDK_ALIASES = {}
 
+
+def canonical_pdk(value):
+    """Registry id of a PDK name: the fixed aliases above (none shipped), then the installed bindings' ids / pdk.aliases
+    (vco_studio/pdkreg.py); None for anything else."""
+    if value is None:return None
+    hit=PDK_ALIASES.get(' '.join(str(value).strip().lower().split()))
+    if hit:return hit
+    from . import pdkreg
+    return pdkreg.canonical(value)
+
+def _known_ids():
+    from . import pdkreg
+    return list(pdkreg.ids())
 
 def load_points(paths):
     if isinstance(paths, (str, Path)): paths = [paths]
@@ -37,6 +46,24 @@ def default_indexes():
     """Use only explicitly configured user evidence indexes; no bundled measurements."""
     from .site import evidence_indexes
     return evidence_indexes()
+
+def index():
+    """The evidence index (vco.evidence-index.v1): core data/evidence/index.json plus the installed structure packs'
+    fragments (``provides.evidence`` -> evidence/index.json). ``files`` maps every indexed file name (``sha256`` and
+    ``digests`` keys) to its path, ``owner`` to core or the pack id; sha256 values are those of the moved files' bytes."""
+    from . import packs
+    base=ROOT/'data/evidence'
+    out=read_json(base/'index.json') if (base/'index.json').is_file() else {'schema':SCHEMA_INDEX}
+    out=dict(out,sha256=dict(out.get('sha256') or {}),digests=dict(out.get('digests') or {}))
+    files={n:{'path':str(base/n),'owner':'core'} for k in ('sha256','digests') for n in out[k]}
+    for c in packs.collect('evidence','schematic'):
+        if not isinstance(c.value,dict) or c.path is None:continue
+        for k in ('sha256','digests'):
+            for n,h in (c.value.get(k) or {}).items():
+                out[k][n]=h
+                files[n]={'path':str(c.path.parent/n),'owner':c.owner}
+    out['files']=files
+    return out
 
 def audit_convergence(row,hash_cache=None):
     """Normalize a verified claim without discarding a valid observed sample."""
@@ -115,7 +142,7 @@ def query(paths,pdk=None,frequency_hz=None,power_mw=None,vdd_v=None,temp_c=None,
     pdk_original=pdk
     if pdk is not None:
         pdk=canonical_pdk(pdk)
-        if pdk is None:return {'status':'needs_confirmation','reason':'Unknown PDK alias; select an explicit known PDK identity','pdk_requested':pdk_original,'known_pdk_ids':['demo_a','demo_c','demo_b','demo_d'],'matches':[],'observed_peak':None,'best_observed_worst_band':None,'pareto':[],'excluded':[]}
+        if pdk is None:return {'status':'needs_confirmation','reason':'Unknown PDK alias; select an explicit known PDK identity','pdk_requested':pdk_original,'known_pdk_ids':_known_ids(),'matches':[],'observed_peak':None,'best_observed_worst_band':None,'pareto':[],'excluded':[]}
     for name,value in (('frequency_hz',frequency_hz),('power_mw',power_mw),('vdd_v',vdd_v)):
         if value is not None and (not isinstance(value,(int,float)) or not math.isfinite(value) or value<=0):raise ValueError(name+' must be a finite positive number')
     if temp_c is not None and (not isinstance(temp_c,(int,float)) or not math.isfinite(temp_c)):raise ValueError('temp_c must be finite')

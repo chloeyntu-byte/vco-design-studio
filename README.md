@@ -39,19 +39,22 @@ It also works on a phone:
 
 ## What it does
 
-- Browse five topology families and eight variants, with hierarchical circuit graphs and concept diagrams.
-- Edit operating conditions and physical tuning controls; keep project and binding JSON files separate.
-- Generate Spectre circuit/testbench files and immutable manifests from one electrical graph.
-- Export native OA build scripts using an explicit device binding and workspace. The export packages each design into a reusable hierarchy (inductor, gm core, bias, capacitor arrays, units, inverter) with drawn symbols; with a user-provided structure pack the top level is laid out like the source paper figure, otherwise it is derived and laid out automatically. The packaged netlist is checked to be identical to the electrical graph.
-- Show a paper-style topology drawing (from a structure pack) whose labels are the generated schematic instance paths, next to the citation and figure location of the source paper.
-- Drive bounded design flows, evidence checks and qualification stages through the CLI.
-- Supply nine agent workflow skills under `skills/`, with generic knowledge cards and small analysis helpers.
+- Browse LC VCO structures from installed **structure packs**, with hierarchical circuit graphs, concept diagrams and paper-style topology drawings. Packs are installed, verified, exported and removed with `launch pack ...` or the **Structure packs** dialog; the repository bundles one synthetic Class-B example pack.
+- Register PDKs by their **device binding**: supply levels come from the binding, identities do not depend on file paths, and `launch pdk check` reports what a binding still lacks for netlists, fabrication, native export or LVS source netlists. A new PDK is onboarded from a Virtuoso workspace with `launch pdk onboard`.
+- Choose the **magnetic structure** of every inductor and transformer cell in the **Passive structures…** dialog or with `launch passive ...` (needs Flux Studio v1.3.0 or later; without it the pack defaults stay, see Integrations). Centre taps follow the topology, and a magnet cell gets a GND pin only when it has a ground shield or ring.
+- Pick a **pre-simulation model per magnet** — ideal, quick model, imported EM Touchstone or its segmented-leg fit — and carry it into the netlist and the native schematic views (`--magnet-views`). A geometry that differs from the design is a warning you can confirm.
+- Generate Spectre circuit/testbench files and immutable manifests from one electrical graph, and export native OA build scripts that package each design into a reusable hierarchy with drawn symbols; the packaged netlist is checked to be identical to the electrical graph.
+- Drive bounded design flows, evidence checks and qualification stages through the CLI, with nine agent workflow skills under `skills/`.
+
+| Structure packs | Passive structures (shown with a stand-in structure library) |
+|---|---|
+| ![Structure packs dialog](docs/screenshots/packs.png) | ![Passive structures dialog](docs/screenshots/passive.png) |
 
 ## Requirements
 
-Python **3.11+**, Tk **8.6** for the desktop UI, and NumPy. The vendored theme also supports Tk 8.5; the application requires Python 3.11+. No additional GUI framework is used. Linux is the tested platform.
+Python **3.11+** and Tk **8.6** for the desktop UI, and NumPy. The application itself needs Python 3.11+ and Tk 8.6 (the vendored RF-FIELDWORK theme alone would also run on older versions; the application does not). No additional GUI framework is used. Linux is the tested platform.
 
-Catalog browsing, graph inspection and example generation work without Cadence. Native discovery/build and real simulation require your own compatible Cadence/Spectre installation, device libraries, models and license environment. Optional external analysis tools must be configured separately in a site profile; they are not bundled.
+Pack management, catalog browsing, graph inspection, passive-structure selection with the pack defaults and example generation work without Cadence or Flux. The structure library and the Flux hand-off need Flux Studio v1.3.0 or later. Native discovery/build and real simulation require your own compatible Cadence/Spectre installation, device libraries, models and license environment. Flux Studio, the magnetic fitting tool, Tank Scan Lab, Z11 and an external circuit optimizer are optional external tools configured in a site profile; none is bundled.
 
 ## Install / quick start
 
@@ -60,7 +63,8 @@ From a downloaded or cloned repository:
 ```sh
 python3.11 -m pip install -r requirements.txt
 export VCO_STUDIO_PYTHON="$(command -v python3.11)"
-./launch catalog
+./launch pack list
+./launch pdk list
 ./launch gui --runtime ../vco-runtime
 ```
 
@@ -69,61 +73,120 @@ Choose **Load example**, inspect the graph and click **Generate circuit files**.
 The same example from the CLI:
 
 ```sh
-./launch project murphy --variant nmos --binding demo_a --output ../example-project.json
+./launch project class_b --variant nmos --binding demo_a --output ../example-project.json
 ./launch generate ../example-project.json --output ../example-generated
+./launch pack verify class_b
 ```
 
-`data/baselines/class_b/` contains rewritten **synthetic examples** (`provenance.kind: synthetic_example`), not measured circuits or performance references. Use your own measurements for comparisons.
+The bundled pack `packs/schematic/class_b/` (variants `nmos` and `tail`) and the binding `data/pdk_bindings/demo_a.json` are **synthetic**: every value is fictional and none comes from a real design or PDK. Use your own measurements for comparisons.
 
 Output directories must be new or empty. Keep runtime outputs outside the program directory.
 
 ## Using with Cadence
 
-Copy `examples/bindings/demo_a.json` to your own binding file and replace its fictional masters, terminal maps, parameter maps, geometry seeds, limits and model includes with verified user data. Use `--binding /path/to/binding.json` when creating a project. The GUI also supports **Load binding** and workspace discovery.
+Write a binding for your PDK (start from `data/pdk_bindings/demo_a.json`, or run `launch pdk onboard --workspace /path/to/workspace` against a Virtuoso workspace) and put it in a directory listed in `binding_dirs` of your site JSON or in `$VCO_BINDINGS_PATH`. `launch pdk check <id>` lists the missing capabilities. See [adding a PDK](docs/NEW_PDK.md) and [binding configuration](docs/BINDINGS.md).
 
-Set `VCO_STUDIO_NATIVE_PROFILE` to a user JSON containing `virtuoso` and, if needed, `ocean`, `environment_script` and `runtime_root`. Set `VCO_SPECTRE` and optionally `VCO_CADENCE_ENV` for simulation. `VCO_SITE` selects an optional site JSON; `examples/site.example.json` documents the neutral shape. Named user bindings are registered in its `bindings` object. No machine profile or technology package is shipped. See [binding configuration](docs/BINDINGS.md).
+Set `VCO_STUDIO_NATIVE_PROFILE` (or `native_profile` in the site JSON) to a user JSON containing `virtuoso` and, if needed, `ocean`, `environment_script` and `runtime_root`; map each PDK to a workspace with `pdk_workspaces`. Set `VCO_SPECTRE` and optionally `VCO_CADENCE_ENV` for simulation. `VCO_SITE` selects the site JSON; `examples/site.example.json` documents its neutral shape. No machine profile or technology package is shipped.
+
+Real structure packs go into a directory listed in `packs_dirs` or `$VCO_PACKS_PATH` (`launch pack install <zip|dir>`); see [structure packs](docs/PACKS.md). Flux Studio is found through `$VCO_FLUX_PATH` or `tools.flux`; see [passive structures](docs/PASSIVE.md).
 
 ## CLI for agents
 
+Every command below runs as written from the repository root after the quick start (the project and generated
+directories are the ones it wrote next to the repository). Commands that need an external tool are listed separately.
+
 ```sh
 ./launch --help
-./launch describe hegazi --variant tail
-./launch bindings
-./launch diagnose
-./launch spec-fields
+./launch catalog
+./launch describe class_b --variant tail
+./launch pack list
+./launch pack info class_b
+./launch pack verify class_b
+./launch pdk list
+./launch pdk check demo_a --purpose netlist        # exit 0: the placeholder model file is readable
+./launch pdk check demo_a --purpose simulate       # exit 2: the placeholder defines no device models
+./launch passive status                            # reports whether Flux was found
+./launch passive show --project ../example-project.json
+./launch project class_b --variant nmos --binding demo_a \
+    --set magnetics.L_TANK.structure=differential_inductor --output ../p2.json
 ./launch spec-check examples/spec.json
 ./launch kb check
-./launch kb cards --stage selection --family murphy
-./launch flow-next /path/to/task
-./launch schematic check hegazi tail
-./launch schematic preview hegazi tail --out /path/to/hegazi-preview
-VCO_STUDIO_SCHEMATIC_DIR=examples/schematic-pack ./launch topology check class_b nmos
+./launch schematic check class_b nmos
+./launch topology check class_b nmos
+```
+
+Native export of the ideal views (the default; no simulator or Virtuoso is run). `--workspace` must be a directory
+that contains a `cds.lib` file (an empty one is enough for the export scripts; executing them needs your Virtuoso
+workspace):
+
+```sh
+mkdir -p ../ws && touch ../ws/cds.lib
+./launch native export ../example-generated --library MYLIB --cell MYVCO --workspace ../ws --output ../native
+```
+
+Per-magnet EM views (`--magnet-views nport`) need an imported EM Touchstone for every magnet, and a design generated
+after the import (a directory generated before it has no EM record). `../L_TANK.s3p` stands for your own EM result of
+the `L_TANK` cell (ports in file order P, N, CT; reference `stack_bottom`); see [PASSIVE.md](docs/PASSIVE.md):
+
+```sh
+./launch passive import-snp ../example-project.json ../L_TANK.s3p --magnet L_TANK --ports P,N,CT --reference stack_bottom --accept --enable
+./launch generate ../example-project.json --output ../example-generated-em
+./launch native export ../example-generated-em --library MYLIB --cell MYVCO --workspace ../ws --output ../native-nport --magnet-views nport
+```
+
+A design task (workspace created by `flow-init`, then the next step):
+
+```sh
+./launch flow-init --spec examples/spec.json --workspace ../task
+./launch flow-next ../task
+```
+
+Pack export and re-install round trip. The bundled copy has the same id, so the check below turns the bundled packs
+off and searches only the new directory:
+
+```sh
+./launch pack export class_b --out ../class_b.zip
+mkdir -p ../packs
+VCO_PACKS_BUNDLED=0 VCO_PACKS_PATH=../packs ./launch pack install ../class_b.zip --to ../packs
+VCO_PACKS_BUNDLED=0 VCO_PACKS_PATH=../packs ./launch pack verify class_b
+```
+
+Needs Flux Studio v1.3.0 or later (see Integrations); without it the command exits 1 and says Flux was not found:
+
+```sh
+./launch passive check ../example-project.json
 ```
 
 Read [the entry skill](skills/eda-vco-design/SKILL.md) before running a design flow. `./launch quickstart` describes the flow commands. Use your own measured evidence; the release includes no measured lookup table or ranking. Empty evidence remains unknown. Solver-dependent commands are documented separately from the offline quick start.
 
 ## Integrations
 
-Tank Scan Lab, Z11 and an **external circuit optimizer** are optional external tools, supplied and configured by the user; none is bundled or required for offline browsing/generation. Set their compatible source roots under `tools.caplab`, `tools.z11` and `tools.optimizer` in the site JSON selected by `VCO_SITE`.
+Flux Studio, the magnetic fitting tool, Tank Scan Lab, Z11 and an **external circuit optimizer** are optional external tools, supplied and configured by the user; none is bundled or required for offline browsing/generation. Set their compatible source roots under `tools.flux`, `tools.fmp`, `tools.caplab`, `tools.z11` and `tools.optimizer` in the site JSON selected by `VCO_SITE`.
 
-- Tank Scan Lab (formerly Cap Array Lab) postprocesses measured two-port Y matrices and exports workbooks. Studio's `bank-ac` performs the solver-based AC measurement; a passive export alone is not measured data.
+- **Flux Studio v1.3.0 or later** (it ships `flux_api.py`, the interface the Studio calls) supplies the magnetic structure library and its offline checks for the passive-structure dialog, and the EM hand-off packages for the per-magnet models. Earlier Flux versions have no `flux_api.py` and are not found. Without Flux the Studio runs degraded: `launch passive status` reports Flux as not found, `launch passive show` and the dialog keep the structure pack's default magnets (no other structures can be chosen), `launch passive check` exits 1 and `launch passive handoff` exits 2 (Flux not found), and the ideal and imported EM (Touchstone) magnet models still work. The passive-structures screenshot above uses a stand-in structure library, not a Flux release.
+- Tank Scan Lab postprocesses measured two-port Y matrices and exports workbooks. Studio's `bank-ac` performs the solver-based AC measurement; a passive export alone is not measured data.
 - Z11 analyzes a static passive RLC/mutual-inductance projection, not the full active oscillator or its phase noise.
 - The external circuit optimizer requires compatible `circuit_optimizer` modules and an explicit evaluator with status, feasibility, violations and evidence. A search result is electrically qualified only by its evaluator measurements.
 
-Use `./launch site` to inspect configured tool roots. Missing tools make their optional functions unavailable; they do not affect the offline quick start. See [configuration details](docs/BINDINGS.md) for tool paths and optional knowledge/evidence inputs.
+Use `./launch site` to inspect configured tool roots. Missing tools make their optional functions unavailable; they do not affect the offline quick start.
 
 ## Limitations
 
-Synthetic geometry is for software demonstration, with no startup, tuning-range, phase-noise, reliability or PVT guarantee. Concept diagrams omit some detail; the circuit graph is authoritative. Native coupled primitives currently require the `analogLib/ind` adapter. Alternate magnetic models need a validated adapter. External tool adapters require compatible user installations. Sparse representative controls do not establish full-band coverage. Layout handoff and verification scaffolds do not perform physical layout, DRC/LVS signoff or extraction. Real EDA execution has not been validated for this public release.
+- Native export is the packaged (flat) hierarchy only. The Active/Passive split hierarchy, the logical split (`--no-layout`) and everything that needs the layout chain (layout generation, layout packs, the magnet structure switch drawn in a layout, Passive_TOP n-ports, the leg-length plan) are not part of this release. `--magnet-views` applies to the flat export.
+- The magnetic structure selection is recorded with the design and its native receipt; in the schematic the magnet cells keep their ideal models unless a per-magnet model view is requested.
+- Quick magnet models and fitted (`schematic_fit`) views need a calibration that your binding declares (`magnetics.quick_calibrated`, `magnetics.fit_calibrated`); the example binding declares none, so those views are omitted.
+- Synthetic geometry is for software demonstration, with no startup, tuning-range, phase-noise, reliability or PVT guarantee. Concept diagrams omit some detail; the circuit graph is authoritative.
+- External tool adapters require compatible user installations. Sparse representative controls do not establish full-band coverage. The program does not perform physical layout, DRC/LVS signoff or extraction. Real EDA execution has not been validated for this public release.
 
 ## Not included in this repository
 
 The following are not part of this repository:
 
-- Structure packs that lay the top level out like the source paper figure and provide the paper-style drawings. Only a textbook Class-B example pack ships, in `examples/schematic-pack/`.
-- Device bindings for a real PDK. `examples/bindings/demo_a.json` is fictional; replace it with your own verified binding (see [docs/BINDINGS.md](docs/BINDINGS.md)).
+- Real structure packs (the paper structures and their drawings, lookup rows, evidence and magnet recipes). Only the synthetic Class-B example pack ships, in `packs/schematic/class_b/`.
+- Device bindings for a real PDK. `data/pdk_bindings/demo_a.json` is fictional; replace it with your own verified binding (see [docs/NEW_PDK.md](docs/NEW_PDK.md)).
+- The layout chain: layout generator, layout packs, split hierarchy, layout-parasitic tools.
 - Knowledge, evidence and lookup data from real designs.
-- The optional external tools (Tank Scan Lab, Z11, an external circuit optimizer) and your Cadence and Spectre environment.
+- The optional external tools (Flux Studio, the magnetic fitting tool, Tank Scan Lab, Z11, an external circuit optimizer) and your Cadence and Spectre environment.
 
 If you need one of these, or an example for your setup, please open a [GitHub issue](https://github.com/chloeyntu-byte/vco-design-studio/issues); the maintainer will reply there.
 

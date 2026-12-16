@@ -15,12 +15,27 @@ import uuid
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk, font as tkfont
 from .drawing import CircuitViewer, ConceptViewer
+from .ui_widgets import Tooltip
+
+BANK_STYLE_PER_REGISTER = 'per register'   # the project sets a bank style per register (shown, not editable here)
 
 INSTALL_ROOT = Path(__file__).resolve().parent.parent
 
 
+def default_runtime():
+    """GUI runtime folder without --runtime / --workspace: <site runs_root>/ui (the host profile), else the user's
+    cache (~/.cache/vco-design-studio); never next to the installation."""
+    try:
+        from . import site
+        if os.environ.get('VCO_RUNS_ROOT') or site.load().get('runs_root'):
+            return site.runs_root() / 'ui'
+    except Exception:  # noqa: BLE001 - no site profile: the user cache
+        pass
+    return Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'vco-design-studio'
+
+
 def runtime_root(workspace=None, runtime=None):
-    root = Path(runtime).expanduser().resolve() if runtime else ((Path(workspace).expanduser().resolve() / 'vco-design-studio_runtime') if workspace else INSTALL_ROOT.with_name(INSTALL_ROOT.name + '_runtime'))
+    root = Path(runtime).expanduser().resolve() if runtime else ((Path(workspace).expanduser().resolve() / 'vco-design-studio_runtime') if workspace else default_runtime().expanduser().resolve())
     if root == INSTALL_ROOT or INSTALL_ROOT in root.parents or root in INSTALL_ROOT.parents:
         raise ValueError('Runtime and program directories must be separate.')
     return root
@@ -47,9 +62,17 @@ def save_json(path, value):
 
 def read_json(path, schema):
     value = json.loads(Path(path).read_text(encoding='utf-8'))
-    if not isinstance(value, dict) or value.get('schema') != schema:
-        raise ValueError('Unexpected file type; expected ' + schema)
+    schemas = (schema,) if isinstance(schema, str) else schema
+    if not isinstance(value, dict) or value.get('schema') not in schemas:
+        raise ValueError('Unexpected file type; expected ' + ' or '.join(schemas))
     return value
+
+
+def merge_lines(rows):
+    """Text rows of pdkreg.merge: diff rows {path, before, after} and kept rows {path, action, kept, probe}."""
+    return ['%-48s %s  ->  %s%s' % (r['path'], json.dumps(r.get('before', r.get('kept')), ensure_ascii=False, default=str)[:60],
+                                    json.dumps(r.get('after', r.get('probe')), ensure_ascii=False, default=str)[:60],
+                                    ('  [%s]' % r['action']) if r.get('action') else '') for r in rows]
 
 
 def register_definitions(variant):
@@ -62,11 +85,23 @@ def register_definitions(variant):
         name = definition.get('name', '')
         bank = 'aux' if role in ('aux', 'harmonic', 'auxiliary', '2f') or 'aux' in name.lower() else 'main'
         result.setdefault(bank, definition)
+    # Fixed Guo and intrinsic Du tracking never gain an independent aux control: the structure pack says so
+    # (pack.json ui.independent_aux = false).
+    family = variant.get('family', variant.get('graph', {}).get('family'))
+    if not ui_flag(family, 'independent_aux', True):
+        result.pop('aux', None)
     return result
 
 
+def ui_flag(family, key, default):
+    """A UI behaviour flag of a structure pack (pack.json ``ui``); ``default`` when the pack or flag is absent."""
+    from . import packs
+    pack = packs.get(family) if family else None
+    return (pack.manifest.get('ui') or {}).get(key, default) if pack is not None else default
+
+
 class StudioApp:
-    def __init__(self, root, workspace=None, project=None, runtime=None):
+    def __init__(self, root, workspace=None, project=None, runtime=None, page=None):
         from . import catalog
         self.root = root
         self.runtime = runtime_root(workspace, runtime)
@@ -87,27 +122,45 @@ class StudioApp:
         self.discovery = None
         self.current_variant = {}
         self.extra_project = {}
-        self.families = catalog.list_families()
-        self.family_id = self.families[0]['id']
+        self.families = catalog.list_studio_families()
+        self.family_id = self.families[0]['id'] if self.families else None
         self.workspace = tk.StringVar(value=str(Path(workspace).resolve()) if workspace else '')
         self.target_library = tk.StringVar()
-        self.target_cell = tk.StringVar(value='vco_design')
+        self.default_target_cell = 'vco_design'
+        self.target_cell = tk.StringVar(value=self.default_target_cell)
         self.output_root = tk.StringVar(value=str(self.runtime / 'runs'))
         self.variant_id = tk.StringVar()
         self.status = tk.StringVar(value='Ready; devices unbound')
         self.binding_status = tk.StringVar(value='Unresolved: load a binding or discover workspace devices')
         self.parameter_vars = {}
         self.register_vars = {}
+        self.bank_style = tk.StringVar()
+        self.switch_device = tk.StringVar()
+        self.hierarchy = tk.StringVar(value='flat')
+        self.array_vars = {key: tk.StringVar() for key in ('nh', 'aspect', 'nf_max')}
         self.role_vars = {}
         self._loading = False
         self._build()
-        self._choose_family(self.family_id)
+        if self.family_id is not None:
+            self._choose_family(self.family_id)
+        else:
+            self.status.set('No structure pack installed: launch pack list / launch pack install')
         self._show_empty_state()
         if project is not None:
             if isinstance(project, dict):
-                self.apply_project(project)
+                try:
+                    self.apply_project(project)
+                except Exception as error:  # noqa: BLE001 - shown, never fatal (e.g. PackNotInstalled)
+                    self._error(error)
             else:
                 self.load_project(project)
+        if page:
+            pages = {'topology': self.topology, 'viewer': self.viewer, 'guide': self.guide_pages,
+                     'tools': self.tools_page}
+            if page in pages:
+                self.pages.select(pages[page])
+            else:
+                self._error(ValueError('Unknown page %r; available: %s' % (page, ', '.join(pages))))
         self.root.protocol('WM_DELETE_WINDOW', self.close)
         self.poll_id = self.root.after(80, self._poll)
         self.root.bind('<Destroy>', self._destroyed, add='+')
@@ -123,6 +176,8 @@ class StudioApp:
         self.font_family = r.fw_fonts['body'][0]
         fw.header(r, 'VCO Design Studio', 'LC topology and circuit workbench',
                   right=lambda bar: [
+                      ttk.Button(bar, text='Structure packs', command=self.open_packs, style='Ghost.TButton').pack(side='left', padx=4),
+                      ttk.Button(bar, text='Passive structures…', command=self.open_passive, style='Ghost.TButton').pack(side='left', padx=4),
                       ttk.Button(bar, text='Open project', command=self.load_project).pack(side='left', padx=4),
                       ttk.Button(bar, text='Save project', command=self.save_project).pack(side='left', padx=4)
                   ]).pack(fill='x')
@@ -130,16 +185,23 @@ class StudioApp:
         frame.pack(fill='both', expand=True)
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(3, weight=1)
-        familybar = ttk.Frame(frame)
-        familybar.grid(row=1, column=0, sticky='ew', pady=(12, 8))
+        # one read-only line: the magnetic structure selection (docs/PASSIVE.md; the dialog edits it)
+        self.passive_summary = tk.StringVar(value='Passive structures: pack defaults')
+        self.passive_summary_full = ''
+        self.familybar = ttk.Frame(frame)
+        self.familybar.grid(row=1, column=0, sticky='ew', pady=(12, 8))
         self.family_buttons = {}
-        for n, family in enumerate(self.families):
-            familybar.columnconfigure(n, weight=1)
-            button = ttk.Button(familybar, text=family['name'], style='TButton', command=lambda fid=family['id']: self._choose_family(fid))
-            button.grid(row=0, column=n, sticky='ew', padx=(0, 4))
-            self.family_buttons[family['id']] = button
-        self.summary = ttk.Label(frame, wraplength=1150, style='Dim.TLabel')
-        self.summary.grid(row=2, column=0, sticky='ew', pady=(0, 8))
+        self._build_family_buttons()
+        # row 2: the family summary (left) and the one-line magnet summary (right; full text as tooltip)
+        summary_row = ttk.Frame(frame)
+        summary_row.grid(row=2, column=0, sticky='ew', pady=(0, 8))
+        summary_row.columnconfigure(0, weight=1)
+        self.summary = ttk.Label(summary_row, wraplength=640, style='Dim.TLabel')
+        self.summary.grid(row=0, column=0, sticky='w')
+        self.passive_summary_label = ttk.Label(summary_row, textvariable=self.passive_summary, style='Dim.TLabel',
+                                               wraplength=560, justify='right')
+        self.passive_summary_label.grid(row=0, column=1, sticky='e', padx=(12, 0))
+        Tooltip(self.passive_summary_label, lambda: self.passive_summary_full or self.passive_summary.get())
         panes = ttk.Panedwindow(frame, orient='horizontal')
         panes.grid(row=3, column=0, sticky='nsew')
         self.panes = panes
@@ -161,17 +223,50 @@ class StudioApp:
         self.parameters_frame.pack(fill='x', pady=4)
         self.register_frame = ttk.LabelFrame(design, text='Tuning controls', padding=8)
         self.register_frame.pack(fill='x', pady=4)
+        array = ttk.LabelFrame(design, text='Tuning array units (blank = default)', padding=8)
+        array.pack(fill='x', pady=4)
+        from .generator import BANK_STYLES
+        # the two choice boxes sit on their own full-width rows (label above): next to the long entry labels they
+        # were pushed past the fixed-width side panel and cut off on the right
+        array.columnconfigure(0, weight=1)
+        ttk.Label(array, text='Array construction').grid(row=0, column=0, columnspan=2, sticky='w', pady=(4, 0))
+        ttk.Combobox(array, textvariable=self.bank_style, values=BANK_STYLES,
+                     state='readonly', width=16).grid(row=1, column=0, columnspan=2, sticky='ew', pady=(2, 4))
+        self.bank_style.trace_add('write', lambda *a: self._changed())
+        for row, (key, label) in enumerate([
+            ('nh', 'MOM vertical fingers nh'),
+            ('aspect', 'MOM aspect ratio (instead of nh)'),
+            ('nf_max', 'Switch unit max fingers nf_max'),
+        ], start=2):
+            var = self.array_vars[key]
+            ttk.Label(array, text=label).grid(row=row, column=0, sticky='w', pady=4)
+            ttk.Entry(array, textvariable=var, width=9).grid(row=row, column=1, sticky='e', padx=(4, 0))
+            var.trace_add('write', lambda *a: self._changed())
+        ttk.Label(array, text='Array switch').grid(row=5, column=0, columnspan=2, sticky='w', pady=(4, 0))
+        self.switch_device_box = ttk.Combobox(array, textvariable=self.switch_device,
+                                               state='readonly', width=19)
+        self.switch_device_box.grid(row=6, column=0, columnspan=2, sticky='ew', pady=(2, 4))
+        self.switch_device.trace_add('write', lambda *a: self._changed())
         target = ttk.LabelFrame(design, text='New output target', padding=8)
         target.pack(fill='x', pady=4)
         for row, (label, var) in enumerate([('Library', self.target_library), ('Cell', self.target_cell), ('Output folder', self.output_root)]):
             ttk.Label(target, text=label).grid(row=row, column=0, sticky='w', pady=4)
             ttk.Entry(target, textvariable=var, width=24).grid(row=row, column=1, sticky='ew', pady=4)
         target.columnconfigure(1, weight=1)
-        ttk.Label(design, text='Dimensions are synthetic seeds. Validate user devices,\nstartup, noise and tuning coverage before adoption.', wraplength=310, foreground=fw.WARN).pack(fill='x', pady=8)
+        ttk.Label(design, text='Dimensions are synthetic seeds. Validate user devices, startup, noise and tuning coverage before adoption.', wraplength=300, foreground=fw.WARN).pack(fill='x', pady=8)
         self.netlist_button = ttk.Button(left, text='Generate circuit files', command=lambda: self.generate(False), style='Primary.TButton')
         self.netlist_button.pack(fill='x', pady=4)
         self.native_button = ttk.Button(left, text='Build in native workspace', command=lambda: self.generate(True))
         self.native_button.pack(fill='x', pady=4)
+        # registered PDKs first (data/pdk_bindings, site binding_dirs, $VCO_BINDINGS_PATH): most users only load one
+        regbar = ttk.Frame(pdkpage)
+        regbar.pack(fill='x', pady=(0, 8))
+        ttk.Label(regbar, text='Registered PDK').pack(side='left')
+        self.registered_pdk = tk.StringVar()
+        self.registered_box = ttk.Combobox(regbar, textvariable=self.registered_pdk, width=12, state='readonly',
+                                           values=self._registered_pdks(), postcommand=self._refresh_registered)
+        self.registered_box.pack(side='left', padx=4)
+        ttk.Button(regbar, text='Load', command=self.load_registered_binding).pack(side='left')
         ttk.Label(pdkpage, text='Workspace containing cds.lib').pack(anchor='w')
         ttk.Entry(pdkpage, textvariable=self.workspace).pack(fill='x', pady=4)
         discoverbar = ttk.Frame(pdkpage)
@@ -198,7 +293,7 @@ class StudioApp:
             variables[2].set('symbol')
             self.role_vars[role] = (variables, widgets)
         self.roles_frame.columnconfigure(1, weight=1)
-        ttk.Label(pdkpage, text='res binds bank bias resistors. Primitive inductors use\nanalogLib/ind; other magnetic models need an adapter.', wraplength=310, foreground=fw.DIM).pack(fill='x', pady=4)
+        ttk.Label(pdkpage, text='res binds bank bias resistors. Primitive inductors use\nanalogLib/ind; magnetic structures: header "Passive structures...".', wraplength=310, foreground=fw.DIM).pack(fill='x', pady=4)
         ttk.Label(pdkpage, text='Model files (path | section, one per line)').pack(anchor='w', pady=(4, 0))
         self.model_text = tk.Text(pdkpage, height=3, width=30, wrap='none')
         self.model_text.pack(fill='x', pady=4)
@@ -209,6 +304,14 @@ class StudioApp:
         bindbar.pack(fill='x')
         ttk.Button(bindbar, text='Load binding', command=self.load_binding).pack(side='left')
         ttk.Button(bindbar, text='Save binding', command=self.save_binding).pack(side='right')
+        # onboarding: merge the resolved roles into the selected registered binding (engineered fields kept), diff,
+        # capability check (docs/NEW_PDK.md)
+        onbar = ttk.Frame(pdkpage)
+        onbar.pack(fill='x', pady=(4, 0))
+        ttk.Button(onbar, text='Merge into registered binding', command=self.merge_into_registered).pack(side='left')
+        ttk.Button(onbar, text='Check capabilities', command=self.check_binding).pack(side='right')
+        ttk.Label(pdkpage, text='New PDK: discover, resolve, merge into a similar registered binding, check capabilities, '
+                  'save to a binding directory (docs/NEW_PDK.md).', wraplength=310, foreground=fw.DIM).pack(fill='x', pady=(4, 0))
         ttk.Label(pdkpage, textvariable=self.binding_status, wraplength=315, foreground=fw.WARN).pack(fill='x', pady=8)
         self.pages = ttk.Notebook(right)
         self.pages.pack(fill='both', expand=True, padx=(12, 0))
@@ -226,7 +329,7 @@ class StudioApp:
         self.pages.add(tools_page, text='Analysis and outputs')
         ttk.Label(tools_page, text='Analysis uses the generated graph and a new output folder.', wraplength=600).pack(anchor='w')
         toolbar = ttk.Frame(tools_page)
-        toolbars = [('Analyze passive port', 'z11'), ('Export bank workbook', 'caplab'), ('Optimize current controls', 'optimizer')]
+        toolbars = [('Analyze passive port', 'z11'), ('Export bank workbook', 'caplab'), ('Optimize current controls', 'optimizer'), ('Build VCO testbench', 'isf')]
         toolbuttons = []
         for label, tool in toolbars:
             button = ttk.Button(toolbar, text=label, command=lambda tool=tool: self.run_tool(tool))
@@ -234,6 +337,13 @@ class StudioApp:
             toolbuttons.append(button)
         toolbar.pack(fill='x', pady=8)
         self.tool_buttons = toolbuttons
+        self.tb_level = tk.StringVar(value='L-d')
+        levelbar = ttk.Frame(tools_page)
+        levelbar.pack(fill='x', pady=(0, 6))
+        ttk.Label(levelbar, text='Testbench level').pack(side='left')
+        ttk.Combobox(levelbar, textvariable=self.tb_level, state='readonly', width=6,
+                     values=('L-a', 'L-b', 'L-c', 'L-d')).pack(side='left', padx=6)
+        ttk.Label(levelbar, text='DUT export / TB fixture / oscillator test / ISF Explorer').pack(side='left')
         livebar = ttk.Frame(tools_page)
         livebar.pack(fill='x', pady=(0, 8))
         for label, tool in [('Measure HB and noise', 'simulate'), ('Measure bank admittance', 'bank_ac')]:
@@ -282,9 +392,9 @@ class StudioApp:
         self.log_text = tk.Text(frame, height=4, wrap='word', bg=fw.RAISED, fg=fw.TEXT, relief='flat', padx=8, pady=4)
         self.log_text.grid(row=6, column=0, sticky='ew', pady=(4, 0))
         self.log_text.configure(state='disabled')
-        for var in (self.workspace, self.target_library, self.target_cell, self.output_root):
+        # the output root only says where the next design directory goes; it is not design content (no stale hand-off)
+        for var in (self.workspace, self.target_library, self.target_cell):
             var.trace_add('write', lambda *a: self._changed())
-        self.workspace.trace_add('write', lambda *a: self._binding_dirty())
 
     def _status_changed(self, *_args):
         message = self.status.get()
@@ -375,6 +485,109 @@ class StudioApp:
         self.binding['unresolved'] = [{'reason': 'Binding inputs changed; resolve master terminals and CDF again'}]
         self.binding_status.set('Unresolved: inputs changed; resolve terminals and CDF again')
 
+    def _build_family_buttons(self):
+        for widget in self.familybar.winfo_children():
+            widget.destroy()
+        for n in range(len(self.family_buttons) + len(self.families) + 1):
+            self.familybar.columnconfigure(n, weight=0)
+        self.family_buttons = {}
+        for n, family in enumerate(self.families):
+            self.familybar.columnconfigure(n, weight=1)
+            button = ttk.Button(self.familybar, text=family['name'], style='TButton', command=lambda fid=family['id']: self._choose_family(fid))
+            button.grid(row=0, column=n, sticky='ew', padx=(0, 4))
+            self.family_buttons[family['id']] = button
+
+    def open_packs(self):
+        """Dialog "Structure packs": list / install / remove / verify structure packs (vco_studio/ui_packs.py)."""
+        from .ui_packs import PackDialog
+        self.pack_dialog = PackDialog(self)
+        return self.pack_dialog
+
+    def open_passive(self):
+        """Dialog "Passive structures": the Flux structure of every magnetic cell (vco_studio/ui_passive.py, docs/PASSIVE.md)."""
+        from .ui_passive import PassiveDialog
+        if self.busy:
+            return None
+        self.passive_dialog = PassiveDialog(self)
+        return self.passive_dialog
+
+    def set_magnetics(self, selection):
+        """Write the dialog's ``magnetics`` into the project (empty = the pack's default magnets) and mark the design
+        changed."""
+        if selection:
+            self.extra_project['magnetics'] = copy.deepcopy(selection)
+        else:
+            self.extra_project.pop('magnetics', None)
+        self._update_passive_summary()
+        self._changed()
+
+    def _model_states(self):
+        """{magnet: short model state} of the non-ideal pre-simulation models (``quick ΔL -3 %``, ``EM✓``,
+        ``EM✗(stale)``; docs/PASSIVE.md "Electrical model")."""
+        field = (self.extra_project.get('simulation') or {}).get('passive_model')
+        if not field:
+            return {}
+        from . import passive_model as pm
+        project = self.collect_project()
+        out = {}
+        for name, rec in (field.get('magnets') or {}).items():
+            if rec.get('kind', 'ideal') != 'ideal':
+                out[name] = pm.summary_text(rec, pm.problems(project, name, rec), pm.warnings(project, name, rec))
+        return out
+
+    def _update_passive_summary(self):
+        """Short header line (structure and tap state of every magnet) + the full text as its tooltip."""
+        from .passive_select import summary, summary_short
+        if hasattr(self, 'passive_summary'):
+            sel = self.extra_project.get('magnetics')
+            try:
+                models = self._model_states()
+                self.passive_summary.set(summary_short(sel, self.family_id, self.variant_id.get(), models))
+                self.passive_summary_full = summary(sel, self.family_id, self.variant_id.get(), models)
+            except Exception:  # noqa: BLE001 - a summary never blocks the Studio (e.g. a variant without packaging)
+                self.passive_summary.set(summary(sel))
+                self.passive_summary_full = self.passive_summary.get()
+
+    def reload_families(self):
+        """Re-read the installed packs and rebuild the family buttons and variant list (after pack install/remove).
+        A removed current family switches to the first remaining one; with no pack left the picker is empty."""
+        from . import catalog, knowledge, packs
+        packs.reload()
+        knowledge.reset_cache()
+        old_variants = [v['id'] for v in getattr(self, 'variants', [])]
+        self.families = catalog.list_studio_families()
+        self._build_family_buttons()
+        ids = [f['id'] for f in self.families]
+        if not ids:
+            self.family_id = None
+            self.variants = []
+            self.variant_box.configure(values=[])
+            self.variant_box.set('')
+            self.summary.configure(text='')
+            self.current_variant = {}
+            self.topology.clear()
+            for viewer in (self.viewer, self.concept):
+                viewer.canvas.delete('all')
+            self.status.set('No structure pack installed: launch pack list / launch pack install')
+            return
+        if self.family_id is None:
+            # the first pack(s) installed into an empty root: leave the "no pack" state
+            self._log('INFO', 'Structure packs installed: %s; selected %s' % (', '.join(ids), ids[0]))
+            self._choose_family(ids[0])
+            self.status.set('Ready · structure packs %s' % ', '.join(ids))
+            return
+        if self.family_id not in ids:
+            self._log('INFO', 'Structure pack %s removed; switched to %s' % (self.family_id, ids[0]))
+            self._choose_family(ids[0])
+            return
+        family = self.families[ids.index(self.family_id)]
+        if [v['id'] for v in family['variants']] != old_variants:
+            self._choose_family(self.family_id)
+        else:
+            self.variants = family['variants']
+            for fid, button in self.family_buttons.items():
+                button.configure(text=('● ' if fid == self.family_id else '') + next(f['name'] for f in self.families if f['id'] == fid))
+
     def _choose_family(self, family_id):
         if self.busy:
             return
@@ -403,12 +616,28 @@ class StudioApp:
         self.current_variant.setdefault('family', self.family_id)
         if not self._loading:
             self.extra_project.pop('overrides', None)
-        self.viewer.set_graph(self.current_variant['graph'])
-        self.concept.set_variant(self.current_variant)
-        self.topology.set_variant(self.family_id, variant['id'], self.current_variant['graph'])
+            self.extra_project.pop('bank_style', None)
+            self.extra_project.pop('magnetics', None)        # the magnets belong to the variant
+            self.bank_style.set(catalog.DEFAULT_BANK_STYLE)
+            if not self.switch_device.get() and 'schema' not in self.extra_project:
+                self._update_switch_devices(default=True)
+        self._update_hierarchy(default=not self._loading)
+        self._update_passive_summary()
+        self._show_variant_graph()
         self._build_fields()
         self._update_guide()
         self._changed()
+
+    def _show_variant_graph(self):
+        from . import naming
+        display = self.current_variant
+        if self.extra_project.get('naming', 'v2') == 'v2':
+            display = copy.deepcopy(display)
+            display['graph']['naming'] = 'v2'
+            naming.rename_graph(display['graph'], self.family_id, self.variant_id.get())
+        self.viewer.set_graph(display['graph'])
+        self.concept.set_variant(display)
+        self.topology.set_variant(self.family_id, self.variant_id.get(), display['graph'])
 
     def _build_fields(self):
         from . import catalog
@@ -416,13 +645,22 @@ class StudioApp:
             for widget in frame.winfo_children():
                 widget.destroy()
         self.parameter_vars = {}
-        defaults = self.current_variant.get('defaults', {})
-        try:
-            project = catalog.default_project(self.family_id, self.variant_id.get())
-        except AttributeError:
-            project = defaults
-        parameters = project.get('parameters', defaults.get('parameters', {}))
+        project = catalog.default_project(self.family_id, self.variant_id.get())
+        parameters = project['parameters']
+        if 'temp_c' in parameters:
+            # design-flow default (TT, 27 C; same as `launch project --binding`); template conditions only when a
+            # project file says so (apply_project overwrites these fields)
+            parameters['temp_c'] = 27
+        vdd = self._binding_vdd()
+        if vdd is not None and 'vdd' in parameters:
+            # the active binding's start VDD (pdk.vdd_default, else vdd_nominal), as `launch project --binding`
+            # (docs/NEW_PDK.md "Supply"), not the template's value
+            parameters['vdd'] = vdd
         labels = [('vdd', 'Supply VDD (V)'), ('vdc', 'Bias VDC (V)'), ('temp_c', 'Temperature (°C)'), ('frequency_guess_ghz', 'Frequency guess (GHz)')]
+        if self.target_cell.get() == self.default_target_cell:
+            self.default_target_cell = project['target_cell'] if ui_flag(self.family_id, 'keep_target_cell', False) else 'vco_design'
+            self.target_cell.set(self.default_target_cell)
+        self.parameter_defaults = parameters
         for row, (key, label) in enumerate(labels):
             if key not in parameters:
                 continue
@@ -472,38 +710,86 @@ class StudioApp:
         rows.extend(['', 'Synthetic examples are not performance evidence for a target device binding.'])
         self._set_text(self.guide, '\n'.join(rows))
 
+    def _collect_array_options(self, project):
+        from math import isfinite
+        from .fabrication import capacitor_unit
+        from .generator import switch_unit
+
+        values = {}
+        for key, var in self.array_vars.items():
+            raw = var.get().strip()
+            if raw:
+                try:
+                    value = float(raw)
+                except ValueError:
+                    raise ValueError(key + ' must be a number') from None
+                if not isfinite(value):
+                    raise ValueError(key + ' must be finite')
+                values[key] = value
+
+        previous = project.pop('capacitor_unit', None) or {}
+        cap = {key: values[key] for key in ('nh', 'aspect') if key in values}
+        if cap:
+            if 'tol' in previous:
+                cap['tol'] = previous['tol']
+            parsed = capacitor_unit({'capacitor_unit': cap})
+            if 'nh' in parsed and (parsed['nh'] <= 0 or parsed['nh'] % 2):
+                raise ValueError('capacitor_unit.nh must be a positive even number')
+            if 'tol' not in cap:
+                parsed.pop('tol')
+            project['capacitor_unit'] = parsed
+
+        project.pop('switch_unit', None)
+        if 'nf_max' in values:
+            project['switch_unit'] = switch_unit({'switch_unit': {'nf_max': values['nf_max']}})
+
     def collect_project(self):
         from . import catalog
-        try:
-            project = catalog.default_project(self.family_id, self.variant_id.get(), binding=self.binding)
-        except AttributeError:
-            project = {'schema': 'vco.project.v1', 'family': self.family_id, 'variant': self.variant_id.get()}
+        project = catalog.default_project(self.family_id, self.variant_id.get(), binding=self.binding)
         project.update(copy.deepcopy(self.extra_project))
-        project.update({'schema': 'vco.project.v1', 'family': self.family_id, 'variant': self.variant_id.get(), 'binding': copy.deepcopy(self.binding), 'workspace': self.workspace.get(), 'target_library': self.target_library.get(), 'target_cell': self.target_cell.get(), 'output_root': self.output_root.get()})
+        if self.switch_device.get():
+            project['switch_device'] = self.switch_device.get()
+        else:
+            project.pop('switch_device', None)
+        project.update({'family': self.family_id, 'variant': self.variant_id.get(), 'binding': copy.deepcopy(self.binding), 'workspace': self.workspace.get(), 'target_library': self.target_library.get(), 'target_cell': self.target_cell.get(), 'output_root': self.output_root.get()})
         project['parameters'] = copy.deepcopy(self.extra_parameters)
         for name, variable in self.parameter_vars.items():
             value = float(variable.get())
             if not __import__('math').isfinite(value):
                 raise ValueError(name + ' must be finite')
-            project['parameters'][name] = value
+            default = self.parameter_defaults[name]
+            project['parameters'][name] = default if value == default else value
         project['registers'] = {}
         for bank, (bits_var, value_var) in self.register_vars.items():
             bits, value = int(bits_var.get()), int(value_var.get())
             if not 1 <= bits <= 12 or not 0 <= value < 2**bits:
                 raise ValueError(bank + ' requires 1–12 bits and a code within range')
             project['registers'][bank] = {'bits': bits, 'value': value}
+        self._collect_array_options(project)
+        if self.bank_style.get() != BANK_STYLE_PER_REGISTER:
+            project['bank_style'] = self.bank_style.get()
         return project
 
     def apply_project(self, project):
-        if project.get('schema') != 'vco.project.v1':
-            raise ValueError('Expected a vco.project.v1 project')
-        from .catalog import get_variant
-        family = project['family']
-        variant = get_variant(family, project.get('variant'))['id']
+        from . import bank_device
+        if project.get('schema') not in (bank_device.LEGACY_SCHEMA, bank_device.PROJECT_SCHEMA):
+            raise ValueError('Expected a vco.project.v1 or vco.project.v2 project')
+        bank_device.selection(project)
+        from .catalog import LEGACY_BANK_STYLE
+        from .fabrication import LEGACY_CAPACITOR, capacitor_unit
+        from .generator import switch_unit
+        from .naming import version
+
+        if not any(f['id'] == project.get('family') for f in self.families):
+            from .packs import PackNotInstalled
+            raise PackNotInstalled(project.get('family'), 'schematic')
+        cap = capacitor_unit(project) or {}
+        switch = switch_unit(project) or {}
         self._loading = True
         try:
-            self._choose_family(family)
-            match = next(i for i, v in enumerate(self.variants) if v['id'] == variant)
+            self.extra_project['naming'] = version(project)
+            self._choose_family(project['family'])
+            match = next(i for i, v in enumerate(self.variants) if v['id'] == project['variant'])
             self.variant_box.current(match)
             self._choose_variant()
             for key, value in project.get('parameters', {}).items():
@@ -519,8 +805,17 @@ class StudioApp:
             for key in ('workspace', 'target_library', 'target_cell', 'output_root'):
                 if key in project:
                     getattr(self, key).set(project[key])
-            self.extra_project = {key: copy.deepcopy(value) for key, value in project.items() if key not in ('schema', 'family', 'variant', 'binding', 'parameters', 'registers', 'workspace', 'target_library', 'target_cell', 'output_root')}
+            self.extra_project = {key: copy.deepcopy(value) for key, value in project.items() if key not in ('switch_device', 'family', 'variant', 'binding', 'parameters', 'registers', 'workspace', 'target_library', 'target_cell', 'output_root')}
+            self.switch_device.set(project.get('switch_device') or '')
+            self.extra_project.setdefault('naming', 'v1')
+            self.hierarchy.set(project.get('hierarchy', 'flat'))
+            self.extra_project.setdefault('capacitor', LEGACY_CAPACITOR)
+            style = project.get('bank_style', LEGACY_BANK_STYLE)
+            self.bank_style.set(BANK_STYLE_PER_REGISTER if isinstance(style, dict) else style or LEGACY_BANK_STYLE)
+            for key, var in self.array_vars.items():
+                var.set(str(switch.get(key, cap.get(key, ''))))
             self._apply_binding(project.get('binding', self.binding))
+            self._update_passive_summary()
         finally:
             self._loading = False
         self._changed()
@@ -532,7 +827,8 @@ class StudioApp:
         if not path:
             return
         try:
-            self.apply_project(read_json(path, 'vco.project.v1'))
+            from .bank_device import LEGACY_SCHEMA, PROJECT_SCHEMA
+            self.apply_project(read_json(path, (LEGACY_SCHEMA, PROJECT_SCHEMA)))
             self.project_file = Path(path)
             self.root.title('VCO Design Studio — ' + Path(path).name)
             self.file_identity = self.project_file.stat().st_mtime_ns
@@ -608,14 +904,46 @@ class StudioApp:
             return
         self._start('Resolve terminals and CDF', lambda cancel, log: pdk.resolve_binding(workspace, roles, model_includes=includes), self._apply_binding)
 
+    def _binding_vdd(self):
+        """Start VDD of the active binding (pdkreg.supply default), None without a bound PDK."""
+        if not self.binding.get('roles'):
+            return None
+        try:
+            from .pdkreg import supply
+            return supply(self.binding)['default']
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _update_hierarchy(self, default=False):
+        """This release exports the packaged (flat) hierarchy only."""
+        self.hierarchy.set('flat')
+
+    def _update_switch_devices(self, default=False):
+        from . import bank_device
+        binding = self.binding
+        choices = [bank_device.RF]
+        if bank_device.supports_logic_lvt(binding):
+            choices.append(bank_device.MODEL)
+        if binding.get('bank_switch'):
+            choices.append(bank_device.LEGACY)
+        if self.extra_project.get('schema') == bank_device.LEGACY_SCHEMA:
+            choices.insert(0, '')
+        self.switch_device_box.configure(values=choices)
+        if default:
+            self.switch_device.set(bank_device.MODEL if bank_device.MODEL in choices else bank_device.RF)
+
     def _apply_binding(self, binding):
         if not isinstance(binding, dict):
             from .generator import resolve_project
             binding = resolve_project({'family': self.family_id, 'variant': self.variant_id.get(), 'binding': binding})['binding']
+        from . import bank_device
+        previous_default = (bank_device.project_default(self.binding) if self.binding.get('roles')
+                            else bank_device.RF)
         self.binding = copy.deepcopy(binding)
         old_loading = self._loading
         self._loading = True
         try:
+            self._update_switch_devices(default=not old_loading and self.switch_device.get() == previous_default)
             for role, (variables, _widgets) in self.role_vars.items():
                 value = binding.get('roles', {}).get(role, {})
                 for var, key in zip(variables, ('library', 'cell', 'view')):
@@ -626,12 +954,34 @@ class StudioApp:
             self.root.update_idletasks()
         finally:
             self._loading = old_loading
+        self._update_hierarchy()
+        vdd = self._binding_vdd()
+        if not old_loading and vdd is not None and 'vdd' in getattr(self, 'parameter_vars', {}):
+            # a newly selected binding sets the design-flow start conditions (its VDD, 27 C); a loaded project keeps its own
+            self.parameter_vars['vdd'].set(str(vdd))
+            if 'temp_c' in self.parameter_vars:
+                self.parameter_vars['temp_c'].set('27')
+            if isinstance(getattr(self, 'parameter_defaults', None), dict):
+                self.parameter_defaults['vdd'] = vdd
+        self._status_pdk()
         unresolved = binding.get('unresolved', [])
         if unresolved or binding.get('status') != 'resolved':
             self.binding_status.set('Unresolved: ' + '; '.join(str(row.get('role', '')) + ' ' + str(row.get('reason', row)) if isinstance(row, dict) else str(row) for row in unresolved)[:1000])
         else:
             self.binding_status.set('Terminals and CDF resolved; generate and validate before adoption.')
         self._changed()
+
+    def _status_pdk(self):
+        """Status bar: the bound PDK after loading a binding or a project."""
+        if not self.binding.get('roles'):
+            return
+        try:
+            from .pdkreg import binding_pdk_id
+            pid = binding_pdk_id(self.binding)[0]
+        except Exception:  # noqa: BLE001
+            pid = None
+        state = 'resolved' if self.binding.get('status') == 'resolved' and not self.binding.get('unresolved') else 'unresolved'
+        self.status.set('Ready · PDK %s (%s)' % (pid or 'custom binding', state))
 
     def load_binding(self):
         if self.busy:
@@ -640,12 +990,86 @@ class StudioApp:
         if path:
             try:
                 binding = read_json(path, 'vco.binding.v1')
-                if binding.get('workspace'):
-                    self.workspace.set(binding['workspace'])
+                self._binding_workspace(binding)
                 self._apply_binding(binding)
                 self._log('INFO', 'Loaded binding: ' + path)
             except Exception as error:
                 self._error(error)
+
+    def _binding_workspace(self, binding):
+        """Fill the workspace from a loaded binding (site pdk_workspaces, else its own) only when the user has not
+        given one; a different workspace of the user is kept and noted."""
+        from .pdkreg import workspace_of
+        ws = workspace_of(binding)
+        cur = self.workspace.get().strip()
+        if not cur and ws:
+            self.workspace.set(ws)
+        elif cur and ws and Path(cur).expanduser().resolve() != Path(ws).expanduser().resolve():
+            self._log('INFO', 'Keeping workspace %s (the binding records %s; the PDK libraries only need to be in its cds.lib)' % (cur, ws))
+
+    def _refresh_registered(self):
+        self.registered_box.configure(values=self._registered_pdks())
+
+    def _registered_pdks(self):
+        try:
+            from . import pdkreg
+            return list(pdkreg.ids())
+        except Exception:  # noqa: BLE001 - the page still works with files
+            return []
+
+    def load_registered_binding(self):
+        if self.busy or not self.registered_pdk.get():
+            return
+        try:
+            from . import pdkreg
+            binding, path = pdkreg.load_binding(self.registered_pdk.get())
+            self._binding_workspace(binding)
+            self._apply_binding(binding)
+            self._log('INFO', 'Loaded registered binding: %s (%s)' % (self.registered_pdk.get(), path))
+        except Exception as error:
+            self._error(error)
+
+    def _show_report(self, title, text):
+        window = tk.Toplevel(self.root)
+        window.title('VCO Design Studio — ' + title)
+        window.geometry('980x560')
+        from .ui_widgets import dialog_header
+        dialog_header(window, title, 'Device binding').pack(fill='x')
+        box = tk.Text(window, wrap='none', font=('TkFixedFont', 9), padx=8, pady=8)
+        box.pack(fill='both', expand=True, padx=16, pady=16)
+        self._set_text(box, text)
+        return window
+
+    def merge_into_registered(self):
+        """Merge the resolved live roles into the selected registered binding (pdkreg.merge): live master facts replace
+        the base's, engineered fields (bank_logic_vdd, native_capacitor, fabrication, supply, limits, cdl) are kept."""
+        if self.busy:
+            return
+        try:
+            from . import pdkreg
+            if not self.registered_pdk.get():
+                raise ValueError('Select a registered PDK as the merge base first')
+            if not self.binding.get('roles'):
+                raise ValueError('Resolve the actual terminals / CDF (or load a binding) first')
+            base, path = pdkreg.load_binding(self.registered_pdk.get())
+            merged, rows = pdkreg.merge(base, self.binding)
+            lines = ['Merge base: %s' % path, 'Differences (%d; live master/CDF facts replace, engineered fields are kept):' % len(rows), '']
+            lines += merge_lines(rows)
+            rep = pdkreg.check(merged)
+            lines += ['', pdkreg.format_report(rep)]
+            self._show_report('Merge differences and capability check', '\n'.join(lines))
+            self._apply_binding(merged)
+            self._log('INFO', 'Merged into %s: %d differences, capability check %s' % (self.registered_pdk.get(), len(rows), rep['verdict']))
+        except Exception as error:
+            self._error(error)
+
+    def check_binding(self):
+        try:
+            from . import pdkreg
+            rep = pdkreg.check(self.binding)
+            self._show_report('Binding capability check (launch pdk check)', pdkreg.format_report(rep))
+        except Exception as error:
+            self._error(error)
 
     def save_binding(self):
         path = filedialog.asksaveasfilename(title='Save device binding', defaultextension='.json', initialfile='binding.json', parent=self.root)
@@ -659,12 +1083,18 @@ class StudioApp:
     def generate(self, execute_native=False):
         try:
             project = self.collect_project()
-            if execute_native and (not project['workspace'] or not project['target_library'] or not project['target_cell']):
-                raise ValueError('Provide a workspace, new library and cell for native construction')
-            if self.binding.get('unresolved') or self.binding.get('status') != 'resolved':
-                raise ValueError('Binding unresolved; resolve terminals, CDF and model mapping first')
-            if self.binding.get('workspace') and Path(self.binding['workspace']).resolve() != Path(project['workspace']).resolve():
-                raise ValueError('Workspace differs from the binding; resolve it again')
+            if not self.binding.get('roles'):
+                raise ValueError('No PDK binding yet: load a registered PDK or resolve a binding on the Device binding page')
+            native_ok = bool(project['workspace'] and project['target_library'] and project['target_cell'])
+            if execute_native and not native_ok:
+                raise ValueError('Provide a workspace, library and cell for native construction (an existing library is allowed; existing cells are protected)')
+            if execute_native and (self.binding.get('unresolved') or self.binding.get('status') != 'resolved'):
+                raise ValueError('Binding unresolved; read the actual masters / CDF and resolve the model mapping first (not needed for Spectre files only)')
+            from .pdkreg import workspace_of
+            bws = workspace_of(self.binding)
+            if native_ok and bws and Path(bws).resolve() != Path(project['workspace']).resolve():
+                self._log('INFO', 'Workspace %s differs from the binding\'s %s: building in the current workspace (its cds.lib must define the PDK libraries)'
+                          % (project['workspace'], bws))
             output = Path(project['output_root']).expanduser().resolve() / (dt.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + self.window_id + '-' + uuid.uuid4().hex[:6])
             if output == INSTALL_ROOT or INSTALL_ROOT in output.parents:
                 raise ValueError('Choose an output folder outside the program directory')
@@ -680,13 +1110,13 @@ class StudioApp:
             manifest = generator.generate(copy.deepcopy(project), output)
             if cancel.is_set():
                 return {'output': str(output), 'manifest': manifest, 'cancelled': True, 'revision': revision}
-            graph = json.loads((output / 'graph.json').read_text(encoding='utf-8'))
-            binding = json.loads((output / 'binding.json').read_text(encoding='utf-8'))
-            if not project['workspace'] or not project['target_library']:
-                return {'output': str(output), 'manifest': manifest, 'revision': revision}
+            if not native_ok:
+                log('Spectre files only (no workspace / library / cell given: no native build scripts)')
+                return {'output': str(output), 'manifest': manifest, 'native': {}, 'revision': revision}
             target = {'workspace': project['workspace'], 'library': project['target_library'], 'cell': project['target_cell']}
             log('Building in native workspace (packaged hierarchy, paper-style top level)' if execute_native else 'Exporting native build scripts')
-            receipt = native.export_generated(output, target, output, execute=execute_native, cancel_event=cancel)
+            receipt = native.export_generated(output, target, output / 'native', execute=execute_native,
+                                              cancel_event=cancel)
             return {'output': str(output), 'manifest': manifest, 'native': receipt, 'revision': revision}
         self._start('Circuit generation' + (' / native build' if execute_native else ''), work, self._generated)
 
@@ -701,7 +1131,7 @@ class StudioApp:
         self._log('INFO', 'Outputs: ' + str(self.generated_dir))
         if result.get('cancelled'):
             self.status.set('Cancelled remaining stages; generated files retained')
-        elif 'native' not in result:
+        elif not result.get('native'):
             self.status.set('Circuit files generated; provide a workspace to export native scripts')
         elif result.get('native', {}).get('status') == 'verified':
             self.status.set('Native connectivity and netlist verified; performance unqualified')
@@ -717,7 +1147,10 @@ class StudioApp:
         try:
             parameters = self.collect_project().get('parameters', {})
             options = {}
-            if tool == 'z11':
+            if tool == 'isf':
+                level = self.tb_level.get()
+                options = dict(completeness=level, open_ui=level == 'L-d')
+            elif tool == 'z11':
                 f0 = float(parameters.get('frequency_guess_ghz', 10)) * 1e9
                 options = {'port': ['OUTP', 'OUTN'], 'frequencies_hz': [f0 * factor for factor in (.5, .75, 1, 1.25, 1.5, 2)]}
             elif tool == 'caplab':
@@ -737,6 +1170,8 @@ class StudioApp:
             return
         def work(cancel, log):
             from . import integrations
+            if tool == 'isf':
+                return integrations.prepare_isf(generated, output, **options)
             if tool == 'simulate':
                 from .simulator import run
                 return run(generated, output_dir=output, cancel_event=cancel, log=log)
@@ -763,6 +1198,13 @@ class StudioApp:
         status = result.get('status')
         if status in ('failed', 'cancelled'):
             self.status.set('Task failed or cancelled: ' + str(result.get('outcome', result.get('error', status))))
+        elif result.get('tool') == 'tbgen':
+            level = result['completeness']
+            self.status.set('Testbench level '+level+' needs input. See the preparation report.'
+                            if status == 'needs_input' else 'Testbench level '+level+' ready')
+        elif result.get('tool') == 'isf':
+            self.status.set('ISF testbench ready. Start the run in Explorer.' if status == 'ready'
+                            else 'Select the gm device, outputs or stimulus in ISF Explorer.')
         elif status == 'measured':
             self.status.set('Selected controls measured; full tuning coverage unqualified')
         elif result.get('tool') == 'optimizer' and result.get('best') is None:
@@ -850,6 +1292,9 @@ class StudioApp:
     def _error(self, error):
         self.status.set('Failure: ' + str(error))
         self._log('ERROR', str(error))
+        from .packs import PackNotInstalled
+        if isinstance(error, PackNotInstalled):
+            messagebox.showerror('Structure pack %s not installed' % error.family, str(error), parent=self.root)
 
     def _log(self, level, text):
         line = '{} [{}] {}\n'.format(dt.datetime.now().strftime('%H:%M:%S'), level, text)
@@ -914,7 +1359,7 @@ class StudioApp:
         self.root.destroy()
 
 
-def main(workspace=None, project=None, runtime=None):
+def main(workspace=None, project=None, runtime=None, page=None):
     root = tk.Tk()
-    StudioApp(root, workspace=workspace, project=project, runtime=runtime)
+    StudioApp(root, workspace=workspace, project=project, runtime=runtime, page=page)
     root.mainloop()

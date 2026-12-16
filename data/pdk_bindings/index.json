@@ -1,0 +1,12 @@
+{
+  "schema": "vco.binding-catalog.v1",
+  "bindings": [
+    {
+      "pdk": "demo_a",
+      "file": "data/pdk_bindings/demo_a.json",
+      "scope": "Fictional generic example binding; no working semiconductor model",
+      "native_mapping": false,
+      "note": "Replace with your own verified binding (docs/BINDINGS.md, docs/NEW_PDK.md)."
+    }
+  ]
+}

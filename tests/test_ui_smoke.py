@@ -1,3 +1,4 @@
+import fixture_env  # noqa: F401 - test bindings, no user site
 import os
 from pathlib import Path
 import tempfile

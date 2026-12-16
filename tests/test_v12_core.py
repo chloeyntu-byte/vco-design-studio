@@ -1,5 +1,6 @@
 """v1.2 core contracts: spec schema, CLI exit codes/errors, bounded runner, evidence validation,
 flow robustness, knowledge cards, autosize legality helpers. No Spectre needed."""
+import fixture_env  # noqa: F401 - test bindings, no user site
 import json
 import os
 import signal
@@ -243,13 +244,17 @@ class GeometryTests(unittest.TestCase):
     def test_mim_minimum_enforced_and_legal_scaling(self):
         from vco_studio.catalog import default_project
         from vco_studio.autosize import _legal, _scale_param_legal
+        from vco_studio.fabrication import LEGACY_CAPACITOR
         p = default_project('class_b', 'tail', 'demo_c')
+        p.update(bank_style='replicate', capacitor=LEGACY_CAPACITOR)   # MIM unit cells: the binding's cap limits apply
         self.assertTrue(_legal(p))
-        p['parameters']['bank_cap_scale'] = 0.40
+        p['parameters']['bank_cap_scale'] = 0.40           # below the MIM minimum: series stack of two legal units
+        self.assertTrue(_legal(p))
+        p['parameters']['bank_cap_scale'] = 0.10           # beyond the largest stack: illegal
         self.assertFalse(_legal(p))
         p['parameters']['bank_cap_scale'] = 1.0
-        applied = _scale_param_legal(p, 'bank_cap_scale', 0.2)
-        self.assertGreater(applied, 0.2)
+        applied = _scale_param_legal(p, 'bank_cap_scale', 0.1)
+        self.assertGreater(applied, 0.1)
         self.assertTrue(_legal(p))
 
     def test_width_beyond_finger_limit_uses_more_fingers(self):

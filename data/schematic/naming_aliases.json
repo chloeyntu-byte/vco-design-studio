@@ -1,0 +1,42 @@
+{
+  "schema": "vco.naming.v2",
+  "common": {"net1": "BOT_N", "net2": "BOT_P", "net06": "SWG", "main_B": "MAIN_B", "aux_B": "AUX_B", "_m": "_SM"},
+  "bank_series": {"suffixes": ["_s", "_S"]},
+  "single_ended": {
+    "variants": ["hegazi/tail", "hegazi/top", "hegazi/voltage", "murphy/cmos", "murphy/nmos"],
+    "nets": {"net1": "BOT_P", "net06": "SWG"},
+    "ports": {"N": "RTN"},
+    "instances": {"RBN": "RBP"}
+  },
+  "class_b/nmos": {"ports": {"GM": {"OUTP": "DP", "OUTN": "DN"}}},
+  "class_b/tail": {"nets": {"S": "SN"}, "ports": {"GM": {"OUTP": "DP", "OUTN": "DN"}}},
+  "class_b/cmos": {"nets": {"MID": "TAP"}, "ports": {"GM_P": {"OUTP": "DP", "OUTN": "DN", "SP": "S"}, "GM_N": {"OUTP": "DP", "OUTN": "DN"}}},
+  "hegazi/tail": {"nets": {"S": "SN", "BIAS": "TAIL"}, "ports": {"GM": {"OUTP": "DP", "OUTN": "DN"}, "BIAS": {"VDC": "VG"}}},
+  "hegazi/top": {"nets": {"S": "SN", "TOP": "HEAD"}, "ports": {"GM": {"OUTP": "DP", "OUTN": "DN"}, "BIAS": {"VDC": "VG"}}},
+  "hegazi/voltage": {"nets": {"S": "SN"}, "ports": {"GM": {"OUTP": "DP", "OUTN": "DN"}}},
+  "murphy/nmos": {
+    "instances": {"CT_DM": "CT_MAIN", "CT_CMP": "CT_AUX_OUTP", "CT_CMN": "CT_AUX_OUTN"},
+    "ports": {"GM": {"OUTP": "DP", "OUTN": "DN"}}
+  },
+  "murphy/cmos": {
+    "instances": {"CT_DMN": "CT_MAIN_OUT", "CT_DMP": "CT_MAIN_U", "CT_CMUP": "CT_AUX_UP", "CT_CMUN": "CT_AUX_UN", "CT_CMOP": "CT_AUX_OUTP", "CT_CMON": "CT_AUX_OUTN"},
+    "ports": {
+      "IND_XFMR": {"OUTN": "P1", "OUTP": "P2", "UP": "S1", "UN": "S2"},
+      "GM_P": {"UP": "DP", "UN": "DN"}, "GM_N": {"OUTP": "DP", "OUTN": "DN"}
+    }
+  },
+  "du/autotracking": {
+    "nets": {"N1": "LP", "N2": "LN", "T1": "TAP_A", "T2": "TAP_B"},
+    "instances": {"CT_A": "CT_MAIN_A", "CT_B": "CT_MAIN_B"},
+    "ports": {"IND_XFMR": {"OUTP": "P1", "N1": "P2", "OUTN": "S1", "N2": "S2"}, "GM_P": {"OUTP": "DP", "OUTN": "DN"}, "GM_N": {"N1": "DP", "N2": "DN"}}
+  },
+  "lim/inverse_f": {
+    "ports": {"IND_XFMR": {"DP": "P1", "DN": "P2", "OUTN": "S1", "OUTP": "S2"}, "GM_P": {"DP": "D", "OUTP": "G"}, "GM_N": {"DN": "D", "OUTN": "G"}},
+    "aux_unit_instances": {"R0": "RBP", "C3": "CN"}
+  },
+  "guo/wideband": {
+    "nets": {"AUX": "HRES"},
+    "ports": {"IND_XFMR": {"DP": "P1", "DN": "P2", "DCT": "PCT", "GP": "S1", "GN": "S2", "GCT": "SCT"},
+              "IND_HEAD": {"AUX": "P", "VDD": "N", "HEAD": "CT"}, "GM": {"OUTP": "GP", "OUTN": "GN"}}
+  }
+}

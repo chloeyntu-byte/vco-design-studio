@@ -21,7 +21,7 @@ def dispatch(args):
 def _modules():
     import importlib
     out = []
-    for name in ('knowledge', 'select', 'autosize', 'tools_cli', 'loopgain', 'sizing', 'stages', 'schematic', 'topology_view'):
+    for name in ('knowledge', 'select', 'autosize', 'tools_cli', 'loopgain', 'sizing', 'cmtest', 'calibration', 'cmr_z11', 'flows', 'stages', 'schematic', 'topology_view', 'isf', 'steps', 'packs', 'pdkreg', 'passive_select'):
         try:
             mod = importlib.import_module('vco_studio.' + name)
         except ModuleNotFoundError as exc:

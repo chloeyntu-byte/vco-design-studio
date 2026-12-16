@@ -23,14 +23,30 @@ def sq(value):
     return json.dumps(str(value), ensure_ascii=True)
 
 
-def load_profile(profile=None):
-    if isinstance(profile, dict):
-        return copy.deepcopy(profile)
+def load_profile(profile=None, *, fallback=None):
+    """Use this host's runtime configuration before persisted binding/receipt profiles."""
     from . import site
-    path = profile or os.environ.get('VCO_STUDIO_NATIVE_PROFILE') or site.load().get('native_profile')
+    path = profile or os.environ.get('VCO_STUDIO_NATIVE_PROFILE')
+    if not path:
+        configured = site.load().get('native_profile')
+        if configured:
+            path = site.resolve(configured)
+            if not path.is_absolute():
+                path = ROOT / path
+    path = path or fallback
+    if isinstance(path, dict):
+        return copy.deepcopy(path)
     if not path:
         raise ValueError('Select a native runtime profile (VCO_STUDIO_NATIVE_PROFILE).')
     return json.loads(site.resolve(path).read_text())
+
+
+class NativeWorkerError(RuntimeError):
+    def __init__(self, folder, returncode, tail):
+        self.returncode = returncode
+        self.sigsegv = (returncode in (-signal.SIGSEGV, 128 + signal.SIGSEGV)
+                        or 'Process was terminated with SIGSEGV signal' in tail)
+        super().__init__('Native worker failed (exit %s); %s\n%s' % (returncode, folder, tail))
 
 
 def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=None, ocean=False):
@@ -86,7 +102,7 @@ def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=N
             raise
     if proc.returncode or not done.exists():
         tail = (folder / 'stdout.log').read_text(errors='replace')[-5000:]
-        raise RuntimeError('Native worker failed; ' + str(folder) + '\n' + tail)
+        raise NativeWorkerError(folder, proc.returncode, tail)
     return {'folder': str(folder), 'log': str(folder / 'stdout.log'), 'returncode': proc.returncode, 'elapsed_seconds': time.time()-started}
 
 
@@ -270,6 +286,8 @@ def _apply_profiles(binding, auto_models):
             b['provenance']['domain_source']=rules.get('limits_source')
             if rules.get('limits_source'):
                 domain_file=Path(rules['limits_source'])
+                if not domain_file.is_absolute():
+                    domain_file=ROOT/domain_file          # repository evidence (data/pdk_bindings/evidence/)
                 if not domain_file.is_file():
                     binding['unresolved'].append({'role':role,'reason':'Declared model-domain evidence is missing: '+str(domain_file)})
                 else:

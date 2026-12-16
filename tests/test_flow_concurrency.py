@@ -4,6 +4,7 @@ The configured solver is an explicit slow failure executable, not Spectre.
 It never generates electrical measurements. The test exercises the real
 shared generator, simulator.run receipts, flow state writes and OS flock.
 """
+import fixture_env  # noqa: F401 - test bindings, no user site
 import datetime
 import importlib.util
 import json

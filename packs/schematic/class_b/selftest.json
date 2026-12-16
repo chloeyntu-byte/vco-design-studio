@@ -1,0 +1,32 @@
+{
+ "schema": "vco.pack.schematic_selftest.v1",
+ "note": "launch pack verify class_b: default project of each case (catalog.default_project(family, variant, binding)), generator only (no simulation); graph_hash, physical_identity and sha256 of circuit.scs / tb.scs. Record with `launch pack verify class_b --write-selftest` only after a reviewed structure / generator change.",
+ "cases": [
+  {
+   "id": "nmos-demo_a",
+   "variant": "nmos",
+   "binding": "demo_a",
+   "expect": {
+    "graph_hash": "0a3c9a1b7431db241380ea24d862df25a1bcc416e93d2deb1c8a30c0e38a21ae",
+    "physical_identity": "29ef2e1572bbce8776c34f01a9e39623d203a4506fedcf7fdcbcd88c421bb802",
+    "netlist_sha256": {
+     "circuit.scs": "e73bd9468ff6cce99c0f136be7962c09e781fc458adf3c5ee67d8b853fea2620",
+     "tb.scs": "e66caeb1a393412c18c364dd9c27b18f717a106f711ecf40a48fdba848fe3034"
+    }
+   }
+  },
+  {
+   "id": "tail-demo_a",
+   "variant": "tail",
+   "binding": "demo_a",
+   "expect": {
+    "graph_hash": "6590472c67c441b5e686057441adebb7873a8e2077c1e7170a1614e0c5aba709",
+    "physical_identity": "ce2481d5679fd6364e89cd9f5c45c6a8ea603fc01add47d900a996e042f3addb",
+    "netlist_sha256": {
+     "circuit.scs": "dd34034fcde67b973894496ba32ae81414c1fdfccf65d7d1b9cf1684b3d5b3c9",
+     "tb.scs": "a1d83c7bc33b34e49313aba2b980bebd239b0b65355020d62af5daf5ba5bdbec"
+    }
+   }
+  }
+ ]
+}

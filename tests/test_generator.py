@@ -1,3 +1,4 @@
+import fixture_env  # noqa: F401 - test bindings, no user site
 import copy,tempfile,unittest
 from contextlib import ExitStack
 from unittest.mock import patch
@@ -13,8 +14,8 @@ class GeneratorTests(unittest.TestCase):
    for v in fam['variants']:
     p=default_project(fam['id'],v['id']);p['registers']['main']={'bits':6,'value':43}
     g,p=make_graph(p);self.assertTrue(validate_graph(g,p['binding'])['valid'])
-    self.assertEqual(sum(x['name'].startswith('main_B') for x in g['ports']),6)
-    bank=next(x for x in g['subcircuits'] if x['name']=='CT_R3_main');self.assertEqual(len(bank['instances']),63)
+    self.assertEqual(sum(x['name'].upper().startswith('MAIN_B') for x in g['ports']),6)
+    bank=next(x for x in g['subcircuits'] if x['name']=='CT_R3_main');self.assertEqual(len(bank['instances']),6)   # replicate_mcap: one cell per bit
     self.assertEqual(set(p['registers']), {'main'})
  def test_independent_register_widths_on_synthetic_graph(self):
   with ExitStack() as stack:
@@ -24,9 +25,9 @@ class GeneratorTests(unittest.TestCase):
    graph,project=make_graph(p)
   self.assertTrue(validate_graph(graph,project['binding'])['valid'])
   for register,bits in (('main',6),('aux',3)):
-   self.assertEqual(sum(port['name'].startswith(register+'_B') for port in graph['ports']),bits)
+   self.assertEqual(sum(port['name'].upper().startswith(register.upper()+'_B') for port in graph['ports']),bits)
    bank=next(cell for cell in graph['subcircuits'] if cell['name']=='CT_R3_'+register)
-   self.assertEqual(len(bank['instances']),2**bits-1)
+   self.assertEqual(len(bank['instances']),bits)   # replicate_mcap: one cell per bit
  def test_fixed_cap_and_invalid_register_rejected(self):
   p=default_project('class_b','nmos')
   variant=get_variant('class_b','nmos')
@@ -45,9 +46,12 @@ class GeneratorTests(unittest.TestCase):
    b=generate(q,root/'b');self.assertEqual(a['physical_identity'],b['physical_identity'])
    q['parameters']['vdd']=.9;c=generate(q,root/'c');self.assertNotEqual(a['physical_identity'],c['physical_identity'])
    (root/'a'/'circuit.scs').write_text('modified')
-   with self.assertRaisesRegex(ValueError,'changed after manifest'):bank_ac(root/'a',root/'bad')
+   from vco_studio.simulator import edited_inputs
+   from vco_studio.common import read_json
+   self.assertEqual(edited_inputs(root/'a',read_json(root/'a'/'manifest.json')),['circuit.scs'])
  def test_target_seed_then_scale_and_override(self):
-  p=default_project('class_b','nmos',str(Path(__file__).resolve().parents[1]/'examples/bindings/demo_b.json'))
+  from vco_studio.fabrication import LEGACY_CAPACITOR
+  p=default_project('class_b','nmos','demo_b');p['bank_style']='replicate';p['capacitor']=LEGACY_CAPACITOR   # unit-cell bank: the cap sits in CT_R3U_main
   g,_=make_graph(p);bank=next(x for x in g['subcircuits'] if x['name']=='CT_R3U_main');cap=next(x for x in bank['instances'] if x['role']=='cap');base=cap['parameters']['l']
   p['parameters']['bank_cap_scale']=1.1;h,r=make_graph(p);cap2=next(x for x in next(y for y in h['subcircuits'] if y['name']==bank['name'])['instances'] if x['name']==cap['name'])
   self.assertAlmostEqual(cap2['parameters']['l']/base,1.1)
@@ -84,4 +88,4 @@ class InitialConditionRules(unittest.TestCase):
         project = default_project('class_b', 'tail')
         project['simulation']['initial_conditions'] = {'OUTP': 0.9, 'I22.S': 0.2}
         graph, project = make_graph(project)
-        self.assertIn('ic OUTP=0.9 DUT.S=0.2', emit_tb(graph, project).splitlines())
+        self.assertIn('ic OUTP=0.9 DUT.SN=0.2', emit_tb(graph, project).splitlines())   # naming v2: S -> SN

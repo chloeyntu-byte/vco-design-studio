@@ -1,8 +1,9 @@
 {
-  "schema": "vco.project.v1",
+  "schema": "vco.project.v2",
   "family": "class_b",
   "variant": "nmos",
   "binding": "demo_a",
+  "switch_device": "nmos",
   "parameters": {
     "vdd": 1.0,
     "vdc": 0.5,
@@ -22,14 +23,19 @@
     }
   },
   "simulation": {
-    "harmonics": 15,
+    "harmonics": 7,
     "tstab_ns": 60,
     "initial_conditions": {}
   },
   "workspace": "",
   "target_library": "",
   "target_cell": "VCO_class_b_nmos",
+  "bank_style": "replicate_mcap",
+  "capacitor": "mom",
+  "naming": "v2",
   "inherited": [
     "temp_c"
-  ]
+  ],
+  "pdk": "demo_a",
+  "hierarchy": "flat"
 }

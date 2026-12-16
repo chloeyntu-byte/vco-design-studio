@@ -1,4 +1,4 @@
-"""Design flow of the system (docs/METHODS.md section 1) -- single implementation of the hand calculation.
+"""Design flow of the system -- single implementation of the hand calculation.
 
 power limit -> gm  ->  gain target (gm*Rp ~ 4, i.e. margin ~2, about full swing) -> Rp  ->  passive Q -> L  ->
 f0 and tuning range -> C and bank size.  Inputs/outputs in SI units.  Used by `launch plan`, by the
@@ -142,7 +142,9 @@ def main():
 
 
 
-GAIN_TARGET = 4.0          # gm*Rp_diff at the drain port (margin ~2); docs/METHODS.md
+GAIN_TARGET = 4.0          # design target of the loop gain gm*Z21 (margin ~2): gain recovery pushes towards it
+GAIN_ACCEPT = 3.0          # acceptance threshold; a design between 3 and 4 passes
+
 GAIN_LOW = 3.0             # below: little swing headroom (startup margin < 1.5)
 GAIN_EXCESS = 6.0          # above: core oversize for the tank (allowed; compare against a smaller-gain variant)
 

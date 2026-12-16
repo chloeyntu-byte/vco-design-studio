@@ -8,20 +8,29 @@ from __future__ import annotations
 
 import math
 
-PDKS = ('demo_a', 'demo_b', 'demo_c', 'demo_d')
+# the shipped PDK (data/pdk_bindings: one fictional generic example); the accepted set is the registry of installed
+# bindings (pdkreg.ids(), docs/NEW_PDK.md) and the spec default VDD comes from the binding (pdkreg.default_vdd)
+PDKS = ('demo_a',)
 PN_OFFSETS = (10000, 100000, 1000000, 10000000)
-NOMINAL_VDD = {'demo_a': 1.0, 'demo_b': 1.0, 'demo_c': 1.2, 'demo_d': 1.2}
+NOMINAL_VDD = {'demo_a': 1.0}   # legacy table; see nominal_vdd()
 ENFORCEMENT = ('advisory', 'guided', 'strict')
 
 FIELDS = {
     # name: (type, required, description)
-    'pdk': ('str', True, 'user binding id configured in site bindings, existing binding JSON path, or a fictional demo_a..demo_d'),
+    'pdk': ('str', True, 'a registered PDK id or alias (launch pdk list; shipped: the fictional demo_a; '
+            'a new PDK registers by its binding, docs/NEW_PDK.md)'),
     'frequency_band_hz': ('band', False, '[f_low, f_high] the adopted codes must cover (Hz). Required unless center_hz + tr_min_pct are given'),
     'center_hz': ('pos', False, 'alternative to a fixed band: measured band center must be within center_tolerance of this (Hz)'),
     'center_tolerance': ('pos', False, 'relative tolerance of the measured band center (default 0.02 = +-2 %)'),
-    'power_max_mw': ('pos', True, 'max total power over all adopted codes (VDD + bias + control sources), mW'),
+    'power_max_mw': ('pos', True, 'max total power (VDD + bias + control sources) at the band-center code, mW; other codes may '
+                     'differ (e.g. a per-code bias table); power_scope every_code checks every adopted code'),
+    'power_scope': ('str', False, 'center (default: the adopted code nearest the band center) | every_code'),
     'pn_targets_dbc_hz': ('pn', False, '{"1000000": -110, ...}; keys must be 1e4/1e5/1e6/1e7 (the offsets HB-noise reports)'),
-    'vdd_v': ('pos', False, 'supply; set explicitly for your binding (demo supplies are illustrative)'),
+    'vdd_v': ('pos', False, 'core supply. Given: a requirement, the design keeps it (vdd_fixed). Omitted: VDD is a design '
+              'variable chosen by the design within the PDK levels (binding vdd_design; docs/RULES.md Supply), started at the '
+              'PDK default (binding pdk.vdd_default, else vdd_nominal)'),
+    'vdd_fixed': ('bool', False, 'true: vdd_v is a requirement (default when vdd_v is given); false: vdd_v is only the start '
+                  'and the design may choose another level (default when vdd_v is omitted)'),
     'temp_c': ('num', False, 'temperature; default 27 (TT stage; user measurements must record temperature)'),
     'main_bits': ('int', False, 'main bank width 1..12 (default: chosen by designer / template)'),
     'aux_bits': ('int', False, 'aux bank width 1..12 for families with an aux register'),
@@ -40,15 +49,35 @@ FIELDS = {
 
 
 def canonical_pdk(value):
-    """Normalize a user-defined binding id, or preserve an existing binding path."""
+    """Map a PDK name or alias (a registered binding's id or pdk.aliases, docs/NEW_PDK.md) to its registry id, else
+    the cleaned input. An existing binding file path is kept as given."""
     if value is None:
         return None
     from pathlib import Path
     text = str(value).strip()
     if Path(text).is_file():
         return text
-    from .evidence import canonical_pdk as normalize
-    return normalize(text)
+    from .evidence import canonical_pdk as from_aliases
+    hit = from_aliases(text)
+    if hit:
+        return hit
+    from . import pdkreg
+    hit = pdkreg.canonical(text)
+    if hit:
+        return hit
+    return ' '.join(text.lower().split())
+
+
+def registered(pdk):
+    """True when ``pdk`` (canonical id) has an installed binding (pdkreg registry)."""
+    from . import pdkreg
+    return pdk in pdkreg.ids()
+
+
+def nominal_vdd(pdk):
+    """Spec start VDD of a PDK: its binding's pdk.vdd_default, else vdd_nominal (None for an unknown PDK)."""
+    from . import pdkreg
+    return pdkreg.default_vdd(pdk)
 
 
 def _finite(v):
@@ -73,8 +102,9 @@ def validate(spec, strict_unknown=False):
         (errors if strict_unknown else warnings).append('unknown spec fields ignored: %s' % ', '.join(unknown))
     if 'pdk' in s:
         p = canonical_pdk(s['pdk'])
-        if p is None:
-            errors.append('pdk %r is not one of %s' % (s['pdk'], ', '.join(PDKS)))
+        if not registered(p):
+            from . import pdkreg
+            errors.append(pdkreg.unknown_message(s['pdk']))
         s['pdk'] = p
     if 'frequency_band_hz' not in s and not ('center_hz' in s and 'tr_min_pct' in s):
         errors.append('give frequency_band_hz=[low,high] (cover a fixed band) or center_hz + tr_min_pct (center +- center_tolerance and TR >= tr_min_pct)')
@@ -134,6 +164,10 @@ def validate(spec, strict_unknown=False):
             s['pn_targets_dbc_hz'] = norm
     if 'enforcement' in s and s['enforcement'] not in ENFORCEMENT:
         errors.append('enforcement must be one of %s' % ', '.join(ENFORCEMENT))
+    if 'power_scope' in s and s['power_scope'] not in ('center', 'every_code'):
+        errors.append('power_scope must be center or every_code')
+    if 'vdd_fixed' in s and not isinstance(s['vdd_fixed'], bool):
+        errors.append('vdd_fixed must be true/false')
     if 'allow_aux' in s and not isinstance(s['allow_aux'], bool):
         errors.append('allow_aux must be true/false')
     if 'budget' in s:
@@ -147,8 +181,12 @@ def validate(spec, strict_unknown=False):
     if errors:
         raise ValueError('Invalid spec: ' + '; '.join(errors))
     # defaults
-    if s.get('pdk') in NOMINAL_VDD and 'vdd_v' not in s:
-        s['vdd_v'] = NOMINAL_VDD[s['pdk']]
+    # VDD as a requirement or a design variable (docs/RULES.md Supply): a stated vdd_v is fixed unless vdd_fixed says
+    # otherwise; an omitted one is chosen by the design (the PDK nominal below is only its start)
+    if 'vdd_fixed' not in s:
+        s['vdd_fixed'] = 'vdd_v' in s
+    if 'vdd_v' not in s and nominal_vdd(s.get('pdk')):
+        s['vdd_v'] = nominal_vdd(s['pdk'])
         warnings.append('vdd_v defaulted to %s V (PDK nominal)' % s['vdd_v'])
     s.setdefault('temp_c', 27)
     s.setdefault('enforcement', 'guided')

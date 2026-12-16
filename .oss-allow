@@ -1,0 +1,7 @@
+# Reviewed false positives. Format: relative/path:regex applied to the matched text.
+# Each entry is preceded by the reason.
+#
+# The project domain is its own public website (lab home, product page, VCO Structure Lab), linked on purpose.
+README.md:^rf-fieldwork\.com$
+README.zh-CN.md:^rf-fieldwork\.com$
+RELEASE_NOTES.md:^rf-fieldwork\.com$

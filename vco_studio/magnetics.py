@@ -7,11 +7,102 @@ generalized eigenvalues of (Im Zmag, Re Zmag) over all magnetic port modes.
 """
 from __future__ import annotations
 
+from collections import defaultdict
 import math
 
 
 def _graphs(graph):
     return [graph] + list(graph.get('subcircuits', []))
+
+
+def _winding(graph, positive, negative):
+    """(signs {coil: +-1}, values {coil: H}, couplings) of the oriented ideal-inductor path positive -> negative,
+    None when the path is absent or ambiguous (see :func:`winding_inductance`)."""
+    from .schematic import _eval_param
+
+    env = graph.get('parameters') or {}
+    edges = defaultdict(list)
+    inductances = {}
+    couplings = []
+    for inst in graph['instances']:
+        name, role = inst['name'], inst['role']
+        params = inst.get('parameters') or {}
+        if role == 'mutual':
+            couplings.append(params)
+            continue
+        if role != 'ind' and not (role == 'res' and inst.get('ideal')):
+            continue
+        a, b = (inst['nodes'][pin] for pin in ('p', 'n'))
+        coil = name if role == 'ind' else None
+        if coil is not None:
+            inductances[coil] = params['l']
+        edges[a].append((b, coil, 1))
+        edges[b].append((a, coil, -1))
+
+    paths = set()
+    todo = [(positive, {positive}, frozenset())]
+    while todo:
+        net, visited, winding = todo.pop()
+        if net == negative:
+            paths.add(winding)
+            continue
+        for adjacent, coil, polarity in edges[net]:
+            if adjacent not in visited:
+                next_winding = winding | {(coil, polarity)} if coil is not None else winding
+                todo.append((adjacent, visited | {adjacent}, next_winding))
+    if not paths:
+        return None
+    full = max(paths, key=len)
+    if not full or any(not path <= full for path in paths):
+        return None
+    signs = dict(full)
+    try:
+        values = {coil: float(_eval_param(inductances[coil], env)) for coil in sorted(signs)}
+        if any(not math.isfinite(value) or value <= 0 for value in values.values()):
+            return None
+        ks = []
+        for params in couplings:
+            ks.append((params['ind1'], params['ind2'], float(_eval_param(params['coupling'], env))))
+    except (TypeError, ValueError):
+        return None
+    return signs, values, ks
+
+
+def winding_inductance(graph, positive, negative):
+    """Open-circuit winding L in H, derived from its oriented ideal-inductor path.
+
+    Series loss resistors join the winding path. Shunt loss paths traverse a
+    subset of its inductors. Leave ambiguous magnetic networks unspecified.
+    """
+    w = _winding(graph, positive, negative)
+    if w is None:
+        return None
+    signs, values, ks = w
+    terms = list(values.values())
+    for a, b, k in ks:
+        if a in signs and b in signs:
+            terms.append(2 * signs[a] * signs[b] * k * math.sqrt(values[a] * values[b]))
+    value = math.fsum(terms)
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def winding_coupling(graph, primary, secondary):
+    """Coupling coefficient k = M / sqrt(L1 L2) of two windings, each given as its (positive, negative) nets; the sign
+    follows the orientation (positive terminals dotted: Flux contract P1 / S1). None when a winding is ambiguous."""
+    wp, ws = _winding(graph, *primary), _winding(graph, *secondary)
+    l1, l2 = winding_inductance(graph, *primary), winding_inductance(graph, *secondary)
+    if wp is None or ws is None or not l1 or not l2:
+        return None
+    (sp, vp, ks), (ss, vs, _) = wp, ws
+    if set(sp) & set(ss):
+        return None
+    m = 0.0
+    for a, b, k in ks:
+        for x, y in ((a, b), (b, a)):
+            if x in sp and y in ss:
+                m += sp[x] * ss[y] * k * math.sqrt(vp[x] * vs[y])
+    value = m / math.sqrt(l1 * l2)
+    return value if math.isfinite(value) else None
 
 
 def magnetic_q(graph, frequency_hz):

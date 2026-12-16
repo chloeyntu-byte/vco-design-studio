@@ -1,5 +1,5 @@
 {
-  "schema": "vco.papers.v1",
-  "note": "Optional source figures can be supplied through VCO_STUDIO_PAPER_FIGURES.",
-  "papers": []
+ "schema": "vco.papers.v1",
+ "note": "Core part of the paper index (no family records). Each structure pack carries its own fragment papers/index.json and figures papers/figures/; packs.papers() merges them (core first, then packs by id).",
+ "papers": []
 }

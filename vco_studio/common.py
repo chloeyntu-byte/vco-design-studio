@@ -10,18 +10,44 @@ def write_json(path, data):
     path = Path(path); path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile('w', dir=str(path.parent), delete=False, encoding='utf-8') as out:
         json.dump(data, out, ensure_ascii=False, indent=2, allow_nan=False); out.write('\n'); tmp = out.name
+    # NamedTemporaryFile creates 0600; give the file the mode a plain open() would (0666 & ~umask) so another user
+    # (e.g. the EDA account) can read generated design directories
+    os.chmod(tmp, 0o666 & ~_umask())
     os.replace(tmp, path)
+
+
+def _umask():
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
 
 def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
-def electrical_hash(graph):
+_HASH_IGNORED = {'position', 'orientation', 'notes', 'provenance', 'description', 'reference_data'}
+_INSTANCE_ANNOTATIONS = {'note', 'resistance_target_ohm'}
+
+
+def _electrical_hash(graph, *, legacy):
     def strip(obj):
         if isinstance(obj, dict):
-            return {k:strip(v) for k,v in obj.items() if k not in ('position','orientation','notes','provenance','description','reference_data')}
-        if isinstance(obj, list): return [strip(v) for v in obj]
+            ignore = _HASH_IGNORED
+            if not legacy and {'role', 'nodes', 'parameters'}.issubset(obj):
+                ignore = ignore | _INSTANCE_ANNOTATIONS
+            return {k: strip(v) for k, v in obj.items() if k not in ignore}
+        if isinstance(obj, list):
+            return [strip(v) for v in obj]
         return obj
-    return hashlib.sha256(json.dumps(strip(graph),sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(strip(graph), sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+
+
+def electrical_hash(graph):
+    return _electrical_hash(graph, legacy=False)
+
+
+def legacy_electrical_hash(graph):
+    return _electrical_hash(graph, legacy=True)
+
 
 def evaluate_expression(expr, parameters=None):
     if isinstance(expr,(float,int)): return expr

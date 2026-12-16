@@ -17,6 +17,7 @@ import uuid
 from pathlib import Path
 
 from .common import read_json, write_json, sha256, electrical_hash
+from .identities import matches_physical
 from .autosize import Executor, BudgetExhausted
 from . import flow
 
@@ -68,19 +69,68 @@ def _context(root, candidate=None, require_freeze=False):
     for name, expected in manifest.get('model_files', {}).items():
         if sha256(name) != expected:
             raise ValueError('Candidate model changed: ' + name)
-    if freeze and freeze.get('physical_identity') != manifest.get('physical_identity'):
+    from .modeldeps import changed as _closure_changed
+    moved = _closure_changed(manifest.get('model_closure'), read_json(directory / 'project.json').get('binding'))
+    if moved:
+        raise ValueError('Candidate model include changed: ' + ', '.join(moved))
+    if freeze and not matches_physical(directory, manifest, freeze.get('physical_identity')):
         raise ValueError('Frozen physical identity differs from candidate')
     return state, freeze, c, directory, read_json(directory / 'project.json')
 
 
-def _codes(value, project, freeze):
+def tt_code_table(root, candidate, project, freeze=None):
+    """Main code -> codes of the other registers as the TT design measured them (the adopted results of the freeze, else
+    the candidate's results). A main code measured with two different codes of a register gives no entry for it."""
+    table, clash = {}, set()
+    for name in (freeze or {}).get('adopted_results', candidate.get('results', [])) or []:
+        try:
+            r = read_json(_path(root, name))
+        except (OSError, ValueError):
+            continue
+        regs = r.get('registers') or {}
+        if r.get('status') != 'measured' or not isinstance(regs.get('main'), dict):
+            continue
+        m = str(regs['main'].get('value'))
+        for k, v in regs.items():
+            val = v.get('value') if isinstance(v, dict) else v
+            if k == 'main' or k not in project['registers'] or not isinstance(val, int):
+                continue
+            if table.setdefault(m, {}).setdefault(k, val) != val:
+                clash.add((m, k))
+    for m, k in clash:
+        table[m].pop(k, None)
+    return table
+
+
+def fill_codes(row, project, table=None):
+    """A complete control state from a (partial) row: a register the row does not give takes the TT code table at the
+    row's main code (design rule: the aux code the TT design chose for that main code, at every PVT condition),
+    else its tracked code (split-tank aux, Lim drain bank) at that main code, else the project's value."""
+    from .generator import _tracked_value
+    regs = copy.deepcopy(project['registers'])
+    if 'main' in row:
+        regs['main']['value'] = int(row['main'])
+    main = str(regs['main']['value'])
+    out = {}
+    for k, v in regs.items():
+        if k in row:
+            out[k] = row[k]
+        elif k != 'main' and k in (table or {}).get(main, {}):
+            out[k] = table[main][k]
+        elif k != 'main' and v.get('track'):
+            out[k] = _tracked_value(regs, v)
+        else:
+            out[k] = v['value']
+    return out
+
+
+def _codes(value, project, freeze, table=None):
     if value in (None, 'adopted', 'endpoints'):
         if not freeze:
             if value != 'endpoints':
                 raise ValueError('Unfrozen task requires explicit --codes (file or endpoints)')
-            rows = [{k: v['value'] for k, v in project['registers'].items()} for _ in range(2)]
-            rows[0]['main'] = 0
-            rows[1]['main'] = 2 ** project['registers']['main']['bits'] - 1
+            # the other registers at the end codes come from the TT code table (fill_codes), not the project's value
+            rows = [{'main': 0}, {'main': 2 ** project['registers']['main']['bits'] - 1}]
         else:
             rows = [{k: v['value'] if isinstance(v, dict) else v for k, v in row.items()}
                     for row in freeze['adopted_control_states']]
@@ -91,7 +141,7 @@ def _codes(value, project, freeze):
     flow._validate_code_map(rows, project['registers'])
     complete = []
     for row in rows:
-        code = {k: row.get(k, v['value']) for k, v in project['registers'].items()}
+        code = fill_codes(row, project, table)
         if code not in complete:
             complete.append(code)
     return complete
@@ -102,10 +152,8 @@ def _code_key(code):
 
 
 def _with_code(project, code):
-    p = copy.deepcopy(project)
-    for k, v in code.items():
-        p['registers'][k]['value'] = v
-    return p
+    from .generator import set_codes
+    return set_codes(copy.deepcopy(project), code)
 
 
 def model_sections(path):
@@ -221,9 +269,16 @@ def _mc_worker(args):
     """Private bounded worker invoked *inside* the site's simulation lock."""
     from .runner import run_bounded
     command, timeout = json.loads(args[0]), float(args[1])
-    outcome = run_bounded(command, Path.cwd(), timeout, Path('solver.stdout.log'))
+    outcome = run_bounded(command, Path.cwd(), timeout, Path('solver.stdout.log'), solver_kind='hb_pn')
     write_json('solver-outcome.json', outcome)
     raise SystemExit(0 if outcome['exit_code'] == 0 and outcome['stop_reason'] is None else 1)
+
+
+def qualification(freeze):
+    """Explicit qualification propagates everywhere; legacy unknown completeness is provisional."""
+    provisional = (not freeze or freeze.get('main_codes_complete') is not True
+                   or freeze.get('provisional') is True or freeze.get('qualification') == 'provisional')
+    return {'provisional': provisional, 'qualification': 'provisional' if provisional else 'qualified_tt_nominal'}
 
 
 def band_ok(fs, spec):
@@ -253,20 +308,267 @@ def _aggregate(points, spec):
         gap = max((b-a for a,b in zip(fs, fs[1:])), default=0)
         covers = bool(complete and fs and band_ok(fs, spec))
         gap_ok = spec.get('max_step_hz') is None or gap <= spec['max_step_hz']
+        # power spec at the band-center point of this condition group (docs/RULES.md Power; every_code is per point)
+        center = flow.center_point(measured, spec)
+        power_ok = not flow.center_power_violation(measured, spec)
         out.append({'corner': corner, 'temp_c': temp, 'vdd': vdd, 'complete': complete,
                     'frequency_range_hz': [fs[0], fs[-1]] if fs else None, 'covers_spec_band': covers,
-                    'max_step_hz': gap, 'step_pass': gap_ok,
-                    'pass': covers and gap_ok and all(r.get('pass', False) for r in rows),
+                    'max_step_hz': gap, 'step_pass': gap_ok, 'power_center_mw': (center or {}).get('power_mw'),
+                    'power_pass': power_ok,
+                    'pass': covers and gap_ok and power_ok and all(r.get('pass', False) for r in rows),
                     'worst': _worst(measured)})
     return out
 
 
-def _pvt(root, state, freeze, candidate, project, codes, corners, temps, vdd_pct, max_runs, dry_run, timeout):
+def pvtdesign_uses_vdc(project):
+    from .autosize import uses_vdc_knob
+    try:
+        return uses_vdc_knob(project['family'], project['variant'])
+    except (KeyError, ValueError, OSError):
+        return False
+
+
+# PVT grid selection, gain points and the judgement of the acceptance rule (docs/RULES.md "PVT design points")
+SELECTS = ('adopted', 'representative', 'ends')
+GAINS = ('h1', 'all', 'none')
+
+
+def select_codes(codes, how, bases=None, spec=None):
+    """The main codes the grid measures out of the complete control states `codes` (one row per adopted state):
+    'adopted' every state; 'ends' the lowest and the highest main code and the TT lowest- and highest-frequency states
+    of the table (from `bases`, the TT results); 'representative' these, the band-center code (the adopted state nearest
+    the spec band center at TT, docs/RULES.md Power) and the two quartile codes of the adopted main range (the state
+    nearest main = lo + (hi - lo)/4 and lo + 3 (hi - lo)/4). A state keeps its aux / tail codes as given (TT code
+    table)."""
+    if how in (None, 'adopted') or len(codes) <= 2:
+        return list(codes)
+    if how not in SELECTS:
+        raise ValueError('codes selection must be one of %s' % (SELECTS,))
+    rows = sorted(codes, key=lambda c: int(c['main']))
+    lo, hi = int(rows[0]['main']), int(rows[-1]['main'])
+    picks = [rows[0], rows[-1]]
+    measured = [(c, (bases or {}).get(_code_key(c))) for c in rows]
+    measured = [(c, b['metrics']) for c, b in measured if b and isinstance((b.get('metrics') or {}).get('frequency_hz'), (int, float))]
+    if measured:
+        # the table's TT extreme states: the guaranteed band is judged on them (a table whose
+        # highest-frequency state is not the highest main code would otherwise be judged on the wrong state)
+        picks += [max(measured, key=lambda t: t[1]['frequency_hz'])[0], min(measured, key=lambda t: t[1]['frequency_hz'])[0]]
+    if how == 'representative':
+        near = lambda x: min(rows, key=lambda c: (abs(int(c['main']) - x), int(c['main'])))
+        picks += [near(lo + (hi - lo) / 4.0), near(lo + 3 * (hi - lo) / 4.0)]
+        if measured and spec:
+            cp = flow.center_point([m for _, m in measured], spec)
+            picks += [c for c, m in measured if m is cp][:1]
+        else:
+            picks.append(near((lo + hi) / 2.0))
+    out = []
+    for c in sorted(picks, key=lambda c: int(c['main'])):
+        if c not in out:
+            out.append(c)
+    return out
+
+
+def _condition_name(row):
+    return '%s/%gC/%+g%%' % (row['corner'].upper(), row['temp_c'], row['vdd_pct'])
+
+
+def _gain_rows(points, gain, h1):
+    if gain == 'none':
+        return []
+    if gain == 'all':
+        return list(points)
+    return [r for r in points if (r['corner'], r['temp_c'], r['vdd_pct']) == h1]
+
+
+def judgement(points, spec, gain_min=2.5, bases=None):
+    """The acceptance rule on the grid: H1 = lowest code at SS / 80 C / VDD -5 %: loop gain >= gain_min;
+    guaranteed band [f(FF / -40 C / +5 %, the table's TT lowest-frequency state), f(SS / 80 C / -5 %, the table's TT
+    highest-frequency state)] meets the spec band rule (band_ok: center tolerance and TR for center_tr specs, edge
+    coverage otherwise). The extreme states come from `bases` (code key -> TT result), else the
+    lowest / highest main code; the edge is the lowest (H3) / highest (H2) measured frequency of the grid's states at
+    that condition, the extreme state's own point required. Every other quantity is data. A missing point fails closed;
+    a grid without these conditions is not judged (applicable False)."""
+    from .pvtdesign import POINTS
+    P = dict(POINTS)
+    mains = sorted({int(r['code']['main']) for r in points})
+    if not mains:
+        return {'applicable': False, 'pass': None, 'reason': 'no points'}
+    lo, hi = mains[0], mains[-1]
+    tt = {}
+    for r in points:
+        b = (bases or {}).get(_code_key(r['code']))
+        f = ((b or {}).get('metrics') or {}).get('frequency_hz')
+        if isinstance(f, (int, float)) and math.isfinite(f):
+            tt[_code_key(r['code'])] = f
+    keys = {_code_key(r['code']) for r in points}
+    lo_key = min(tt, key=tt.get) if tt else None
+    hi_key = max(tt, key=tt.get) if tt else None
+    source = 'TT extreme states of the table' if tt and set(tt) == keys else 'lowest / highest main code'
+    if source != 'TT extreme states of the table':
+        lo_key = hi_key = None
+
+    def cond(pt):
+        return [r for r in points if r['corner'] == pt['corner'] and r['temp_c'] == pt['temp_c']
+                and r['vdd_pct'] == pt['vdd_pct']]
+
+    def at(pt, main=None, key=None):
+        return next((r for r in cond(pt) if (_code_key(r['code']) == key if key else int(r['code']['main']) == main)), None)
+    h1 = at(P['H1'], lo)
+    h2 = at(P['H2'], key=hi_key) if hi_key else at(P['H2'], hi)
+    h3 = at(P['H3'], key=lo_key) if lo_key else at(P['H3'], lo)
+    if h1 is None or h2 is None or h3 is None:
+        return {'applicable': False, 'pass': None,
+                'reason': 'the grid lacks the H1 (SS/80C/-5%%) or H3 (FF/-40C/+5%%) condition at the end codes'}
+
+    def edge(row, pt, pick):
+        # the extreme state's own point must be measured; the edge is the extreme of every measured state there
+        if row.get('status') != 'measured':
+            return row, None
+        ok = [r for r in cond(pt) if r.get('status') == 'measured'
+              and isinstance((r.get('metrics') or {}).get('frequency_hz'), (int, float))]
+        best = pick(ok, key=lambda r: r['metrics']['frequency_hz'])
+        return best, best['metrics']['frequency_hz']
+    g = h1.get('gain')
+    g_ok = isinstance(g, (int, float)) and g >= gain_min - 1e-9
+    same = [r for r in points if (r['corner'], r['temp_c'], r['vdd_pct']) == (h1['corner'], h1['temp_c'], h1['vdd_pct'])]
+    per_code = {str(int(r['code']['main'])): r.get('gain') for r in same if 'gain' in r}
+    vals = [v for v in per_code.values() if isinstance(v, (int, float))]
+    r3, f_lo = edge(h3, P['H3'], min)
+    r2, f_hi = edge(h2, P['H2'], max)
+
+    def state(r):
+        return ' '.join('%s %s' % (k, v) for k, v in sorted(r['code'].items(), key=lambda kv: kv[0] != 'main'))
+    band = {'f_lo_hz': f_lo, 'f_lo_condition': _condition_name(r3) + ' ' + state(r3).replace('main', 'code', 1),
+            'f_hi_hz': f_hi, 'f_hi_condition': _condition_name(r2) + ' ' + state(r2).replace('main', 'code', 1),
+            'f_lo_state': r3['code'], 'f_hi_state': r2['code'], 'edge_states': source,
+            'mode': spec.get('band_mode') or 'cover'}
+    if f_lo and f_hi:
+        band.update(center_hz=(f_lo + f_hi) / 2, tr_pct=(f_hi - f_lo) / ((f_hi + f_lo) / 2) * 100,
+                    tr_spec_pct=spec.get('tr_min_pct'), spec_band_hz=spec.get('frequency_band_hz'),
+                    pass_=band_ok([f_lo, f_hi], spec) and f_hi > f_lo)
+    else:
+        band.update(pass_=False, reason='edge point not measured (%s)' % ', '.join(
+            n for n, r in (('H3', h3), ('H2', h2)) if r.get('status') != 'measured'))
+    band['pass'] = band.pop('pass_')
+    h1rec = {'condition': _condition_name(h1), 'code': lo, 'gain': g, 'gain_min': gain_min, 'pass': g_ok,
+             'oscillates': h1.get('status') == 'measured', 'gain_f_source': h1.get('gain_f_source'),
+             'gain_record': h1.get('gain_record'), 'gain_codes': per_code,
+             'gain_min_over_codes': min(vals) if vals else None}
+    if not isinstance(g, (int, float)):
+        h1rec['reason'] = 'H1 loop gain not measured (%s)' % (h1.get('gain_error') or h1.get('status'))
+    return {'applicable': True, 'pass': bool(g_ok and band['pass']), 'h1': h1rec, 'band': band,
+            'scope': 'acceptance rule: H1 loop gain and the guaranteed band are judged; every other quantity of '
+                     'the grid (PN, FoM, power, swing, other codes) is data'}
+
+
+PN_KEYS = tuple('pn_%d_dbc_hz' % o for o in OFFSETS)
+FOM_KEYS = tuple('fom_%d_db' % o for o in OFFSETS)
+
+
+def code_summary(points):
+    """Per main code over every condition: frequency edges (lowest / highest f and where), worst loop gain (lowest of
+    the measured), largest power, largest swing, worst PN (highest) and worst FoM (lowest) per offset, failed points."""
+    out = []
+    for main in sorted({int(r['code']['main']) for r in points}):
+        rows = [r for r in points if int(r['code']['main']) == main]
+        ok = [r for r in rows if r.get('status') == 'measured']
+        rec = {'main': main, 'code': rows[0]['code'], 'tail': rows[0].get('tail'), 'points': len(rows), 'measured': len(ok),
+               'failed': [_condition_name(r) for r in rows if r.get('status') != 'measured']}
+
+        def ext(key, fn, src=ok, sign=1):
+            vals = [(r['metrics'][key], r) for r in src if isinstance((r.get('metrics') or {}).get(key), (int, float))
+                    and math.isfinite(r['metrics'][key])]
+            if not vals:
+                return None, None
+            v, r = fn(vals, key=lambda x: x[0])
+            return v, _condition_name(r)
+        for name, key, fn in (('f_min_hz', 'frequency_hz', min), ('f_max_hz', 'frequency_hz', max),
+                              ('power_max_mw', 'power_mw', max), ('swing_max_v', 'amplitude_diff_peak_v', max)):
+            rec[name], rec[name + '_at'] = ext(key, fn)
+        for key in PN_KEYS:
+            rec[key + '_worst'], rec[key + '_worst_at'] = ext(key, max)
+        for key in FOM_KEYS:
+            rec[key + '_worst'], rec[key + '_worst_at'] = ext(key, min)
+        gains = [(r['gain'], r) for r in rows if isinstance(r.get('gain'), (int, float))]
+        if gains:
+            v, r = min(gains, key=lambda x: x[0])
+            rec['gain_min'], rec['gain_min_at'] = v, _condition_name(r)
+            rec['gain_points'] = len(gains)
+        else:
+            rec['gain_min'] = rec['gain_min_at'] = None
+            rec['gain_points'] = 0
+        out.append(rec)
+    return out
+
+
+def _grid_csv(dest, points, summary, registers):
+    regs = [k for k in registers]
+    cols = ['corner', 'temp_c', 'vdd_pct', 'vdd', 'vdd_bank', 'vdc', 'tail', 'status', 'frequency_hz', 'power_mw',
+            'amplitude_diff_peak_v'] + list(PN_KEYS) + list(FOM_KEYS) + ['gain', 'gain_f_source', 'bias', 'result']
+    with open(dest / 'pvt_grid.csv', 'w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow(regs + cols)
+        for r in points:
+            m = r.get('metrics') or {}
+            w.writerow([r['code'].get(k) for k in regs] + [r.get(c) if c in r and c not in m else m.get(c) for c in cols])
+    keys = [k for k in summary[0] if k not in ('code', 'failed')] if summary else []
+    with open(dest / 'pvt_code_summary.csv', 'w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow(regs + keys + ['failed'])
+        for s in summary:
+            w.writerow([s['code'].get(k) for k in regs] + [s.get(k) for k in keys] + [' '.join(s['failed'])])
+    return {'grid': str(dest / 'pvt_grid.csv'), 'code_summary': str(dest / 'pvt_code_summary.csv')}
+
+
+CRASH_SIGNS = ('FATAL (SPECTRE-18)', 'Segmentation fault', 'Internal error found in spectre')
+
+
+def solver_crash(result):
+    """{'error', 'log', 'signature'} when a measurement ended in a solver crash (killed by a signal, 'Solver exited -N',
+    or a Spectre internal error / SPECTRE-18 in its log), else None. Only these are retried (verify, one retry)."""
+    if not result or result.get('status') == 'measured' or result.get('failure_class') != 'solver_error':
+        return None
+    err = str(result.get('error') or '')
+    log = Path(result['path']) / 'spectre.log' if result.get('path') else None
+    text = ''
+    if log is not None and log.is_file():
+        text = log.read_text(errors='replace')[-200000:]
+    signs = [x for x in CRASH_SIGNS if x in text]
+    if re.search(r'exited -\d+', err):
+        signs.insert(0, err[:80])
+    if not signs:
+        return None
+    return {'error': err[:300], 'log': str(log) if log is not None else None, 'signature': '; '.join(signs)}
+
+
+def _key_of(generated):
+    try:
+        return read_json(Path(generated) / 'measure-key.json').get('key')
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _resume_dir(root, plan):
+    """The latest earlier PVT invocation with the same plan (its measured runs are reused by the executor)."""
+    base = root / 'verification' / 'pvt'
+    for d in sorted(base.glob('run-*'), reverse=True):
+        try:
+            if read_json(d / 'plan.json').get('points') == plan:
+                return d
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _pvt(root, state, freeze, candidate, project, codes, corners, temps, vdd_pct, max_runs, dry_run, timeout,
+         gain='h1', resume=False, gain_min=2.5):
     inventory = {}
+    directory = _path(root, candidate['directory']).resolve()
     maps = [derive_corner(project['binding'], corner, inventory) for corner in corners]
     supported = [m for m in maps if m['status'] == 'supported']
     _limit(len(supported) * len(temps) * len(vdd_pct) * len(codes), max_runs)
-    dest = _invocation(root, 'pvt')
+    if gain not in GAINS:
+        raise ValueError('gain must be one of %s' % (GAINS,))
     plan = []
     for cm in supported:
         for temp in temps:
@@ -276,25 +578,121 @@ def _pvt(root, state, freeze, candidate, project, codes, corners, temps, vdd_pct
                     raise ValueError('Temperature must be finite and supply must be positive and finite')
                 for code in codes:
                     plan.append({'corner': cm['corner'], 'temp_c': temp, 'vdd': vdd, 'vdd_pct': pct, 'code': code})
-    write_json(dest / 'plan.json', {'corners': maps, 'points': plan, 'solver_runs': len(plan)})
+    dest = _resume_dir(root, plan) if resume and not dry_run else None
+    resumed = dest is not None
+    dest = dest or _invocation(root, 'pvt')
+    from .pvtdesign import POINTS
+    h1_cond = tuple(dict(POINTS)['H1'][k] for k in ('corner', 'temp_c', 'vdd_pct'))
+    n_gain = len(_gain_rows(plan, gain, h1_cond)) if not dry_run else 0
+    write_json(dest / 'plan.json', {'corners': maps, 'points': plan, 'solver_runs': len(plan), 'gain': gain,
+                                    'gain_points': n_gain})
     _status(root, 'pvt', 'prepared' if dry_run else 'running', str(dest / 'plan.json'))
-    ex = Executor(dest, max_runs, timeout_s=timeout)
+    from .solver_budget import DEFAULT_TOTAL
+    # HB runs of the grid, the replica DC sweeps (one per corner/temperature[/supply/tail code]) and the loop-gain
+    # processes (a `launch loopgain` uses about 8, with a retry and a Z21-peak sweep up to 3 calls)
+    ex = Executor(dest, max_runs, timeout_s=timeout,
+                  solver_budget=max(DEFAULT_TOTAL, len(plan) + 30 * n_gain + 8 * len(maps) * len(temps) * len(vdd_pct) * 9 + 64))
     bases = _baseline(root, candidate, freeze)
     points = []
     from .generator import generate
+    from . import pvtdesign
+    # the same condition transform as the design points: every model section of the corner, VDD and
+    # the bank logic supply vdd_bank by the same percentage, vdc through the current mirror (a replica DC sweep per
+    # condition, with the tail-resistor array at the point's tail code; not in a dry run, where the designed VDC is kept
+    # and the row says so)
+    mirror, mirror_note = None, None
+    if not dry_run:
+        try:
+            mirror = pvtdesign.mirror_for(ex, project, directory, workdir=dest)
+        except (ValueError, OSError, KeyError) as exc:
+            mirror_note = 'fixed VDC (mirror unavailable: %s)' % str(exc)[:160]
+    elif pvtdesign_uses_vdc(project):
+        mirror_note = 'dry run: designed VDC kept (the mirror runs a replica DC sweep per condition at execution)'
+    reqs = []
     for i, row in enumerate(plan):
-        p = _with_code(project, row['code'])
-        p['binding']['model_includes'] = next(m['model_includes'] for m in maps if m['corner'] == row['corner'])
+        row = copy.deepcopy(row)
+        base = _with_code(project, row['code'])
+        try:
+            p = pvtdesign.condition(base, row['corner'], row['temp_c'], row['vdd_pct'], mirror=mirror)
+        except (RuntimeError, ValueError, OSError) as exc:
+            if mirror is None:
+                raise
+            p = pvtdesign.condition(base, row['corner'], row['temp_c'], row['vdd_pct'])
+            row['bias'] = 'fixed VDC (mirror failed: %s)' % str(exc)[:160]
+        if row['corner'] != 'tt':
+            p['binding']['model_includes'] = next(m['model_includes'] for m in maps if m['corner'] == row['corner'])
         p['parameters'].update(temp_c=row['temp_c'], vdd=row['vdd'])
+        row.update(vdd_bank=p['parameters'].get('vdd_bank'), vdc=pvtdesign._vdc_at(p, row['code']['main'])
+                   if pvtdesign_uses_vdc(project) else p['parameters'].get('vdc'),
+                   bias_table=(p.get('bias_table') or {}).get('points'))
+        tc = pvtdesign.tail_code(p)
+        if tc is not None:
+            # the tail-resistor code of the point: the TT table at its main code, never re-tuned at a condition
+            row['tail'] = tc
+        if mirror_note and 'bias' not in row:
+            row['bias'] = mirror_note
+        reqs.append((i, row, p))
+    if not dry_run and hasattr(ex, 'prefetch'):
+        # every grid point is known in advance: up to sim_parallel() solver runs at once (each under the sim lock); the
+        # results are consumed in the plan order below
+        ex.prefetch([(p, 'pvt%03d' % (i + 1), True) for i, _, p in reqs], reserve=0)
+    results = {}
+    for i, row, p in reqs:
         if dry_run:
             generated = dest / ('d%03d-pvt' % (i + 1))
             generate(p, generated)
             row.update(status='prepared', generated=str(generated))
         else:
-            r = ex.measure(p, 'pvt')
+            r = ex.measure(p, 'pvt%03d' % (i + 1))
+            crash = solver_crash(r)
+            if crash:
+                # one retry of the same point (same control state and netlist) after a solver crash (an occasional
+                # simulator segmentation fault at one grid point); the first crash stays recorded with its log
+                rec = {'first': dict(crash, generated=r.get('_generated'), key=_key_of(r.get('_generated')))}
+                try:
+                    r2 = ex.measure(p, 'pvt%03d-retry' % (i + 1))
+                except BudgetExhausted as exc:
+                    r2 = None
+                    rec['retry'] = {'status': 'not run', 'error': 'budget: %s' % exc}
+                if r2 is not None:
+                    rec['retry'] = {'status': r2.get('status'), 'error': r2.get('error'), 'generated': r2.get('_generated'),
+                                    'key': _key_of(r2.get('_generated'))}
+                    rec['same_input'] = rec['first']['key'] is not None and rec['first']['key'] == rec['retry']['key']
+                    r = r2
+                row['crash_retry'] = rec
+            results[i] = r
             row.update(_metrics(r, state['spec']), generated=r['_generated'])
         points.append(row)
         _status(root, 'pvt', 'prepared' if dry_run else 'running', str(dest / 'plan.json'), points)
+    if not dry_run and gain != 'none':
+        # loop gain gm*Z21 at the oscillation frequency of each gain point (H1 condition of every code by default); a
+        # point that does not oscillate is measured at the Re Z21 peak around its TT frequency x the shift of the
+        # highest code at the same condition (pvtdesign._h1_gain, the design-point method)
+        from . import autosize as A
+        want = {id(r) for r in _gain_rows(points, gain, h1_cond)}
+        todo = [(i, row) for i, row, _ in reqs if id(row) in want]
+        try:
+            A.prefetch_gain(ex, [results[i] for i, _ in todo])
+        except Exception:  # noqa: BLE001 - prefetch is an optimisation; the sequential path measures the same
+            pass
+        for i, row in todo:
+            main = int(row['code']['main'])
+            b = bases.get(_code_key(row['code']))
+            row['f_tt_hz'] = (b or {}).get('metrics', {}).get('frequency_hz')
+            cond = [r for r in points if (r['corner'], r['temp_c'], r['vdd_pct']) == (row['corner'], row['temp_c'], row['vdd_pct'])]
+            top = max(cond, key=lambda r: int(r['code']['main']))
+            tb = bases.get(_code_key(top['code']))
+            ref = {'H2': {'f_hz': (top.get('metrics') or {}).get('frequency_hz') if top.get('status') == 'measured' else None,
+                          'f_tt_hz': (tb or {}).get('metrics', {}).get('frequency_hz')}}
+            h = {'f_tt_hz': row['f_tt_hz'], 'f_hz': (row.get('metrics') or {}).get('frequency_hz')}
+            try:
+                pvtdesign._h1_gain(ex, A, results[i], h, ref, 'pvt%03d-gain' % (i + 1))
+            except BudgetExhausted as exc:
+                h.update(gain=None, gain_error='budget: %s' % exc)
+            row.update({k: h.get(k) for k in ('gain', 'gain_record', 'gain_error', 'gain_f_hz', 'gain_f_source',
+                                              'gain_f_estimate_hz') if k in h})
+            row.setdefault('gain', None)
+            _status(root, 'pvt', 'running', str(dest / 'plan.json'), points)
     # Exact same-code nominal TT points take precedence over historic nominal samples.
     for row in points:
         if row.get('status') == 'measured' and row['corner'] == 'tt' and row['temp_c'] == project['parameters']['temp_c'] and row['vdd_pct'] == 0:
@@ -303,11 +701,40 @@ def _pvt(root, state, freeze, candidate, project, codes, corners, temps, vdd_pct
         row['delta_tt'] = _delta(row.get('metrics'), bases.get(_code_key(row['code'])))
     groups = [] if dry_run else _aggregate(points, state['spec'])
     complete = bool(points) and all(r.get('status') == 'measured' for r in points) and len(supported) == len(maps)
-    result = {'schema': 'vco.verification.pvt.v1', 'candidate': candidate['id'], 'provisional': not bool(freeze),
+    judged = None if dry_run else judgement(points, state['spec'], gain_min, bases)
+    conditions_pass = None if dry_run else complete and all(g['pass'] for g in groups)
+    result = {'schema': 'vco.verification.pvt.v2', 'candidate': candidate['id'], **qualification(freeze),
               'plan': str(dest / 'plan.json'), 'corners': maps, 'points': points, 'condition_groups': groups,
-              'pass': None if dry_run else complete and all(g['pass'] for g in groups),
+              # the verdict of the acceptance rule where the grid has its conditions, else the per-condition spec check
+              'pass': (judged['pass'] if judged and judged.get('applicable') else conditions_pass),
+              'judgement': judged, 'conditions_all_pass': conditions_pass,
+              'codes': [c for c in codes], 'gain': gain, 'resumed': str(dest) if resumed else None,
+              'crash_retries': [{'code': r['code'], 'condition': '%s/%s/%s' % (r['corner'], r['temp_c'], r['vdd_pct']),
+                                 'first': r['crash_retry'].get('first'), 'retry': r['crash_retry'].get('retry'),
+                                 'same_input': r['crash_retry'].get('same_input')} for r in points if r.get('crash_retry')],
               'scope': 'sampled codes at each separate corner/temperature/supply; no interpolation qualification'}
     result['corner_worst'] = {c: _worst([r['metrics'] for r in points if r['corner'] == c and r.get('status') == 'measured']) for c in corners}
+    if not dry_run:
+        summary = code_summary(points)
+        result['code_summary'] = summary
+        result['files'] = _grid_csv(dest, points, summary, project['registers'])
+        snap = ex.solver_budget.snapshot()
+        result['solver_processes'] = {'hb': snap['hb_used'], 'total': snap['total'], 'counts': snap['counts'],
+                                      'loopgain_calls': ex.lg_used}
+    if mirror is not None:
+        result['mirror'] = {'device': mirror.device, 'model': mirror.model, 'map': mirror.log,
+                            'replica_array': bool(mirror.array), 'replica_devices': (mirror.array or {}).get('devices')}
+    if not dry_run:
+        try:
+            from . import evidence_pack
+            evidence_pack.add_pvt(dest / 'evidence', project, [
+                {'point': 'grid', 'code': (r.get('code') or {}).get('main'), 'tail': r.get('tail'), 'corner': r['corner'], 'temp_c': r['temp_c'],
+                 'vdd_pct': r['vdd_pct'], 'vdd': r['vdd'], 'vdd_bank': r.get('vdd_bank'), 'vdc': r.get('vdc'),
+                 'bias_table': r.get('bias_table'), 'status': r.get('status'), 'f_hz': (r.get('metrics') or {}).get('frequency_hz'),
+                 'power_mw': (r.get('metrics') or {}).get('power_mw'), 'amp_diff_peak_v': (r.get('metrics') or {}).get('amplitude_diff_peak_v'),
+                 'gain': r.get('gain'), 'result': r.get('result')} for r in points])
+        except Exception:  # noqa: BLE001 - evidence never fails the verification
+            pass
     write_json(dest / 'summary.json', result)
     return _summary(root, 'pvt', result, 'prepared' if dry_run and supported else ('done' if complete else 'failed'))
 
@@ -396,7 +823,7 @@ def _postsim(root, state, freeze, candidate, directory, project, codes, netlist,
         points.append(row)
         _status(root, 'postsim', 'prepared' if dry_run else 'running', str(dest), points)
     groups = [] if dry_run else _aggregate(points, state['spec'])
-    data = {'schema': 'vco.verification.postsim.v1', 'candidate': candidate['id'], 'provisional': not bool(freeze),
+    data = {'schema': 'vco.verification.postsim.v1', 'candidate': candidate['id'], **qualification(freeze),
             'extracted': str(source), 'extracted_sha256': sha256(source), 'top_subckt': top, 'ports': pins,
             'points': points, 'condition_groups': groups, 'pass': None if dry_run else all(g['pass'] for g in groups)}
     write_json(dest / 'comparison.json', data)
@@ -464,7 +891,8 @@ def _execute_mc(ex, generated, project, runs):
                'started': _now(), 'input_sha256': {n: sha256(out / n) for n in ('circuit.scs', 'tb.scs', 'models.scs')}}
     write_json(out / 'receipt.json', receipt)
     outcome = run_bounded(command, out, ex.timeout_s + (7200 if ex.lock_command else 0), out / 'stdout.log',
-                          on_start=lambda pid: write_json(out / 'process.json', {'pid': pid}))
+                          on_start=lambda pid: write_json(out / 'process.json', {'pid': pid}),
+                          solver_kind=None if ex.lock_command else 'hb_pn')
     if ex.lock_command and (out / 'solver-outcome.json').is_file():
         receipt['lock_outcome'] = outcome
         outcome = read_json(out / 'solver-outcome.json')
@@ -503,8 +931,8 @@ def _mc(root, state, freeze, candidate, project, codes, runs, max_runs, dry_run,
         raise ValueError('--runs must be positive')
     binding, selected, available = _mc_binding(project['binding'])
     if not selected:
-        return _summary(root, 'mc', {'candidate': candidate['id'], 'provisional': not bool(freeze), 'points': [],
-                         'available_mc_sections': available, 'reason': 'No applicable mc section in binding models. Supply foundry statistical process/mismatch models and an explicit TT-to-MC section mapping; Example nominal corners alone do not configure Monte Carlo.'}, 'not_configured')
+        return _summary(root, 'mc', {'candidate': candidate['id'], **qualification(freeze), 'points': [],
+                         'available_mc_sections': available, 'reason': 'No applicable mc section in binding models. Supply foundry statistical process/mismatch models and an explicit TT-to-MC section mapping; nominal corner sections alone do not configure Monte Carlo.'}, 'not_configured')
     _limit(runs * len(codes), max_runs)
     dest = _invocation(root, 'mc')
     ex = _ModifiedExecutor(dest, max_runs, timeout_s=timeout)
@@ -521,7 +949,18 @@ def _mc(root, state, freeze, candidate, project, codes, runs, max_runs, dry_run,
             row['yield_sampled_constraints'] = sum(s['pass'] for s in row['samples']) / runs
         points.append(row)
         _status(root, 'mc', 'prepared' if dry_run else 'running', str(dest), points)
-    data = {'schema': 'vco.verification.mc.v1', 'candidate': candidate['id'], 'provisional': not bool(freeze),
+    if not dry_run:
+        # power spec at the band-center code of each statistical sample's code set (docs/RULES.md Power)
+        for i in range(runs):
+            rows = [p['samples'][i] for p in points if len(p.get('samples') or []) > i and p['samples'][i].get('status') == 'measured']
+            if flow.center_power_violation(rows, state['spec'], lambda r: r['metrics']):
+                c = flow.center_point(rows, state['spec'], lambda r: r['metrics'])
+                c['pass'] = False
+                c['violations'] = c['violations'] + ['power_center']
+        for p in points:
+            if p.get('samples') is not None:
+                p['yield_sampled_constraints'] = sum(s['pass'] for s in p['samples']) / runs
+    data = {'schema': 'vco.verification.mc.v1', 'candidate': candidate['id'], **qualification(freeze),
             'points': points, 'runs_per_code': runs, 'selected_sections': selected, 'available_mc_sections': available,
             'pass': None if dry_run else all(p['status'] == 'measured' and all(s['pass'] for s in p['samples']) for p in points),
             'analysis': 'Spectre montecarlo around HB/HBnoise; seed=1; variations=all',
@@ -532,9 +971,9 @@ def _mc(root, state, freeze, candidate, project, codes, runs, max_runs, dry_run,
     return _summary(root, 'mc', data, 'prepared' if dry_run else ('done' if all(p['status'] == 'measured' for p in points) else 'failed'))
 
 
-def verify(task, stage, candidate=None, corners=('tt', 'ff', 'ss', 'fs', 'sf'), temps=(-40, 27, 125),
-           vdd_pct=(0, -10, 10), codes=None, max_runs=1000, dry_run=False, runs=100, run=False,
-           netlist=None, top_subckt=None, timeout=300):
+def verify(task, stage, candidate=None, corners=('ss', 'tt', 'ff'), temps=(-40, 25, 80),
+           vdd_pct=(-5, 0, 5), codes=None, max_runs=1000, dry_run=False, runs=100, run=False,
+           netlist=None, top_subckt=None, timeout=300, select='adopted', gain='h1', resume=False, gain_min=2.5):
     root = Path(task).resolve()
     if stage not in ('pvt', 'mc', 'postsim'):
         raise ValueError('Unknown verification stage: ' + stage)
@@ -544,11 +983,13 @@ def verify(task, stage, candidate=None, corners=('tt', 'ff', 'ss', 'fs', 'sf'), 
             if not math.isfinite(timeout) or timeout <= 0:
                 raise ValueError('--timeout must be positive and finite')
             state, frozen, c, directory, project = _context(root, candidate)
-            control = _codes(codes, project, frozen)
+            control = _codes(codes, project, frozen, tt_code_table(root, c, project, frozen))
             if stage == 'pvt':
                 if not corners or not temps or not vdd_pct or len(set(corners)) != len(corners):
                     raise ValueError('Provide nonempty corners/temps/vdd-pct; corners must be unique')
-                return _pvt(root, state, frozen, c, project, control, corners, temps, vdd_pct, max_runs, dry_run, timeout)
+                control = select_codes(control, select, _baseline(root, c, frozen), state['spec'])
+                return _pvt(root, state, frozen, c, project, control, corners, temps, vdd_pct, max_runs, dry_run, timeout,
+                            gain=gain, resume=resume, gain_min=gain_min)
             if stage == 'postsim':
                 return _postsim(root, state, frozen, c, directory, project, control, netlist, top_subckt, max_runs, dry_run, timeout)
             if dry_run and run:
@@ -593,10 +1034,15 @@ def _matching(graph):
                                'constraint': 'symmetry; preserve specified geometry/ratio and connectivity',
                                'equal_parameters': inst['parameters'] == other['parameters'], 'review_required': True})
         units = [i['name'] for i in g['instances'] if i.get('master', '').startswith('CT_R3U_')]
+        bits = [i['name'] for i in g['instances'] if re.match(r'CT_R3B\d+_', i.get('master', ''))]
+        if bits:
+            groups.append({'subcircuit': g['name'], 'members': bits, 'rule': 'CT_R3B<k>_*',
+                           'constraint': 'per-bit cells (bank_style replicate_mcap/scaled): equal cell width, one P/N contact per bit, symmetric routing',
+                           'review_required': True})
         if units:
             groups.append({'subcircuit': g['name'], 'members': units, 'rule': 'CT_R3U_*',
                            'constraint': 'matched unit cells, common orientation, dummy perimeter and symmetric routing', 'review_required': True})
-        if g['name'].startswith('CT_R3U_'):
+        if g['name'].startswith('CT_R3U_') or re.match(r'CT_R3B\d+_', g['name']):
             caps = [i['name'] for i in g['instances'] if i['role'] == 'cap']
             if caps:
                 groups.append({'subcircuit': g['name'], 'members': caps, 'rule': 'CT_R3U_* capacitors',
@@ -651,7 +1097,7 @@ def handoff(task, output):
             with open(dest / 'devices.csv', 'w', newline='') as f:
                 writer = csv.writer(f); writer.writerow(['instance', 'subcircuit', 'role', 'model', 'geometry', 'nodes'])
                 for g, inst, path in _hierarchy(graph):
-                    model = inst.get('master') or (inst.get('source_model') if inst.get('ideal') else project['binding']['roles'].get(inst['role'], {}).get('model'))
+                    model = inst.get('master') or inst.get('model_override') or (inst.get('source_model') if inst.get('ideal') else project['binding']['roles'].get(inst.get('binding_role') or inst['role'], {}).get('model'))
                     writer.writerow([path, g['name'], inst['role'], model, json.dumps(inst['parameters'], sort_keys=True), json.dumps(inst['nodes'], sort_keys=True)])
             write_json(dest / 'matching.json', {'groups': _matching(graph), 'scope': 'naming-based suggestions; layout engineer must review'})
             inductors, budgets = _magnetics(graph, state['spec'])
@@ -663,7 +1109,7 @@ def handoff(task, output):
             for name in ('graph.json', 'circuit.scs', 'project.json'):
                 shutil.copy2(directory / name, dest / name)
             shutil.copy2(root / 'freeze.json', dest / 'freeze.json')
-            (dest / 'README.md').write_text('# Layout handoff\n\nFrozen nominal candidate: ' + c['id'] + '\n\n'
+            (dest / 'README.md').write_text(('# Provisional layout handoff\n\nProvisional nominal candidate: ' if qualification(freeze)['provisional'] else '# Layout handoff\n\nFrozen nominal candidate: ') + c['id'] + '\n\n'
                 'Review naming-derived matching groups and preserve intended device ratios, mutual k signs, pin order and control banks. '
                 'Magnetic Q is a target from the lumped branch model. Obtain EM L/Q/SRF and coupling evidence; SRF must exceed twice the maximum specified frequency. '
                 'Capacitance budgets are first-order estimates and require extracted same-port/multimode validation.\n\n'
@@ -672,7 +1118,7 @@ def handoff(task, output):
                 '```sh\nlaunch verify ' + shlex.quote(str(root)) + ' --stage postsim --netlist extracted.scs\n```\n')
             files = {p.name: sha256(p) for p in dest.iterdir() if p.is_file()}
             data = {'status': 'done', 'candidate': c['id'], 'output': str(dest), 'files': files,
-                    'qualification': 'layout interface prepared; no DRC/LVS/PEX or EM execution'}
+                    **qualification(freeze), 'scope': 'layout interface prepared; no DRC/LVS/PEX or EM execution'}
             write_json(dest / 'handoff.json', data)
             _status(root, 'handoff', 'done', str(dest / 'handoff.json'))
             return data
@@ -777,7 +1223,7 @@ def deliver(task, provisional=False, output=None, candidate=None):
         if not freeze:
             for s in ('pvt', 'mc', 'postsim'):
                 commands[s] += ' --candidate %s --codes /path/to/codes.json' % shlex.quote(c['id'])
-        header = '# Unfrozen — provisional delivery' if not freeze else '# Frozen TT nominal delivery'
+        header = '# Provisional TT nominal delivery (provisional)' if qualification(freeze)['provisional'] else '# Frozen TT nominal delivery'
         lines = [header, '', 'Candidate: `%s`; qualification: %s' % (c['id'], (freeze or {}).get('scope', 'provisional, not qualified')), '',
                  '| Specification | Requirement | Measured |', '|---|---|---|',
                  '| Frequency band (Hz) | %s | %s |' % (state['spec']['frequency_band_hz'], measured_range),
@@ -801,13 +1247,13 @@ def deliver(task, provisional=False, output=None, candidate=None):
                   'Model files and raw PSF remain referenced by original paths and hashes in evidence.json; they are not redistributed.', '',
                   '## Unresolved / unqualified', ''] + ['- ' + str(x) for x in unresolved]
         (dest / 'report.md').write_text('\n'.join(lines) + '\n')
-        data = {'schema': 'vco.delivery.v1', 'candidate': c['id'], 'provisional': not bool(freeze), 'created': _now(),
+        data = {'schema': 'vco.delivery.v1', 'candidate': c['id'], **qualification(freeze), 'created': _now(),
                 'spec': state['spec'], 'measured_frequency_range_hz': measured_range, 'measured_max_step_hz': measured_step, 'worst_metrics': observed,
                 'codes': codes, 'knowledge_card_ids': sorted(cards), 'unresolved': unresolved, 'verification': verification,
                 'commands': commands, 'evidence': evidence, 'source_directory': str(directory),
                 'files': {str(p.relative_to(dest)): sha256(p) for p in dest.rglob('*') if p.is_file()}}
         write_json(dest / 'delivery.json', data)
-        return {'status': 'done', 'output': str(dest), 'provisional': not bool(freeze), 'manifest': str(dest / 'delivery.json')}
+        return {'status': 'done', 'output': str(dest), **qualification(freeze), 'manifest': str(dest / 'delivery.json')}
 
 
 def _csv_numbers(value):
@@ -828,10 +1274,19 @@ def cli_register(sub):
     p.add_argument('task')
     p.add_argument('--stage', choices=('pvt', 'mc', 'postsim'), required=True)
     p.add_argument('--candidate')
-    p.add_argument('--corners', default='tt,ff,ss,fs,sf')
-    p.add_argument('--temps', default='-40,27,125')
-    p.add_argument('--vdd-pct', default='0,-10,10')
+    # the PVT grid of the acceptance rule (docs/RULES.md PVT design points)
+    p.add_argument('--corners', default='ss,tt,ff')
+    p.add_argument('--temps', default='-40,25,80')
+    p.add_argument('--vdd-pct', default='-5,0,5')
     p.add_argument('--codes', help='adopted (frozen default), endpoints or codes.json')
+    p.add_argument('--select', choices=SELECTS, default='adopted',
+                   help='PVT: which of the code states to measure: adopted (all), representative (lowest, quartiles, band '
+                        'center, highest), ends')
+    p.add_argument('--gain', choices=GAINS, default='h1',
+                   help='PVT: loop gain at the H1 condition (SS/80C/-5%%) of every code (default), at every point, or none')
+    p.add_argument('--gain-min', type=float, default=2.5, help='PVT: H1 loop-gain acceptance (acceptance rule 2.5)')
+    p.add_argument('--resume', action='store_true', help='PVT: continue the latest invocation with the same plan (its '
+                   'measured runs are reused)')
     p.add_argument('--max-runs', type=int, default=1000)
     p.add_argument('--runs', type=int, default=100, help='MC samples per code (MC defaults to preparation only)')
     group = p.add_mutually_exclusive_group()
@@ -845,6 +1300,8 @@ def cli_register(sub):
     p = sub.add_parser('deliver', help='delivery package with verified evidence hashes')
     p.add_argument('task'); p.add_argument('--provisional', action='store_true'); p.add_argument('--output')
     p.add_argument('--candidate', help='unfrozen delivery: which candidate (default: last non-rejected)')
+    p.add_argument('--ui', action='store_true', help='open the delivery UI (site delivery_ui) on the package; an existing '
+                   'package is opened as it is')
 
 
 def cli_dispatch(args):
@@ -860,5 +1317,13 @@ def cli_dispatch(args):
     if args.command == 'handoff':
         return handoff(args.task, args.output), EXIT_OK
     if args.command == 'deliver':
+        if getattr(args, 'ui', False):
+            from .delivery import open_ui
+            dest = Path(args.output) if args.output else Path(args.task) / 'delivery'
+            out = {'status': 'existing', 'output': str(dest.resolve())} if (dest / 'delivery.json').is_file() else \
+                deliver(args.task, args.provisional, args.output, getattr(args, 'candidate', None))
+            run = Path(out['output']) / 'maestro' / 'run.json'
+            out['ui'] = open_ui(out['output'], rdb=run if run.is_file() else None)
+            return out, EXIT_OK
         return deliver(args.task, args.provisional, args.output, getattr(args, 'candidate', None)), EXIT_OK
     return None
