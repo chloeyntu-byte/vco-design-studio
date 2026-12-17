@@ -8,7 +8,7 @@
   `work_library` in the project; a site default may be given as `work_library` in the site JSON.
 - The technology attachment is read from the library's `data.dm` at once, and by a read-only Virtuoso batch through
   the user's native runtime profile (site `sim_lock_command` prefix when set; `pdk.run_skill` takes a `lock` argv
-  prefix). It is matched only against the registered bindings: `technology`, device libraries, `pdk.aliases`, id.
+  prefix). With a site lock the check is not started automatically when a library is picked (button only). It is matched only against the registered bindings: `technology`, device libraries, `pdk.aliases`, id.
   Ambiguous matches lock nothing. A matched PDK is loaded and locked; changing it asks first. No match offers the
   onboarding.
 - Native export writes into the work library; existing cells are refused unless confirmed (UI) or `--overwrite`.
@@ -17,6 +17,14 @@
   `TFGEN_CDS_LIB` / `TFGEN_LIBRARY` for the Flux GUI (needs Flux Studio v1.3.1+ to load the library; v1.3.0 ignores it).
 - `demo_a` gained the fictional alias `example_tech`; `examples/make_work_library.py` writes a fictional workspace whose library
   `MY_VCO_LIB` is attached to it.
+
+### Site lock for Studio-started EDA children
+- With a site `sim_lock_command` (a generic argv prefix), Discover devices, Resolve terminals and CDF and the
+  work-library check run their Virtuoso child under it; the timeout counts from the moment the lock is held.
+- The native build and the analysis tools started from the Studio hold the lock once for the whole run
+  (`runner.site_locked`: one helper child under the lock; waiting is logged and can be cancelled); children inside
+  such a block do not queue again. Without a site lock nothing changes.
+- The Flux start message says when Flux starts under the site lock and may wait for a free slot.
 
 ### Parameter recognition
 - `data/pdk_param_aliases.json` (`vco.pdk-param-aliases.v1`, generic names only) and `vco_studio/pdkparams.py`: CDF

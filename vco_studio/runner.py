@@ -10,6 +10,8 @@ Guarantees:
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import os
 import signal
 import subprocess
@@ -23,6 +25,68 @@ class SolverInterrupted(RuntimeError):
 
 
 _GATE = None
+_HELD = contextvars.ContextVar('vco_sim_lock_held', default=None)
+
+
+def site_lock():
+    """The site ``sim_lock_command`` (an argv prefix, e.g. ``["my-lock", "run", "eda", "--"]``), or None."""
+    from . import site
+    lock = site.load().get('sim_lock_command')
+    return [str(x) for x in lock] if isinstance(lock, (list, tuple)) and lock else None
+
+
+@contextlib.contextmanager
+def site_locked(lock='site', cancel_event=None, log=None):
+    """Hold ``lock`` (default: the site sim_lock_command) for the whole ``with`` block: one helper child runs under it
+    and stays until the block ends, so the Virtuoso / Spectre children of the block (native build, HB / noise run ...)
+    run while it is held and the work queues once, not once per child. Waiting can be cancelled (``cancel_event``).
+    Without a lock, or inside a block that already holds it, nothing is started. Yields the lock argv or None."""
+    lock = site_lock() if lock == 'site' else lock
+    held = _HELD.get()
+    if not lock or held:
+        yield held
+        return
+    import shutil
+    import tempfile
+    folder = Path(tempfile.mkdtemp(prefix='vco-lock-'))
+    marker = folder / 'held'
+    proc = subprocess.Popen(list(lock) + ['/bin/bash', '-c', ': > "$0"; exec cat > /dev/null', str(marker)],
+                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+    try:
+        if log:
+            log('Waiting for the site sim_lock_command (%s) ...' % ' '.join(lock))
+        while not marker.exists():
+            if proc.poll() is not None:
+                raise RuntimeError('the site sim_lock_command exited (%s) without holding the lock: %s'
+                                   % (proc.returncode, ' '.join(lock)))
+            if cancel_event is not None and cancel_event.is_set():
+                raise SolverInterrupted('cancelled while waiting for the site sim_lock_command')
+            time.sleep(.3)
+        if log:
+            log('Holding the site sim_lock_command')
+        token = _HELD.set(lock)
+        try:
+            yield lock
+        finally:
+            _HELD.reset(token)
+    finally:
+        if not marker.exists():
+            _kill_group(proc)                  # still queued (cancelled / failed): leave the queue now
+        try:
+            proc.stdin.close()                 # held: the helper ends and the lock command releases the lock
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            _kill_group(proc)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def held_lock():
+    """The lock a surrounding ``site_locked`` block holds in this thread, or None."""
+    return _HELD.get()
 
 
 def set_parallel(n):

@@ -141,7 +141,14 @@ class WorkLibPanel:
             return
         self._adopt(rec, 'static')
         if probe and not self.app.busy:
-            self.probe()
+            from . import pdk
+            if rec.get('tech_library') and pdk.site_lock():
+                # the static reading already named the technology; under a site sim_lock_command the Virtuoso check
+                # may have to queue, so it waits for the button
+                self.app._log('INFO', 'Technology library read from the library files; press Check with Virtuoso to '
+                              'confirm it (the site sim_lock_command may make the check wait for a free slot)')
+            else:
+                self.probe()
 
     def _adopt(self, rec, how):
         from . import worklib

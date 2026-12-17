@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -296,6 +297,18 @@ class WorkLibUITests(unittest.TestCase):
         target, conflicts = panel.export_target(project['target_cell'])
         self.assertEqual((target['library'], conflicts), ('WORK', []))
 
+    def test_no_automatic_check_under_a_site_lock(self):
+        panel = self.app.worklib
+        panel.load_workspace(str(self.ws.cds))
+        with mock.patch.object(pdk, 'site_lock', return_value=['my-lock', '--']), \
+                mock.patch.object(panel, 'probe') as probe:
+            panel.choose_library('WORK', probe=True)
+        probe.assert_not_called()
+        self.assertIn('Check with Virtuoso', self.app.log_path.read_text())
+        with mock.patch.object(pdk, 'site_lock', return_value=None), mock.patch.object(panel, 'probe') as probe:
+            panel.choose_library('WORK', probe=True)
+        probe.assert_called_once()
+
     def test_new_pdk_offers_onboarding(self):
         oa_library(self.ws.root / 'ws' / 'NEWP', 'unknown_tech')
         with open(self.ws.cds, 'a') as f:
@@ -337,6 +350,82 @@ class WorkLibUITests(unittest.TestCase):
         self.app.load_registered_binding()
         self.assertEqual(self.app.binding['roles']['res']['parameter_map']['r'], 'rv')
         self.assertEqual(self.app.binding['parameter_overrides'], str(path))
+
+
+class SiteLockTests(unittest.TestCase):
+    """Studio Virtuoso reads (Discover devices, Resolve terminals and CDF, the work-library check) run under the site
+    sim_lock_command when it is set; the native build and the tools hold it once for the whole run."""
+
+    def _fake(self, root):
+        virt = root / 'virtuoso'
+        # stand-in Virtuoso: honours -restore <driver> by writing job.ok next to it
+        virt.write_text('#!/bin/bash\nwhile [ $# -gt 0 ]; do [ "$1" = -restore ] && d=$2; shift; done\n'
+                        'echo OK > "$(dirname "$d")/job.ok"\n')
+        lock = root / 'lock'
+        # stand-in lock command: waits (queue), records its argv, then runs the command
+        lock.write_text('#!/bin/bash\nsleep 1.5\necho "$@" > %s\nexec "$@"\n' % (root / 'lock.args'))
+        for f in (virt, lock):
+            f.chmod(0o755)
+        (root / 'ws').mkdir()
+        (root / 'ws' / 'cds.lib').write_text('')
+        return {'virtuoso': str(virt), 'ocean': str(virt), 'runtime_root': str(root / 'rt')}, [str(lock)]
+
+    def test_lock_prefix_and_timeout_after_acquire(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            prof, lock = self._fake(root)
+            # a 1 s timeout is shorter than the 1.5 s queue wait: it counts only once the lock is held
+            r = pdk.run_skill(root / 'ws', 't', root / 'job1', prof, timeout=1, lock=lock)
+            self.assertEqual(r['lock'], lock)
+            self.assertTrue((root / 'job1' / 'started').is_file())
+            self.assertIn(str(root / 'job1' / 'child.sh'), (root / 'lock.args').read_text())
+            r = pdk.run_skill(root / 'ws', 't', root / 'job2', prof, timeout=5)
+            self.assertNotIn('lock', r)
+            self.assertFalse((root / 'job2' / 'started').exists())
+
+    def test_site_locked_holds_once(self):
+        from vco_studio import runner
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            prof, lock = self._fake(root)
+            with runner.site_locked(lock) as held:
+                self.assertEqual(held, lock)
+                self.assertIn('exec cat', (root / 'lock.args').read_text())   # one holder child for the block
+                (root / 'lock.args').unlink()
+                r = runner.run_bounded(['/bin/echo', 'hi'], root, 5, root / 'run.log')
+                self.assertEqual(r['exit_code'], 0)
+                r = pdk.run_skill(root / 'ws', 't', root / 'job3', prof, timeout=5, lock=lock)
+                self.assertNotIn('lock', r)              # already held: runs directly
+                with runner.site_locked(lock) as inner:   # nested block: no second holder
+                    self.assertEqual(inner, lock)
+                self.assertFalse((root / 'lock.args').exists())
+            self.assertIsNone(runner.held_lock())
+            with runner.site_locked(None) as none:
+                self.assertIsNone(none)
+
+    def test_site_locked_cancel_while_waiting(self):
+        import threading
+        from vco_studio import runner
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            slow = root / 'slow'
+            slow.write_text('#!/bin/bash\nsleep 30\nexec "$@"\n')
+            slow.chmod(0o755)
+            ev = threading.Event()
+            ev.set()
+            t = time.time()
+            with self.assertRaises(runner.SolverInterrupted):
+                with runner.site_locked([str(slow)], cancel_event=ev):
+                    pass
+            self.assertLess(time.time() - t, 10)
+
+    def test_site_lock(self):
+        from vco_studio import site
+        with mock.patch.object(site, 'load', return_value={'sim_lock_command': ['my-lock', 'run', 'eda', '--']}):
+            self.assertEqual(pdk.site_lock(), ['my-lock', 'run', 'eda', '--'])
+        for cfg in ({}, {'sim_lock_command': []}):
+            with mock.patch.object(site, 'load', return_value=cfg):
+                self.assertIsNone(pdk.site_lock())
 
 
 if __name__ == '__main__':

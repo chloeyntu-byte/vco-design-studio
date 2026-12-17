@@ -119,7 +119,7 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 `--library` 时也写进它。没有绑定匹配时，面板出现 **New PDK: onboard…**，以该工作区进入新 PDK 接入流程。
 
 挂接关系先从库文件中直接读取；**Check with Virtuoso** 再用只读批处理核对，Virtuoso 只通过你的 native runtime profile
-启动，site 中设置了 `sim_lock_command` 前缀时在它之下运行。交给 Flux 时带上工作区、`cds.lib` 和库名（`TFGEN_WORKSPACE`、
+启动，site 中设置了 `sim_lock_command` 前缀时在它之下运行（这时选库后不会自动核对，因为可能要排队等资源，需要手动点按钮）。交给 Flux 时带上工作区、`cds.lib` 和库名（`TFGEN_WORKSPACE`、
 `TFGEN_CDS_LIB`、`TFGEN_LIBRARY`）：Flux Studio v1.3.1 及以上会自动打开这个库；v1.3.0 可以使用，但不会自动载入该库。
 `examples/make_work_library.py` 可生成一个虚构的示例工作区（库 `MY_VCO_LIB` 挂接 `example_tech`，它是 `demo_a` 的别名），见下面的 Agent CLI。详见
 [docs/WORK_LIBRARY.md](docs/WORK_LIBRARY.md)。

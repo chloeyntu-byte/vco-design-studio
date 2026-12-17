@@ -6,13 +6,15 @@ tool were used; every test runs on the bundled synthetic pack, fictional binding
 workspaces, and keeps its temporary files in one folder that is removed at the end of the run (the clone's TMPDIR was
 empty afterwards).
 
-- `VCO_STUDIO_PYTHON=<python-3.11> ./tools/check.sh` with a private X display: 288 tests, all passed, **8 skipped**
+- `VCO_STUDIO_PYTHON=<python-3.11> ./tools/check.sh` with a private X display: 293 tests, all passed, **8 skipped**
   (the optional installed-tool contracts listed for v1.2.0 below).
-- The same without `DISPLAY`: 288 tests, all passed, 18 skipped (the 8 above plus 10 GUI tests).
+- The same without `DISPLAY`: 293 tests, all passed, 19 skipped (the 8 above plus 11 GUI tests).
 - New tests: `test_worklib.py` (cds.lib with INCLUDE / SOFTINCLUDE / UNDEFINE and quoted paths, library kinds, the
   static technology reader, matching by technology library / alias / fuzzy form, an ambiguous device library, lock /
   rebind / no-lock, site default, the Virtuoso check falling back to the static reading, the check running through the
-  native profile under the site `sim_lock_command` prefix, export target and cell conflicts, Flux environment and
+  native profile under the site `sim_lock_command` prefix, the site lock (a stand-in lock command: prefix, timeout counted after the lock is held, one holder for a whole
+  build, no re-queue inside it, cancel while waiting, no automatic Virtuoso check under a lock), export target and
+  cell conflicts, Flux environment and
   hand-off block, `launch worklib` and `launch native export` without `--library`, the example workspace of
   `examples/make_work_library.py`, and the Work library and Device parameter mapping panels),
   `test_pdkparams.py` (synthetic planar and FinFET CDFs: fins and fingers apart, prompt head noun, contradicting and

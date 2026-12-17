@@ -128,7 +128,8 @@ the new cells in that library (cells that already exist are replaced only after 
 onboard…** starts the onboarding with the workspace preset.
 
 The attachment is read from the library files at once; **Check with Virtuoso** confirms it with a read-only batch
-that is started only through your native runtime profile, under the site `sim_lock_command` prefix if you set one.
+that is started only through your native runtime profile, under the site `sim_lock_command` prefix if you set one
+(then the check runs only when you press the button, because it may have to wait for a free slot).
 The Flux hand-off carries the workspace, `cds.lib` and library (`TFGEN_WORKSPACE`, `TFGEN_CDS_LIB`,
 `TFGEN_LIBRARY`): Flux Studio v1.3.1 or later opens that library by itself; v1.3.0 works but does not load the library
 automatically. `examples/make_work_library.py` writes a fictional example workspace (library `MY_VCO_LIB` attached to

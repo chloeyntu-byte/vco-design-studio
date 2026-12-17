@@ -160,11 +160,11 @@ def tech_static(libpath):
     return None
 
 
-def probe_tech(workspace, library, profile=None, timeout=180, cancel_event=None):
+def probe_tech(workspace, library, profile=None, timeout=180, cancel_event=None, lock='site'):
     """Read-only Virtuoso batch (native runtime profile; site ``sim_lock_command`` prefix if configured): the
     technology library of ``library`` by three methods. Returns {'tech_library', 'methods': {name: value|None},
     'library_path', 'receipt'}."""
-    from . import pdk, site
+    from . import pdk
     from .pdk import sq
     prof = pdk.load_profile(profile)
     folder = pdk._folder(prof, 'worklib')
@@ -181,7 +181,8 @@ r=errset(car(setof(p lib~>prop p~>name=="techLibName"))~>value)
 fprintf(o "techLibName_prop\\t%%L\\n" if(r car(r) nil))
 fprintf(o "CELLS\\t%%d\\n" length(lib~>cells))
 close(o)''' % {'out': sq(out), 'lib': sq(library)}
-    lock = list(site.load().get('sim_lock_command') or [])
+    if lock == 'site':
+        lock = pdk.site_lock()
     receipt = pdk.run_skill(workspace, body, folder, prof, timeout=timeout, cancel_event=cancel_event, lock=lock)
     methods, path, cells = {}, None, None
     for line in out.read_text().splitlines():
@@ -252,7 +253,7 @@ def match_pdk(tech_library, library=None):
             'tech_library': tech_library}
 
 
-def describe(cds_lib, library, probe=True, profile=None, cancel_event=None):
+def describe(cds_lib, library, probe=True, profile=None, cancel_event=None, lock='site'):
     """The work-library record of (cds.lib, library): library path, technology library (Virtuoso probe when
     ``probe``, else / on failure the static reader), PDK match."""
     sel = select(cds_lib)
@@ -264,7 +265,7 @@ def describe(cds_lib, library, probe=True, profile=None, cancel_event=None):
     rec['tech_static'] = static
     if probe:
         try:
-            got = probe_tech(sel['workspace'], library, profile, cancel_event=cancel_event)
+            got = probe_tech(sel['workspace'], library, profile, cancel_event=cancel_event, lock=lock)
             rec['tech_probe'] = {k: got[k] for k in ('methods', 'cells')}
             rec['tech_probe']['log'] = got['receipt'].get('log')
             rec['tech_library'], rec['tech_source'] = got['tech_library'], 'virtuoso'

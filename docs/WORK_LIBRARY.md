@@ -23,7 +23,7 @@ Device binding page, **Work library** panel:
   Cadence reference libraries.
 - Picking a library reads its technology attachment at once from the library files and shows it with the matched PDK;
   the matching registered binding is loaded and locked. A Virtuoso check then runs in the background (**Check with
-  Virtuoso** repeats it).
+  Virtuoso** repeats it; with a site `sim_lock_command` the check runs only when you press the button).
 - Loading another binding while the lock is on asks first; if you go ahead, the lock is released and the log says so.
 - When no registered binding matches, **New PDK: onboard…** starts the onboarding of [NEW_PDK.md](NEW_PDK.md) with the
   workspace preset.
@@ -61,8 +61,10 @@ Two readers, both recorded in the project:
 - **Virtuoso** (read-only batch): `techGetTechLibName(ddGetObj(L))`, `techGetTechFile(ddGetObj(L))~>libName` and the
   library's `techLibName` property. Virtuoso is started only through **your native runtime profile**
   (`VCO_STUDIO_NATIVE_PROFILE` or site `native_profile`, see the README "Using with Cadence"). If the site JSON sets
-  `sim_lock_command` (an argv prefix, for example `["my-lock", "run", "eda", "--"]`), the batch runs under it. If the
-  batch fails, the static reading stays and the log says why.
+  `sim_lock_command` (an argv prefix, for example `["my-lock", "run", "eda", "--"]`), the batch runs under it and its
+  timeout starts only once the lock is held. With a site lock the Studio does not start the check by itself after you
+  pick a library (the static reading stands and the log says so); press **Check with Virtuoso**. If the batch fails,
+  the static reading stays and the log says why.
 
 ## Command line
 
@@ -84,7 +86,9 @@ project fields `workspace` and `target_library` follow it. A project bound to an
 
 With a work library, the EM hand-off package names the library as `design.library` and carries
 `ds_handoff.workspace {workspace, cds_lib, library, tech_library, pdk}`. The Studio starts Flux with
-`TFGEN_WORKSPACE`, `TFGEN_CDS_LIB` and `TFGEN_LIBRARY` (values you set yourself in the environment win).
+`TFGEN_WORKSPACE`, `TFGEN_CDS_LIB` and `TFGEN_LIBRARY` (values you set yourself in the environment win). When site
+`tools.flux.lock` is true, Flux starts under the site `sim_lock_command` and the message says that its window may
+appear only after it gets a free slot.
 
 **Flux Studio v1.3.1 or later** reads `TFGEN_LIBRARY` and opens that library without asking. Flux Studio v1.3.0 works
 with the Studio as before, but does not load the library automatically: choose it in Flux yourself.

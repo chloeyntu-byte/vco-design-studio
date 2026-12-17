@@ -9,8 +9,11 @@ folded advanced tools.
   `technology` or `pdk.aliases`; nothing is matched from built-in names. Native builds create the new cells in that
   library (existing cells only after confirmation or `--overwrite`; `launch native export` uses it when `--library` is
   omitted). The Virtuoso check is read-only, starts only through your native runtime profile and uses the site
-  `sim_lock_command` prefix when set. The example binding `demo_a` gained the fictional alias `example_tech`, and
+  `sim_lock_command` prefix when set (then only on request). The example binding `demo_a` gained the fictional alias `example_tech`, and
   `examples/make_work_library.py` writes a fictional workspace that locks it. See docs/WORK_LIBRARY.md.
+- **Site lock**: with a site `sim_lock_command`, the Virtuoso children the Studio starts run under it (timeout counted
+  once the lock is held), and a native build or analysis tool holds it once for the whole run; cancelling while
+  waiting works. Without it nothing changes.
 - **Flux hand-off**: with a work library the hand-off names that library and passes `TFGEN_WORKSPACE`, `TFGEN_CDS_LIB`
   and `TFGEN_LIBRARY`. **Flux Studio v1.3.1 or later** is needed for Flux to load the library by itself; v1.3.0 still
   works with this release but does not load the library automatically.

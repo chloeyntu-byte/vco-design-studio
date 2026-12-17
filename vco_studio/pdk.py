@@ -49,9 +49,22 @@ class NativeWorkerError(RuntimeError):
         super().__init__('Native worker failed (exit %s); %s\n%s' % (returncode, folder, tail))
 
 
+def site_lock():
+    """The site ``sim_lock_command`` (an argv prefix such as ``["my-lock", "run", "eda", "--"]``), or None when the
+    site has none. The Studio runs its own Virtuoso calls under it (Discover devices, Resolve terminals and CDF, the
+    work-library check); the native build holds it through ``runner.site_locked``."""
+    from .runner import site_lock as _site_lock
+    return _site_lock()
+
+
 def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=None, ocean=False, lock=None):
-    """Run a SKILL body in a batch Virtuoso of the native runtime profile. ``lock``: optional argv prefix (the site
-    ``sim_lock_command``) the worker runs under."""
+    """Run a SKILL body in a batch Virtuoso of the native runtime profile. ``lock``: an argv prefix (the site
+    ``sim_lock_command``) the Virtuoso child runs under; the timeout then counts from the moment the lock is held (the
+    child writes ``started`` first), not while it waits in the queue. Inside a ``runner.site_locked`` block that
+    already holds the lock the child runs directly."""
+    from .runner import held_lock
+    if lock and held_lock():
+        lock = None
     profile = load_profile(profile)
     source = Path(workspace).resolve() / 'cds.lib'
     if not source.is_file():
@@ -81,17 +94,22 @@ def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=N
     lines += ['vco_restore_var() { printf -v "$1" %s "$2"; export "$1"; }', 'if [[ "$vco_cds_set" == x ]]; then vco_restore_var CDS_LIC_FILE "$vco_cds"; fi', 'if [[ "$vco_lm_set" == x ]]; then vco_restore_var LM_LICENSE_FILE "$vco_lm"; fi']
     if profile.get('prepend_path'):
         lines.append('export PATH=' + shlex.quote(':'.join(profile['prepend_path'])) + ':"$PATH"')
+    marker = folder / 'started'
+    if lock:
+        lines.insert(1, ': > ' + shlex.quote(str(marker)))
     lines.append('exec ' + shlex.join(cmd))
     wrapper = folder / 'child.sh'
     wrapper.write_text('\n'.join(lines) + '\n')
     started = time.time()
     with (folder / 'stdout.log').open('w') as log:
-        proc = subprocess.Popen(list(lock or []) + ['/bin/bash', str(wrapper)], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        proc = subprocess.Popen((list(lock) if lock else []) + ['/bin/bash', str(wrapper)], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             while proc.poll() is None:
                 if cancel_event is not None and cancel_event.is_set():
                     raise RuntimeError('Native worker cancelled')
-                if time.time() - started > timeout:
+                if lock and not marker.exists():
+                    started = time.time()          # still waiting for the lock: the timeout has not started
+                elif time.time() - started > timeout:
                     raise TimeoutError('Native worker timeout')
                 time.sleep(.15)
         except BaseException:
@@ -105,7 +123,10 @@ def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=N
     if proc.returncode or not done.exists():
         tail = (folder / 'stdout.log').read_text(errors='replace')[-5000:]
         raise NativeWorkerError(folder, proc.returncode, tail)
-    return {'folder': str(folder), 'log': str(folder / 'stdout.log'), 'returncode': proc.returncode, 'elapsed_seconds': time.time()-started}
+    out = {'folder': str(folder), 'log': str(folder / 'stdout.log'), 'returncode': proc.returncode, 'elapsed_seconds': time.time()-started}
+    if lock:
+        out['lock'] = list(lock)
+    return out
 
 
 def _folder(profile, prefix):
@@ -114,12 +135,12 @@ def _folder(profile, prefix):
     return root / (prefix + '_' + uuid.uuid4().hex[:12])
 
 
-def discover(workspace, profile=None):
+def discover(workspace, profile=None, lock=None):
     profile = load_profile(profile)
     folder = _folder(profile, 'discover')
     out = folder / 'libraries.tsv'
     body = 'o=outfile(%s)\nforeach(lib ddGetLibList()\n fprintf(o "LIB\\t%%s\\t%%s\\n" lib~>name lib~>readPath)\n foreach(cell lib~>cells foreach(view cell~>views fprintf(o "VIEW\\t%%s\\t%%s\\t%%s\\n" lib~>name cell~>name view~>name)))\n)\nclose(o)' % sq(out)
-    receipt = run_skill(workspace, body, folder, profile)
+    receipt = run_skill(workspace, body, folder, profile, lock=lock)
     libs = {}
     for line in out.read_text().splitlines():
         p = line.split('\t')
@@ -136,7 +157,7 @@ def skill_tokens(text):
     return [a or b for a,b in re.findall(r'"([^"]*)"|([^()\s]+)', text)]
 
 
-def inspect_masters(workspace, selections, profile=None):
+def inspect_masters(workspace, selections, profile=None, lock=None):
     profile = load_profile(profile)
     folder = _folder(profile, 'masters')
     out = folder / 'masters.tsv'
@@ -157,7 +178,7 @@ when(cdf
 dbClose(cv)
 ''' % (role, sq(lib), sq(lib), sq(cell), sq(view), sq(lib), sq(cell))
     body += 'close(o)'
-    receipt = run_skill(workspace, body, folder, profile)
+    receipt = run_skill(workspace, body, folder, profile, lock=lock)
     result, current = {}, None
     for line in out.read_text().splitlines():
         p = line.split('\t')
@@ -196,9 +217,9 @@ def _one_alias(names, aliases):
     return matches[0] if len(matches) == 1 else None
 
 
-def resolve_binding(workspace, roles, name='binding', model_includes=None, profile=None):
+def resolve_binding(workspace, roles, name='binding', model_includes=None, profile=None, lock=None):
     profile = load_profile(profile)
-    metadata = inspect_masters(workspace, roles, profile)
+    metadata = inspect_masters(workspace, roles, profile, lock=lock)
     result = {'schema':'vco.binding.v1', 'name':name, 'workspace':str(Path(workspace).resolve()), 'cds_lib':str(Path(workspace).resolve()/'cds.lib'), 'technology':None, 'model_includes':model_includes or [], 'roles':{}, 'unresolved':[], 'profile':profile}
     for role, selection in roles.items():
         info = metadata[role]

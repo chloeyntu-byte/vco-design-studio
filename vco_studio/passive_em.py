@@ -144,6 +144,9 @@ def open_flux(lib, path, project=None):
     if env.get('TFGEN_WORKSPACE'):
         msg += ' (workspace %s%s)' % (env['TFGEN_WORKSPACE'],
                                      ', work library ' + env['TFGEN_LIBRARY'] if env.get('TFGEN_LIBRARY') else '')
+    if lock:
+        msg += ('; Flux starts under the site sim_lock_command and may wait for a free slot before its window '
+                'appears (%s)' % ' '.join(lock))
     try:
         subprocess.Popen(cmd, cwd=str(folder), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, env=dict(os.environ, **env))

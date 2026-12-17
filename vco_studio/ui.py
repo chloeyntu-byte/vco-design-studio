@@ -854,7 +854,7 @@ class StudioApp:
             self._error(ValueError('Select a workspace before discovery'))
             return
         from . import pdk
-        self._start('Discover devices', lambda cancel, log: pdk.discover(workspace), self._discovered)
+        self._start('Discover devices', lambda cancel, log: pdk.discover(workspace, lock=pdk.site_lock()), self._discovered)
 
     def _discovered(self, result):
         self.discovery = result
@@ -890,7 +890,7 @@ class StudioApp:
         if not workspace:
             self._error(ValueError('Provide a workspace'))
             return
-        self._start('Resolve terminals and CDF', lambda cancel, log: pdk.resolve_binding(workspace, roles, model_includes=includes),
+        self._start('Resolve terminals and CDF', lambda cancel, log: pdk.resolve_binding(workspace, roles, model_includes=includes, lock=pdk.site_lock()),
                     lambda b: self._apply_binding(b) if self.worklib.confirm_binding_change(b) else None)
 
     def _binding_vdd(self):
@@ -1124,6 +1124,13 @@ class StudioApp:
             self._error(error)
             return
         def work(cancel, log):
+            from .runner import site_locked
+            if not execute_native:
+                return build(cancel, log)           # scripts only: no Virtuoso / Spectre child
+            with site_locked(cancel_event=cancel, log=log):     # held for the whole native build
+                return build(cancel, log)
+
+        def build(cancel, log):
             from . import generator, native
             log('Generating circuit: ' + str(output))
             if cancel.is_set():
@@ -1191,6 +1198,13 @@ class StudioApp:
             self._error(error)
             return
         def work(cancel, log):
+            from .runner import site_locked
+            if tool == 'isf':
+                return act(cancel, log)             # writes a testbench only
+            with site_locked(cancel_event=cancel, log=log):     # held for the whole tool run
+                return act(cancel, log)
+
+        def act(cancel, log):
             from . import integrations
             if tool == 'isf':
                 return integrations.prepare_isf(generated, output, **options)
