@@ -1,4 +1,40 @@
-# Public release validation (v1.2.0)
+# Public release validation (v1.2.1)
+
+Validation used Python 3.11.15, Tk 8.6 and NumPy on Linux (CentOS 7 / glibc 2.17), in a clean clone with its own
+HOME, TMPDIR and PATH. No Cadence tool, no Spectre run, no Virtuoso session, no Flux Studio and no magnetic fitting
+tool were used; every test runs on the bundled synthetic pack, fictional bindings, synthetic CDF data and synthetic
+workspaces, and keeps its temporary files in one folder that is removed at the end of the run (the clone's TMPDIR was
+empty afterwards).
+
+- `VCO_STUDIO_PYTHON=<python-3.11> ./tools/check.sh` with a private X display: 288 tests, all passed, **8 skipped**
+  (the optional installed-tool contracts listed for v1.2.0 below).
+- The same without `DISPLAY`: 288 tests, all passed, 18 skipped (the 8 above plus 10 GUI tests).
+- New tests: `test_worklib.py` (cds.lib with INCLUDE / SOFTINCLUDE / UNDEFINE and quoted paths, library kinds, the
+  static technology reader, matching by technology library / alias / fuzzy form, an ambiguous device library, lock /
+  rebind / no-lock, site default, the Virtuoso check falling back to the static reading, the check running through the
+  native profile under the site `sim_lock_command` prefix, export target and cell conflicts, Flux environment and
+  hand-off block, `launch worklib` and `launch native export` without `--library`, the example workspace of
+  `examples/make_work_library.py`, and the Work library and Device parameter mapping panels),
+  `test_pdkparams.py` (synthetic planar and FinFET CDFs: fins and fingers apart, prompt head noun, contradicting and
+  prompt-only matches flagged, MOM and resistor variants, the fin rule in the netlist, overrides) and
+  `test_graphview.py` (every cell of every bundled structure wired pin by pin with and without shorts and at a larger
+  text scale, graph and hashes unchanged by the display, PDK names and parameter mapping, ideal shorts as taps on a
+  synthetic cell, the fin rule and override source in the details, structure notes). `test_ui.py` covers the page
+  order, the structure notes dialog, the folded advanced tools and the circuit graph / device table.
+- `launch kb check`: 29 cards, no problems. `tools/check_docs.py`: local links and documented CLI help passed.
+- README (English and Chinese) commands run as written in a fresh clone: 42 each. All exit 0 except the documented
+  ones: `pdk check --purpose simulate` (2), `passive check` without Flux (1), `launch gui` (stopped after 15 s), and the
+  EM import / nport export, which need the user's own Touchstone file (with a synthetic `L_TANK.s3p` in its place the
+  import, generation and nport export exit 0 and write `config_magnet_nport`).
+- The release scanner reported zero findings for each commit (`git archive`) with the reviewed allowlist `.oss-allow`.
+- Screenshots (synthetic Class-B example, `demo_a`, a fictional workspace from `examples/make_work_library.py`):
+  empty, example (Topology), graph, devices, tools, notes, worklib, parammap, running, result and compact (1280×800;
+  the main notebook takes 67.9 % of the width).
+
+The Virtuoso check of a work library, native construction into it, Flux Studio interaction (including
+`TFGEN_LIBRARY`), parameter recognition on a real PDK, electrical performance and signoff were not validated.
+
+## v1.2.0
 
 Validation used Python 3.11.15, Tk 8.6 and NumPy on Linux (CentOS 7 / glibc 2.17). No Cadence tool, no Spectre run,
 no Flux Studio and no magnetic fitting tool were used; every test runs on the bundled synthetic pack and fictional

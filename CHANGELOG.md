@@ -1,5 +1,55 @@
 # Changelog
 
+## v1.2.1
+
+### Work library and PDK lock
+- `launch worklib libs|set|show` and the **Work library** panel of the Device binding page: a project binds one
+  library of a Virtuoso workspace (`cds.lib` with INCLUDE / SOFTINCLUDE / UNDEFINE, quoted paths, `$VARS`). Stored as
+  `work_library` in the project; a site default may be given as `work_library` in the site JSON.
+- The technology attachment is read from the library's `data.dm` at once, and by a read-only Virtuoso batch through
+  the user's native runtime profile (site `sim_lock_command` prefix when set; `pdk.run_skill` takes a `lock` argv
+  prefix). It is matched only against the registered bindings: `technology`, device libraries, `pdk.aliases`, id.
+  Ambiguous matches lock nothing. A matched PDK is loaded and locked; changing it asks first. No match offers the
+  onboarding.
+- Native export writes into the work library; existing cells are refused unless confirmed (UI) or `--overwrite`.
+  `launch native export` defaults `--library` to the project work library.
+- Flux hand-off: `design.library` = the work library, `ds_handoff.workspace`, and `TFGEN_WORKSPACE` /
+  `TFGEN_CDS_LIB` / `TFGEN_LIBRARY` for the Flux GUI (needs Flux Studio v1.3.1+ to load the library; v1.3.0 ignores it).
+- `demo_a` gained the fictional alias `example_tech`; `examples/make_work_library.py` writes a fictional workspace whose library
+  `MY_VCO_LIB` is attached to it.
+
+### Parameter recognition
+- `data/pdk_param_aliases.json` (`vco.pdk-param-aliases.v1`, generic names only) and `vco_studio/pdkparams.py`: CDF
+  parameters of mos / mom / mim / res masters are scored by name, prompt (head noun), units, value kind, default range
+  and Spectre simInfo; one CDF parameter per canonical parameter; matches below 0.7 and prompt-only matches are flagged.
+  `pdk resolve` / `onboard` read CDF prompts and units and record `parameter_recognition` per role; recognition only
+  adds parameters the exact aliases did not find.
+- FinFET: `nfin` and `nf` are separate; a role's `fin` rule (`w_per_fin`, rounding, min / max, `keep_w`) converts the
+  per-finger width to fins for the netlist, the native schematic and the netlist check. Resolving a FinFET master
+  without the rule leaves the role unresolved with what to add; `pdk check` reports an incomplete rule. Roles without
+  it are unchanged.
+- **Device parameter mapping** table (double-click to edit, Save binding, Save as user override); overrides in
+  `<runtime>/pdk-param-overrides/<pdk>.json` are applied when the registered PDK is loaded.
+
+### Main window
+- Pages: Topology (first; a new structure opens there) -> Circuit graph -> Devices and nets -> Advanced tools
+  (optional, folded). `launch gui --page topology|viewer|devices|guide|tools`.
+- `vco_studio/graphview.py`: the packaged hierarchy cell by cell as a channel layout in which every net is a drawn
+  wire (checked pin by pin), cards with the PDK device / ideal primitive / Flux structure and model tier, a details
+  panel with terminal nets and every parameter (value after the fin rule, CDF and netlist names, `[confirm]` flags,
+  mapping source), ideal shorts as taps on the wire (or as devices), array bits on one row, names shortened with hover
+  text, fit window / fit width, debounced redraw of the draft and the generated design after Generate.
+- Devices and nets: tree table of the hierarchy; double-click opens the row in the circuit graph.
+- Structure notes…: the former Architecture guide tab (concept diagram and text) is a formatted dialog of the
+  Topology page.
+- Advanced tools: grouped with one line of purpose per tool; results and receipts always visible.
+- Side panel: Merge into registered binding and Check capabilities on separate rows (the second was cut off).
+
+### Tests
+- New: `tests/test_graphview.py`, `tests/test_pdkparams.py`, `tests/test_worklib.py` (synthetic CDF data, synthetic
+  workspaces; the test-only binding `demo_b` declares the fictional technology library `demo_b_tech`); `test_ui.py`
+  covers the page order, the guide dialog, the folded tools and the circuit graph.
+
 ## v1.2.0
 
 ### Structure packs

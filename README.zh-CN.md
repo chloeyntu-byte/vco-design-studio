@@ -33,22 +33,25 @@
 
 ## 功能
 
-- 从已安装的**结构包**浏览 LC VCO 结构，查看分层连接图、概念图和论文画法拓扑图。结构包用 `launch pack ...` 或 **Structure packs** 对话框安装、校验、导出和移除；仓库自带一个合成的 Class-B 示例包。
-- 以**器件绑定**注册 PDK：供电电平取自绑定，设计身份与文件路径无关；`launch pdk check` 列出绑定在网表、可制造几何、原生导出、LVS 源网表上还缺什么。新 PDK 可用 `launch pdk onboard` 从 Virtuoso 工作区接入。
+- 从已安装的**结构包**浏览 LC VCO 结构：论文画法的拓扑图；按封装层级逐个 cell 画出的**电路图**（每个网络都是一条实际连线，信息面板给出对应的 PDK 器件和网表实际写出的每个参数）；以及器件 / 连接表。结构包用 `launch pack ...` 或 **Structure packs** 对话框安装、校验、导出和移除；仓库自带一个合成的 Class-B 示例包。
+- 以**器件绑定**注册 PDK：供电电平取自绑定，设计身份与文件路径无关；`launch pdk check` 列出绑定在网表、可制造几何、原生导出、LVS 源网表上还缺什么。新 PDK 可用 `launch pdk onboard` 从 Virtuoso 工作区接入，器件参数按 CDF（参数名、提示文字、单位）**自动识别**；FinFET 器件的 fin 数和 finger 数分开处理。
+- 把项目绑定到 Virtuoso 工作区中的一个**工作库**：按它挂接的工艺库锁定对应的已注册 PDK，原生构建把新 cell 直接写进这个库，交给 Flux 时一并带上（`launch worklib ...`）。
 - 在 **Passive structures…** 对话框或用 `launch passive ...` 为每个电感、变压器 cell 选择**磁件结构**（需要 Flux Studio v1.3.0 及以上；找不到时保留结构包默认值，见可选集成）。中心抽头由拓扑决定；只有带屏蔽地（PGS）或地环时磁件 cell 才有 GND 脚。
 - 为每个磁件选择**前仿模型**：理想、快速模型、导入的 EM Touchstone 或其分段腿拟合，并带进网表和原生原理图视图（`--magnet-views`）。几何与设计不一致只给警告，确认后可以启用。
 - 从统一电气图生成 Spectre 电路、测试台和不可变清单；导出原生 OA 构建脚本，把每个设计封装成可复用的层级并画好 symbol，封装后的网表与电气图逐器件核对一致。
 - 通过 CLI 驱动有预算的设计流程、证据检查和资格验证阶段；`skills/` 提供九份 Agent 工作流说明。
 
-| 结构包 | 无源结构（截图用的是替身结构库） |
+| 电路图与信息面板 | 工作库与 PDK 锁定 |
 |---|---|
+| ![电路图](docs/screenshots/graph.png) | ![工作库](docs/screenshots/worklib.png) |
+| **结构包** | **无源结构**（截图用的是替身结构库） |
 | ![结构包对话框](docs/screenshots/packs.png) | ![无源结构对话框](docs/screenshots/passive.png) |
 
 ## 环境要求
 
 需要 **Python 3.11+**、桌面界面所需的 **Tk 8.6** 和 NumPy。应用本身要求 Python 3.11+ 和 Tk 8.6（内置的 RF-FIELDWORK 主题单独可在更旧版本上运行，应用不行）。无需其他 GUI 框架。已测试平台为 Linux。
 
-结构包管理、结构浏览、连接图、用结构包默认值的无源结构选择和示例生成都不需要 Cadence 或 Flux。结构库和 Flux 交接需要 Flux Studio v1.3.0 及以上。原生器件发现、构建及真实仿真需要用户自己的兼容 Cadence/Spectre 安装、器件库、模型和许可环境。Flux Studio、磁件拟合工具、Tank Scan Lab、Z11 和外部电路优化器都是可选外部工具，在 site 配置中单独指定，仓库不附带。
+结构包管理、结构浏览、电路图、用结构包默认值的无源结构选择、按库文件选择工作库和示例生成都不需要 Cadence 或 Flux。结构库和 Flux 交接需要 Flux Studio v1.3.0 及以上；要把工作库传给 Flux（`TFGEN_LIBRARY`）需要 Flux Studio v1.3.1 及以上。原生器件发现、构建及真实仿真需要用户自己的兼容 Cadence/Spectre 安装、器件库、模型和许可环境。Flux Studio、磁件拟合工具、Tank Scan Lab、Z11 和外部电路优化器都是可选外部工具，在 site 配置中单独指定，仓库不附带。
 
 ## 安装与快速开始
 
@@ -62,7 +65,7 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 ./launch gui --runtime ../vco-runtime
 ```
 
-点击 **Load example** 查看连接图，再点击 **Generate circuit files**。程序会在所选运行目录下创建电路文件，不启动仿真。示例中的器件名和尺寸为虚构数据；占位 include 不定义可工作的半导体模型。
+点击 **Load example** 查看拓扑图和电路图，再点击 **Generate circuit files**。程序会在所选运行目录下创建电路文件，不启动仿真。示例中的器件名和尺寸为虚构数据；占位 include 不定义可工作的半导体模型。
 
 也可使用 CLI：
 
@@ -76,6 +79,29 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 
 输出目录须为新目录或空目录，运行产物须与程序目录分离。
 
+## 界面导览
+
+窗口由页眉（全局操作 **Structure packs**、**Passive structures…**、**Open project**、**Save project**）、结构家族按钮行、
+左侧设置面板和右侧四个页面组成，详见 [docs/UI.md](docs/UI.md)。界面文字为英文。
+
+- **左侧 Design 页**：拓扑变体、工作点、调谐码、调谐阵列构造和输出目标。主操作是 **Generate circuit files**，
+  **Build in native workspace** 执行原生构建。
+- **左侧 Device binding 页**：最上面是 **Work library**（工作库）面板，下面依次是已注册 PDK、工作区器件发现与绑定解析，
+  最后是 **Device parameter mapping**（器件参数映射）表。
+- **Topology**（第一页；新选的结构停在这里）：按论文画法画出的变体，标注就是原理图实例路径。**Structure notes…**
+  按钮以排好版的对话框显示机理、校准、参考数据的条件和来源。
+- **Circuit graph**（电路图）：每次显示封装层级中的一个 cell（层级下拉、**Up**、双击模块进入）。每个网络都是一条实际
+  连线；卡片写实例名和对应的 PDK 器件（理想器件写 analogLib，磁件写 Flux 结构和前仿模型档位）。点击器件，右侧
+  **Details** 面板给出层级路径、PDK 库 / cell / view、端子 -> 网络，以及每个参数的 CDF 名和网表名。改输入后草稿自动
+  重画；生成后显示已生成的设计。
+- **Devices and nets**（器件 / 连接表）：整个层级的树表，双击一行在电路图中打开。
+- **Advanced tools (optional)**（高级工具）：默认折叠；生成电路不需要操作这里（测试台随 Generate 一起写出）。下方的
+  结果 / 回执框始终可见。
+
+| 器件 / 连接表 | 高级工具（折叠） | 结构说明 |
+|---|---|---|
+| ![器件 / 连接表](docs/screenshots/devices.png) | ![高级工具](docs/screenshots/tools.png) | ![结构说明](docs/screenshots/notes.png) |
+
 ## 配合 Cadence 使用
 
 为你的 PDK 写一个绑定（以 `data/pdk_bindings/demo_a.json` 为起点，或对 Virtuoso 工作区运行 `launch pdk onboard --workspace /path/to/workspace`），放进 site JSON 的 `binding_dirs` 所列目录或 `$VCO_BINDINGS_PATH`。`launch pdk check <id>` 列出缺少的能力。详见[接入新 PDK](docs/NEW_PDK.md)和[器件绑定配置](docs/BINDINGS.md)。
@@ -83,6 +109,32 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 用 `VCO_STUDIO_NATIVE_PROFILE`（或 site JSON 的 `native_profile`）指定用户 JSON，其中填写 `virtuoso`，按需填写 `ocean`、`environment_script` 和 `runtime_root`；用 `pdk_workspaces` 把每个 PDK 对应到一个工作区。真实仿真使用 `VCO_SPECTRE`，可选 `VCO_CADENCE_ENV`。`VCO_SITE` 指向 site JSON，中性格式见 `examples/site.example.json`。仓库不附机器 profile 或工艺包。
 
 真实结构包放进 `packs_dirs` 或 `$VCO_PACKS_PATH` 所列目录（`launch pack install <zip|目录>`），见[结构包](docs/PACKS.md)。Flux Studio 通过 `$VCO_FLUX_PATH` 或 `tools.flux` 找到，见[无源结构](docs/PASSIVE.md)。
+
+## 工作库与 PDK 锁定
+
+在 Virtuoso 工作区里选一个已有的库作为项目的**工作库**（Device binding 页：**Choose cds.lib…**，再从列表中选库；或用
+`launch worklib set`）。Studio 读出这个库挂接的工艺库，并锁定在 `technology` 或 `pdk.aliases` 中声明了这个名字的
+已注册绑定：匹配依据只来自你自己的绑定，程序不内置任何工艺名。锁定后再换别的 PDK 会先询问。之后原生构建把新 cell
+写进这个库（库里已有的同名 cell 只有在你确认或加 `--overwrite` 后才会被替换），`launch native export` 不给
+`--library` 时也写进它。没有绑定匹配时，面板出现 **New PDK: onboard…**，以该工作区进入新 PDK 接入流程。
+
+挂接关系先从库文件中直接读取；**Check with Virtuoso** 再用只读批处理核对，Virtuoso 只通过你的 native runtime profile
+启动，site 中设置了 `sim_lock_command` 前缀时在它之下运行。交给 Flux 时带上工作区、`cds.lib` 和库名（`TFGEN_WORKSPACE`、
+`TFGEN_CDS_LIB`、`TFGEN_LIBRARY`）：Flux Studio v1.3.1 及以上会自动打开这个库；v1.3.0 可以使用，但不会自动载入该库。
+`examples/make_work_library.py` 可生成一个虚构的示例工作区（库 `MY_VCO_LIB` 挂接 `example_tech`，它是 `demo_a` 的别名），见下面的 Agent CLI。详见
+[docs/WORK_LIBRARY.md](docs/WORK_LIBRARY.md)。
+
+## 参数识别
+
+从工作区解析绑定时，器件 master 的每个 CDF 参数（参数名、提示文字、单位、类型、默认值以及 Spectre 参数名）都与
+`data/pdk_param_aliases.json` 比对打分。这张表按器件类型列出通用参数名：MOS 的 `l` / `w` / `nf` / `nfin` / `m`，MOM 的
+finger 长度与数量、起止金属层，MIM 尺寸，电阻的 `w` / `l` / `segments` 等。提示文字以中心词为准（"fingers Width"
+是宽度）；提示文字或单位与参数名矛盾时降分；低分或只靠提示文字命中的结果不会被静默采用，而是在 **Device parameter
+mapping** 表中标出待确认。双击一行可以改名，修改可存进绑定，或存为用户覆盖文件（之后每次载入该 PDK 自动应用）。
+
+FinFET 器件的**每 finger 的 fin 数**（`nfin`）和 **finger 数**（`nf`）分开处理。角色用
+`"fin": {"parameter": "nfin", "w_per_fin": ...}` 说明 Studio 的单 finger 宽度如何换算成 fin 数；之后网表和原生原理图
+写 fin 数和 finger 数，不写宽度。没有这条规则的绑定保持不变。详见 [docs/NEW_PDK.md](docs/NEW_PDK.md) "Parameter recognition"。
 
 ## Agent CLI
 
@@ -106,6 +158,18 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 ./launch kb check
 ./launch schematic check class_b nmos
 ./launch topology check class_b nmos
+```
+
+用虚构示例工作区演示工作库（不启动 Virtuoso：`--no-probe` 只读库文件）。项目被锁定到 `demo_a`，原生导出不给
+`--library` 时目标是 `MY_VCO_LIB`：
+
+```sh
+"$VCO_STUDIO_PYTHON" examples/make_work_library.py ../example-workspace
+./launch worklib libs ../example-workspace
+./launch worklib set ../example-project.json --cds-lib ../example-workspace --library MY_VCO_LIB --no-probe --output ../example-project-wl.json
+./launch worklib show ../example-project-wl.json
+./launch generate ../example-project-wl.json --output ../example-generated-wl
+./launch native export ../example-generated-wl --cell MYVCO --output ../native-wl
 ```
 
 原生导出理想视图（默认，不运行仿真器或 Virtuoso）。`--workspace` 必须是含 `cds.lib` 文件的目录（导出脚本只要有空文件即可；真正执行脚本需要你自己的 Virtuoso 工作区）：
@@ -151,7 +215,7 @@ VCO_PACKS_BUNDLED=0 VCO_PACKS_PATH=../packs ./launch pack verify class_b
 
 Flux Studio、磁件拟合工具、Tank Scan Lab、Z11 和 **external circuit optimizer（外部电路优化器）** 均为可选外部工具，需用户自备并配置；仓库不附带，离线浏览和生成也不依赖它们。在 `VCO_SITE` 指定的 site JSON 中，用 `tools.flux`、`tools.fmp`、`tools.caplab`、`tools.z11` 和 `tools.optimizer` 设置兼容源码目录。
 
-- **Flux Studio v1.3.0 及以上**（自带 Studio 调用的接口 `flux_api.py`）为无源结构对话框提供磁件结构库和离线检查，并为逐磁件模型生成 EM 交接包。更早的 Flux 版本没有 `flux_api.py`，不会被识别。没有 Flux 时 Studio 降级运行：`launch passive status` 报告未找到 Flux，`launch passive show` 和对话框保留结构包的默认磁件（不能改选其他结构），`launch passive check` 退出码 1、`launch passive handoff` 退出码 2（未找到 Flux），理想模型和导入的 EM（Touchstone）模型照常可用。上面的无源结构截图用的是替身结构库，不是 Flux 发布版。
+- **Flux Studio v1.3.0 及以上**（自带 Studio 调用的接口 `flux_api.py`）为无源结构对话框提供磁件结构库和离线检查，并为逐磁件模型生成 EM 交接包。有工作库时交接还会传递库名（`TFGEN_LIBRARY`），**Flux Studio v1.3.1 及以上**会自动载入；v1.3.0 会忽略它，需要在 Flux 中自己选库。更早的 Flux 版本没有 `flux_api.py`，不会被识别。没有 Flux 时 Studio 降级运行：`launch passive status` 报告未找到 Flux，`launch passive show` 和对话框保留结构包的默认磁件（不能改选其他结构），`launch passive check` 退出码 1、`launch passive handoff` 退出码 2（未找到 Flux），理想模型和导入的 EM（Touchstone）模型照常可用。上面的无源结构截图用的是替身结构库，不是 Flux 发布版。
 - Tank Scan Lab 后处理实测双端口 Y 矩阵并导出工作簿；求解器 AC 测量由 Studio 的 `bank-ac` 执行，无源导出本身不是实测数据。
 - Z11 分析静态无源 RLC/互感投影，不代表完整有源振荡器或相噪。
 - 外部电路优化器需兼容的 `circuit_optimizer` 模块和显式 evaluator，后者提供状态、可行性、违例和证据；搜索结果的电气资格由 evaluator 的测量决定。
@@ -163,8 +227,8 @@ Flux Studio、磁件拟合工具、Tank Scan Lab、Z11 和 **external circuit op
 - 原生导出只有封装层级（flat）。Active/Passive 分离层级、逻辑分离（`--no-layout`）以及所有依赖版图链的功能（版图生成、版图包、在版图中切换磁件结构、Passive_TOP n-port、腿长规划）都不在本版本中。`--magnet-views` 用于 flat 导出。
 - 磁件结构选择随设计和原生回执一起记录；原理图里的磁件 cell 保持理想模型，除非要求生成逐磁件模型视图。
 - 快速模型和拟合视图（`schematic_fit`）需要绑定声明标定（`magnetics.quick_calibrated`、`magnetics.fit_calibrated`）；示例绑定没有声明，因此不生成这些视图。
-- 合成尺寸仅用于软件演示，不保证起振、调谐范围、相噪、可靠性或 PVT。概念图省略部分细节，电气连接以 circuit graph 为准。
-- 外部工具适配器依赖用户的兼容安装。稀疏代表码不能证明全频段覆盖。程序不做物理版图、DRC/LVS 签核或提取。本次公开版本未验证真实 EDA 执行。
+- 合成尺寸仅用于软件演示，不保证起振、调谐范围、相噪、可靠性或 PVT。拓扑图省略部分细节，电气连接以电路图（Circuit graph）为准。
+- 外部工具适配器依赖用户的兼容安装。稀疏代表码不能证明全频段覆盖。程序不做物理版图、DRC/LVS 签核或提取。本次公开版本未验证真实 EDA 执行（包括工作库的 Virtuoso 核对和写入工作库的原生构建）；参数识别只用合成 CDF 数据测试过。
 
 ## 未随仓库提供的内容
 

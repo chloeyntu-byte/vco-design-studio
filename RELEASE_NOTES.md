@@ -1,4 +1,42 @@
-# VCO Design Studio v1.2.0
+# VCO Design Studio v1.2.1
+
+v1.2.1 adds a **work library** with a **PDK lock**, wider **device-parameter recognition**, and a reworked main
+window: the topology first, a wired **circuit graph** of every cell with a details panel, a device / net table and
+folded advanced tools.
+
+- **Work library and PDK lock**: choose a library of your Virtuoso workspace (file dialog and library list, or
+  `launch worklib libs|set|show`). Its technology attachment locks the registered binding that declares that name in
+  `technology` or `pdk.aliases`; nothing is matched from built-in names. Native builds create the new cells in that
+  library (existing cells only after confirmation or `--overwrite`; `launch native export` uses it when `--library` is
+  omitted). The Virtuoso check is read-only, starts only through your native runtime profile and uses the site
+  `sim_lock_command` prefix when set. The example binding `demo_a` gained the fictional alias `example_tech`, and
+  `examples/make_work_library.py` writes a fictional workspace that locks it. See docs/WORK_LIBRARY.md.
+- **Flux hand-off**: with a work library the hand-off names that library and passes `TFGEN_WORKSPACE`, `TFGEN_CDS_LIB`
+  and `TFGEN_LIBRARY`. **Flux Studio v1.3.1 or later** is needed for Flux to load the library by itself; v1.3.0 still
+  works with this release but does not load the library automatically.
+- **Parameter recognition**: CDF parameters are scored against `data/pdk_param_aliases.json` (generic names only) using
+  name, prompt (head noun first), units, value kind, default and Spectre names. Weak or prompt-only matches are listed
+  for confirmation in the new **Device parameter mapping** table; edits go into the binding or a user override file.
+  FinFET fins per finger and fingers are separate parameters; a `fin` rule in the role turns the per-finger width into
+  fins for the netlist and the native schematic. Bindings without it write the same netlists as before.
+- **Main window**: pages Topology -> Circuit graph -> Devices and nets -> Advanced tools (optional). The circuit graph
+  draws the packaged (flat) hierarchy cell by cell with every net wired, names the PDK device of each card and shows
+  every parameter with its CDF and netlist names; it follows the inputs as a draft and shows the generated design
+  after Generate. The former Architecture guide tab is now the **Structure notes…** dialog of the Topology page.
+  `launch gui --page devices` is new.
+
+Requirements: Python 3.11+ and Tk 8.6. Flux Studio is optional (v1.3.0+ for the structure library, v1.3.1+ to pass
+the work library).
+
+Limitations: the work-library Virtuoso check, the native build into a work library and the parameter recognition have
+been tested with synthetic data only, not with a real PDK or Virtuoso session. Native export remains the packaged (flat)
+hierarchy only.
+
+Product page and narrated film: https://rf-fieldwork.com/vco/?lang=en
+
+---
+
+## Previous release: v1.2.0
 
 v1.2.0 turns the Studio into a framework of installable **structure packs** and **registered PDKs**, and adds a
 **magnetic structure selection** with **per-magnet pre-simulation models**.
