@@ -4,11 +4,12 @@
     "id": "demo_a",
     "aliases": [
       "demo",
-      "generic demo"
+      "generic demo",
+      "example_tech"
     ],
     "node_nm": 100,
     "vdd_default": 1.0,
-    "note": "Fictional generic example. Device and library names are generic; there is no working semiconductor model."
+    "note": "Fictional generic example. Device and library names are generic; there is no working semiconductor model. 'example_tech' is a fictional technology library name: a work library attached to it locks this binding (docs/WORK_LIBRARY.md)."
   },
   "name": "demo_a",
   "status": "resolved",

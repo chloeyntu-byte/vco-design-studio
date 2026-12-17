@@ -698,7 +698,7 @@ def convert_fixed_caps(graph, binding, receipt, kind='mim'):
                     made = [_mim_inst(inst['name'], {'p': sig, 'n': rail, 'b': rail}, geo, mim)]
                     rec.update(scheme='single_on_rail', devices=[dict(geo, name=inst['name'])])
             elif vss:
-                # the pcell marks the density from mimflag (CTMDMY dummy2 = flag 3, dummy3 = flag 1), so a lower-density flag is as layout-safe as the default one
+                # the device marks its density option from mimflag, so a lower-density flag is as layout-safe as the default one
                 half = mim_for(c / 2, mim)
                 whole = mim_for(c, mim)
                 if half:

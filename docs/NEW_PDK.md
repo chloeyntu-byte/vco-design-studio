@@ -99,6 +99,59 @@ and `./launch pdk check demo_a --purpose simulate` exits 2 (`models.content`: th
 The Studio **Device binding** page does the same: pick a registered PDK and **Load** it, or **Discover devices** in a
 workspace and **Resolve terminals and CDF**, **Merge into registered binding** (shows the diff) and **Check capabilities**.
 
+A work library of the workspace (Device binding page, **Work library**; [WORK_LIBRARY.md](WORK_LIBRARY.md)) whose
+technology library no registered binding declares offers **New PDK: onboard…**, which starts this procedure with the
+workspace preset. Once the binding declares the technology library (`technology` or `pdk.aliases`), the work library
+locks it.
+
+### Parameter recognition
+
+`pdk onboard` and **Resolve terminals and CDF** read every CDF parameter of a master with its prompt, units, type and
+default, and the Spectre `simInfo` (`instParameters`, `propMapping`). Each parameter is scored against the alias table
+`data/pdk_param_aliases.json` (`vco_studio/pdkparams.py`): per device kind (`mos`, `mom`, `mim`, `res`) it lists the
+canonical parameters of the Studio with candidate names, name patterns, prompt words, the expected CDF unit and value
+kind, and a plausible default range.
+
+| Kind | Canonical parameters |
+|---|---|
+| mos | `l`, `w` (width of one finger), `total_w` (derived), `nf` (gate fingers), `nfin` (fins per finger, FinFET), `m` |
+| mom | `l` (finger length), `nf` (finger count), `nv` / `nh` (two-direction finger counts), `w`, `s`, `stm` / `spm` (lowest / highest finger metal), `layers`, `c`, `m` |
+| mim | `l`, `w`, `c`, `nf`, `layer`, `m` |
+| res | `l`, `w` (segment), `segments` (series), `parallel`, `r`, `m` |
+
+Scoring: an exact candidate name scores highest, a name pattern less; a prompt confirms. The prompt's head noun
+decides ("fingers Width" is a width, "Number of Fins" a fin count), and a prompt or unit that contradicts the name
+lowers the score. Boolean, button and label parameters are penalised so that they are not matched. Each CDF parameter is assigned to at most one canonical
+parameter. A match below `confirm_below` (0.7) is never mapped silently: it is listed in the role's
+`parameter_recognition.review` and shown for confirmation. A match from the prompt alone always needs confirmation.
+
+The recognition only **adds** canonical parameters the exact name match did not find; it never replaces a mapping.
+Each resolved role records `parameter_recognition` (CDF name, Spectre name, confidence, finfet). The shipped table
+lists only generic, vendor-neutral names; if your PDK uses other spellings, add them to a copy of the table or map them
+by hand (below).
+
+**Device parameter mapping** (Device binding page) lists every role's canonical parameter with its CDF name, its
+netlist (Spectre) name and where it comes from (`binding`, `found` = recognized but not yet in the binding,
+`confirm` = needs your confirmation). Double-click a row to set the CDF and netlist names; the edit is marked
+confirmed. **Save binding** writes the edits into the binding; **Save as user override** writes them to
+`<runtime>/pdk-param-overrides/<pdk>.json`, which is applied every time that registered PDK is loaded. The circuit
+graph names the source of the mapping (the binding, or the override file).
+
+#### FinFET: fins and fingers are separate
+
+Fins per finger (`nfin`) and gate fingers (`nf`) are two canonical parameters with disjoint candidate names; one is
+never taken for the other. The Studio sizes devices by the width of one finger `w`, so a FinFET role says how `w`
+becomes fins:
+
+```json
+"fin": {"parameter": "nfin", "w_per_fin": 5e-08, "rounding": "round", "min": 1, "max": 64}
+```
+
+`w_per_fin` is the effective width per fin from your PDK documentation (the number above is only an illustration);
+`rounding` is `round`, `ceil` or `floor`; `keep_w: true` also writes `w`. The netlist and the native schematic then
+write `nfin` (fins per finger) and `nf` (fingers) and no width. A FinFET master without this rule stays unresolved
+with a message that says what to add. Roles without `fin` are untouched: their netlists are byte-identical to before.
+
 ## 4. Supply comes from the binding
 
 `pdkreg.supply(binding)` returns `nominal` (`vdd_nominal`), `max` (`vdd_max`), `default` (`pdk.vdd_default`, else

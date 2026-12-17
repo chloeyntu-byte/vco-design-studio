@@ -63,7 +63,10 @@ def handoff(project, project_path, name, lib, legs_request=None, interface=None)
     cls = rd['class']
     d8 = rd['sha256'][:8]
     short = re.sub(r'[^A-Za-z0-9_]', '_', Path(project_path).stem)[:24] or 'P'
-    design = dict(copy.deepcopy(rd['design']), library='DS_EM_' + short, cell='%s_%s' % (name, d8))
+    from . import worklib
+    wl = worklib.from_project(project, site_fallback=False)
+    # with a work library Flux builds the EM cell in it (the Library Manager shows it next to the generated cells)
+    design = dict(copy.deepcopy(rd['design']), library=wl['library'] if wl else 'DS_EM_' + short, cell='%s_%s' % (name, d8))
     pins = {'inductor': {'P': 'L1', 'N': 'L2', 'CT': 'CTAP'}}.get(cls, {r: r for r in XFMR_ROLES})
     roles = expected_roles(project, name, cls)
     package = {'schema': HANDOFF_SCHEMA, 'design': design, 'ds_handoff': {
@@ -76,6 +79,7 @@ def handoff(project, project_path, name, lib, legs_request=None, interface=None)
         'em_hint': em_hint(project),
         'technology': {'id': pm.pdk_id(project), 'flux_technology': rd.get('technology'),
                        'flux_technology_sha256': sha256(rd['technology']) if rd.get('technology') else None},
+        'workspace': worklib.handoff_block(wl),
         'ds': _ds_revision(), 'flux_seen': {'path': rd['flux'].get('path'), 'commit': rd['flux'].get('revision'),
                                             'dirty': rd['flux'].get('dirty')}}}
     folder = base / pm.DIR / name
@@ -91,10 +95,16 @@ def handoff(project, project_path, name, lib, legs_request=None, interface=None)
 
 def flux_env(project=None):
     """Environment for a Flux GUI started by DS: the workspace / cds.lib the project binding knows (TFGEN_WORKSPACE,
-    TFGEN_CDS_LIB), unless the user set them."""
+    TFGEN_CDS_LIB), unless the user set them. A project with a work library also passes the library
+    (TFGEN_LIBRARY; read by Flux Studio v1.3.1 and later)."""
     env = {}
     if project is None:
         return env
+    from . import worklib
+    wl = worklib.from_project(project, site_fallback=False)
+    if wl:
+        # the project's work library (docs/WORK_LIBRARY.md): same workspace, cds.lib and library as the Studio
+        return worklib.flux_env(wl)
     from .pdkreg import workspace_of
     b = project.get('binding')
     if isinstance(b, str):
@@ -132,7 +142,8 @@ def open_flux(lib, path, project=None):
     msg = ('Flux opened with the hand-off package (--design)' if takes else
            'this Flux has no --design option: load %s with Load JSON once Flux is open' % path)
     if env.get('TFGEN_WORKSPACE'):
-        msg += ' (workspace %s)' % env['TFGEN_WORKSPACE']
+        msg += ' (workspace %s%s)' % (env['TFGEN_WORKSPACE'],
+                                     ', work library ' + env['TFGEN_LIBRARY'] if env.get('TFGEN_LIBRARY') else '')
     try:
         subprocess.Popen(cmd, cwd=str(folder), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, env=dict(os.environ, **env))

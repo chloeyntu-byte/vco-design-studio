@@ -33,7 +33,7 @@ A schematic pack may hold:
 | `schematic/<variant>.json`, `<variant>.ui.json` | packaging spec and paper-style drawing ([SCHEMATIC.md](SCHEMATIC.md)) |
 | `papers/index.json`, `papers/figures/*` | paper index fragment and figure crops (only for packs whose license allows it) |
 | `knowledge/structure.md`, `knowledge/cards/*.json` | structure notes and family-specific knowledge cards |
-| `concept.json` | concept overview drawn on the Studio mechanism page, per variant |
+| `concept.json` | concept overview per variant; `drawing.ConceptViewer` reads it (the Studio main window no longer shows it: the Topology page and the Structure notes cover it) |
 | `magnets.json` | magnet recipes used as the stock structure of the passive-structure selection ([PASSIVE.md](PASSIVE.md)) |
 | `coefficients.json` | optional per-PDK / per-structure numbers the flow uses; without it the core defaults apply |
 | `selftest.json` | reference projects with expected identities (below) |

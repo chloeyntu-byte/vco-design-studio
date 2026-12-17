@@ -11,7 +11,7 @@
   "status": "resolved",
   "unresolved": [],
   "workspace": "",
-  "technology": null,
+  "technology": "demo_b_tech",
   "model_includes": [
     {
       "path": "@repo/examples/placeholder.scs"

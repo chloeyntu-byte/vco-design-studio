@@ -450,7 +450,7 @@ def _tk_viewer_class():
 
     class TopologyViewer(ttk.Frame):
         """Paper-style drawing (left) + source figure and citation (right) + click details."""
-        def __init__(self, parent):
+        def __init__(self, parent, on_guide=None):
             super().__init__(parent)
             self.family = self.variant = None
             self.spec = None
@@ -460,6 +460,11 @@ def _tk_viewer_class():
             self.font_family = tkfont.nametofont('TkDefaultFont').actual()['family']
             bar = ttk.Frame(self)
             bar.pack(fill='x', pady=(0, 4))
+            self.bar = bar
+            if on_guide is not None:
+                # the structure description (mechanism, calibration, reference data): a dialog, not a tab
+                self.guide_button = ttk.Button(bar, text='Structure notes…', command=on_guide)
+                self.guide_button.pack(side='left', padx=(0, 8))
             self.title = ttk.Label(bar, text='', font=(self.font_family, 11, 'bold'))
             self.title.pack(side='left')
             ttk.Button(bar, text='Fit', command=self.fit).pack(side='right')
@@ -515,7 +520,7 @@ def _tk_viewer_class():
             self.canvas.delete('all')
             self._show_figure()
 
-        def set_variant(self, family, variant, graph=None):
+        def set_variant(self, family, variant, graph=None, name=None):
             self.family, self.variant = family, variant
             self.spec = load_ui(family, variant)
             try:
@@ -527,7 +532,10 @@ def _tk_viewer_class():
             title = '%s / %s' % (family, variant)
             if self.figures:
                 title += ' - topology after the source paper'
-            self.title.configure(text=title + ' (labels = generated schematic instance paths)')
+            if name and name.lower() != ('%s / %s' % (family, variant)).lower():
+                self.title.configure(text='%s  -  %s / %s' % (name, family, variant))
+            else:
+                self.title.configure(text=title + ' (labels = generated schematic instance paths)')
             names = ['%s  %s  p.%s' % (f['paper'], f['label'], f['pdf_page']) for f in self.figures]
             self.figure_box.configure(values=names)
             if self.spec and self.spec.get('figure'):
@@ -641,8 +649,8 @@ def _tk_viewer_class():
     return TopologyViewer
 
 
-def TopologyViewer(parent):
-    return _tk_viewer_class()(parent)
+def TopologyViewer(parent, **kw):
+    return _tk_viewer_class()(parent, **kw)
 
 
 def cli_register(sub):

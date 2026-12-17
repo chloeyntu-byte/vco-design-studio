@@ -1,0 +1,761 @@
+{
+  "schema": "vco.pdk-param-aliases.v1",
+  "note": "Device parameter recognition (vco_studio/pdkparams.py, docs/NEW_PDK.md 'Parameter recognition'): per device kind, canonical parameter -> candidate CDF names (exact, case-insensitive), name regexes, prompt words, expected CDF unit and value kind. Only generic, vendor-neutral names are listed; add the names of your own PDK in a copy of this file or map them on the Device binding page. Names score highest, a matching prompt confirms, unit / value kind / default range add evidence; a prompt or unit that contradicts the name lowers the score. Matches below 'confirm_below' are flagged for the user to confirm. 'nfin' (FinFET fins per finger) and 'nf' (gate fingers) are separate canonical parameters: never alias one to the other.",
+  "confirm_below": 0.7,
+  "kinds": {
+    "mos": {
+      "roles": [
+        "nmos",
+        "pmos",
+        "bank_switch",
+        "switch"
+      ],
+      "cell_regex": "(?i)mos|fet|fin",
+      "params": {
+        "l": {
+          "names": [
+            "l",
+            "length",
+            "lg",
+            "gate_length"
+          ],
+          "regex": [
+            "^l(g|en|ength)?$"
+          ],
+          "prompt": [
+            "length",
+            "gate length",
+            "channel length"
+          ],
+          "unit": [
+            "lengthMetric"
+          ],
+          "value": "length",
+          "range": [
+            5e-09,
+            2e-05
+          ],
+          "meaning": "gate length"
+        },
+        "w": {
+          "names": [
+            "w",
+            "wf",
+            "width",
+            "finger_width",
+            "w_finger"
+          ],
+          "regex": [
+            "^w(f|idth)?$",
+            "^(finger_?)?width$"
+          ],
+          "prompt": [
+            "finger width",
+            "width per finger",
+            "width"
+          ],
+          "unit": [
+            "lengthMetric"
+          ],
+          "value": "length",
+          "range": [
+            2e-08,
+            0.0002
+          ],
+          "meaning": "width of one finger (the system's w)"
+        },
+        "total_w": {
+          "names": [
+            "total_w",
+            "totalw",
+            "wtot",
+            "wtotal",
+            "w_total"
+          ],
+          "regex": [
+            "^(total_?w|w_?tot(al)?)$"
+          ],
+          "prompt": [
+            "total width",
+            "total gate width"
+          ],
+          "unit": [
+            "lengthMetric"
+          ],
+          "value": "length",
+          "range": [
+            2e-08,
+            0.01
+          ],
+          "meaning": "total width = w x fingers (derived; not a second width)"
+        },
+        "nf": {
+          "names": [
+            "nf",
+            "fingers",
+            "finger",
+            "nfing",
+            "nfinger",
+            "nfingers",
+            "ng"
+          ],
+          "regex": [
+            "^n?_?fing(er)?s?$",
+            "^nf$",
+            "^ng(ate)?$"
+          ],
+          "prompt": [
+            "number of fingers",
+            "fingers",
+            "finger number",
+            "gate fingers"
+          ],
+          "unit": [],
+          "value": "int",
+          "range": [
+            1,
+            1000
+          ],
+          "meaning": "gate fingers"
+        },
+        "nfin": {
+          "names": [
+            "nfin",
+            "fin",
+            "fins",
+            "nfins",
+            "n_fin",
+            "finnum"
+          ],
+          "regex": [
+            "^n?_?fins?$",
+            "^fin_?num(ber)?$"
+          ],
+          "prompt": [
+            "number of fins",
+            "fins",
+            "fin number",
+            "fins per finger"
+          ],
+          "unit": [],
+          "value": "int",
+          "range": [
+            1,
+            512
+          ],
+          "meaning": "fins per finger (FinFET)"
+        },
+        "m": {
+          "names": [
+            "m",
+            "mult",
+            "multi",
+            "multiplier"
+          ],
+          "regex": [
+            "^m(ult(i(plier)?)?)?$"
+          ],
+          "prompt": [
+            "multiplier",
+            "multiplication factor",
+            "m factor"
+          ],
+          "unit": [],
+          "value": "int",
+          "range": [
+            1,
+            100000
+          ],
+          "meaning": "parallel multiplier"
+        }
+      }
+    },
+    "mom": {
+      "roles": [
+        "cap_mom",
+        "mom"
+      ],
+      "cell_regex": "(?i)mom",
+      "params": {
+        "l": {
+          "names": [
+            "l",
+            "len",
+            "length",
+            "fl",
+            "lf",
+            "finger_len",
+            "finger_length"
+          ],
+          "regex": [
+            "^(f_?)?l(en|ength)?$",
+            "^finger_?len(gth)?$"
+          ],
+          "prompt": [
+            "finger length",
+            "length"
+          ],
+          "unit": [
+            "lengthMetric"
+          ],
+          "value": "length",
+          "range": [
+            1e-07,
+            0.001
+          ],
+          "meaning": "finger length"
+        },
+        "nf": {
+          "names": [
+            "nf",
+            "fingers",
+            "nfing",
+            "nfinger",
+            "nfingers"
+          ],
+          "regex": [
+            "^n?_?fing(er)?s?$",
+            "^nf$"
+          ],
+          "prompt": [
+            "number of fingers",
+            "fingers",
+            "finger number"
+          ],
+          "unit": [],
+          "value": "int",
+          "range": [
+            2,
+            10000
+          ],
+          "meaning": "finger count"
+        },
+        "nv": {
+          "names": [
+            "nv",
+            "nx",
+            "ncol",
+            "nvertical"
+          ],
+          "regex": [
+            "^n[vx]$"
+          ],
+          "prompt": [
+            "vertical",
+            "number of vertical fingers"
+          ],
+          "unit": [],
+          "value": "int",
+          "range": [
+            2,
+            10000
+          ],
+          "meaning": "vertical finger count (two-direction finger capacitor)"
+        },
+        "nh": {
+          "names": [
+            "nh",
+            "ny",
+            "nrow",
+            "nhorizontal"
+          ],
+          "regex": [
+            "^n[hy]$"
+          ],
+          "prompt": [
+            "horizontal",
+            "number of horizontal fingers"
+          ],
+          "unit": [],
+          "value": "int",
+          "range": [
+            2,
+            10000
+          ],
+          "meaning": "horizontal finger count (two-direction finger capacitor)"
+        },
+        "w": {
+          "names": [
+            "w",
+            "wf",
+            "fw",
+            "finger_width",
+            "wfinger"
+          ],
+          "regex": [
+            "^w(f|idth)?$",
+            "^finger_?w(idth)?$"
+          ],
+          "prompt": [
+            "finger width",
+            "width"
+          ],
+          "unit": [
+            "lengthMetric"
+          ],
+          "value": "length",
+          "range": [
+            2e-08,
+            1e-05
+          ],
+          "meaning": "finger width"
+        },
+        "s": {
+          "names": [
+            "s",
+            "sp",
+            "space",
+            "spacing",
+            "fs",
+            "finger_space"
+          ],
+          "regex": [
+            "^s(p|pace|pacing)?$",
+            "^finger_?s(pace|pacing)?$"
+          ],
+          "prompt": [
+            "finger spacing",
+            "spacing",
+            "space"
+          ],
+          "unit": [
+            "lengthMetric"
+          ],
+          "value": "length",
+          "range": [
+            2e-08,
+            1e-05
+          ],
+          "meaning": "finger spacing"
+        },
+        "stm": {
+          "names": [
+            "stm",
+            "mbot",
+            "mstart",
+            "bottom_layer",
+            "bottom_metal",
+            "start_metal"
+          ],
+          "regex": [
+            "^(start_?metal|bot(tom)?_?(layer|metal)|m_?bot|stm)$"
+          ],
+          "prompt": [
+            "start metal",
+            "bottom metal",
+            "bottom layer",
+            "lowest metal"
+          ],
+          "unit": [],
+          "value": "layer",
+          "range": [
+            1,
+            20
+          ],
+          "meaning": "lowest finger metal"
+        },
+        "spm": {
+          "names": [
+            "spm",
+            "mtop",
+            "mstop",
+            "top_layer",
+            "top_metal",
+            "stop_metal"
+          ],
+          "regex": [
+            "^(stop_?metal|top_?(layer|metal)|m_?top|spm)$"
+          ],
+          "prompt": [
+            "stop metal",
+            "top metal",
+            "top layer",
+            "highest metal"
+          ],
+          "unit": [],
+          "value": "layer",
+          "range": [
+            1,
+            20
+          ],
+          "meaning": "highest finger metal"
+        },
+        "layers": {
+          "names": [
+            "layers",
+            "layer",
+            "metals",
+            "nlayer",
+            "nlayers"
+          ],
+          "regex": [
+            "^(n_?)?layers?$",
+            "^metals$"
+          ],
+          "prompt": [
+            "layers",
+            "number of layers",
+            "metal layers"
+          ],
+          "unit": [],
+          "value": "int",
+          "range": [
+            1,
+            20
+          ],
+          "meaning": "metal layer count / layer code"
+        },
+        "c": {
+          "names": [
+            "c",
+            "cap",
+            "capacitance",
+            "ctot"
+          ],
+          "regex": [
+            "^c(ap(acitance)?|tot)?$"
+          ],
+          "prompt": [
+            "capacitance"
+          ],
+          "unit": [
+            "capacitance"
+          ],
+          "value": "capacitance",
+          "range": [
+            1e-17,
+            1e-09
+          ],
+          "meaning": "capacitance (derived)"
+        },
+        "m": {
+          "names": [
+            "m",
+            "mult",
+            "multi",
+            "multiplier"
+          ],
+          "regex": [
+            "^m(ult(i(plier)?)?)?$"
+          ],
+          "prompt": [
+            "multiplier",
+            "multiplication factor",
+            "m factor"
+          ],
+          "unit": [],
+          "value": "int",
+          "range": [
+            1,
+            100000
+          ],
+          "meaning": "multiplier"
+        }
+      }
+    },
+    "mim": {
+      "roles": [
+        "cap",
+        "fixed_cap",
+        "mim"
+      ],
+      "cell_regex": "(?i)mim|cap",
+      "params": {
+        "l": {
+          "names": [
+            "l",
+            "len",
+            "length"
+          ],
+          "regex": [
+            "^l(en|ength)?$"
+          ],
+          "prompt": [
+            "length"
+          ],
+          "unit": [
+            "lengthMetric"
+          ],
+          "value": "length",
+          "range": [
+            1e-07,
+            0.001
+          ],
+          "meaning": "plate length"
+        },
+        "w": {
+          "names": [
+            "w",
+            "width"
+          ],
+          "regex": [
+            "^w(idth)?$"
+          ],
+          "prompt": [
+            "width"
+          ],
+          "unit": [
+            "lengthMetric"
+          ],
+          "value": "length",
+          "range": [
+            1e-07,
+            0.001
+          ],
+          "meaning": "plate width"
+        },
+        "c": {
+          "names": [
+            "c",
+            "cap",
+            "capacitance",
+            "ctot"
+          ],
+          "regex": [
+            "^c(ap(acitance)?|tot)?$"
+          ],
+          "prompt": [
+            "capacitance"
+          ],
+          "unit": [
+            "capacitance"
+          ],
+          "value": "capacitance",
+          "range": [
+            1e-17,
+            1e-09
+          ],
+          "meaning": "capacitance (derived or entry)"
+        },
+        "nf": {
+          "names": [
+            "nf",
+            "fingers",
+            "nfinger",
+            "nfingers"
+          ],
+          "regex": [
+            "^n?_?fing(er)?s?$",
+            "^nf$"
+          ],
+          "prompt": [
+            "number of fingers",
+            "fingers"
+          ],
+          "unit": [],
+          "value": "int",
+          "range": [
+            2,
+            10000
+          ],
+          "meaning": "finger count (finger-type capacitor)"
+        },
+        "layer": {
+          "names": [
+            "layer",
+            "top_metal",
+            "topmetal"
+          ],
+          "regex": [
+            "^layer$",
+            "^top_?metal$"
+          ],
+          "prompt": [
+            "layer",
+            "top metal"
+          ],
+          "unit": [],
+          "value": "layer",
+          "range": [
+            1,
+            20
+          ],
+          "meaning": "metal layer / stack code"
+        },
+        "m": {
+          "names": [
+            "m",
+            "mult",
+            "multi",
+            "multiplier"
+          ],
+          "regex": [
+            "^m(ult(i(plier)?)?)?$"
+          ],
+          "prompt": [
+            "multiplier",
+            "multiplication factor",
+            "m factor"
+          ],
+          "unit": [],
+          "value": "int",
+          "range": [
+            1,
+            100000
+          ],
+          "meaning": "multiplier"
+        }
+      }
+    },
+    "res": {
+      "roles": [
+        "res",
+        "res_tail",
+        "res_bias"
+      ],
+      "cell_regex": "(?i)^r|res|poly",
+      "params": {
+        "l": {
+          "names": [
+            "l",
+            "len",
+            "length",
+            "segl",
+            "seg_l",
+            "lseg"
+          ],
+          "regex": [
+            "^(seg_?)?l(en|ength)?$",
+            "^lseg$"
+          ],
+          "prompt": [
+            "segment length",
+            "length"
+          ],
+          "unit": [
+            "lengthMetric"
+          ],
+          "value": "length",
+          "range": [
+            5e-08,
+            0.01
+          ],
+          "meaning": "segment length"
+        },
+        "w": {
+          "names": [
+            "w",
+            "width",
+            "segw",
+            "seg_w",
+            "wseg"
+          ],
+          "regex": [
+            "^(seg_?)?w(idth)?$",
+            "^wseg$"
+          ],
+          "prompt": [
+            "segment width",
+            "width"
+          ],
+          "unit": [
+            "lengthMetric"
+          ],
+          "value": "length",
+          "range": [
+            5e-08,
+            0.001
+          ],
+          "meaning": "segment width"
+        },
+        "segments": {
+          "names": [
+            "segments",
+            "nseg",
+            "segs",
+            "n_seg",
+            "nsegment",
+            "nsegments",
+            "series"
+          ],
+          "regex": [
+            "^(n_?)?seg(ment)?s?$",
+            "^series$"
+          ],
+          "prompt": [
+            "segments",
+            "number of segments",
+            "series",
+            "series segments"
+          ],
+          "unit": [],
+          "value": "int",
+          "range": [
+            1,
+            1000
+          ],
+          "meaning": "series segments"
+        },
+        "parallel": {
+          "names": [
+            "parallel",
+            "npar",
+            "n_par",
+            "nparallel"
+          ],
+          "regex": [
+            "^(n_?)?par(allel)?$"
+          ],
+          "prompt": [
+            "parallel",
+            "number of parallel",
+            "parallel segments"
+          ],
+          "unit": [],
+          "value": "int",
+          "range": [
+            1,
+            1000
+          ],
+          "meaning": "parallel segments"
+        },
+        "r": {
+          "names": [
+            "r",
+            "res",
+            "resistance",
+            "rtot"
+          ],
+          "regex": [
+            "^r(es(istance)?|tot)?$"
+          ],
+          "prompt": [
+            "resistance"
+          ],
+          "unit": [
+            "resistance"
+          ],
+          "value": "resistance",
+          "range": [
+            0.001,
+            1000000000.0
+          ],
+          "meaning": "resistance (derived or entry)"
+        },
+        "m": {
+          "names": [
+            "m",
+            "mult",
+            "multi",
+            "multiplier"
+          ],
+          "regex": [
+            "^m(ult(i(plier)?)?)?$"
+          ],
+          "prompt": [
+            "multiplier",
+            "multiplication factor",
+            "m factor"
+          ],
+          "unit": [],
+          "value": "int",
+          "range": [
+            1,
+            100000
+          ],
+          "meaning": "multiplier"
+        }
+      }
+    }
+  }
+}

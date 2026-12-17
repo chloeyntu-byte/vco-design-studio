@@ -49,7 +49,9 @@ class NativeWorkerError(RuntimeError):
         super().__init__('Native worker failed (exit %s); %s\n%s' % (returncode, folder, tail))
 
 
-def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=None, ocean=False):
+def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=None, ocean=False, lock=None):
+    """Run a SKILL body in a batch Virtuoso of the native runtime profile. ``lock``: optional argv prefix (the site
+    ``sim_lock_command``) the worker runs under."""
     profile = load_profile(profile)
     source = Path(workspace).resolve() / 'cds.lib'
     if not source.is_file():
@@ -84,7 +86,7 @@ def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=N
     wrapper.write_text('\n'.join(lines) + '\n')
     started = time.time()
     with (folder / 'stdout.log').open('w') as log:
-        proc = subprocess.Popen(['/bin/bash', str(wrapper)], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        proc = subprocess.Popen(list(lock or []) + ['/bin/bash', str(wrapper)], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             while proc.poll() is None:
                 if cancel_event is not None and cancel_event.is_set():
@@ -148,7 +150,7 @@ unless(cv error("Master is unavailable"))
 foreach(term cv~>terminals fprintf(o "PIN\\t%%s\\t%%s\\n" term~>name term~>direction))
 cdf=cdfGetCellCDF(ddGetObj(%s %s))
 when(cdf
- foreach(p cdf->parameters fprintf(o "CDF\\t%%s\\t%%s\\t%%L\\n" p->name p->paramType p->defValue))
+ foreach(p cdf->parameters fprintf(o "CDF\\t%%s\\t%%s\\t%%L\\n" p->name p->paramType p->defValue) fprintf(o "CDFP\\t%%s\\t%%L\\t%%L\\n" p->name p->prompt p->units))
  sim=cdf->simInfo->spectre
  when(sim fprintf(o "SIM\\t%%L\\t%%L\\t%%L\\t%%L\\t%%L\\n" sim->componentName sim->termOrder sim->instParameters sim->propMapping sim->netlistProcedure))
 )
@@ -172,6 +174,11 @@ dbClose(cv)
             except (ValueError, TypeError):
                 val = None if raw == 'nil' else raw
             current['cdf'][p[1]] = {'type':p[2], 'default':val}
+        elif p[0] == 'CDFP' and p[1] in current['cdf']:
+            # prompt and units: evidence for parameter recognition (pdkparams); nil is left out
+            for key, raw in (('prompt', p[2] if len(p) > 2 else 'nil'), ('units', p[3] if len(p) > 3 else 'nil')):
+                if raw != 'nil':
+                    current['cdf'][p[1]][key] = raw[1:-1] if raw.startswith('"') and raw.endswith('"') else raw
         elif p[0] == 'SIM':
             current['spectre'] = {'componentName':p[1].strip('"'), 'termOrder':skill_tokens(p[2]), 'instParameters':skill_tokens(p[3]), 'propMapping':p[4], 'netlistProcedure':p[5]}
     return result
@@ -232,10 +239,31 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
             for key,actual in parameter_map.items():
                 if actual == right:
                     netmap[key] = left
-        required = ('l','w','nf','m') if role in ('nmos','pmos') else ()
+        # widened recognition (data/pdk_param_aliases.json): adds canonical parameters the exact aliases above did
+        # not find (fins, total width, MOM layers, resistor segments ...); never replaces one they found
+        from . import pdkparams
+        rec = pdkparams.recognize(role, info)
+        review = []
+        for key, hit in rec['params'].items():
+            if hit['confirm']:
+                if key not in parameter_map:
+                    review.append({'canonical': key, 'cdf': hit['cdf'], 'netlist': hit['netlist'],
+                                   'confidence': hit['confidence'], 'evidence': hit['evidence']})
+                continue
+            taken = {actual for name, actual in parameter_map.items() if name != actual}   # identity pass-throughs are free
+            if key not in parameter_map and hit['cdf'] not in taken:
+                parameter_map[key] = hit['cdf']
+                if hit['netlist'] and key not in netmap:
+                    netmap[key] = hit['netlist']
+        finfet = rec['finfet']
+        required = pdkparams.required('mos', finfet) if role in ('nmos','pmos') else ()
         for key in required:
             if key not in netmap:
                 result['unresolved'].append({'role':role,'reason':'No verified canonical sizing mapping for '+key})
+        if finfet and not isinstance(selection.get('fin'), dict) and 'w' not in netmap:
+            result['unresolved'].append({'role':role,'reason':'FinFET master: fins (nfin -> %s) and fingers (nf -> %s) are '
+                                         'separate; give roles.%s.fin {"parameter": "nfin", "w_per_fin": <m>} (effective '
+                                         'width per fin from the PDK) so w becomes fins' % (parameter_map.get('nfin'), parameter_map.get('nf'), role)})
         if role=='cap' and not ('c' in netmap or 'l' in netmap and ('w' in netmap or 'nf' in netmap)):
             result['unresolved'].append({'role':role,'reason':'No verified capacitance/geometry parameter mapping'})
         if role=='res' and not ('r' in netmap or 'l' in netmap and 'w' in netmap):
@@ -250,7 +278,7 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
             value=params.get(key,{}).get('default')
             if value is not None and str(value).strip() and not (isinstance(value,str) and ('Par(' in value or value in ('t','nil'))):
                 netdefaults[key]=value
-        result['roles'][role] = dict(selection, view=selection.get('view','symbol'), model=model, terminals=terminals, netlist_terminal_order=netorder, seed_parameters=seed, netlist_defaults=netdefaults, parameter_map=parameter_map, netlist_parameter_map=netmap, defaults={key:value['default'] for key,value in params.items() if value['default'] is not None}, limits={}, provenance={'source':'live OA master / effective cell CDF', 'metadata':info})
+        result['roles'][role] = dict(selection, view=selection.get('view','symbol'), model=model, terminals=terminals, netlist_terminal_order=netorder, seed_parameters=seed, netlist_defaults=netdefaults, parameter_map=parameter_map, netlist_parameter_map=netmap, defaults={key:value['default'] for key,value in params.items() if value['default'] is not None}, limits={}, provenance={'source':'live OA master / effective cell CDF', 'metadata':info}, parameter_recognition={'kind': rec['kind'], 'finfet': finfet, 'params': {k: {x: v[x] for x in ('cdf', 'netlist', 'confidence', 'confirm')} for k, v in rec['params'].items()}, 'review': review})
     _apply_profiles(result, model_includes is None)
     result['status'] = 'unresolved' if result['unresolved'] else 'resolved'
     result['identity'] = hashlib.sha256(json.dumps(result,sort_keys=True).encode()).hexdigest()

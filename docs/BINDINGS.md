@@ -18,9 +18,14 @@ registered-PDK list), or pass a binding file path directly. Supply values come f
 `vdd_max`, `vdd_design`, `pdk.vdd_default`). No aliases for commercial processes are built in. `launch pdk check
 <binding>` reports what is missing for each purpose.
 
+A work library ([WORK_LIBRARY.md](WORK_LIBRARY.md)) locks the binding that declares its technology library: put the
+technology library name in `technology` (or in `pdk.aliases`). The example `demo_a` lists the fictional `example_tech`
+as an alias. A FinFET MOS role adds a `fin` rule (`{"parameter": "nfin", "w_per_fin": ...}`) so the per-finger width
+becomes fins per finger; see [NEW_PDK.md](NEW_PDK.md) "Parameter recognition".
+
 Native discovery needs a workspace with a valid user `cds.lib` and a user runtime profile selected by `VCO_STUDIO_NATIVE_PROFILE`. Its executable paths and optional environment setup are user inputs. Construction creates isolated outputs; an existing library of the workspace is accepted, but its existing cells are protected unless `--overwrite` is given. A netlist match is separate from oscillation/noise qualification.
 
-Optional site keys include `python`, `spectre`, `cadence_env`, `runs_root`, `native_profile`, `pdk_workspaces`, `binding_dirs`, `packs_dirs`, `tools`, `evidence_indexes`, `evidence_failure_files`, `path_map`, `kb` and `sim_lock_command`. `VCO_STUDIO_PYTHON`, `VCO_SPECTRE`, `VCO_CADENCE_ENV`, `VCO_RUNS_ROOT` and `VCO_KB_COMMAND` provide overrides. External tool paths belong to the user profile. License values are inherited from the user's environment and are never included in the repository.
+Optional site keys include `python`, `spectre`, `cadence_env`, `runs_root`, `native_profile`, `pdk_workspaces`, `binding_dirs`, `packs_dirs`, `tools`, `evidence_indexes`, `evidence_failure_files`, `path_map`, `kb`, `work_library` (a default work library, [WORK_LIBRARY.md](WORK_LIBRARY.md)) and `sim_lock_command` (an argv prefix the Studio puts in front of solver runs and of the read-only Virtuoso check of a work library; for example `["my-lock", "run", "eda", "--"]`). `VCO_STUDIO_PYTHON`, `VCO_SPECTRE`, `VCO_CADENCE_ENV`, `VCO_RUNS_ROOT` and `VCO_KB_COMMAND` provide overrides. External tool paths belong to the user profile. License values are inherited from the user's environment and are never included in the repository.
 
 ## Calibration
 

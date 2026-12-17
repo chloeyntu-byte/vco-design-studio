@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from . import bank_device
+from . import bank_device, pdkparams
 from .pdk import NativeWorkerError, ROOT, sq, run_skill, load_profile, inspect_masters
 
 IDEAL = {
@@ -157,7 +157,8 @@ def build_script(graph, binding, target, folder):
                 net='gnd!' if net=='0' else net
                 body += 'vcoStub(cv i %s %s)\n' % (sq(actual),sq(net))
                 expected.append([cell,inst['name'],actual,net])
-            for key,value in inst.get('parameters',{}).items():
+            values=inst.get('parameters',{}) if inst['role']=='subckt' or inst.get('ideal') else pdkparams.netlist_values(b,inst.get('parameters',{}))
+            for key,value in values.items():
                 actual=b.get('parameter_map',{}).get(key)
                 if actual is None and key in b.get('provenance',{}).get('metadata',{}).get('cdf',{}):
                     actual=key
@@ -357,7 +358,7 @@ def verify_netlist(path, graph, binding, mapping, names=None, model_overrides=Fa
                 param_map=b.get('netlist_parameter_map',{}) if not inst.get('ideal') and inst['role'] not in ('mutual','vsource','isource') else {}
                 if wrapped:
                     param_map = wrapper.get('parameter_map', {})
-                transfer = bank_device.netlist_parameters(inst)
+                transfer = pdkparams.netlist_values(b, bank_device.netlist_parameters(inst))
                 params={param_map.get(k,k):v for k,v in transfer.items()}
                 if wrapped and wrapper.get('resistance_parameter') and b.get('resistance_model') and {'l','w'} <= set(transfer):
                     from .resistors import sheet_resistance
@@ -438,7 +439,7 @@ def main(argv=None):
     import argparse
     parser=argparse.ArgumentParser(prog='launch native', description='Private OA export and standalone Virtuoso entry')
     commands=parser.add_subparsers(dest='command',required=True)
-    c=commands.add_parser('export');c.add_argument('generated');c.add_argument('--library',required=True);c.add_argument('--cell',required=True);c.add_argument('--workspace');c.add_argument('--output',required=True);c.add_argument('--profile');c.add_argument('--execute',action='store_true')
+    c=commands.add_parser('export');c.add_argument('generated');c.add_argument('--library',help='target library (default: the project work library, launch worklib set)');c.add_argument('--cell',required=True);c.add_argument('--workspace');c.add_argument('--output',required=True);c.add_argument('--profile');c.add_argument('--execute',action='store_true')
     c.add_argument('--hierarchy', choices=('flat',), help='Override generated design packaging (flat = the packaged hierarchy)')
     c.add_argument('--magnet-views', choices=('nport', 'fit', 'quick', 'both', 'all'),
                    help='per-magnet schematic_nport / schematic_fit / schematic_quick + config_magnet_nport / '
@@ -451,7 +452,16 @@ def main(argv=None):
     if args.command=='export':
         generated=Path(args.generated);graph=json.loads((generated/'graph.json').read_text());binding=json.loads((generated/'binding.json').read_text())
         from .pdkreg import workspace_of
-        target={'library':args.library,'cell':args.cell,'workspace':args.workspace or workspace_of(binding)}
+        from . import worklib
+        project_file=generated/'project.json'
+        wl=worklib.from_project(json.loads(project_file.read_text()) if project_file.is_file() else {})
+        library=args.library or (wl or {}).get('library')
+        if not library:
+            parser.error('no target library: give --library, or set the project work library (launch worklib set)')
+        into_wl=bool(wl) and library==wl['library']
+        target={'library':library,'cell':args.cell,'workspace':args.workspace or (wl['workspace'] if into_wl else None) or workspace_of(binding)}
+        if into_wl and Path(target['workspace']).resolve()==Path(wl['workspace']).resolve():
+            target['work_library']=True
         if not target['workspace']:
             parser.error('no workspace: give --workspace (or set site pdk_workspaces.<pdk>)')
         if args.profile:target['profile']=args.profile
@@ -926,7 +936,9 @@ def build_script_layout(packaged, layout, binding, target, folder):
                 sq(b['library']), sq(b['cell']), sq(b.get('view', 'symbol')), sq(inst['name']), _pt(item['xy']), sq(item.get('orient', 'R0')))
             for key, net in nodes.items():
                 expected.append([cell, inst['name'], b['terminals'][key], 'gnd!' if net == '0' else net])
-            for key, value in inst.get('parameters', {}).items():
+            values = (inst.get('parameters', {}) if inst['role'] == 'subckt' or inst.get('ideal')
+                      else pdkparams.netlist_values(b, inst.get('parameters', {})))
+            for key, value in values.items():
                 actual = b.get('parameter_map', {}).get(key)
                 if actual is None and key in b.get('provenance', {}).get('metadata', {}).get('cdf', {}):
                     actual = key

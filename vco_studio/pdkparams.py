@@ -1,0 +1,331 @@
+"""Device parameter recognition of a PDK binding role (docs/NEW_PDK.md "Parameter recognition").
+
+The alias table ``data/pdk_param_aliases.json`` lists, per device kind (mos / mom / mim / res), the canonical
+parameters of the system and their candidate CDF names, name regexes, prompt words, CDF units and value kind.
+``recognize`` scores every CDF parameter of a role against every canonical parameter (name, prompt, unit, value
+kind and default range, Spectre simInfo) and assigns each CDF parameter to at most one canonical parameter. Low
+scores are flagged ``confirm`` for the user (PDK page) and never silently trusted.
+
+FinFET: fins per finger (``nfin``) and gate fingers (``nf``) are two independent canonical parameters. A binding
+role states how the system's per-finger width ``w`` becomes fins::
+
+    "fin": {"parameter": "nfin", "w_per_fin": 5e-08, "rounding": "round", "min": 1, "max": 64, "keep_w": false}
+
+(the numbers are an illustration: ``w_per_fin`` is the effective width per fin from your PDK documentation)
+
+and ``netlist_values`` applies it when the netlist / native schematic is written. A role without ``fin`` is
+untouched (a binding without it writes byte-identical netlists).
+
+User edits of the mapping go into the binding (``parameter_map`` / ``netlist_parameter_map``) or into a user
+override file (``save_override`` / ``apply_overrides``).
+"""
+from __future__ import annotations
+
+import copy
+import functools
+import json
+import math
+import re
+from pathlib import Path
+
+from .common import ROOT
+
+TABLE = ROOT / 'data' / 'pdk_param_aliases.json'
+SCHEMA = 'vco.pdk-param-aliases.v1'
+OVERRIDE_SCHEMA = 'vco.pdk-param-override.v1'
+SKIP_TYPES = ('boolean', 'button', 'radio', 'label', 'separator')
+
+
+@functools.lru_cache(maxsize=4)
+def _load(path):
+    data = json.loads(Path(path).read_text(encoding='utf-8'))
+    if data.get('schema') != SCHEMA:
+        raise ValueError('%s is not a %s file' % (path, SCHEMA))
+    return data
+
+
+def table(path=None):
+    return copy.deepcopy(_load(str(path or TABLE)))
+
+
+def role_kind(role, b=None, path=None):
+    """mos | mom | mim | res | None (inductor, ideal roles)."""
+    data = _load(str(path or TABLE))
+    b = b or {}
+    cdf = _cdf(b)
+    names = {n.lower() for n in cdf}
+    if role in ('nmos', 'pmos') or role in data['kinds']['mos']['roles']:
+        return 'mos'
+    if role in data['kinds']['mom']['roles']:
+        return 'mom'
+    if role.startswith('cap') or role in data['kinds']['mim']['roles']:
+        cell = str(b.get('cell') or '')
+        layer_names = {n.lower() for n in data['kinds']['mom']['params']['stm']['names']}
+        if re.search(data['kinds']['mom']['cell_regex'], cell) or {'nv', 'nh'} <= names or names & layer_names:
+            return 'mom'
+        return 'mim'
+    if role.startswith('res') or role in data['kinds']['res']['roles']:
+        return 'res'
+    return None
+
+
+def _cdf(b):
+    """{name: {type, default, prompt?, units?}} of a role (binding role or raw inspect_masters metadata)."""
+    meta = b.get('provenance', {}).get('metadata', {}) if 'provenance' in b else b
+    return dict(meta.get('cdf') or {})
+
+
+def _spectre(b):
+    meta = b.get('provenance', {}).get('metadata', {}) if 'provenance' in b else b
+    return meta.get('spectre') or {}
+
+
+def _tokens(text):
+    return [a or c for a, c in re.findall(r'"([^"]*)"|([^()\s]+)', str(text or ''))]
+
+
+def netlist_names(b):
+    """{cdf name: Spectre instance parameter name} from the CDF simInfo (instParameters + propMapping)."""
+    sim = _spectre(b)
+    inst = list(sim.get('instParameters') or [])
+    props = [x for x in _tokens(sim.get('propMapping')) if x != 'nil']
+    out = {n: n for n in inst}
+    for left, right in zip(props[::2], props[1::2]):
+        if left in inst or not inst:
+            out[right] = left
+    return out
+
+
+def _number(value):
+    from .common import evaluate_expression
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        x = float(evaluate_expression(re.sub(r'(?<=\d)K$', 'k', str(value).strip())))
+    except (ValueError, TypeError, KeyError, SyntaxError, ZeroDivisionError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _words(spec):
+    return [w.lower() for w in spec.get('prompt') or []]
+
+
+def _best_hit(prompt, words):
+    """(end, length) of the best prompt word hit (later end first, then longer), or None."""
+    p = ' '.join(re.sub(r'[_()]', ' ', str(prompt or '').lower()).split())
+    hits = []
+    for w in words:
+        for m in re.finditer(r'(?<![a-z])' + re.escape(w) + r'(?![a-z])', p):
+            hits.append((m.end(), len(w)))
+    return max(hits) if hits else None
+
+
+def score(kind, canonical, name, info, netlisted=False, path=None):
+    """(score 0..1, evidence[]) of CDF parameter ``name`` being canonical parameter ``canonical`` of ``kind``."""
+    data = _load(str(path or TABLE))
+    params = data['kinds'][kind]['params']
+    spec = params[canonical]
+    info = info or {}
+    low = name.lower()
+    s, ev = 0.0, []
+    if low in [n.lower() for n in spec.get('names') or []]:
+        s += 0.6
+        ev.append('name')
+    elif any(re.search(rx, low) for rx in spec.get('regex') or []):
+        s += 0.45
+        ev.append('name~')
+    prompt = info.get('prompt')
+    if prompt:
+        # the prompt's head noun decides (English puts it last: "finger width", "number of fins", "fingers Space"):
+        # each canonical's best hit is ranked by where it ends, then by its length; the winner gets the prompt
+        best = {c: _best_hit(prompt, _words(params[c])) for c in params}
+        best = {c: b for c, b in best.items() if b}
+        mine = best.get(canonical)
+        top = max(best.values()) if best else None
+        if mine and mine == top:
+            s += 0.3 if s else 0.4          # prompt alone never clears the confirmation threshold
+            ev.append('prompt')
+        elif mine:
+            s -= 0.2
+            ev.append('prompt says ' + max(best, key=best.get))
+        elif best:
+            s -= 0.4
+            ev.append('prompt says ' + max(best, key=best.get))
+    units = str(info.get('units') or '').strip()
+    want = spec.get('unit') or []
+    if units and units != 'nil':
+        if want and units in want:
+            s += 0.1
+            ev.append('unit')
+        elif want or units in ('lengthMetric', 'capacitance', 'resistance'):
+            s -= 0.3
+            ev.append('unit %s' % units)
+    typ = str(info.get('type') or '')
+    if typ in SKIP_TYPES:
+        s -= 0.5
+        ev.append('type %s' % typ)
+    x = _number(info.get('default'))
+    rng = spec.get('range')
+    vk = spec.get('value')
+    if x is not None and rng:
+        lo, hi = rng
+        ok = lo <= x <= hi and (vk not in ('int', 'layer') or float(x).is_integer())
+        s += 0.1 if ok else -0.2
+        ev.append('default ok' if ok else 'default %g out of %s' % (x, rng))
+    if netlisted:
+        s += 0.05
+        ev.append('netlisted')
+    return max(0.0, min(1.0, round(s, 3))), ev
+
+
+def recognize(role, b, path=None):
+    """Recognized mapping of a binding role / inspect_masters metadata.
+
+    {'kind', 'params': {canonical: {'cdf', 'netlist', 'confidence', 'evidence', 'confirm', 'meaning'}},
+     'unmatched': [cdf names], 'finfet': bool, 'confirm_below'}"""
+    data = _load(str(path or TABLE))
+    kind = role_kind(role, b, path)
+    out = {'role': role, 'kind': kind, 'params': {}, 'unmatched': [], 'finfet': False,
+           'confirm_below': data.get('confirm_below', 0.7)}
+    if kind is None:
+        return out
+    cdf = _cdf(b)
+    nets = netlist_names(b)
+    params = data['kinds'][kind]['params']
+    cands = []
+    for name, info in cdf.items():
+        if name in ('model', 'macro', 'macroArgumentStyle', 'lxComponentType', 'description'):
+            continue
+        for canonical in params:
+            sc, ev = score(kind, canonical, name, info, name in nets, path)
+            if sc >= 0.3:
+                cands.append((sc, canonical, name, ev))
+    # one CDF parameter per canonical and vice versa; best score first, netlisted names win ties
+    cands.sort(key=lambda r: (-r[0], r[2] not in nets, list(params).index(r[1]), r[2]))
+    used = set()
+    for sc, canonical, name, ev in cands:
+        if canonical in out['params'] or name in used:
+            continue
+        used.add(name)
+        out['params'][canonical] = {'cdf': name, 'netlist': nets.get(name), 'confidence': sc, 'evidence': ev,
+                                    'confirm': sc < out['confirm_below'], 'meaning': params[canonical].get('meaning')}
+    out['unmatched'] = sorted(n for n in cdf if n not in used and n not in ('model', 'macro', 'macroArgumentStyle',
+                                                                             'lxComponentType', 'description'))
+    out['finfet'] = kind == 'mos' and 'nfin' in out['params']
+    return out
+
+
+def required(kind, finfet=False):
+    """Canonical parameters a role needs for sizing (finfet: w comes from nfin through the role's fin rule)."""
+    return {'mos': ('l', 'nf', 'nfin', 'm') if finfet else ('l', 'w', 'nf', 'm'),
+            'mom': (), 'mim': (), 'res': ()}.get(kind, ())
+
+
+# ------------------------------------------------------------------------------------------------ netlist values
+def netlist_values(b, values):
+    """Instance values to write for binding role ``b``: unchanged unless the role declares a ``fin`` rule; then
+    fins per finger = w / w_per_fin (rounded, clamped) under the rule's canonical name and ``w`` dropped unless
+    ``keep_w`` (FinFET masters have no width parameter)."""
+    fin = (b or {}).get('fin')
+    if not isinstance(fin, dict) or 'w' not in values:
+        return values
+    wpf = float(fin['w_per_fin'])
+    if not wpf > 0:
+        raise ValueError('fin.w_per_fin must be positive')
+    raw = float(_number(values['w']) if not isinstance(values['w'], (int, float)) else values['w']) / wpf
+    how = fin.get('rounding', 'round')
+    n = math.ceil(raw - 1e-9) if how == 'ceil' else math.floor(raw + 1e-9) if how == 'floor' else int(round(raw))
+    n = max(int(fin.get('min', 1)), n)
+    if fin.get('max'):
+        n = min(int(fin['max']), n)
+    out = {k: v for k, v in values.items() if k != 'w' or fin.get('keep_w')}
+    out[fin.get('canonical', 'nfin')] = n
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ UI / edits
+def role_rows(binding):
+    """[{role, kind, canonical, cdf, netlist, confidence, confirm, source}] for the PDK page: the binding's own
+    mapping (source 'binding') plus recognized parameters it lacks (source 'recognized')."""
+    rows = []
+    for role, b in sorted((binding or {}).get('roles', {}).items()):
+        rec = recognize(role, b)
+        if rec['kind'] is None:
+            continue
+        pm = b.get('parameter_map') or {}
+        nm = b.get('netlist_parameter_map') or {}
+        canon = list(_load(str(TABLE))['kinds'][rec['kind']]['params'])
+        keys = [k for k in canon if k in pm or k in nm or k in rec['params']]
+        keys += [k for k in sorted(set(pm) | set(nm)) if k not in keys and k not in pm.values()]
+        for k in keys:
+            r = rec['params'].get(k) or {}
+            own = k in pm or k in nm
+            rows.append({'role': role, 'kind': rec['kind'], 'canonical': k, 'cdf': pm.get(k, r.get('cdf') if not own else None),
+                         'netlist': nm.get(k, r.get('netlist') if not own else None),
+                         'recognized': r.get('cdf'), 'confidence': r.get('confidence'),
+                         'confirm': not (b.get('parameter_confirmed') or {}).get(k) and (
+                             (not own and bool(r.get('confirm')))
+                             or (own and bool(r.get('cdf')) and k in pm and r['cdf'] != pm[k])),
+                         'source': 'binding' if own else 'recognized', 'evidence': r.get('evidence') or [],
+                         'meaning': r.get('meaning')})
+        if b.get('fin'):
+            rows.append({'role': role, 'kind': rec['kind'], 'canonical': 'fin rule', 'cdf': json.dumps(b['fin']),
+                         'netlist': None, 'recognized': None, 'confidence': None, 'confirm': False,
+                         'source': 'binding', 'evidence': [], 'meaning': 'w -> fins per finger'})
+    return rows
+
+
+def set_mapping(binding, role, canonical, cdf=None, netlist=None, confirmed=True):
+    """Set one canonical parameter of a role (cdf name -> parameter_map, Spectre name -> netlist_parameter_map;
+    '' removes it). Returns the edited binding (copy)."""
+    out = copy.deepcopy(binding)
+    b = out.setdefault('roles', {}).setdefault(role, {})
+    for key, value in (('parameter_map', cdf), ('netlist_parameter_map', netlist)):
+        if value is None:
+            continue
+        m = b.setdefault(key, {})
+        if value == '':
+            m.pop(canonical, None)
+        else:
+            m[canonical] = value
+    if confirmed:
+        b.setdefault('parameter_confirmed', {})[canonical] = True
+    return out
+
+
+def override_file(folder, pdk_id):
+    return Path(folder) / ('%s.json' % re.sub(r'[^A-Za-z0-9_.-]', '_', str(pdk_id or 'custom')))
+
+
+def save_override(folder, pdk_id, binding, roles=None):
+    """Write the parameter mappings of ``binding`` (all roles or ``roles``) as a user override file."""
+    data = {'schema': OVERRIDE_SCHEMA, 'pdk': pdk_id, 'roles': {}}
+    for role, b in (binding.get('roles') or {}).items():
+        if roles and role not in roles:
+            continue
+        keep = {k: copy.deepcopy(b[k]) for k in ('parameter_map', 'netlist_parameter_map', 'parameter_confirmed', 'fin')
+                if b.get(k)}
+        if keep:
+            data['roles'][role] = keep
+    path = override_file(folder, pdk_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+    return path
+
+
+def apply_overrides(binding, folder, pdk_id):
+    """The binding with a user override file applied (unchanged when there is none). Returns (binding, path|None)."""
+    path = override_file(folder, pdk_id)
+    if not path.is_file():
+        return binding, None
+    data = json.loads(path.read_text(encoding='utf-8'))
+    if data.get('schema') != OVERRIDE_SCHEMA:
+        raise ValueError('%s is not a %s file' % (path, OVERRIDE_SCHEMA))
+    out = copy.deepcopy(binding)
+    for role, fields in (data.get('roles') or {}).items():
+        b = out.setdefault('roles', {}).setdefault(role, {})
+        for k, v in fields.items():
+            b[k] = copy.deepcopy(v)
+    out['parameter_overrides'] = str(path)
+    return out, path

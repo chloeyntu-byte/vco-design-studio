@@ -199,7 +199,9 @@ def build_parser():
     c.add_argument('--workspace')
     c.add_argument('--project')
     c.add_argument('--runtime')
-    c.add_argument('--page', choices=['topology', 'viewer', 'guide', 'tools'], help='page to show first')
+    c.add_argument('--page', choices=['topology', 'viewer', 'devices', 'guide', 'tools'],
+                   help='page to show first (guide: the topology page with its structure notes open; tools: the '
+                   'advanced tools unfolded)')
     from . import cli_ext
     cli_ext.register(sub)
     return p

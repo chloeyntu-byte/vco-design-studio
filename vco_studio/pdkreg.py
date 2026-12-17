@@ -502,7 +502,13 @@ def check(binding, path=None, purposes=None, used_roles=None):
             miss.append('model')
         pm = _role_params(r)
         if role in ('nmos', 'pmos'):
-            miss += ['netlist_parameter_map.%s' % k for k in MOS_KEYS if k not in pm and not (k == 'w' and 'total_w' in pm)]
+            fin = r.get('fin') if isinstance(r.get('fin'), dict) else None
+            finned = bool(fin and fin.get('w_per_fin') and fin.get('canonical', 'nfin') in pm)
+            miss += ['netlist_parameter_map.%s' % k for k in MOS_KEYS if k not in pm and not (k == 'w' and 'total_w' in pm)
+                     and not (k == 'w' and finned)]
+            if fin and not finned:
+                miss.append('fin.w_per_fin + netlist_parameter_map.%s (FinFET: fins and fingers are separate)'
+                            % fin.get('canonical', 'nfin'))
             if not r.get('netlist_terminal_order'):
                 _item(items, 'roles.%s.terminal_order' % role, ['netlist'], 'warning', 'no netlist_terminal_order: '
                       'the graph terminal order d g s b is netlisted', 'netlist_terminal_order (CDF Spectre termOrder)')

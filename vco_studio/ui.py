@@ -14,7 +14,6 @@ import traceback
 import uuid
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk, font as tkfont
-from .drawing import CircuitViewer, ConceptViewer
 from .ui_widgets import Tooltip
 
 BANK_STYLE_PER_REGISTER = 'per register'   # the project sets a bank style per register (shown, not editable here)
@@ -155,10 +154,15 @@ class StudioApp:
             else:
                 self.load_project(project)
         if page:
-            pages = {'topology': self.topology, 'viewer': self.viewer, 'guide': self.guide_pages,
-                     'tools': self.tools_page}
+            pages = {'topology': self.topology, 'viewer': self.viewer, 'devices': self.devices,
+                     'guide': self.topology, 'tools': self.tools_page}
             if page in pages:
                 self.pages.select(pages[page])
+                if page == 'tools':
+                    self.set_advanced_open(True)
+                elif page == 'guide':
+                    from .ui_guide import open_guide
+                    open_guide(self)
             else:
                 self._error(ValueError('Unknown page %r; available: %s' % (page, ', '.join(pages))))
         self.root.protocol('WM_DELETE_WINDOW', self.close)
@@ -258,7 +262,10 @@ class StudioApp:
         self.netlist_button.pack(fill='x', pady=4)
         self.native_button = ttk.Button(left, text='Build in native workspace', command=lambda: self.generate(True))
         self.native_button.pack(fill='x', pady=4)
-        # registered PDKs first (data/pdk_bindings, site binding_dirs, $VCO_BINDINGS_PATH): most users only load one
+        # the work library first (docs/WORK_LIBRARY.md): workspace + library picked from lists, PDK locked from it
+        from .ui_worklib import WorkLibPanel, ParamMapPanel
+        self.worklib = WorkLibPanel(self, pdkpage)
+        # registered PDKs next (data/pdk_bindings, site binding_dirs, $VCO_BINDINGS_PATH): most users only load one
         regbar = ttk.Frame(pdkpage)
         regbar.pack(fill='x', pady=(0, 8))
         ttk.Label(regbar, text='Registered PDK').pack(side='left')
@@ -308,74 +315,32 @@ class StudioApp:
         # capability check (docs/NEW_PDK.md)
         onbar = ttk.Frame(pdkpage)
         onbar.pack(fill='x', pady=(4, 0))
-        ttk.Button(onbar, text='Merge into registered binding', command=self.merge_into_registered).pack(side='left')
-        ttk.Button(onbar, text='Check capabilities', command=self.check_binding).pack(side='right')
+        # one button per row: side by side the second one was cut off by the fixed-width side panel
+        ttk.Button(onbar, text='Merge into registered binding', command=self.merge_into_registered).pack(fill='x')
+        ttk.Button(onbar, text='Check capabilities', command=self.check_binding).pack(fill='x', pady=(4, 0))
         ttk.Label(pdkpage, text='New PDK: discover, resolve, merge into a similar registered binding, check capabilities, '
                   'save to a binding directory (docs/NEW_PDK.md).', wraplength=310, foreground=fw.DIM).pack(fill='x', pady=(4, 0))
+        self.param_panel = ParamMapPanel(self, pdkpage)
         ttk.Label(pdkpage, textvariable=self.binding_status, wraplength=315, foreground=fw.WARN).pack(fill='x', pady=8)
         self.pages = ttk.Notebook(right)
         self.pages.pack(fill='both', expand=True, padx=(12, 0))
-        self.viewer = CircuitViewer(self.pages)
-        self.pages.add(self.viewer, text='Circuit graph')
+        # page order: the topology first, then the wired circuit graph, the device table and the optional analysis
+        # tools (folded). The structure notes (mechanism, calibration, reference data) are a dialog of the topology page.
         from .topology_view import TopologyViewer
-        self.topology = TopologyViewer(self.pages)
+        from .graphview import DeviceTable, GraphViewer
+        from .ui_guide import open_guide
+        from . import ui_advanced
+        self.topology = TopologyViewer(self.pages, on_guide=lambda: open_guide(self))
         self.pages.add(self.topology, text='Topology')
-        self.guide_pages = ttk.Notebook(self.pages)
-        self.pages.add(self.guide_pages, text='Architecture guide')
-        self.concept = ConceptViewer(self.guide_pages)
-        self.guide_pages.add(self.concept, text='Concept diagram')
-        self.guide = self._text_page(self.guide_pages, 'Mechanism and qualification')
-        tools_page = self.tools_page = ttk.Frame(self.pages, padding=12)
-        self.pages.add(tools_page, text='Analysis and outputs')
-        ttk.Label(tools_page, text='Analysis uses the generated graph and a new output folder.', wraplength=600).pack(anchor='w')
-        toolbar = ttk.Frame(tools_page)
-        toolbars = [('Analyze passive port', 'z11'), ('Export bank workbook', 'caplab'), ('Optimize current controls', 'optimizer'), ('Build VCO testbench', 'isf')]
-        toolbuttons = []
-        for label, tool in toolbars:
-            button = ttk.Button(toolbar, text=label, command=lambda tool=tool: self.run_tool(tool))
-            button.pack(side='left', padx=(0, 4))
-            toolbuttons.append(button)
-        toolbar.pack(fill='x', pady=8)
-        self.tool_buttons = toolbuttons
-        self.tb_level = tk.StringVar(value='L-d')
-        levelbar = ttk.Frame(tools_page)
-        levelbar.pack(fill='x', pady=(0, 6))
-        ttk.Label(levelbar, text='Testbench level').pack(side='left')
-        ttk.Combobox(levelbar, textvariable=self.tb_level, state='readonly', width=6,
-                     values=('L-a', 'L-b', 'L-c', 'L-d')).pack(side='left', padx=6)
-        ttk.Label(levelbar, text='DUT export / TB fixture / oscillator test / ISF Explorer').pack(side='left')
-        livebar = ttk.Frame(tools_page)
-        livebar.pack(fill='x', pady=(0, 8))
-        for label, tool in [('Measure HB and noise', 'simulate'), ('Measure bank admittance', 'bank_ac')]:
-            button = ttk.Button(livebar, text=label, command=lambda tool=tool: self.run_tool(tool))
-            button.pack(side='left', padx=(0, 4))
-            self.tool_buttons.append(button)
-        ttk.Label(tools_page, text='Optimization measures selected controls; full tuning coverage requires a separate sweep.', wraplength=600, foreground=fw.WARN).pack(anchor='w', pady=4)
-        opt = ttk.Frame(tools_page)
-        opt.pack(fill='x', pady=4)
-        self.opt_parameter = tk.StringVar(value='core_width_scale')
-        self.opt_low = tk.StringVar(value='0.9')
-        self.opt_high = tk.StringVar(value='1.1')
-        self.opt_budget = tk.StringVar(value='4')
-        ttk.Combobox(opt, textvariable=self.opt_parameter, values=['core_width_scale', 'L_scale', 'bank_cap_scale', 'aux_cap_scale', 'loss_scale', 'k_scale'], state='readonly', width=20).grid(row=0, column=0, columnspan=2, sticky='w')
-        for column, (label, var) in enumerate([('Minimum', self.opt_low), ('Maximum', self.opt_high), ('Sample budget', self.opt_budget)]):
-            ttk.Label(opt, text=label).grid(row=1, column=column*2, sticky='w', pady=4)
-            ttk.Entry(opt, textvariable=var, width=7).grid(row=1, column=column*2+1, padx=4)
-        ac = ttk.Frame(tools_page)
-        ac.pack(fill='x', pady=4)
-        self.ac_bank = tk.StringVar(value='main')
-        self.ac_codes = tk.StringVar(value='0,15')
-        self.ac_frequencies = tk.StringVar(value='5,10,15,20,25')
-        ttk.Label(ac, text='AC bank / codes').grid(row=0, column=0, sticky='w')
-        self.ac_bank_box = ttk.Combobox(ac, textvariable=self.ac_bank, values=['main'], state='readonly', width=7)
-        self.ac_bank_box.grid(row=0, column=1, padx=4)
-        ttk.Entry(ac, textvariable=self.ac_codes, width=20).grid(row=0, column=2)
-        ttk.Label(ac, text='AC frequency (GHz)').grid(row=1, column=0, sticky='w', pady=4)
-        ttk.Entry(ac, textvariable=self.ac_frequencies, width=30).grid(row=1, column=1, columnspan=2, sticky='ew')
-        ttk.Label(tools_page, text='Passive projections are separate from measured AC. Two excitations per code preserve the full admittance matrix.', wraplength=600, foreground=fw.WARN).pack(anchor='w', pady=(4, 12))
-        self.artifacts = tk.Text(tools_page, wrap='word', spacing1=2, spacing3=2, height=15, padx=8, pady=8)
-        self.artifacts.pack(fill='both', expand=True)
-        self.artifacts.configure(state='disabled')
+        self.viewer = GraphViewer(self.pages, on_refresh=self._show_circuit)
+        self.pages.add(self.viewer, text='Circuit graph')
+        self.devices = DeviceTable(self.pages, open_graph=self._open_in_graph)
+        self.pages.add(self.devices, text='Devices and nets')
+        self.pages.add(ui_advanced.build(self, self.pages), text='Advanced tools (optional)')
+        self._circuit_pending = None
+        self._circuit_delay = 0
+        self.hierarchy.trace_add('write', lambda *a: self._schedule_circuit())
+        self.binding_status.trace_add('write', lambda *a: self._schedule_circuit())
         foot = ttk.Frame(frame)
         foot.grid(row=4, column=0, sticky='ew', pady=(8, 4))
         self.status_chip = fw.StatusChip(foot)
@@ -407,10 +372,9 @@ class StudioApp:
         self.status_chip._msg.configure(wraplength=max(320, self.root.winfo_width()-600))
 
     def _show_empty_state(self):
-        self.viewer.canvas.delete('all')
-        self.viewer.count.configure(text='')
-        self.viewer._detail('Choose a family or load the synthetic example to inspect connections.')
-        self.empty_state = ttk.Frame(self.viewer, padding=24, style='Panel.TFrame')
+        self.topology.clear()
+        self.pages.select(self.topology)
+        self.empty_state = ttk.Frame(self.topology, padding=24, style='Panel.TFrame')
         self.empty_state.place(relx=.5, rely=.42, anchor='center')
         ttk.Label(self.empty_state, text='Explore an LC VCO topology', style='Title.TLabel').pack(pady=8)
         ttk.Label(self.empty_state, text='Load a synthetic example or choose a family above.',
@@ -449,17 +413,6 @@ class StudioApp:
         canvas.bind('<Button-5>', lambda e: canvas.yview_scroll(3, 'units'))
         return wrapper, content
 
-    def _text_page(self, notebook, title):
-        frame = ttk.Frame(notebook)
-        text = tk.Text(frame, wrap='word', spacing1=2, spacing3=2, padx=16, pady=12, relief='flat', width=50)
-        scroll = ttk.Scrollbar(frame, command=text.yview)
-        text.configure(yscrollcommand=scroll.set)
-        scroll.pack(side='right', fill='y')
-        text.pack(fill='both', expand=True)
-        text.configure(state='disabled')
-        notebook.add(frame, text=title)
-        return text
-
     def _set_text(self, widget, text):
         widget.configure(state='normal')
         widget.delete('1.0', 'end')
@@ -469,8 +422,7 @@ class StudioApp:
     def _changed(self):
         if not self._loading:
             self.revision += 1
-            if hasattr(self, 'viewer'):
-                self.viewer.source_note.set('Template or last generated graph; regenerate to apply edited parameters.')
+            self._schedule_circuit(300)     # the draft graph follows the inputs (debounced; Redraw redraws now)
 
     def _models_changed(self, _event=None):
         if self.model_text.edit_modified():
@@ -520,6 +472,7 @@ class StudioApp:
             self.extra_project.pop('magnetics', None)
         self._update_passive_summary()
         self._changed()
+        self._schedule_circuit()
 
     def _model_states(self):
         """{magnet: short model state} of the non-ideal pre-simulation models (``quick ΔL -3 %``, ``EM✓``,
@@ -566,8 +519,8 @@ class StudioApp:
             self.summary.configure(text='')
             self.current_variant = {}
             self.topology.clear()
-            for viewer in (self.viewer, self.concept):
-                viewer.canvas.delete('all')
+            self.viewer.clear()
+            self.devices.clear()
             self.status.set('No structure pack installed: launch pack list / launch pack install')
             return
         if self.family_id is None:
@@ -635,9 +588,11 @@ class StudioApp:
             display = copy.deepcopy(display)
             display['graph']['naming'] = 'v2'
             naming.rename_graph(display['graph'], self.family_id, self.variant_id.get())
-        self.viewer.set_graph(display['graph'])
-        self.concept.set_variant(display)
-        self.topology.set_variant(self.family_id, self.variant_id.get(), display['graph'])
+        self.topology.set_variant(self.family_id, self.variant_id.get(), display['graph'],
+                                  name=self.current_variant.get('name'))
+        if not self._loading:
+            self.pages.select(self.topology)     # a new structure opens on its topology
+        self._schedule_circuit()
 
     def _build_fields(self):
         from . import catalog
@@ -696,19 +651,51 @@ class StudioApp:
             ttk.Label(self.register_frame, text='Main tuning only', wraplength=290, foreground=fw.DIM).grid(row=8, column=0, sticky='w', pady=(8, 0))
 
     def _update_guide(self):
-        v = self.current_variant
-        rows = [v.get('name', self.variant_id.get()), '', v.get('description', '')]
-        for key, label in [('features', 'Features'), ('connections', 'Connectivity'), ('calibration', 'Calibration'), ('reference_data', 'Reference conditions'), ('provenance', 'Provenance')]:
-            rows.extend(['', label])
-            value = v.get(key)
-            if value is None:
-                rows.append('Not supplied.')
-            elif isinstance(value, str):
-                rows.append(value)
-            else:
-                rows.append(json.dumps(value, ensure_ascii=False, indent=2))
-        rows.extend(['', 'Synthetic examples are not performance evidence for a target device binding.'])
-        self._set_text(self.guide, '\n'.join(rows))
+        """Refresh the Structure notes dialog when it is open (ui_guide.py)."""
+        from .ui_guide import refresh_guide
+        refresh_guide(self)
+
+    def _schedule_circuit(self, delay=0):
+        """Redraw the circuit graph / device table: at once when the event is handled (variant, hierarchy, magnets,
+        binding) or ``delay`` ms after the last input edit (debounce)."""
+        if not hasattr(self, 'devices'):
+            return
+        pending = getattr(self, '_circuit_pending', None)
+        if pending is not None:
+            if delay and not self._circuit_delay:
+                return                  # an immediate redraw is queued: it covers this edit
+            self.root.after_cancel(pending)
+        self._circuit_delay = delay
+        self._circuit_pending = (self.root.after(delay, self._show_circuit) if delay
+                                 else self.root.after_idle(self._show_circuit))
+
+    def _show_circuit(self, generated=None):
+        if getattr(self, '_circuit_pending', None) is not None:
+            try:
+                self.root.after_cancel(self._circuit_pending)
+            except tk.TclError:
+                pass
+        self._circuit_pending = None
+        if self.family_id is None:
+            return
+        if generated is None and self.generated_dir is not None and self.generated_revision == self.revision \
+                and (self.generated_dir / 'graph.json').exists():
+            generated = self.generated_dir           # nothing edited since the generation: draw what was generated
+        from .graphview import app_design
+        try:
+            design, ctx, note = app_design(self, generated)
+        except Exception as error:  # noqa: BLE001 - the drawing never blocks the Studio
+            self.viewer.source_note.set('The circuit graph cannot be drawn: %s' % error)
+            self._log('WARN', 'Circuit graph: %s' % error)
+            return
+        self.viewer.set_design(design, ctx)
+        self.viewer.source_note.set(note)
+        self.devices.set_design(design, ctx)
+
+    def _open_in_graph(self, path, name):
+        """Device table double-click: show the row's cell in the circuit graph with the instance selected."""
+        self.pages.select(self.viewer)
+        self.viewer.show_path(path, select=name)
 
     def _collect_array_options(self, project):
         from math import isfinite
@@ -768,7 +755,7 @@ class StudioApp:
         self._collect_array_options(project)
         if self.bank_style.get() != BANK_STYLE_PER_REGISTER:
             project['bank_style'] = self.bank_style.get()
-        return project
+        return self.worklib.to_project(project)
 
     def apply_project(self, project):
         from . import bank_device
@@ -805,7 +792,7 @@ class StudioApp:
             for key in ('workspace', 'target_library', 'target_cell', 'output_root'):
                 if key in project:
                     getattr(self, key).set(project[key])
-            self.extra_project = {key: copy.deepcopy(value) for key, value in project.items() if key not in ('switch_device', 'family', 'variant', 'binding', 'parameters', 'registers', 'workspace', 'target_library', 'target_cell', 'output_root')}
+            self.extra_project = {key: copy.deepcopy(value) for key, value in project.items() if key not in ('switch_device', 'family', 'variant', 'binding', 'parameters', 'registers', 'workspace', 'target_library', 'target_cell', 'output_root', 'work_library')}
             self.switch_device.set(project.get('switch_device') or '')
             self.extra_project.setdefault('naming', 'v1')
             self.hierarchy.set(project.get('hierarchy', 'flat'))
@@ -815,6 +802,7 @@ class StudioApp:
             for key, var in self.array_vars.items():
                 var.set(str(switch.get(key, cap.get(key, ''))))
             self._apply_binding(project.get('binding', self.binding))
+            self.worklib.from_project(project)
             self._update_passive_summary()
         finally:
             self._loading = False
@@ -902,7 +890,8 @@ class StudioApp:
         if not workspace:
             self._error(ValueError('Provide a workspace'))
             return
-        self._start('Resolve terminals and CDF', lambda cancel, log: pdk.resolve_binding(workspace, roles, model_includes=includes), self._apply_binding)
+        self._start('Resolve terminals and CDF', lambda cancel, log: pdk.resolve_binding(workspace, roles, model_includes=includes),
+                    lambda b: self._apply_binding(b) if self.worklib.confirm_binding_change(b) else None)
 
     def _binding_vdd(self):
         """Start VDD of the active binding (pdkreg.supply default), None without a bound PDK."""
@@ -964,6 +953,8 @@ class StudioApp:
             if isinstance(getattr(self, 'parameter_defaults', None), dict):
                 self.parameter_defaults['vdd'] = vdd
         self._status_pdk()
+        if getattr(self, 'param_panel', None) is not None:
+            self.param_panel.refresh()
         unresolved = binding.get('unresolved', [])
         if unresolved or binding.get('status') != 'resolved':
             self.binding_status.set('Unresolved: ' + '; '.join(str(row.get('role', '')) + ' ' + str(row.get('reason', row)) if isinstance(row, dict) else str(row) for row in unresolved)[:1000])
@@ -990,6 +981,8 @@ class StudioApp:
         if path:
             try:
                 binding = read_json(path, 'vco.binding.v1')
+                if not self.worklib.confirm_binding_change(binding):
+                    return
                 self._binding_workspace(binding)
                 self._apply_binding(binding)
                 self._log('INFO', 'Loaded binding: ' + path)
@@ -1023,11 +1016,25 @@ class StudioApp:
         try:
             from . import pdkreg
             binding, path = pdkreg.load_binding(self.registered_pdk.get())
+            if not self.worklib.confirm_binding_change(binding):
+                return
+            binding = self.param_overrides(binding, self.registered_pdk.get())
             self._binding_workspace(binding)
             self._apply_binding(binding)
             self._log('INFO', 'Loaded registered binding: %s (%s)' % (self.registered_pdk.get(), path))
         except Exception as error:
             self._error(error)
+
+    def override_dir(self):
+        """User parameter-mapping overrides (pdkparams.save_override): <runtime>/pdk-param-overrides."""
+        return self.runtime / 'pdk-param-overrides'
+
+    def param_overrides(self, binding, pid):
+        from . import pdkparams, pdkreg
+        out, path = pdkparams.apply_overrides(binding, self.override_dir(), pdkreg.canonical(pid) or pid)
+        if path:
+            self._log('INFO', 'Applied the user parameter-mapping override %s' % path)
+        return out
 
     def _show_report(self, title, text):
         window = tk.Toplevel(self.root)
@@ -1092,9 +1099,23 @@ class StudioApp:
                 raise ValueError('Binding unresolved; read the actual masters / CDF and resolve the model mapping first (not needed for Spectre files only)')
             from .pdkreg import workspace_of
             bws = workspace_of(self.binding)
-            if native_ok and bws and Path(bws).resolve() != Path(project['workspace']).resolve():
+            if native_ok and bws and not self.worklib.record and Path(bws).resolve() != Path(project['workspace']).resolve():
                 self._log('INFO', 'Workspace %s differs from the binding\'s %s: building in the current workspace (its cds.lib must define the PDK libraries)'
                           % (project['workspace'], bws))
+            wl_target, conflicts = self.worklib.export_target(project['target_cell'])
+            if wl_target and (project['target_library'] != wl_target['library']
+                              or Path(project['workspace'] or '/').resolve() != Path(wl_target['workspace']).resolve()):
+                wl_target, conflicts = None, []     # the user typed another library / workspace: no work-library export
+            if execute_native and wl_target and conflicts:
+                if not self.worklib.ask('Cells exist in the work library', 'Work library %s already has: %s\nReplace them? '
+                                        '(No cancels this build; you can change the output cell name.)'
+                                        % (wl_target['library'], ', '.join(conflicts[:12]) + (' …' if len(conflicts) > 12 else ''))):
+                    self._log('INFO', 'Cancelled: %s in work library %s not replaced' % (', '.join(conflicts), wl_target['library']))
+                    return
+                wl_target['overwrite'] = True
+            if native_ok and not wl_target:
+                self._log('INFO', 'No work library: the native build goes to library %s (choose a work library on the '
+                          'Device binding page to build straight into a library of your workspace)' % project['target_library'])
             output = Path(project['output_root']).expanduser().resolve() / (dt.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + self.window_id + '-' + uuid.uuid4().hex[:6])
             if output == INSTALL_ROOT or INSTALL_ROOT in output.parents:
                 raise ValueError('Choose an output folder outside the program directory')
@@ -1113,7 +1134,10 @@ class StudioApp:
             if not native_ok:
                 log('Spectre files only (no workspace / library / cell given: no native build scripts)')
                 return {'output': str(output), 'manifest': manifest, 'native': {}, 'revision': revision}
-            target = {'workspace': project['workspace'], 'library': project['target_library'], 'cell': project['target_cell']}
+            target = wl_target or {'workspace': project['workspace'], 'library': project['target_library'], 'cell': project['target_cell']}
+            if wl_target:
+                log('Writing into work library %s (%s)%s' % (target['library'], target['workspace'],
+                                                             ', replacing cells of the same names' if target.get('overwrite') else ''))
             log('Building in native workspace (packaged hierarchy, paper-style top level)' if execute_native else 'Exporting native build scripts')
             receipt = native.export_generated(output, target, output / 'native', execute=execute_native,
                                               cancel_event=cancel)
@@ -1123,10 +1147,8 @@ class StudioApp:
     def _generated(self, result):
         self.generated_dir = Path(result['output'])
         self.generated_revision = result['revision']
-        graph_path = self.generated_dir / 'graph.json'
-        if graph_path.exists():
-            self.viewer.set_graph(json.loads(graph_path.read_text(encoding='utf-8')))
-            self.viewer.source_note.set('Generated graph: ' + self.generated_dir.name + '; performance requires measurement.')
+        if (self.generated_dir / 'graph.json').exists():
+            self._show_circuit(self.generated_dir)
         self._set_text(self.artifacts, json.dumps(result, ensure_ascii=False, indent=2))
         self._log('INFO', 'Outputs: ' + str(self.generated_dir))
         if result.get('cancelled'):
@@ -1348,6 +1370,12 @@ class StudioApp:
                 except tk.TclError:
                     pass
                 self.poll_id = None
+            if getattr(self, '_circuit_pending', None):
+                try:
+                    self.root.after_cancel(self._circuit_pending)
+                except tk.TclError:
+                    pass
+                self._circuit_pending = None
             self.job_token += 1
             self.cancel_event.set()
 

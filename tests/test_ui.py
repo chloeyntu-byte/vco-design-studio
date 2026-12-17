@@ -96,12 +96,12 @@ class ActualTkTests(unittest.TestCase):
                 self.root.update()
                 self.assertEqual(self.app.variant_id.get(), entry['id'])
                 self.assertEqual(set(self.app.register_vars), {'main'})
-                labels = {self.app.concept.canvas.itemcget(item, 'text')
-                          for item in self.app.concept.canvas.find_withtag('label')}
-                self.assertIn('MN1 nmos', labels)
-                self.assertIn('ICT / main', labels)
-                self.assertEqual('MB nmos' in labels, entry['id'] == 'tail')
+                self.assertEqual(self.app.pages.select(), str(self.app.topology))   # a structure opens on its topology
+                self.root.update()
                 self.assertTrue(self.app.viewer.canvas.find_all())
+                self.assertEqual(self.app.viewer.cell_name, self.app.viewer.design['top'])
+                top = self.app.viewer.design['cells'][self.app.viewer.design['top']]
+                self.assertEqual('MB' in {i['name'] for i in top['instances']}, entry['id'] == 'tail')
                 p = self.app.collect_project()
                 p['registers']['main'] = {'bits':3,'value':2}
                 p['tools'] = {'spectre':'/explicit/solver'}
@@ -114,13 +114,81 @@ class ActualTkTests(unittest.TestCase):
         self.pump(timeout=.15)
         self.assertTrue(self.app.log_text.winfo_ismapped())
         self.assertLessEqual(self.app.log_text.winfo_rooty()+self.app.log_text.winfo_height(), self.root.winfo_rooty()+self.root.winfo_height())
-        self.assertGreater(self.app.viewer.canvas.winfo_width(), 400)
-        self.app.pages.select(self.app.topology)
-        self.pump(timeout=.15)
         self.assertGreater(self.app.topology.canvas.winfo_width(), 400)
+        self.app.pages.select(self.app.viewer)
+        self.pump(timeout=.15)
+        self.assertGreater(self.app.viewer.canvas.winfo_width(), 400)
         self.app.settings.select(1)
         self.root.update()
         self.assertTrue(self.app.roles_frame.winfo_ismapped())
+
+    def test_page_order_guide_and_advanced_tools(self):
+        app = self.app
+        titles = [app.pages.tab(t, 'text') for t in app.pages.tabs()]
+        self.assertEqual(titles, ['Topology', 'Circuit graph', 'Devices and nets', 'Advanced tools (optional)'])
+        self.assertEqual(app.pages.select(), str(app.topology))
+        self.assertFalse(hasattr(app, 'concept'))                       # the concept diagram is gone
+        app.load_example()
+        app.topology.guide_button.invoke()
+        self.root.update()
+        text = app.guide_text.get('1.0', 'end')
+        self.assertIn(app.current_variant.get('name'), text)
+        self.assertIn('Use and calibration', text)
+        app.guide_window.destroy()
+        # advanced tools: folded by default, the receipt box always shown
+        app.pages.select(app.tools_page)
+        self.pump(timeout=.1)
+        self.assertFalse(app.advanced_body.winfo_ismapped())
+        self.assertTrue(app.artifacts.winfo_ismapped())
+        self.assertEqual(len(app.tool_buttons), 6)
+        app.set_advanced_open(True)
+        self.pump(timeout=.1)
+        self.assertTrue(app.advanced_body.winfo_ismapped())
+        self.assertTrue(all(b.winfo_ismapped() for b in app.tool_buttons))
+
+    def test_circuit_graph_hierarchy_and_device_panel(self):
+        app = self.app
+        from vco_studio import pdkreg
+        app.load_example()
+        app._apply_binding(pdkreg.load_binding('demo_a')[0])
+        self.pump(timeout=.3)
+        v = app.viewer
+        paths = [row[0] for row in v.rows]
+        self.assertIn('TOP/GM', paths)
+        self.assertIn('TOP/CT_MAIN', paths)
+        self.assertFalse([p for p in paths if 'Active_TOP' in p or 'Passive_TOP' in p])   # flat packaging only
+        self.assertTrue(v.show_path('TOP/GM'))
+        v.select_device('MN1')
+        info = v.info.get('1.0', 'end')
+        self.assertIn('example_devices / demo_nmos / symbol', info)
+        self.assertIn('TOP/GM/MN1', info)
+        self.assertIn('Parameters (generated value -> PDK parameter name)', info)
+        v.show_path('TOP')
+        v.select_device('L_TANK')
+        info = v.info.get('1.0', 'end')
+        self.assertIn('differential_inductor', info)                    # the Flux structure of the magnet
+        self.assertIn('ideal', info)                                    # the pre-simulation model tier
+        v.select_net('OUTP')
+        self.assertIn('Connections', v.info.get('1.0', 'end'))
+        v.show_shorts.set(True)
+        v._shorts_toggled()
+        v.show_shorts.set(False)
+        v._shorts_toggled()
+        v.zoom(1.25)
+        v.fit(True)
+        # editing an input redraws the draft after a short debounce (no Redraw needed)
+        v.show_path('TOP/CT_MAIN')
+        before = v.design
+        name = next(iter(app.parameter_vars))
+        app.parameter_vars[name].set(str(float(app.parameter_vars[name].get()) * 1.01))
+        self.pump(lambda: v.design is not before, timeout=3)
+        self.assertEqual(v.path, 'TOP/CT_MAIN')
+        app.pages.select(app.devices)
+        self.pump(timeout=.1)
+        self.assertTrue(app.devices.tree.get_children())
+        app._open_in_graph('TOP/GM', 'MN2')
+        self.assertEqual(v.path, 'TOP/GM')
+        self.assertEqual(app.pages.select(), str(v))
 
     def test_frozen_background_result_and_cancel(self):
         applied=[]

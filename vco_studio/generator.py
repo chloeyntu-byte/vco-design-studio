@@ -4,7 +4,7 @@ from pathlib import Path
 from .common import ROOT,read_json,write_json,sha256,electrical_hash,evaluate_expression,format_number
 from .catalog import get_variant,default_project,LEGACY_BANK_STYLE
 from .fabrication import LEGACY_CAPACITOR,refresh_binding
-from . import bank_device, naming, resistors
+from . import bank_device, naming, pdkparams, resistors
 from . import packs as _packs
 from .identities import binding_identity, physical_hash, binding_hash as _binding_hash, model_identity as _model_identity
 from .site import resolve as resolve_path
@@ -878,7 +878,7 @@ def emit_circuit(graph,binding):
                 b=binding['roles'][inst.get('binding_role') or role];model=inst.get('model_override') or b['model'];order=b.get('netlist_terminal_order',list(nodes))
                 mapping=b.get('netlist_parameter_map',b.get('parameter_map',{}));outparams=copy.deepcopy(b.get('netlist_defaults',b.get('defaults',{})))
                 # Geometry of a different capacitor/resistor model must use its characterized target seed.
-                transfer=bank_device.netlist_parameters(inst)
+                transfer=pdkparams.netlist_values(b,bank_device.netlist_parameters(inst))  # FinFET fin rule only
                 for key,val in transfer.items():
                     if key in mapping:outparams[mapping[key]]=val
                     elif key in b.get('passthrough_parameters',[]):outparams[key]=val

@@ -1,0 +1,343 @@
+"""Work library (vco_studio/worklib.py): cds.lib parsing, technology attachment, PDK lock, export target, Flux env.
+
+The workspaces are synthetic folders: fictional technology libraries (``example_tech`` is an alias of the shipped
+demo_a binding, ``demo_b_tech`` the technology library of the test-only demo_b binding)."""
+import fixture_env  # noqa: F401 - test bindings, no user site
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from vco_studio import catalog, native, passive_em, pdk, worklib
+from vco_studio.common import ROOT
+
+
+def oa_library(path, tech):
+    """A directory that looks like an OA library attached to ``tech`` (data.dm carries the techLibName attribute)."""
+    p = Path(path)
+    p.mkdir(parents=True)
+    (p / 'cdsinfo.tag').write_text('CDSLIBRARY\nNAMESPACE LibraryUnix\n')
+    if tech:
+        (p / 'data.dm').write_bytes(b'gE#\x00\x0222.60.007\x00techLibName\x00\x00\x07' + tech.encode() + b'\x00cdfData\x00')
+    return p
+
+
+class Workspace:
+    def __init__(self, tech='example_tech'):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.root = root
+        (root / 'pdk').mkdir()
+        oa_library(root / 'pdk' / 'example_tech', None)
+        (root / 'pdk' / 'example_tech' / 'tech.db').write_bytes(b'x')
+        (root / 'site').mkdir()
+        (root / 'site' / 'cds.lib').write_text('DEFINE example_tech ../pdk/example_tech\nDEFINE gone /nonexistent/gone\n')
+        (root / 'ws').mkdir()
+        oa_library(root / 'ws' / 'My Lib', tech)
+        oa_library(root / 'ws' / 'OTHER', 'demo_b_tech')
+        (root / 'ws' / 'cds.lib').write_text(
+            '-- comment\nSOFTINCLUDE /nonexistent/cds.lib\nINCLUDE "%s"\nDEFINE WORK "%s"   # quoted path with a space\n'
+            'DEFINE OTHER ./OTHER\nUNDEFINE gone\n' % (root / 'site' / 'cds.lib', root / 'ws' / 'My Lib'))
+        self.cds = root / 'ws' / 'cds.lib'
+
+    def close(self):
+        self.tmp.cleanup()
+
+
+class ShippedExampleTests(unittest.TestCase):
+    def test_example_work_library_locks_demo_a(self):
+        """examples/make_work_library.py (README): MY_VCO_LIB is attached to example_tech, an alias of demo_a."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('make_work_library', ROOT / 'examples' / 'make_work_library.py')
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        cds = helper.make(Path(folder.name) / 'example-workspace')
+        rows = {r['name']: r['kind'] for r in worklib.libraries(cds)}
+        self.assertEqual(rows, {'MY_VCO_LIB': 'design', 'example_tech': 'pdk'})
+        rec = worklib.describe(cds, 'MY_VCO_LIB', probe=False)
+        self.assertEqual((rec['tech_library'], rec['pdk'], rec['pdk_match']['how'], rec['locked']),
+                         ('example_tech', 'demo_a', 'alias', True))
+
+
+class CdsLibTests(unittest.TestCase):
+    def setUp(self):
+        self.ws = Workspace()
+
+    def tearDown(self):
+        self.ws.close()
+
+    def test_entries_follow_include_and_quotes(self):
+        e = {x['name']: x for x in worklib.cds_entries(self.ws.cds)}
+        self.assertEqual(set(e), {'example_tech', 'WORK', 'OTHER'})
+        self.assertEqual(e['WORK']['path'], str((self.ws.root / 'ws' / 'My Lib').resolve()))
+        self.assertEqual(e['example_tech']['path'], str((self.ws.root / 'pdk' / 'example_tech').resolve()))
+        self.assertTrue(e['OTHER']['exists'])
+        # agrees with the native exporter's reader
+        self.assertEqual({k: v['path'] for k, v in e.items()}, native.cds_libraries(self.ws.cds))
+
+    def test_select_and_libraries(self):
+        self.assertEqual(worklib.select(self.ws.root / 'ws')['cds_lib'], str(self.ws.cds.resolve()))
+        with self.assertRaises(ValueError):
+            worklib.select(self.ws.root / 'pdk')
+        rows = worklib.libraries(self.ws.cds)
+        self.assertEqual([r['name'] for r in rows if r['kind'] == 'design'], ['OTHER', 'WORK'])
+        self.assertEqual(next(r for r in rows if r['name'] == 'example_tech')['kind'], 'pdk')
+
+    def test_tech_static_and_match(self):
+        self.assertEqual(worklib.tech_static(self.ws.root / 'ws' / 'My Lib'), 'example_tech')
+        self.assertEqual(worklib.tech_static(self.ws.root / 'pdk' / 'example_tech'), 'example_tech')   # own tech.db
+        self.assertIsNone(worklib.tech_static(self.ws.root / 'nothing'))
+        m = worklib.match_pdk('example_tech')
+        self.assertEqual((m['pdk'], m['how']), ('demo_a', 'alias'))          # pdk.aliases of the shipped binding
+        m = worklib.match_pdk('demo_b_tech')
+        self.assertEqual((m['pdk'], m['how']), ('demo_b', 'technology library'))
+        self.assertEqual(worklib.match_pdk('Example-Tech')['pdk'], 'demo_a')   # fuzzy: case, '-' / '_'
+        m = worklib.match_pdk('unknown_tech')
+        self.assertIsNone(m['pdk'])
+        self.assertEqual(m['candidates'], [])
+        # every demo binding uses the device library example_devices: that name alone is ambiguous
+        m = worklib.match_pdk('example_devices')
+        self.assertEqual((m['pdk'], m['how']), (None, 'ambiguous'))
+
+    def test_describe_apply_lock(self):
+        rec = worklib.describe(self.ws.cds, 'WORK', probe=False)
+        self.assertEqual((rec['tech_library'], rec['tech_source'], rec['pdk'], rec['locked']),
+                         ('example_tech', 'static', 'demo_a', True))
+        with self.assertRaises(ValueError):
+            worklib.describe(self.ws.cds, 'NOPE', probe=False)
+        project = catalog.default_project('class_b', 'nmos', binding='demo_a')
+        out = worklib.apply(project, rec)
+        self.assertEqual((out['workspace'], out['target_library']), (str(self.ws.root / 'ws'), 'WORK'))
+        self.assertTrue(out['work_library']['locked'])
+        self.assertEqual(out['binding'], project['binding'])           # same PDK: the binding is kept
+        other = worklib.describe(self.ws.cds, 'OTHER', probe=False)
+        with self.assertRaises(ValueError):
+            worklib.apply(project, other)                                # bound to demo_a, library is demo_b_tech
+        moved = worklib.apply(project, other, rebind=True)
+        self.assertEqual(moved['pdk'], 'demo_b')
+        self.assertTrue(moved['binding'].endswith('demo_b.json'))
+        self.assertEqual(worklib.from_project(moved)['library'], 'OTHER')
+        self.assertIsNone(worklib.from_project({}, site_fallback=False))
+        free = worklib.apply(project, other, lock=False)
+        self.assertFalse(free['work_library']['locked'])
+        self.assertEqual(free['binding'], project['binding'])
+
+    def test_site_default(self):
+        from vco_studio import site
+        cfg = dict(json.loads((Path(__file__).parent / 'fixtures' / 'site.json').read_text()),
+                   work_library={'cds_lib': str(self.ws.cds), 'library': 'WORK'})
+        f = self.ws.root / 'site.json'
+        f.write_text(json.dumps(cfg))
+        self.addCleanup(site.reset_cache)
+        with mock.patch.dict(os.environ, {'VCO_SITE': str(f)}):
+            site.reset_cache()
+            d = worklib.site_default()
+            self.assertEqual((d['library'], d['source']), ('WORK', 'site'))
+            self.assertEqual(worklib.from_project({})['library'], 'WORK')
+            self.assertIsNone(worklib.from_project({}, site_fallback=False))
+        site.reset_cache()
+
+    def test_probe_falls_back_to_static(self):
+        with mock.patch.object(worklib, 'probe_tech', side_effect=RuntimeError('no virtuoso here')):
+            rec = worklib.describe(self.ws.cds, 'WORK', probe=True)
+        self.assertEqual((rec['tech_source'], rec['pdk']), ('static', 'demo_a'))
+        self.assertIn('no virtuoso', rec['tech_probe']['error'])
+        fake = {'tech_library': 'demo_b_tech', 'methods': {'techGetTechLibName': 'demo_b_tech'}, 'cells': 0,
+                'receipt': {'log': 'x'}}
+        with mock.patch.object(worklib, 'probe_tech', return_value=fake):
+            rec = worklib.describe(self.ws.cds, 'WORK', probe=True)
+        self.assertEqual((rec['tech_source'], rec['tech_library'], rec['pdk']), ('virtuoso', 'demo_b_tech', 'demo_b'))
+
+    def test_probe_uses_native_profile_and_site_lock(self):
+        """The Virtuoso probe runs through the user's native profile, under the site sim_lock_command prefix."""
+        from vco_studio import site
+        seen = {}
+
+        def fake_run(workspace, body, folder, profile=None, timeout=180, cancel_event=None, ocean=False, lock=None):
+            seen.update(workspace=workspace, profile=profile, lock=lock)
+            Path(folder).mkdir(parents=True, exist_ok=True)
+            (Path(folder) / 'tech.tsv').write_text('PATH\t/x\ntechGetTechLibName\t"example_tech"\ntechGetTechFile\tnil\n'
+                                                   'techLibName_prop\tnil\nCELLS\t3\n')
+            return {'log': 'ok'}
+        cfg = dict(json.loads((Path(__file__).parent / 'fixtures' / 'site.json').read_text()),
+                   sim_lock_command=['my-lock', 'run', 'eda', '--'])
+        f = self.ws.root / 'site.json'
+        f.write_text(json.dumps(cfg))
+        self.addCleanup(site.reset_cache)
+        profile = {'virtuoso': 'virtuoso', 'runtime_root': str(self.ws.root / 'native')}
+        with mock.patch.dict(os.environ, {'VCO_SITE': str(f)}), mock.patch.object(pdk, 'run_skill', fake_run):
+            site.reset_cache()
+            got = worklib.probe_tech(str(self.ws.root / 'ws'), 'WORK', profile)
+        self.assertEqual(got['tech_library'], 'example_tech')
+        self.assertEqual(got['methods']['techGetTechFile'], None)
+        self.assertEqual(seen['lock'], ['my-lock', 'run', 'eda', '--'])
+        self.assertEqual(seen['profile'], profile)
+
+    def test_export_target_and_conflicts(self):
+        rec = worklib.stored(worklib.describe(self.ws.cds, 'WORK', probe=False))
+        self.assertEqual(worklib.cell_conflicts(rec, 'VCO_A'), [])
+        for name in ('VCO_A', 'VCO_A__core', 'VCO_AB'):
+            (self.ws.root / 'ws' / 'My Lib' / name).mkdir()
+        self.assertEqual(worklib.cell_conflicts(rec, 'VCO_A'), ['VCO_A', 'VCO_A__core'])
+        t = worklib.native_target(rec, 'VCO_A')
+        self.assertEqual(native._target_library(t, self.ws.root / 'out'),
+                         ((self.ws.root / 'ws' / 'My Lib').resolve(), True))
+        refuse = native._library_header('WORK', 'x', ['VCO_A'], True, False)
+        self.assertIn('Refusing existing target cell VCO_A', refuse)
+        self.assertNotIn('ddCreateLib', refuse)
+        self.assertIn('ddDeleteObj', native._library_header('WORK', 'x', ['VCO_A'], True, True))
+
+    def test_flux_env_and_handoff_block(self):
+        rec = worklib.stored(worklib.describe(self.ws.cds, 'WORK', probe=False))
+        project = {'work_library': rec, 'workspace': rec['workspace']}
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for k in ('TFGEN_WORKSPACE', 'TFGEN_CDS_LIB', 'TFGEN_LIBRARY'):
+                os.environ.pop(k, None)
+            env = passive_em.flux_env(project)
+        self.assertEqual(env, {'TFGEN_WORKSPACE': rec['workspace'], 'TFGEN_CDS_LIB': rec['cds_lib'], 'TFGEN_LIBRARY': 'WORK'})
+        with mock.patch.dict(os.environ, {'TFGEN_LIBRARY': 'MINE'}):
+            self.assertNotIn('TFGEN_LIBRARY', worklib.flux_env(rec))
+        self.assertEqual(worklib.handoff_block(rec)['library'], 'WORK')
+        self.assertIsNone(worklib.handoff_block(None))
+
+    def test_cli_set_and_show(self):
+        project = catalog.default_project('class_b', 'nmos', binding='demo_a')
+        p = self.ws.root / 'project.json'
+        p.write_text(json.dumps(project))
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+        run = lambda *a: subprocess.run([str(ROOT / 'launch'), 'worklib'] + list(a), capture_output=True, text=True, env=env)
+        r = run('set', str(p), '--cds-lib', str(self.ws.root / 'ws'), '--library', 'WORK', '--no-probe')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual((out['work_library']['pdk'], out['work_library']['locked']), ('demo_a', True))
+        saved = json.loads(p.read_text())
+        self.assertEqual((saved['target_library'], saved['work_library']['library']), ('WORK', 'WORK'))
+        self.assertTrue(list(self.ws.root.glob('project.json.bak-*')))
+        r = run('set', str(p), '--cds-lib', str(self.ws.cds), '--library', 'OTHER', '--no-probe')
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        r = run('show', str(p))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(json.loads(r.stdout)['agrees'])
+        r = run('libs', str(self.ws.cds))
+        self.assertEqual([x['name'] for x in json.loads(r.stdout)['libraries']][:2], ['OTHER', 'WORK'])
+
+    def test_native_export_defaults_to_work_library(self):
+        """launch native export without --library writes into the project work library (scripts only)."""
+        from vco_studio import generator
+        project = worklib.apply(catalog.default_project('class_b', 'nmos', binding='demo_a'),
+                                worklib.describe(self.ws.cds, 'WORK', probe=False))
+        gen = self.ws.root / 'gen'
+        generator.generate(project, gen)
+        out = self.ws.root / 'native-out'
+        r = subprocess.run([str(ROOT / 'launch'), 'native', 'export', str(gen), '--cell', 'VCO_X', '--output', str(out)],
+                           capture_output=True, text=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        receipt = json.loads(r.stdout)
+        self.assertEqual(receipt['target']['library'], 'WORK')
+        self.assertEqual(Path(receipt['target']['workspace']).resolve(), (self.ws.root / 'ws').resolve())
+        self.assertTrue(receipt['target'].get('work_library'))
+        r = subprocess.run([str(ROOT / 'launch'), 'native', 'export', str(gen), '--cell', 'VCO_Y', '--output',
+                            str(self.ws.root / 'o2'), '--library', 'ELSEWHERE', '--workspace', str(self.ws.root / 'ws')],
+                           capture_output=True, text=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        self.assertFalse(json.loads(r.stdout)['target'].get('work_library'))
+
+
+@unittest.skipUnless(os.environ.get('DISPLAY'), 'Requires actual X11 display')
+class WorkLibUITests(unittest.TestCase):
+    def setUp(self):
+        import tkinter as tk
+        from vco_studio.ui import StudioApp
+        self.ws = Workspace()
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = tk.Tk()
+        self.app = StudioApp(self.root, runtime=Path(self.temp.name) / 'runtime')
+        self.root.update()
+
+    def tearDown(self):
+        self.root.destroy()
+        self.temp.cleanup()
+        self.ws.close()
+
+    def test_pick_lock_confirm_roundtrip(self):
+        app = self.app
+        panel = app.worklib
+        self.assertTrue(panel.load_workspace(str(self.ws.cds)))
+        self.assertTrue(str(panel.library_box.cget('values')[0]).startswith('OTHER'))
+        panel.choose_library('WORK  · design library', probe=False)
+        self.root.update()
+        self.assertEqual(panel.record['pdk'], 'demo_a')
+        self.assertIn('locked by the work library', panel.info.get())
+        self.assertEqual(app.binding['pdk']['id'], 'demo_a')
+        self.assertEqual((app.workspace.get(), app.target_library.get()), (str(self.ws.root / 'ws'), 'WORK'))
+        self.assertTrue(app.param_panel.rows)
+        from vco_studio import pdkreg
+        other, _ = pdkreg.load_binding('demo_b')
+        panel.ask = lambda *a: False
+        self.assertFalse(panel.confirm_binding_change(other))
+        app.registered_pdk.set('demo_b')
+        app.load_registered_binding()
+        self.assertEqual(app.binding['pdk']['id'], 'demo_a')          # refused: still locked
+        panel.ask = lambda *a: True
+        app.load_registered_binding()
+        self.assertEqual(app.binding['pdk']['id'], 'demo_b')
+        self.assertFalse(panel.record['locked'])
+        project = app.collect_project()
+        self.assertEqual(project['work_library']['library'], 'WORK')
+        panel.clear()
+        self.assertNotIn('work_library', app.collect_project())
+        app.apply_project(project)
+        self.assertEqual(app.collect_project()['work_library'], project['work_library'])
+        target, conflicts = panel.export_target(project['target_cell'])
+        self.assertEqual((target['library'], conflicts), ('WORK', []))
+
+    def test_new_pdk_offers_onboarding(self):
+        oa_library(self.ws.root / 'ws' / 'NEWP', 'unknown_tech')
+        with open(self.ws.cds, 'a') as f:
+            f.write('DEFINE NEWP ./NEWP\n')
+        panel = self.app.worklib
+        panel.load_workspace(str(self.ws.root / 'ws'))
+        panel.choose_library('NEWP', probe=False)
+        self.root.update()
+        self.assertIsNone(panel.record['pdk'])
+        self.assertIn('new PDK', panel.info.get())
+        self.assertTrue(panel.onboard_button.winfo_ismapped() or panel.onboard_button.winfo_manager())
+        with mock.patch.object(self.app, 'discover_pdk') as disc:
+            panel.onboard()
+        disc.assert_called_once()
+        self.assertEqual(self.app.role_vars['nmos'][0][0].get(), 'unknown_tech')
+
+    def test_param_panel_edit(self):
+        import copy
+        from vco_studio import pdkreg
+        b, _ = pdkreg.load_binding('demo_a')
+        b = copy.deepcopy(b)
+        b['roles']['res']['provenance'] = {'metadata': {'cdf': {
+            'l': {'type': 'string', 'default': '10u', 'prompt': 'Length'},
+            'w': {'type': 'string', 'default': '2u', 'prompt': 'Width'},
+            'rv': {'type': 'string', 'default': '1k', 'prompt': 'Resistance'}}, 'spectre': {}}}
+        self.app._apply_binding(b)
+        rows = self.app.param_panel.rows
+        i = next(k for k, r in enumerate(rows) if r['role'] == 'res' and r['canonical'] == 'r')
+        self.assertTrue(rows[i]['confirm'])                       # prompt-only match: flagged
+        self.app.param_panel.edit(i, ('rv', ''))
+        self.assertEqual(self.app.binding['roles']['res']['parameter_map']['r'], 'rv')
+        row = next(r for r in self.app.param_panel.rows if r['role'] == 'res' and r['canonical'] == 'r')
+        self.assertFalse(row['confirm'])
+        path = self.app.param_panel.save_override()
+        self.assertTrue(Path(path).is_file())
+        self.assertEqual(Path(path).name, 'demo_a.json')
+        # the override is applied the next time the registered PDK is loaded
+        self.app.registered_pdk.set('demo_a')
+        self.app.load_registered_binding()
+        self.assertEqual(self.app.binding['roles']['res']['parameter_map']['r'], 'rv')
+        self.assertEqual(self.app.binding['parameter_overrides'], str(path))
+
+
+if __name__ == '__main__':
+    unittest.main()

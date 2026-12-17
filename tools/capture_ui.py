@@ -78,18 +78,55 @@ def main():
 
     def capture(name):
         root.update_idletasks()
-        ImageGrab.grab(xdisplay=os.environ['DISPLAY']).save(screenshots / name)
+        image = ImageGrab.grab(xdisplay=os.environ['DISPLAY'])
+        image.crop((0, 0, root.winfo_width(), root.winfo_height())).save(screenshots / name)
 
     try:
         pump()
         capture('empty.png')
         app.load_example()
-        app.pages.select(app.guide_pages)
-        app.guide_pages.select(app.concept)
         pump()
-        app.concept.fit()
+        app.topology.fit()
         pump()
         capture('example.png')
+        app.pages.select(app.viewer)
+        pump()
+        app.viewer.show_path('TOP/CT_MAIN/IB0')
+        app.viewer.select_device('MSW')
+        pump()
+        capture('graph.png')
+        app.pages.select(app.devices)
+        pump()
+        capture('devices.png')
+        app.pages.select(app.tools_page)
+        pump()
+        capture('tools.png')
+        app.pages.select(app.topology)
+        app.topology.guide_button.invoke()
+        app.guide_window.geometry('760x620+420+180')
+        pump(.4)
+        capture('notes.png')
+        app.guide_window.destroy()
+        # a synthetic workspace: a design library attached to the fictional technology library example_tech, which the
+        # example binding demo_a lists as an alias (docs/WORK_LIBRARY.md)
+        workspace = runtime.parent / 'example-workspace'
+        sys.path.insert(0, str(ROOT / 'examples'))
+        from make_work_library import make
+        make(workspace)
+        app.settings.select(1)
+        app.worklib.load_workspace(str(workspace / 'cds.lib'))
+        app.worklib.choose_library('MY_VCO_LIB', probe=False)
+        pump(.4)
+        capture('worklib.png')
+        app.param_panel.tree.see(app.param_panel.tree.get_children()[-1])
+        page_canvas = next(w for w in app.settings.nametowidget(app.settings.select()).winfo_children()
+                           if w.winfo_class() == 'Canvas')
+        page_canvas.yview_moveto(1.0)
+        pump(.4)
+        capture('parammap.png')
+        app.settings.select(0)
+        app.pages.select(app.topology)
+        pump()
         app.generate(False)
         assert app.busy, 'Expected an actual background generation task'
         capture('running.png')
@@ -98,6 +135,7 @@ def main():
             pump(.05)
         assert not app.busy and app.generated_dir, app.status.get()
         app.pages.select(app.viewer)
+        app.viewer.show_path('TOP')
         # Preserve actual messages, abbreviate runtime location for public screenshots.
         app._set_text(app.log_text, app.log_text.get('1.0', 'end').replace(str(runtime), '<runtime>'))
         pump()
@@ -123,7 +161,8 @@ def main():
         pump(1.5)
         capture('passive.png')
         passive.cancel()
-        print('Captured empty, example, running, result, compact, packs and passive; 1280x800 main view fraction=%.3f' % fraction)
+        print('Captured empty, example, graph, devices, tools, notes, worklib, parammap, running, result, compact, packs and '
+              'passive; 1280x800 main view fraction=%.3f' % fraction)
     finally:
         root.destroy()
 
