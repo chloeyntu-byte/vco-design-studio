@@ -1,0 +1,22 @@
+{
+  "schema": "vco.binding.v1",
+  "module_roles": {
+    "array": {
+      "cap": {
+        "library": "example_devices",
+        "cell": "demo_cap",
+        "view": "symbol",
+        "parameter_map": {"l": "l", "w": "w", "m": "multiplier", "nf": "Fingers"},
+        "netlist_parameter_map": {"l": "l", "w": "w", "m": "m", "nf": "nf"},
+        "provenance": {
+          "metadata": {
+            "cdf": {
+              "totalCap": {"type": "string", "default": "24 fF", "prompt": "Total capacitance"},
+              "Fingers": {"type": "int", "default": 2, "prompt": "Number of fingers"}
+            }
+          }
+        }
+      }
+    }
+  }
+}

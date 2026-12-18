@@ -4,7 +4,7 @@ from pathlib import Path
 from .common import ROOT,read_json,write_json,sha256,electrical_hash,evaluate_expression,format_number
 from .catalog import get_variant,default_project,LEGACY_BANK_STYLE
 from .fabrication import LEGACY_CAPACITOR,refresh_binding
-from . import bank_device, naming, pdkparams, resistors
+from . import array_scaling, bank_device, ideal_passive, naming, pdkparams, resistors
 from . import modules as _modules
 from . import packs as _packs
 from .identities import binding_identity, physical_hash, binding_hash as _binding_hash, model_identity as _model_identity
@@ -328,7 +328,7 @@ def split_switch(vals,nf_max):
     vals['nf']=float(nf//k);vals['m']=float(m*k)
     return vals
 
-def _scaled_banks(g,byname,graphs,styles,binding,aspect=None,sw_unit=None):
+def _scaled_banks(g,byname,graphs,styles,binding,aspect=None,sw_unit=None,scaling=None):
     """Per-bit bank cells (docs/SCHEMATIC.md "Bank styles"): CT_R3_<reg> holds one bit cell CT_R3B<k>_<reg> (instance
     IB<k>) per bit instead of 2^k replicated units (bank_style replicate). Bit cell k = the final unit (after every
     scale and override) with one switch of 2^k x the total width (scale_device_width), one bias resistor per side at
@@ -338,7 +338,6 @@ def _scaled_banks(g,byname,graphs,styles,binding,aspect=None,sw_unit=None):
     from the model formula). The unit CT_R3U_<reg> leaves the graph."""
     fab=((binding.get('fabrication') or {}).get('fixed_cap') if isinstance(binding,dict) else None)
     roles=binding.get('roles',{}) if isinstance(binding,dict) else {}
-    native_cap = (binding.get('native_capacitor') or {}).get('mom', {}) if isinstance(binding, dict) else {}
     invs={}
     def inv_cell(factor):
         if factor==1:return 'inv'
@@ -357,29 +356,33 @@ def _scaled_banks(g,byname,graphs,styles,binding,aspect=None,sw_unit=None):
         unit=byname.get('CT_R3U_'+reg);bank=byname.get('CT_R3_'+reg)
         if not unit or not bank:raise ValueError('bank_style scaled: no unit/bank subcircuit for register '+reg)
         bits=len([x for x in bank['ports'] if re.fullmatch(r'B\d+',x['name'])])
+        explicit = (scaling or {}).get(array_scaling.module_for(reg), {})
         cells=[]
         for k in range(bits):
             f=2**k;cell=copy.deepcopy(unit);cell['name']='CT_R3B%d_%s'%(k,reg);cell['bit']=k;cell['factor']=f
             parallel_caps = []
             for x in cell['instances']:
                 vals=x['parameters']
+                if _modules.slot_for(array_scaling.module_for(reg), x['role']) in explicit:
+                    continue
                 if x['role']=='cap' and style=='scaled' and f>1:
                     scale_cap_strip(vals,f,roles.get(_module_role(x,'cap'),{}) if not x.get('ideal') else {},fab,aspect)
                 elif x['role']=='cap':
                     role = x.get('binding_role') or x['role']
                     cap_binding = roles.get(role, {})
-                    if (style == 'replicate_mcap' and not x.get('ideal') and role == native_cap.get('role')
-                            and 'm' not in cap_binding.get('netlist_parameter_map', {})):
-                        # A native MOM without an m parameter needs one physical OA instance per unit.
+                    mapping = cap_binding.get('netlist_parameter_map', cap_binding.get('parameter_map', {}))
+                    has_multiplier = 'm' in (vals if x.get('ideal') else mapping)
+                    if has_multiplier:
+                        vals['m'] = float(vals.get('m', 1)) * f
+                    elif 'c' in vals:
+                        vals['c'] = float(vals['c']) * f
+                    else:
+                        # Without a multiplier, keep the geometry and realize the parallel devices explicitly.
                         count = float(vals.pop('m', 1)) * f
                         if count < 1 or not count.is_integer():
-                            raise ValueError(f'{x["name"]}: native MOM needs a positive integral multiplier')
+                            raise ValueError(f'{x["name"]}: parallel capacitors need an integral count')
                         for index in range(2, int(count) + 1):
                             parallel_caps.append(dict(copy.deepcopy(x), name=f'{x["name"]}_P{index}'))
-                    elif 'm' in vals or not x.get('ideal'):
-                        vals['m']=float(vals.get('m',1))*f
-                    else:
-                        vals['c']=float(vals['c'])*f
                 elif x['role'] in ('nmos','pmos') and f>1:
                     if x.get('ideal'):vals['w']*=f
                     else:scale_device_width(vals,f,roles.get(x.get('binding_role') or x['role'],{}).get('limits',{}))
@@ -529,7 +532,7 @@ def _bank_switch_and_supply(p,g,graphs,par,migration):
         for graph in graphs:
             if not is_bank_cell(graph['name']):continue
             for inst in graph['instances']:
-                if inst['role']=='nmos' and not inst.get('ideal'):
+                if inst['role']=='nmos' and not inst.get('ideal') and not inst.get('binding_role'):
                     inst['model_override']=sw['model'];n+=1
                     migration.append({'instance':graph['name']+'/'+inst['name'],'policy':'bank_switch_lvt','to_model':sw['model'],
                                       'qualification':sw.get('note','constructed low-Vt RF switch, not foundry-qualified')})
@@ -711,6 +714,8 @@ def make_graph(project):
                     n=_series_count(vals,scale,p['binding'],linear=True,role=_module_role(inst,'cap'))
                     if n>1:splits.append((graph,inst,n))
                     vals['l']*=n*scale
+                elif 'c' in vals:
+                    vals['c'] *= scale
                 elif scale!=1:raise ValueError('Target capacitor has no supported geometric scale; use a validated explicit override')
     for graph,inst,n in splits:
         # a bank unit capacitor below the PDK model domain: n equal legal capacitors in series (each n x the target
@@ -785,13 +790,18 @@ def make_graph(project):
     bs=p.get('bank_scaled') or {}
     aspect=bs.get('strip_aspect_max',STRIP_ASPECT_MAX) if isinstance(bs,dict) else STRIP_ASPECT_MAX
     if aspect is not None and not float(aspect)>=1:raise ValueError('bank_scaled.strip_aspect_max must be >= 1')
-    g['bank_style']=_scaled_banks(g,byname,graphs,styles,p['binding'],aspect,switch_unit(p))
+    scaling = array_scaling.options(p)
+    sw_unit = switch_unit(p)
+    g['bank_style']=_scaled_banks(g,byname,graphs,styles,p['binding'],aspect,sw_unit,scaling)
     # capacitor kind (docs/SCHEMATIC.md "Capacitor kind"): bank MIMs -> PDK MOM of the same modelled capacitance
     if wants_mom and fabrication:
         cells={reg:(rec if rec.get('cells') else {'style':rec['style'],'cells':['CT_R3U_'+reg] if 'CT_R3U_'+reg in byname else []}) for reg,rec in g['bank_style'].items()}
-        rec={};mom_banks(g,cells,p['binding'],styles,rec,unit=capacitor_unit(p));g['bank_caps']=rec['bank_caps']
+        explicit_caps = {reg for reg in styles if 'cap' in scaling.get(array_scaling.module_for(reg), {})}
+        rec={};mom_banks(g,cells,p['binding'],styles,rec,unit=capacitor_unit(p),explicit_caps=explicit_caps);g['bank_caps']=rec['bank_caps']
     elif capacitor_unit(p) is not None:
         raise ValueError('capacitor_unit sets the MOM bank unit: it needs capacitor.array = mom (and a binding with fabrication.mom)')
+    array_scaling.apply(g,p['binding'],scaling,sw_unit)
+    ideal_passive.apply(g,p)
     _bank_switch_and_supply(p,g,graphs,par,migration)
     if naming.version(p) == 'v2':
         g['naming'] = 'v2'

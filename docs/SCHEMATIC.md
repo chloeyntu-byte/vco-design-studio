@@ -74,6 +74,51 @@ Project option `bank_style` (one value for every register, or `{register: style}
 A project, frozen design or record **without** the key is read as `replicate`, so its `graph_hash` and results do not
 change.
 
+## Array sizing and ideal passives
+
+Use the optional project keys below to set explicit unit values and ideal inductance/loss. Values use SI units,
+except dimensionless counts and Q. A sizing parameter must have a resolved native CDF and netlist mapping.
+`param` stores its canonical key, so projects retain the declared sizing intent when a binding maps it to
+another name. The Design tab displays the name of the actual CDF property.
+
+```json
+{
+  "array_scaling": {
+    "array": {
+      "switch": {"param": "nfin", "value": 2},
+      "cap": {"param": "m", "value": 1},
+      "res": {"param": "w", "value": 3e-6}
+    },
+    "aux_array": {"switch": {"param": "nf", "value": 4}}
+  },
+  "ideal_passive": {"inductance_h": 2.4e-9, "q": 15}
+}
+```
+
+- `array` addresses the main tuning register. `aux_array` addresses the auxiliary register. Slots are
+  `switch`, `switch_p` (where present), `cap` and `res`. The override sets the bit-zero value. For
+  `replicate`, every physical unit gets that value. The per-bit styles use the explicit parameter at
+  `value × 2^k` and use `value / 2^k` for a resistor's length, resistance or series segment count. Automatic defaults use the
+  existing legal geometry search, including finger width and multiplier fallbacks for switches, and
+  length and multiplier fallbacks for resistors. For automatic capacitor sizing, `replicate_mcap`
+  uses the multiplier where the master supports it. `scaled` grows finger count for converted MOM,
+  strip length for MIM or native finger-length devices, or capacitance for a value-based primitive.
+  MOS `nf` counts gate fingers. `nfin` counts fins per finger and uses the binding's fin rule when present.
+- The all-on estimate treats conducting switches as shorts and combines capacitor devices at each bank's
+  own P/N port. It adds the main and auxiliary bank totals, each counted once, and an explicit
+  `fixed_parasitic_c_f` estimate when supplied in the project parameters or spec. A binding/CDF
+  capacitance value takes precedence over the geometric estimate. Otherwise the calculation uses the
+  binding's capacitance model or the Studio's textbook estimates for MOM and uncharacterized plate
+  geometry. Fixed capacitors, off-state loading and any active-device parasitics outside the supplied
+  estimate are excluded. The design frequency is `parameters.frequency_guess_ghz`, initialized to the
+  target band center when the project is created from a spec. The suggested L is `1 / ((2πf)² C)`.
+- `ideal_passive.inductance_h` scales the current ideal windings to the requested lossless differential
+  inductance at the main array port, using their mutual coupling. `q` sets each ideal winding's Q at
+  the design frequency using the circuit's existing series and/or parallel loss resistors. Where both
+  resistors exist, they share the loss in the template's proportions at that frequency. The Studio
+  initializes Q to 15. A generated project without these keys uses the template's parameters.
+  Extracted and fitted passive models use their own model parameters.
+
 ## Capacitor kind
 
 Project option `capacitor`: `"mom"` | `"mim"` for every capacitor, or `{"array": k, "fixed": k, "decap": k}` (a

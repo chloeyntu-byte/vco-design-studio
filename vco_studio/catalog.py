@@ -134,9 +134,8 @@ def default_project(family, variant=None, binding=None, spec=None, naming='v2'):
                 regs[reg]['value'] = current if current < 2 ** bits else 2 ** (bits - 1)
                 inherited.append(key)
     ref = ref or resolve_binding_ref(DEFAULT_BINDING)
-    binding_data = ref if isinstance(ref, dict) else read_json(ref)
     out = {'schema': bank_device.PROJECT_SCHEMA, 'family': family, 'variant': v['id'], 'binding': ref,
-           'switch_device': bank_device.project_default(binding_data),
+           'switch_device': bank_device.RF,
            'parameters': params, 'registers': regs,
            'simulation': deepcopy(v['defaults'].get('simulation', {})),
            'workspace': '', 'target_library': '', 'target_cell': 'VCO_' + family + '_' + v['id'],

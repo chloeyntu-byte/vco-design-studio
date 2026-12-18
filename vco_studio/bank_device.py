@@ -24,6 +24,8 @@ DEVICES = (RF, MODEL, LEGACY)
 
 def selection(project):
     device = project.get('switch_device')
+    if 'switch_device' not in project and project.get('schema') == PROJECT_SCHEMA:
+        return RF
     if device is None and project.get('schema') in (None, LEGACY_SCHEMA):
         return None
     if device not in DEVICES:
@@ -35,10 +37,6 @@ def supports_logic_lvt(binding):
     """Does the binding declare a dedicated low-Vt bank switch role (``bank_switch_role``)?"""
     return isinstance(binding, dict) and isinstance(binding.get('bank_switch_role'), dict) \
         and bool(binding.get('fabrication'))
-
-
-def project_default(binding):
-    return MODEL if supports_logic_lvt(binding) else RF
 
 
 def resolve(project, binding):
@@ -77,7 +75,7 @@ def select(project, graphs, migration):
         if not graph['name'].startswith('CT_R3U_'):
             continue
         for inst in graph['instances']:
-            if inst['role'] != 'nmos' or inst.get('ideal'):
+            if inst['role'] != 'nmos' or inst.get('ideal') or inst.get('binding_role'):
                 continue
             inst['binding_role'] = ROLE
             inst['target_model'] = model
