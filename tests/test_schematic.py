@@ -12,6 +12,7 @@ from vco_studio.catalog import list_families
 from vco_studio.common import write_json
 from vco_studio import schematic as S
 from vco_studio import topology_view as T
+from vco_studio.schematic_bus import drawing_graph
 
 
 
@@ -30,7 +31,7 @@ class PackagingTest(unittest.TestCase):
                 self.assertTrue(r['equivalence']['equivalent'], r['equivalence'])
                 bad = {k: v['errors'][:3] for k, v in r['connectivity']['cells'].items() if not v['ok']}
                 self.assertEqual(bad, {})
-                for sub in r['packaged']['subcircuits']:
+                for sub in drawing_graph(r['packaged'])['subcircuits']:
                     sym = r['layout']['cells'][sub['name']]['symbol']
                     self.assertEqual(sorted(sym['pins']), sorted(p['name'] for p in sub['ports']))
 

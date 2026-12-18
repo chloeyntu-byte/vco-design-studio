@@ -1,4 +1,4 @@
-# Schematic packaging, symbols and top-level plans
+# Schematic packaging, placement and symbols
 
 The simulation graph (the topology template of the structure pack) stays flat at the top and is never edited for
 drawing. `vco_studio/schematic.py` packages it into a reusable hierarchy for Virtuoso and the
@@ -28,23 +28,30 @@ missing port is caught) and the same terminals on every top-level port. Native e
 non-equivalent packaging, lays out with the pin geometry probed from the bound masters (and
 their bound view), and fails on any error-severity Check marker.
 
-Register widths: array symbols keep P/N/VDD/VSS in place for 1–9 bits; when the widths differ
-from a plan, its bit routing is replaced by automatic stubs, pins are added in a free column
-and the top symbol's bit pins are regenerated in the drawn column.
+Generated schematics and the Circuit graph put active blocks in vertical order with P on the left and N on
+the right. Inputs and supplies sit in a left column and differential outputs sit in a right column. The split
+layout roles place Active_TOP to the left of Passive_TOP. Cap unit cells put the inverter above the switch and
+mirror the capacitors and bias resistors around the switch.
+
+A bank schematic and symbol expose one control pin such as `MAIN<3:0>`, `AUX<3:0>` or `TAIL<2:0>`, based on
+the register width. The schematic uses a wide wire with member taps to the individual units. A bank instance
+receives a concatenation of the existing scalar parent nets in descending bit order. The electrical graph,
+top-level ports and LVS source CDL retain their scalar names. Native netlist comparison resolves the local
+bank members to their scalar port names.
 
 ## Structure packs
 
-Per-variant packaging, symbols, top-level plans and topology drawings come from the family's **structure pack**
+Per-variant packaging, symbols and topology drawings come from the family's **structure pack**
 (`schematic/<variant>.json` and `schematic/<variant>.ui.json` inside the pack, see [PACKS.md](PACKS.md)).
 `VCO_STUDIO_SCHEMATIC_DIR` (one or more folders separated by `os.pathsep`, each laid out
 `<dir>/<family>/<variant>[.ui].json`) overrides the pack's files. The bundled synthetic example pack
-`packs/schematic/class_b` carries a packaging spec and drawing for `nmos`; its `tail` variant has none and is derived
-automatically. Real structure packs are not part of this repository.
+`packs/schematic/class_b` carries packaging specs for `nmos` and `tail`, and a topology drawing for `nmos`.
+Schematic placement uses the generated layout rules with the selected symbols.
 
 Without a pack the packaging is derived from the circuit graph: every magnetic structure (windings
 joined by couplings, with their series/parallel loss) becomes an inductor cell, every cross-coupled
 transistor pair a gm cell, arrays keep their own cells; module symbols are generic and the top
-level is laid out automatically with label stubs. The same equivalence and connectivity checks apply.
+level follows the same placement, routing and connectivity checks.
 
 Other files:
 
@@ -135,27 +142,11 @@ then built as MIM and the receipt says so). Bindings without fabrication rules k
 ./launch schematic cdl <generated_dir> --out F [--cell C]     # LVS source netlist (CDL) of a generated design
 ```
 
-`check` extracts nets from the plan geometry with the schematic editor's rules: wire endpoints
-and vertices join what they touch, including the middle of another wire (T junction); a device
-or pin terminal lying in the middle of a wire is an error; crossings without a vertex do not
-connect; a label names the wire group it lies on. Every terminal that no wire reaches gets an
-automatic 0.25 stub and net label (used for control bits and repeated rails).
+The check extracts nets from the generated geometry using the editor's junction and label rules. It also checks
+grid alignment, instance and label overlap, wire clearance, and pin placement. The router labels nets when a
+direct connection would cross another net or require a long wire.
 
-## Top plan format
-
-```json
-"top": {
-  "instances": {"L_TANK": {"xy": [0, 3], "orient": "R0"}, "...": {}},
-  "wires":  [{"net": "OUTP", "pts": [[-0.25, 1.875], [-0.25, 1.0], [-2.0, 1.0]]}],
-  "labels": [{"net": "VDD", "xy": [0, 4.25]}],
-  "pins":   {"OUTP": {"xy": [6, 1], "side": "R"}, "VDC": {"xy": [-6, -3], "side": "L"}},
-  "notes":  ["why this arrangement"]
-}
-```
-
-All coordinates are multiples of 0.0625 (schematic grid). Orientations: R0 R90 R180 R270 MX MY
-MXR90 MYR90 (Cadence semantics; `MY` mirrors x). A pin with `side: L` gets a 0.5 stub to the
-right unless a wire already ends on it.
+## Explicit symbols
 
 Explicit symbol format (`symbols.<CELL>` or `top_symbol`):
 
@@ -170,15 +161,7 @@ Explicit symbol format (`symbols.<CELL>` or `top_symbol`):
 
 Pins must sit on the grid and match the cell ports exactly.
 
-## Drawing rules
+## Drawing coordinates
 
-1. Reproduce the paper figure's arrangement at the top level: magnetic structure on top (or as
-   the paper places it), active core below, arrays across the nodes they load, bias/tail at
-   the bottom centre; P side left, N side right, mirror-symmetric about the vertical axis.
-2. Higher potential up, VSS down. Real wires for the oscillation nodes, tank, centre taps and
-   tail/source nodes; labels for repeated rails and control buses.
-3. Pins at the margins: controls and VDC on the left, outputs on the right, VDD top-left, VSS
-   bottom-left.
-4. No different-net T junctions, no terminal in mid-wire, no four-way junctions (offset one branch), as few crossings as possible.
-5. The top symbol shows the family's structural signature; supplies top/bottom, controls left,
-   outputs right.
+Coordinates are multiples of 0.0625. Orientations follow Cadence conventions (`R0`, `R90`, `R180`, `R270`,
+`MX`, `MY`, `MXR90` and `MYR90`). The topology drawing in the pack retains its illustrated arrangement.

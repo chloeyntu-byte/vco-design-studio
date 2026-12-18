@@ -154,8 +154,10 @@ def package(family, variant, graph, binding=None):
     except Exception as exc:  # noqa: BLE001 - no packaging (or an unsupported design): the raw graph hierarchy
         error = '%s: %s' % (type(exc).__name__, exc)
         packaged = copy.deepcopy(graph)
-    cells = {packaged.get('name', 'TOP'): packaged}
-    for sub in _walk_subs(packaged):
+    from .schematic_bus import drawing_graph
+    display_graph = drawing_graph(packaged)
+    cells = {display_graph.get('name', 'TOP'): display_graph}
+    for sub in _walk_subs(display_graph):
         cells.setdefault(sub['name'], sub)
     top = packaged.get('name', 'TOP')
     return {'top': top, 'cells': cells, 'tree': _tree(top, cells), 'reference': reference,
@@ -545,51 +547,66 @@ def layout_cell(cell, ctx=None, cells=None, max_row=MAX_ROW_W, show_shorts=False
         width = int(math.ceil(width / PITCH) * PITCH)
         cards.append({'name': inst['name'], 'inst': inst, 'kind': kind_of(inst, cells), 'lines': (title, line2, line3),
                       'pins': pins, 'w': width, 'h': CARD_H * ts, 'ts': ts, 'pitch': pitch, 'stagger': stagger})
+    bus_labels = {net: term for c in cards for term, net in c['pins'] if ',' in net and ':' in term}
+    bus_ports = {net for net in bus_labels if set(net.split(',')) <= set(ports)}
+    vector_members = {bit for net in bus_ports for bit in net.split(',')}
+    ports = [n for n in ports if n not in vector_members] + sorted(bus_ports)
     nets = {}
     for c in cards:
         for _t, n in c['pins']:
             nets.setdefault(G(n), []).append(c['name'])
-    families = _families(_order(cards, {n: v for n, v in nets.items()}))
-    # bands: each band = a top row + channel + bottom row. A family goes whole onto the shorter row that holds it
-    # (else the other row, else a new band); a family wider than a row fills rows one after the other.
-    bands, widths = [[]], {'top': 0, 'bottom': 0}
+    from .schematic_order import cell_role, port_side, slots
 
-    def put(c, side):
-        bands[-1].append(c)
-        widths[side] += c['w'] + GAP
-        c['band'], c['side'] = len(bands) - 1, side
-    for fam in families:
-        need = sum(c['w'] + GAP for c in fam) - GAP
-        short_side = 'top' if widths['top'] <= widths['bottom'] else 'bottom'
-        other = 'bottom' if short_side == 'top' else 'top'
-        if need <= max_row or len(fam) == 1:
-            if not widths[short_side] or widths[short_side] + need <= max_row:
-                side = short_side
-            elif widths[other] + need <= max_row:
-                side = other
-            else:
-                bands.append([])
-                widths = {'top': 0, 'bottom': 0}
-                side = 'top'
-            for c in fam:
-                put(c, side)
-            continue
-        side = short_side if not widths[short_side] else other if not widths[other] else None
-        if side is None:
-            bands.append([])
-            widths = {'top': 0, 'bottom': 0}
-            side = 'top'
-        for c in fam:
-            if widths[side] and widths[side] + c['w'] > max_row:
-                if side == 'top' and not widths['bottom']:
-                    side = 'bottom'
+    role = cell_role(cell, cells or {}, top='family' in cell or cell.get('hierarchy') == 'flat')
+    positions = slots(insts, role, cells or {}) if role and role != 'bank' else {}
+    if positions:
+        bands = [[] for _ in range(max(row for _, row in positions.values()) // 2 + 1)]
+        for card in cards:
+            col, row = positions[card['name']]
+            card.update(band=row // 2, side='top' if row % 2 == 0 else 'bottom', column=col)
+            bands[card['band']].append(card)
+    else:
+        families = _families(_order(cards, {n: v for n, v in nets.items()}))
+        # bands: each band = a top row + channel + bottom row. A family goes whole onto the shorter row that holds it
+        # (else the other row, else a new band); a family wider than a row fills rows one after the other.
+        bands, widths = [[]], {'top': 0, 'bottom': 0}
+
+        def put(c, side):
+            bands[-1].append(c)
+            widths[side] += c['w'] + GAP
+            c['band'], c['side'] = len(bands) - 1, side
+        for fam in families:
+            need = sum(c['w'] + GAP for c in fam) - GAP
+            short_side = 'top' if widths['top'] <= widths['bottom'] else 'bottom'
+            other = 'bottom' if short_side == 'top' else 'top'
+            if need <= max_row or len(fam) == 1:
+                if not widths[short_side] or widths[short_side] + need <= max_row:
+                    side = short_side
+                elif widths[other] + need <= max_row:
+                    side = other
                 else:
                     bands.append([])
                     widths = {'top': 0, 'bottom': 0}
                     side = 'top'
-            put(c, side)
-    if not bands[-1] and len(bands) > 1:
-        bands.pop()
+                for c in fam:
+                    put(c, side)
+                continue
+            side = short_side if not widths[short_side] else other if not widths[other] else None
+            if side is None:
+                bands.append([])
+                widths = {'top': 0, 'bottom': 0}
+                side = 'top'
+            for c in fam:
+                if widths[side] and widths[side] + c['w'] > max_row:
+                    if side == 'top' and not widths['bottom']:
+                        side = 'bottom'
+                    else:
+                        bands.append([])
+                        widths = {'top': 0, 'bottom': 0}
+                        side = 'top'
+                put(c, side)
+        if not bands[-1] and len(bands) > 1:
+            bands.pop()
     # the wires: drawn nets (short groups joined) with their pins; joined nets / ports become taps
     members = {}
     for n in set(group) | {n for c in cards for _t, n in c['pins']} | set(ports):
@@ -599,28 +616,38 @@ def layout_cell(cell, ctx=None, cells=None, max_row=MAX_ROW_W, show_shorts=False
         for _t, n in c['pins']:
             band_of_net.setdefault(G(n), set()).add(c['band'])
     for g, ms in members.items():
-        if g not in band_of_net and len(ms) > 1:
-            band_of_net[g] = {0}          # nets joined only by shorts: drawn in the first band
+        if g not in band_of_net and (len(ms) > 1 or g in ports):
+            band_of_net[g] = {0}          # joined nets and unused ports are drawn in the first band
     cross = sorted([n for n, bs in band_of_net.items() if len(bs) > 1],
                    key=lambda n: (net_class(n) != 'supply', net_class(n) != 'ground', n))
-    flag_w = {n: int(text_w(n, 8.5) * 1.6 * ts) + 24 for n in ports}
+    flag_w = {n: int(text_w(bus_labels.get(n, n), 8.5) * 1.6 * ts) + 24 for n in ports}
     lab_w = {}
 
     def label_w(n):
         if n not in lab_w:
-            lab_w[n] = int(text_w(n, 8.5) * 1.5 * ts) + 16
+            lab_w[n] = int(text_w(bus_labels.get(n, n), 8.5) * 1.5 * ts) + 16
         return lab_w[n]
-    cross_flag = max([flag_w[n] for n in cross if n in flag_w] or [0])
+    column_ports = ({p['name']: port_side(p, role) for p in cell.get('ports', []) if isinstance(p, dict)}
+                    if positions else {})
+    if positions:
+        column_ports.update((net, 'left') for net in bus_ports)
+    cross_flag = max([w for n, w in flag_w.items() if n in column_ports or n in cross] or [0])
     x0 = MARGIN + (cross_flag + 10 if cross_flag else 0) + len(cross) * TRUNK_STEP + (12 if cross else 0)
     trunk_x = {n: x0 - 12 - i * TRUNK_STEP for i, n in enumerate(cross)}
 
     def place_rows():
-        for b in range(len(bands)):
-            for side, off in (('top', 0), ('bottom', PITCH // 2)):
-                x = x0 + off
-                for c in [c for c in bands[b] if c['side'] == side]:
-                    c['x'] = x
-                    x += c['w'] + GAP
+        if positions:
+            stride = max(c['w'] for c in cards) + GAP
+            origin = x0 - (min(c['column'] for c in cards) - .5) * stride
+            for c in cards:
+                c['x'] = origin + c['column'] * stride - c['w'] / 2
+        else:
+            for b in range(len(bands)):
+                for side, off in (('top', 0), ('bottom', PITCH // 2)):
+                    x = x0 + off
+                    for c in [c for c in bands[b] if c['side'] == side]:
+                        c['x'] = x
+                        x += c['w'] + GAP
         for c in cards:
             step = c['pitch'] // PITCH
             slots = c['w'] // PITCH
@@ -644,6 +671,7 @@ def layout_cell(cell, ctx=None, cells=None, max_row=MAX_ROW_W, show_shorts=False
                 return (sum(other) / len(other)) if other else 1e9
             c['pins'] = sorted(c['pins'], key=bary)
             place_rows()
+    right_column = max((c['x'] + c['w'] for c in cards), default=x0) + 30
     # tracks per band channel (left-edge packing): name or port flag left of the wire, taps of joined nets right
     segments, labels, flags, trunks, dots, taps = [], [], [], [], [], []
     y = MARGIN
@@ -674,6 +702,11 @@ def layout_cell(cell, ctx=None, cells=None, max_row=MAX_ROW_W, show_shorts=False
                 lo, hi = left - flag_w[g] - 4, right + 4
             else:
                 lo, hi = left - label_w(g) - 4, right + 4
+            if first and g in column_ports:
+                if column_ports[g] == 'right':
+                    hi = max(hi, right_column + flag_w[g])
+                else:
+                    lo = MARGIN
             # taps: every other net joined into this wire, alternately above / below the line
             tap_list = []
             if first:
@@ -718,7 +751,13 @@ def layout_cell(cell, ctx=None, cells=None, max_row=MAX_ROW_W, show_shorts=False
                 seg_y.setdefault(n, []).append(ty)
                 x_from = trunk_x.get(n, r['left'])
                 first = b == min(band_of_net.get(n, {b}))
-                if n in trunk_x and n in ports and first:
+                if n in column_ports and first:
+                    right = column_ports[n] == 'right'
+                    fx = right_column if right else MARGIN
+                    edge = fx if right else fx + flag_w[n]
+                    flags.append({'net': n, 'x': fx, 'y': ty, 'w': flag_w[n]})
+                    segments.append({'net': n, 'pts': [(r['right'] if right else x_from, ty), (edge, ty)]})
+                elif n in trunk_x and n in ports and first:
                     flags.append({'net': n, 'x': MARGIN, 'y': ty, 'w': flag_w[n]})
                     segments.append({'net': n, 'pts': [(MARGIN + flag_w[n], ty), (trunk_x[n], ty)]})
                 end = max(r['right'], x_from)
@@ -728,11 +767,11 @@ def layout_cell(cell, ctx=None, cells=None, max_row=MAX_ROW_W, show_shorts=False
                     labels.append({'net': n, 'x': max(r['pright'], x_from) + 5, 'y': ty, 'anchor': 'w',
                                    'w': label_w(n)})
                     dots.append({'net': n, 'x': trunk_x[n], 'y': ty})
-                elif n in ports:
+                elif n in ports and n not in column_ports:
                     flags.append({'net': n, 'x': r['left'] - flag_w[n], 'y': ty, 'w': flag_w[n]})
                     if len(r['pins']) <= 1:
                         segments.append({'net': n, 'pts': [(r['left'] - 4, ty), (end, ty)]})
-                else:
+                elif n not in column_ports:
                     labels.append({'net': n, 'x': r['left'] - 5, 'y': ty, 'anchor': 'e', 'w': label_w(n)})
                     if len(r['pins']) <= 1:
                         segments.append({'net': n, 'pts': [(r['left'] - 4, ty), (end, ty)]})
@@ -772,7 +811,7 @@ def layout_cell(cell, ctx=None, cells=None, max_row=MAX_ROW_W, show_shorts=False
         for item in flags + labels + dots + taps:
             item['x'] += dx
     right_edges = [c['x'] + c['w'] for c in cards] + [l['x'] + l['w'] for l in labels if l['anchor'] == 'w'] + \
-                  [t['x'] + t['w'] + 4 for t in taps] + [400]
+                  [t['x'] + t['w'] + 4 for t in taps] + [f['x'] + f['w'] for f in flags] + [400]
     width = max(right_edges) + MARGIN
     height = y - BAND_GAP + MARGIN
     for c in cards:
@@ -780,7 +819,7 @@ def layout_cell(cell, ctx=None, cells=None, max_row=MAX_ROW_W, show_shorts=False
             p = c['inst'].get('parameters') or {}
             c['couples'] = [p.get('ind1'), p.get('ind2')]
     return {'cards': cards, 'segments': segments, 'trunks': trunks, 'flags': flags, 'labels': labels, 'dots': dots,
-            'taps': taps, 'size': (int(width), int(height)), 'ports': ports, 'group': group, 'shorts': shorts}
+            'taps': taps, 'size': (int(width), int(height)), 'ports': ports, 'group': group, 'shorts': shorts, 'role': role, 'bus_labels': bus_labels}
 
 
 def check_layout(lay):
@@ -829,6 +868,14 @@ def check_layout(lay):
         for b in boxes[i + 1:]:
             if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]:
                 problems.append('cards %s and %s overlap' % (a[4], b[4]))
+    from .schematic_place import _inside
+    for wire in lay['segments'] + lay['trunks']:
+        for a, b in zip(wire['pts'], wire['pts'][1:]):
+            if a[0] != b[0] and a[1] != b[1]:
+                problems.append('non-orthogonal wire ' + wire['net'])
+            for x0, y0, x1, y1, name in boxes:
+                if _inside(a, b, (x0, y0, x1, y1)):
+                    problems.append('%s crosses %s' % (wire['net'], name))
     return problems
 
 
@@ -1161,7 +1208,9 @@ def _tk_classes():
                 pts = [v for p in seg['pts'] for v in P(*p)]
                 if len(pts) == 4 and pts[0] == pts[2] and pts[1] == pts[3]:
                     continue
-                c.create_line(*pts, fill=color, width=max(1, 1.6 * s), tags=('wire', 'net:' + seg['net']), capstyle='round')
+                wide = ',' in seg['net'] or (':' in seg['net'] and '<' in seg['net'])
+                c.create_line(*pts, fill=color, width=max(1, (3 if wide else 1.6) * s),
+                              tags=('wire', 'net:' + seg['net']), capstyle='round')
             r = max(1.5, 2.6 * s)
             for d in lay['dots']:
                 x, y = P(d['x'], d['y'])
@@ -1169,7 +1218,8 @@ def _tk_classes():
                 c.create_oval(x - r, y - r, x + r, y + r, fill=color, outline=color, tags=('dot', 'net:' + d['net']))
             for lab in lay['labels']:
                 x, y = P(lab['x'], lab['y'])
-                self._label(x, y, lab['net'], lab['w'] * s - 4, lab['anchor'], WIRE[net_class(lab['net'])],
+                display = lay.get('bus_labels', {}).get(lab['net'], lab['net'])
+                self._label(x, y, display, lab['w'] * s - 4, lab['anchor'], WIRE[net_class(lab['net'])],
                             font(8.5), ('netlabel', 'net:' + lab['net']), lab['net'])
             for f in lay['flags']:
                 x, y = P(f['x'], f['y'])
@@ -1177,7 +1227,8 @@ def _tk_classes():
                 pts = [x, y - hh, x + w - 8 * s, y - hh, x + w, y, x + w - 8 * s, y + hh, x, y + hh]
                 tags = ('flag', 'net:' + f['net'])
                 c.create_polygon(*pts, fill=FLAG_BG, outline=ACCENT, width=max(1, 1.2 * s), tags=tags)
-                self._label(x + 5 * s, y, f['net'], w - 14 * s, 'w', INK, font(8.5, 'bold'), tags,
+                display = lay.get('bus_labels', {}).get(f['net'], f['net'])
+                self._label(x + 5 * s, y, display, w - 14 * s, 'w', INK, font(8.5, 'bold'), tags,
                             'port ' + f['net'], background=False)
             for t in lay.get('taps', []):
                 x, y = P(t['x'], t['y'])

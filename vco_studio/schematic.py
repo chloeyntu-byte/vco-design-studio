@@ -2,8 +2,8 @@
 
 The electrical graph used for simulation is never modified.  A per-variant
 packaging spec (packs/schematic/<family>/schematic/<variant>.json) groups top-level
-primitives into reusable modules (inductor, gm core, bias, arrays), and gives
-the top-level placement and wiring.  `package()` returns an ordinary graph
+primitives into reusable modules (inductor, gm core, bias, arrays). Layout rules
+arrange these modules using the current symbol geometry.  `package()` returns an ordinary graph
 (subcircuits + instances + ports) whose flattened netlist is proven identical
 to the electrical graph by `equivalence()`.  `layout()` attaches symbol
 shapes, instance placements and wires to every cell; `connectivity_check()`
@@ -769,6 +769,13 @@ def connectivity_check(cell):
 
     def key(p):
         return (round(p[0], 4), round(p[1], 4))
+    taps = cell.get('bus_taps', {})
+
+    def vertex(wire, point):
+        if point in taps and wire.get('net') == taps[point][0]:
+            return ('bus', point)
+        return point
+
     terminals = []
     for inst in cell['instances']:
         for term, xy in inst['pins'].items():
@@ -785,8 +792,8 @@ def connectivity_check(cell):
             if a[0] != b[0] and a[1] != b[1]:
                 errors.append('non-Manhattan wire segment %s-%s' % (a, b))
             segs.append((wi, a, b))
-            union(('w', wi), a)
-            union(('w', wi), b)
+            union(('w', wi), vertex(w, a))
+            union(('w', wi), vertex(w, b))
     vertex_points = set()
     for wi, w in enumerate(cell.get('wires', [])):
         for p in w['pts']:
@@ -795,6 +802,8 @@ def connectivity_check(cell):
     for (wi, a, b) in segs:
         for v in vertex_points:
             if v != a and v != b and _on_segment(v, a, b):
+                if v in taps and cell['wires'][wi].get('net') == taps[v][0]:
+                    continue
                 union(('w', wi), v)
     # four-way junctions: Virtuoso flags a solder dot on a crossover
     arms = {}
@@ -804,10 +813,12 @@ def connectivity_check(cell):
             arms.setdefault(p0, set()).add(d)
         for v in vertex_points:
             if v != a and v != b and _on_segment(v, a, b):
+                if v in taps and cell['wires'][wi].get('net') == taps[v][0]:
+                    continue
                 dx, dy = (1, 0) if a[1] == b[1] else (0, 1)
                 arms.setdefault(v, set()).update({(dx, dy), (-dx, -dy)})
     for v, ds in arms.items():
-        if len(ds) >= 4:
+        if len(ds) >= 4 and v not in taps:
             errors.append('four-way junction at %s (solder dot on a crossover); offset one branch' % (v,))
     term_points = {}
     for inst, term, p in terminals:
@@ -829,7 +840,8 @@ def connectivity_check(cell):
     named = {}
     for lab in cell.get('labels', []):
         p = key(lab['xy'])
-        on = [wi for (wi, a, b) in segs if _on_segment(p, a, b)]
+        on = [wi for (wi, a, b) in segs if _on_segment(p, a, b)
+              and (p not in taps or cell['wires'][wi].get('net') == lab['net'])]
         if not on:
             errors.append('label %s at %s is not on a wire' % (lab['net'], p))
             continue
@@ -1904,16 +1916,63 @@ def template_cross_pair(sub, binding, geo):
     return cell
 
 
+def _split_symbols(top, masters):
+    """Face the split interface ports toward each other with aligned pin rows."""
+    from .schematic_order import split_block
+
+    blocks = {split_block(inst, masters): inst for inst in top['instances']}
+    if not {'active_top', 'passive_top'} <= blocks.keys():
+        return {}
+    active, passive = (blocks[key] for key in ('active_top', 'passive_top'))
+    common = sorted(set(active['nodes'].values()) & set(passive['nodes'].values()))
+    rows = {net: k for k, net in enumerate(common)}
+    maps = {}
+    for inst, inner, outer in ((active, 'R', 'L'), (passive, 'L', 'R')):
+        pins = {}
+        outside = 0
+        for port, net in inst['nodes'].items():
+            if net in rows and (inner, rows[net]) not in pins.values():
+                pins[port] = (inner, rows[net])
+            else:
+                pins[port] = (outer, outside)
+                outside += 1
+        maps[inst['master']] = pins
+    height = .25 * (max([k for pins in maps.values() for _, k in pins.values()] or [0]) + 3)
+    symbols = {name: symbol_box(name, pins, w=2.75, h=height) for name, pins in maps.items()}
+    for symbol in symbols.values():
+        for shape in symbol['shapes']:
+            if shape['t'] == 'label':
+                shape['h'] = .075 if shape['layer'] == 'pin' else .12
+    return symbols
+
+
 def build_layout(packaged, full_spec, binding, geometry=None):
     """Symbols + schematic layout for every cell of a packaged graph."""
+    from .schematic_bus import bank_bus, drawing_graph
+    from .schematic_order import cell_role, port_side
+    from .schematic_place import arrange_labels, instance_bounds, place
+
+    original = {sub['name']: sub for sub in packaged['subcircuits']}
+    packaged = drawing_graph(packaged)
     geo = copy.deepcopy(geometry) if geometry is not None else copy.deepcopy(master_symbols())
     shapes_by_key = {k: v.get('shapes', []) for k, v in geo.items()}
     global _CURRENT_SHAPES
     _CURRENT_SHAPES = shapes_by_key
     BODY_BOXES.clear()
     cells = {}
+    masters = {sub['name']: sub for sub in packaged['subcircuits']}
+    split_symbols = _split_symbols(packaged, masters)
     for sub in packaged['subcircuits']:
-        sym = cell_symbol(sub, full_spec)
+        if sub['name'] in split_symbols:
+            sym = split_symbols[sub['name']]
+        elif bank_bus(original[sub['name']]):
+            pins = {}
+            for port in sub['ports']:
+                side = 'L' if port_side(port, cell_role(sub, {})) == 'left' else 'R'
+                pins[port['name']] = (side, sum(p[0] == side for p in pins.values()))
+            sym = symbol_box(sub['name'], pins, w=1.75)
+        else:
+            sym = cell_symbol(sub, full_spec)
         geo['@' + sub['name']] = {'pins': sym['pins']}
         shapes_by_key['@' + sub['name']] = sym['shapes']
         cells[sub['name']] = {'symbol': sym}
@@ -1936,20 +1995,22 @@ def build_layout(packaged, full_spec, binding, geometry=None):
     else:
         top_sym = cell_symbol(top_sub, {})
     cells[packaged['name']] = {'symbol': top_sym}
-    for sub in packaged['subcircuits']:
-        cell = None
-        if sub.get('kind') == 'inductor':
-            cell = template_inductor(sub, binding, geo)
-        elif sub.get('kind') == 'gm':
-            cell = template_cross_pair(sub, binding, geo)
-        cells[sub['name']]['schematic'] = cell or auto_layout(sub, binding, geo, shapes_by_key)
-    plan = full_spec.get('top')
-    if plan:
-        cells[packaged['name']]['schematic'] = plan_layout(packaged, plan, binding, geo)
-    else:
-        cells[packaged['name']]['schematic'] = auto_layout(packaged, binding, geo, shapes_by_key)
+    for sub in packaged['subcircuits'] + [packaged]:
+        role = cell_role(sub, masters, top=sub is packaged)
+        if role is None:
+            role = sub.get('kind') or ('inverter' if sub['name'].startswith('INV') else None)
+        cell = template_inductor(sub, binding, geo) if role == 'inductor' else None
+        if cell:
+            for item in cell['instances']:
+                item['bbox'] = instance_bounds(item, geo, shapes_by_key)
+            for pin in cell['pins']:
+                pin['side'] = 'left'
+        cells[sub['name']]['schematic'] = cell or place(sub, binding, geo, shapes_by_key, role, masters)
     for c in cells.values():
-        name_all_nets(c['schematic'])
+        lay = c['schematic']
+        name_all_nets(lay)
+        if 'role' in lay:
+            arrange_labels(lay)
     return {'top': packaged['name'], 'cells': cells, 'shapes': shapes_by_key}
 
 
@@ -1966,9 +2027,16 @@ def name_all_nets(cell):
 
 
 def check_layout(layout):
+    from .schematic_place import geometry_errors
+
     report = {}
     for name, cell in layout['cells'].items():
-        report[name] = connectivity_check(cell['schematic'])
+        checked = connectivity_check(cell['schematic'])
+        issues = geometry_errors(cell['schematic'])
+        checked['errors'].extend(issues)
+        checked['error_count'] += len(issues)
+        checked['ok'] = not checked['error_count']
+        report[name] = checked
     return {'ok': all(r['ok'] for r in report.values()), 'cells': report}
 
 
@@ -2032,15 +2100,18 @@ def render_cell(layout, cell_name, path, scale=110, margin=1.0, view='schematic'
                 xs = [p[0] for p in inst['pins'].values()] or [inst['xy'][0]]
                 prims.append(('text', ((max(xs) + 0.15, inst['xy'][1] - 0.1), inst['name'], 'centerLeft', 0.07), inst_c))
         for w in sch['wires']:
-            prims.append(('wire', [tuple(p) for p in w['pts']], wire_c))
+            prims.append(('bus' if w.get('bus') else 'wire', [tuple(p) for p in w['pts']], wire_c))
         for lab in sch['labels']:
-            prims.append(('text', (tuple(lab['xy']), lab['net'], lab.get('just', 'lowerLeft') if lab.get('orient', 'R0') == 'R0' else 'R90', 0.06), wire_c))
+            prims.append(('text', (tuple(lab['xy']), lab.get('display', lab['net']), lab.get('just', 'lowerLeft') if lab.get('orient', 'R0') == 'R0' else 'R90', 0.06), wire_c))
         for p in sch['pins']:
             prims.append(('pin', tuple(p['xy']), pin_c))
-            prims.append(('text', ((p['xy'][0] - 0.1, p['xy'][1]), p['name'], 'centerRight', 0.07), pin_c))
+            right = p.get('side') == 'right'
+            offset = .1 if right else -.1
+            prims.append(('text', ((p['xy'][0] + offset, p['xy'][1]), p['name'],
+                                   'centerLeft' if right else 'centerRight', 0.07), pin_c))
     pts = []
     for kind, data, _ in prims:
-        if kind in ('line', 'poly', 'wire'):
+        if kind in ('line', 'poly', 'wire', 'bus'):
             pts += data
         elif kind == 'pin':
             pts.append(data)
@@ -2068,8 +2139,8 @@ def render_cell(layout, cell_name, path, scale=110, margin=1.0, view='schematic'
             d.line([P(p) for p in data], fill=color, width=2)
         elif kind == 'poly':
             d.polygon([P(p) for p in data], outline=color)
-        elif kind == 'wire':
-            d.line([P(p) for p in data], fill=color, width=3)
+        elif kind in ('wire', 'bus'):
+            d.line([P(p) for p in data], fill=color, width=5 if kind == 'bus' else 3)
             for p in (data[0], data[-1]):
                 q = P(p)
                 d.ellipse([q[0] - 2, q[1] - 2, q[0] + 2, q[1] + 2], fill=color)
@@ -2200,8 +2271,10 @@ def magnet_ports(packaged, note=None):
 
 def describe(prep):
     """Text summary of the top cell for plan authors: masters, nets, R0 pin offsets."""
+    from .schematic_bus import drawing_graph
+
     lay = prep['layout']
-    top = prep['packaged']
+    top = drawing_graph(prep['packaged'])
     classes = {n['name']: n['class'] for n in prep['names']['nets'] if not n['path']}
     lines = ['TOP CELL %s  ports: %s' % (top['name'], ' '.join(p['name'] for p in top['ports'])), '',
              'Top-level instances (pin offsets are master-relative, orientation R0; apply orient then add xy):']
@@ -2219,10 +2292,10 @@ def describe(prep):
             kind = key + (' %s' % inst.get('parameters', {}).get('c', '') if inst['role'] == 'cap' else '')
         lines.append('  %-10s %s' % (inst['name'], kind))
         for t, net in inst['nodes'].items():
-            lines.append('      %-8s net=%-10s class=%-9s pin@%s' % (t, net, classes[net], pins.get(t)))
+            lines.append('      %-8s net=%-10s class=%-9s pin@%s' % (t, net, classes.get(net.split(',')[0], 'signal'), pins.get(t)))
     lines.append('')
     lines.append('Module symbols (current spec); IND_* symbols may be redesigned in the plan:')
-    for sub in prep['packaged']['subcircuits']:
+    for sub in top['subcircuits']:
         if any(i['role'] == 'subckt' and i['master'] == sub['name'] for i in top['instances']):
             lines.append('  %-10s ports %s' % (sub['name'], [p['name'] for p in sub['ports']]))
     return '\n'.join(lines)
