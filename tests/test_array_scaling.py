@@ -193,8 +193,23 @@ class IdealPassiveTests(unittest.TestCase):
         self.assertAlmostEqual(estimate['banks']['main']['lsb_f'] / 1e-15, 12)
         self.assertAlmostEqual(estimate['banks']['main']['all_on_f'] / 1e-15, 84)
         self.assertAlmostEqual(estimate['banks']['aux']['all_on_f'] / 1e-15, 36)
-        self.assertAlmostEqual(estimate['total_f'] / 1e-15, 130)
-        self.assertAlmostEqual(estimate['inductance_h'] * 1e9, 1e9 / ((math.tau * 8e9)**2 * 130e-15))
+        # main 84 + aux 36 (both across the tank) + the fixed tank capacitor C0 50 + explicit parasitic 10
+        self.assertAlmostEqual(estimate['fixed_caps_f']['C0'] / 1e-15, 50)
+        self.assertAlmostEqual(estimate['total_f'] / 1e-15, 180)
+        f = estimate['frequency_hz']
+        self.assertAlmostEqual(f, 1e9 * float(resolved['parameters']['frequency_guess_ghz']))
+        self.assertAlmostEqual(estimate['inductance_h'] * 1e9, 1e9 / ((math.tau * f)**2 * 180e-15))
+
+    def test_tank_total_drops_arrays_off_the_tank(self):
+        for family, variant in (('hegazi', 'tail'), ('murphy', 'nmos')):
+            with self.subTest(family=family):
+                g, resolved = generator.make_graph(catalog.default_project(family, variant))
+                e = ideal_passive.estimate(g, resolved)
+                main, aux = e['banks']['main']['all_on_f'], e['banks']['aux']['all_on_f']
+                fixed = sum(e['fixed_caps_f'].values())
+                # hegazi: aux sits on the tail node -> no tank load; murphy: one aux to ground per side -> aux/2
+                expected = main + fixed + (0 if family == 'hegazi' else aux / 2)
+                self.assertAlmostEqual(e['total_f'] / 1e-15, expected / 1e-15, places=6)
 
     def test_mom_textbook_fallback(self):
         cap = {'name': 'C0', 'role': 'cap', 'nodes': {'p': 'P', 'n': 'N'},
@@ -204,17 +219,19 @@ class IdealPassiveTests(unittest.TestCase):
         self.assertEqual(sources, {'MOM textbook estimate'})
 
     def test_configured_differential_inductance_and_q_keep_loss_topology(self):
-        for variant, expected_arm in [('nmos', 2.0e-9), ('tail', 4.0e-9 / 2.4)]:
+        for variant in ('nmos', 'tail'):
             with self.subTest(variant=variant):
                 p = catalog.default_project('class_b', variant, naming='v1')
                 p['ideal_passive'] = {'inductance_h': '4n', 'q': 20}
                 g, resolved = generator.make_graph(p)
                 parts = {i['name']: i for i in g['instances']}
                 l_h = parts['LDA']['parameters']['l']
-                self.assertAlmostEqual(l_h / 1e-9, expected_arm / 1e-9)
+                coils = [i for i in g['instances'] if i['role'] == 'ind' and i.get('ideal')]
+                series = [i for i in g['instances'] if i['role'] == 'res' and i.get('ideal') and i['name'].startswith('RSL')]
+                self.assertAlmostEqual(ideal_passive._main_inductance(g, coils, series) / 1e-9, 4.0, places=6)
                 rs = parts['RSLDA']['parameters']['r']
                 rp = parts['RPLDA']['parameters']['r']
-                x = math.tau * 8e9 * l_h
+                x = math.tau * ideal_passive.frequency_hz(resolved) * l_h
                 y = 1 / complex(rs, x) + 1 / rp
                 self.assertAlmostEqual(-y.imag / y.real, 20)
                 deck = generator.emit_circuit(g, resolved['binding'])

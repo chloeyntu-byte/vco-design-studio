@@ -64,6 +64,9 @@ def binding_capacitance(device):
     return None, None
 
 
+GENERIC_MIM_F_PER_M2 = 2e-3   # 2 fF/um^2, illustrative
+
+
 def _cap_model(inst, binding):
     p = inst['parameters']
     multiplier = float(p.get('m', 1))
@@ -78,9 +81,9 @@ def _cap_model(inst, binding):
     if {'l', 'w'} <= p.keys():
         if str(int(p.get('mimflag', 3))) in mim.get('models', {}):
             return fabrication.mim_equivalent(inst, mim), 'Binding MIM model'
-        # Generic plate estimate using the same illustrative oxide as the MOM model.
-        cap = fabrication._EPS0 * fabrication.MOM_EPS_R * p['l'] * p['w'] / fabrication.MOM_SHIELD_H_M
-        return cap * multiplier, 'Generic plate estimate'
+        # Generic MIM density (illustrative); a binding capacitance parameter or MIM model replaces it.
+        cap = GENERIC_MIM_F_PER_M2 * p['l'] * p['w']
+        return cap * multiplier, 'Generic MIM estimate (2 fF/um^2)'
     return multiplier, None
 
 
@@ -178,12 +181,58 @@ def estimate(graph, project, reference=None):
                   (project.get('spec') or {}).get('fixed_parasitic_c_f', 0)))
     if not math.isfinite(fixed) or fixed < 0:
         raise ValueError('fixed_parasitic_c_f must be finite and nonnegative')
-    total = sum(bank['all_on_f'] for bank in banks.values()) + fixed
+    tank, fixed_caps = _tank_capacitance(graph, banks)
+    total = tank + fixed
     if not total > 0:
         raise ValueError('No tuning bank capacitance')
     f = frequency_hz(project)
-    return {'banks': banks, 'fixed_parasitic_f': fixed, 'total_f': total, 'frequency_hz': f,
-            'inductance_h': 1 / ((math.tau * f) ** 2 * total)}
+    return {'banks': banks, 'fixed_caps_f': fixed_caps, 'fixed_parasitic_f': fixed, 'total_f': total,
+            'frequency_hz': f, 'inductance_h': 1 / ((math.tau * f) ** 2 * total)}
+
+
+_AC_GROUND = re.compile(r'^(VSS|VDD|VDDB|GND|gnd!|0|vdd!|vss!)$|^(VDD|VSS)_?\w*$', re.I)
+
+
+def _tank_capacitance(graph, banks):
+    """Differential capacitance across the main bank's P/N nets with every bank fully on: banks and fixed top-level
+    capacitors are lumped between their nets, supplies are one AC ground, other nets float. Banks that do not load
+    the main tank (e.g. a tail-node array) drop out by themselves."""
+    import numpy as np
+
+    main = next(i for i in graph['instances'] if i.get('master') == 'CT_R3_main')
+    p, n = main['nodes']['P'], main['nodes']['N']
+    net = lambda x: 'AC_GND' if _AC_GROUND.match(x) else x
+    edges, fixed = [], {}
+    for inst in graph['instances']:
+        master = str(inst.get('master') or '')
+        if master.startswith('CT_R3_') and master[6:] in banks:
+            edges.append((net(inst['nodes']['P']), net(inst['nodes']['N']), banks[master[6:]]['all_on_f']))
+        elif inst['role'] == 'cap' and 'c' in inst.get('parameters', {}):
+            value = float(inst['parameters']['c']) * float(inst['parameters'].get('m', 1))
+            a, b = net(inst['nodes']['p']), net(inst['nodes']['n'])
+            edges.append((a, b, value))
+            if {a, b} <= {net(p), net(n), 'AC_GND'} and a != b:
+                fixed[inst['name']] = value
+    p, n = net(p), net(n)
+    nets = [p, n] + sorted({x for a, b, _ in edges for x in (a, b)} - {p, n})
+    idx = {x: k for k, x in enumerate(nets)}
+    matrix = np.zeros((len(nets), len(nets)))
+    for a, b, c in edges:
+        if a == b:
+            continue
+        i, j = idx[a], idx[b]
+        matrix[i, i] += c
+        matrix[j, j] += c
+        matrix[i, j] -= c
+        matrix[j, i] -= c
+    # differential drive: +1/2 on P, -1/2 on N, other nets solved; C = charge on P per volt of P-N
+    if len(nets) > 2:
+        drive = matrix[2:, 0] * .5 - matrix[2:, 1] * .5
+        interior = np.linalg.lstsq(matrix[2:, 2:], -drive, rcond=None)[0]
+        charge = matrix[0, 0] * .5 - matrix[0, 1] * .5 + matrix[0, 2:] @ interior
+    else:
+        charge = matrix[0, 0] * .5 - matrix[0, 1] * .5
+    return float(charge), fixed
 
 
 def settings(project):

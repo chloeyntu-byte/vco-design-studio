@@ -195,13 +195,12 @@ class ArrayPanel:
             self._show_l(format_number(estimate['inductance_h']))
         lines = ['%s LSB %.3g fF (%s)' % (name.capitalize(), bank['lsb_f'] * 1e15, ', '.join(bank['sources']))
                  for name, bank in estimate['banks'].items()]
-        included = ' + '.join(name for name in estimate['banks'])
-        if estimate['fixed_parasitic_f']:
-            included += ' + specified parasitics'
-        lines.append('All on (%s) %.3g fF at %.4g GHz (design frequency)' %
-                     (included, estimate['total_f'] * 1e15, estimate['frequency_hz'] / 1e9))
-        lines.append('Other active parasitics and fixed capacitors excluded.' if estimate['fixed_parasitic_f']
-                     else 'Active-device parasitics and fixed capacitors excluded.')
+        fixed = estimate.get('fixed_caps_f') or {}
+        parts = ['arrays'] + (['fixed ' + ', '.join(sorted(fixed))] if fixed else []) + \
+                (['specified parasitics'] if estimate['fixed_parasitic_f'] else [])
+        lines.append('Tank differential C, all bits on (%s): %.3g fF at %.4g GHz (design frequency)' %
+                     (' + '.join(parts), estimate['total_f'] * 1e15, estimate['frequency_hz'] / 1e9))
+        lines.append('Arrays off the tank (e.g. tail node) are not counted; active-device parasitics are excluded.')
         self.cap_note.set('\n'.join(lines))
 
     def _show_l(self, value):
