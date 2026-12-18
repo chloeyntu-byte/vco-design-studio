@@ -1,11 +1,13 @@
 """Circuit graph page (vco_studio/graphview.py) and the structure notes (ui_guide.py): display-only models."""
 import fixture_env  # noqa: F401 - test bindings, no user site
 import copy
+import json
+from pathlib import Path
 import tempfile
 import unittest
 
-from vco_studio import catalog, graphview as gv, pdkparams
-from vco_studio.generator import make_graph
+from vco_studio import catalog, graphview as gv, native, pdkparams, schematic
+from vco_studio.generator import generate, make_graph
 from vco_studio.identities import graph_hashes
 from vco_studio.pdkreg import load_binding
 from vco_studio.ui_guide import guide_rows
@@ -19,7 +21,8 @@ def _design(family, variant, binding):
 
 def _short_cell():
     """A synthetic cell with two ideal shorts (analogLib iprobe) joining port nets to the nets the devices use."""
-    return {'name': 'JOIN', 'ports': ['OUTP', 'OUTN', 'VSS'], 'instances': [
+    return {'name': 'JOIN', 'ports': [{'name': n, 'direction': 'output' if n.startswith('OUT') else 'input'}
+                                    for n in ('OUTP', 'OUTN', 'VSS')], 'instances': [
         {'name': 'L1', 'role': 'ind', 'ideal': True, 'nodes': {'p': 'NP', 'n': 'NN'}, 'parameters': {'l': 1e-9}},
         {'name': 'C1', 'role': 'cap', 'ideal': True, 'nodes': {'p': 'NP', 'n': 'VSS'}, 'parameters': {'c': 1e-13}},
         {'name': 'C2', 'role': 'cap', 'ideal': True, 'nodes': {'p': 'NN', 'n': 'VSS'}, 'parameters': {'c': 1e-13}},
@@ -47,13 +50,36 @@ class GraphViewTests(unittest.TestCase):
                     ctx = {'binding': binding, 'magnets': gv.magnet_context(project)}
                     for path, _depth, _inst, cell in design['tree']:
                         insts = design['cells'][cell]['instances']
-                        for shown, ts in ((False, 1.0), (True, 1.0), (False, 1.8)):
-                            lay = gv.layout_cell(design['cells'][cell], ctx, design['cells'], max_row=900,
-                                                 show_shorts=shown, text_scale=ts)
+                        for shown in (False, True):
+                            lay = gv.layout_cell(design['cells'][cell], design['layout'],
+                                                 design['cells'], show_shorts=shown)
                             self.assertEqual(gv.check_layout(lay), [], '%s %s' % (path, cell))
+                            plan = design['layout']['cells'][cell]['schematic']
+                            self.assertIs(lay['plan'], plan)
                             names = {c['name'] for c in lay['cards']}
                             hidden = {sh['name'] for sh in lay['shorts']}
                             self.assertEqual(names | hidden, {i['name'] for i in insts})
+                            for card in lay['cards']:
+                                self.assertEqual(card['pin_xy'], {
+                                    t: lay['project'](xy) for t, xy in card['placed']['pins'].items()})
+                            for source, projected in zip(plan['wires'], lay['segments']):
+                                self.assertEqual(projected['pts'], [lay['project'](p) for p in source['pts']])
+
+    def test_generated_view_loads_the_exact_native_drawing(self):
+        project, _, _ = _design('class_b', 'nmos', self.demo)
+        with tempfile.TemporaryDirectory() as folder:
+            generated = Path(folder) / 'generated'
+            generate(project, generated)
+            graph = json.loads((generated / 'graph.json').read_text())
+            native.export_generated(generated, {'library': 'example_output', 'cell': 'vco'}, generated / 'native')
+            expected = gv._exported_drawing(generated, graph)
+            self.assertIsNotNone(expected)
+            bank = expected['layout']['cells']['CT_MAIN']['schematic']
+            self.assertTrue(bank['bus_taps'])
+            self.assertTrue(all(isinstance(point, tuple) for point in bank['bus_taps']))
+            self.assertTrue(schematic.check_layout(expected['layout'])['ok'])
+            other_graph = dict(graph, name='different')
+            self.assertIsNone(gv._exported_drawing(generated, other_graph))
 
     def test_graph_hash_unchanged_by_display(self):
         _project, graph, binding = _design('class_b', 'tail', self.demo)
@@ -88,31 +114,25 @@ class GraphViewTests(unittest.TestCase):
         m = gv.magnet_context(project)['L_TANK']
         self.assertEqual((m['structure'], m['model']), ('center_tap_inductor', 'quick'))
 
-    def test_shorts_join_wires_and_families_share_a_row(self):
+    def test_ideal_shorts_keep_through_links_at_the_placed_pins(self):
         cell = _short_cell()
-        lay = gv.layout_cell(cell, {}, {'JOIN': cell})
+        layout = schematic.build_layout(dict(cell, subcircuits=[]), {}, schematic.generic_binding())
+        lay = gv.layout_cell(cell, layout, {'JOIN': cell})
         self.assertEqual(gv.check_layout(lay), [])
-        self.assertEqual({c['name'] for c in lay['cards']}, {'L1', 'C1', 'C2'})   # shorts are taps, not cards
-        taps = {(t['net'], t['member']) for t in lay['taps']}
-        for sh in ('SHORT_P', 'SHORT_N'):
-            a, b = [str(n) for n in next(i for i in cell['instances'] if i['name'] == sh)['nodes'].values()]
-            rep = lay['group'][a]
-            self.assertEqual(rep, lay['group'][b])
-            self.assertIn((rep, b if rep == a else a), taps)
-        self.assertTrue(all(t['port'] for t in lay['taps']))                    # OUTP / OUTN are cell ports
+        self.assertEqual({c['name'] for c in lay['cards']}, {'L1', 'C1', 'C2'})
+        links = [w for w in lay['segments'] if w.get('short')]
+        self.assertEqual(len(links), 2)
+        items = {i['name']: i for i in lay['plan']['instances']}
+        for short, wire in zip(lay['shorts'], links):
+            a, b = short['nets']
+            self.assertEqual(lay['group'][a], lay['group'][b])
+            self.assertEqual(wire['pts'], [lay['project'](xy) for xy in items[short['name']]['pins'].values()])
         info = ''.join(t for t, _ in gv.net_info('OUTP', 'JOIN', cell, lay['group']))
         self.assertIn('Nets joined by ideal shorts', info)
-        shown = gv.layout_cell(cell, {}, {'JOIN': cell}, show_shorts=True)
+        shown = gv.layout_cell(cell, layout, {'JOIN': cell}, show_shorts=True)
         self.assertEqual(gv.check_layout(shown), [])
         self.assertEqual({c['kind'] for c in shown['cards'] if c['name'].startswith('SHORT')}, {'short'})
-        # the bit cells of an array sit on one row, in name order
-        project, graph, binding = _design('class_b', 'nmos', self.demo)
-        design = gv.package('class_b', 'nmos', graph, binding)
-        lay = gv.layout_cell(design['cells']['CT_MAIN'], {'binding': binding}, design['cells'])
-        bits = [c for c in lay['cards'] if c['inst'].get('master', '').startswith('CTB')]
-        self.assertGreater(len(bits), 1)
-        self.assertEqual(len({(c['band'], c['side']) for c in bits}), 1)
-        self.assertEqual([c['name'] for c in sorted(bits, key=lambda c: c['x'])], sorted(c['name'] for c in bits))
+        self.assertIs(shown['plan'], lay['plan'])
 
     def test_fin_rule_and_override_file(self):
         _project, graph, binding = _design('class_b', 'nmos', self.demo)

@@ -58,11 +58,6 @@ def slots(instances, role, masters):
     if role == 'split_top':
         ordered = sorted(items, key=lambda n: {'active_top': -1, 'passive_top': 1}.get(split_block(items[n], masters), 0))
         return {name: (k - (len(ordered) - 1) / 2, 0) for k, name in enumerate(ordered)}
-    if role == 'cap_unit':
-        sketch = {'INV': (0, 0), 'RBP': (-1, 1), 'RBN': (1, 1), 'MSW': (0, 2),
-                  'CP': (-2, 2), 'CN': (2, 2)}
-        return {name: sketch[name] if name in sketch else (0, 3 + k)
-                for k, name in enumerate(items)}
     if role == 'tail_unit':
         result = {}
         row = 0

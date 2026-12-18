@@ -1,5 +1,6 @@
 """Geometry-aware placement and local wiring for generated schematics."""
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from itertools import combinations
 
@@ -37,18 +38,10 @@ def _overlap(a, b):
 
 def _orientation(inst, role, pins, box):
     name = inst['name']
-    if role == 'cap_unit':
-        if name == 'INV':
-            ends = {'IN': 'top', 'OUT': 'bottom'}
-        elif name == 'MSW' and {'d', 'g', 's'} <= pins.keys():
-            uses = {'BOT_P': 'left', 'BOT_N': 'right', 'RTN': 'right'}
-            ends = {'g': 'top', **{t: uses[n] for t, n in inst['nodes'].items() if t in ('s', 'd') and n in uses}}
-        elif name in ('CP', 'CN'):
-            ends = {'p': 'left' if name == 'CP' else 'right', 'n': 'right' if name == 'CP' else 'left'}
-        elif name in ('RBP', 'RBN'):
-            ends = {'p': 'top', 'n': 'bottom'}
-        else:
-            return 'R0'
+    if role == 'tail_unit' and {'IN', 'OUT'} <= pins.keys():
+        ends = {'IN': 'top', 'OUT': 'bottom'}
+    elif role == 'tail_unit' and {'g', 's', 'd'} <= pins.keys():
+        ends = {'g': 'top', 'd': 'left', 's': 'right'}
     elif role == 'gm' and 'g' in pins:
         ends = {'g': 'right' if inst['nodes'].get('d') in ('DP', 'OUTP') else 'left'}
         ends['d'] = 'top' if inst['role'] == 'nmos' else 'bottom'
@@ -135,13 +128,20 @@ def _route(cell, sites, boxes, priority):
     def nearby(a, b):
         return set().union(*(occupied.get(col, ()) for col in columns(a, b)))
 
+    trunks = [(tuple(a), tuple(b)) for wire in cell['wires'] for a, b in zip(wire['pts'], wire['pts'][1:])]
+    for a, b in trunks:
+        remember(a, b)
+    taps = cell.get('bus_taps', {})
     endpoints = {p for group in sites.values() for p, _, _ in group}
     groups = defaultdict(list)
     for net, pins in sites.items():
         for point, directions, owner in pins:
             for start in directions:
                 if start not in endpoints and not any(_inside(point, start, b) for n, b in boxes.items() if n != owner) \
-                        and not any(_intersects(point, start, a, b) for a, b in nearby(point, start)):
+                        and not any(_intersects(point, start, a, b)
+                                    and not (point in (a, b) and taps.get(point, (None, None))[1] == net
+                                             and (a, b) in trunks)
+                                    for a, b in nearby(point, start)):
                     break
             else:
                 raise ValueError('No pin escape in %s for %s at %s' % (cell['name'], net, point))
@@ -156,9 +156,7 @@ def _route(cell, sites, boxes, priority):
         parts = [[i] for i in range(len(groups[net]))]
         pins = groups[net]
         linked = []
-        limit = 24 if cell['role'] in ('cap_unit', 'split_top') else 11
-        if cell['role'] == 'active_top' and net in ('VDD', 'VDDB', 'VSS', '0'):
-            limit = 2
+        limit = 30 if cell['role'] in ('active_top', 'split_top') else 11
         for i, j in _nearby_pairs(pins, limit):
             u = next(p for p in parts if i in p)
             v = next(p for p in parts if j in p)
@@ -214,6 +212,9 @@ def _pin_escapes(point, box):
 
 def place(cell, binding, geo, shapes, role, masters, floating=()):
     """Place centred roles with clearance measured from the actual master geometry."""
+    if role == 'cap_unit':
+        from .schematic_unit import cap_unit
+        return cap_unit(cell, binding, geo, shapes)
     places = slots(cell['instances'], role, masters)
     items = []
     for inst in cell['instances']:
@@ -222,7 +223,7 @@ def place(cell, binding, geo, shapes, role, masters, floating=()):
         box = sch._bbox_of(key, geo, shapes)
         orient = _orientation(inst, role, local['pins'], box)
         items.append((inst, orient, _turned(box, orient)))
-    width = max([b[2] - b[0] for _, _, b in items] or [1]) + (1.5 if role == 'cap_unit' else 2.75)
+    width = max([b[2] - b[0] for _, _, b in items] or [1]) + (1.25 if role == 'active_top' else 2.75)
     heights = defaultdict(float)
     for inst, _, box in items:
         row = places[inst['name']][1]
@@ -231,7 +232,8 @@ def place(cell, binding, geo, shapes, role, masters, floating=()):
     y, previous = 0, 0
     for row in sorted(heights):
         if centres:
-            y -= 1.75 + (previous + heights[row]) / 2
+            gap = 1.125 if role in ('active_top', 'tail_unit') else 1.75
+            y -= gap + (previous + heights[row]) / 2
         centres[row] = y
         previous = heights[row]
     lay = {'name': cell['name'], 'role': role, 'instances': [], 'wires': [], 'labels': [], 'pins': []}
@@ -240,7 +242,13 @@ def place(cell, binding, geo, shapes, role, masters, floating=()):
         name = inst['name']
         col, row = places[name]
         x0, y0, x1, y1 = box
-        x, y = sch.snap(col * width - (x0 + x1) / 2), sch.snap(centres[row] - (y0 + y1) / 2)
+        center = (x0 + x1) / 2
+        if role == 'tail_unit':
+            pins = sch._mk(inst, binding, geo, (0, 0), orient)['pins']
+            align = next((t for t in ('OUT', 'g', 'p') if t in pins), None)
+            if align:
+                center = pins[align][0]
+        x, y = sch.snap(col * width - center), sch.snap(centres[row] - (y0 + y1) / 2)
         item = sch._mk(inst, binding, geo, (x, y), orient)
         bbox = (x + x0, y + y0, x + x1, y + y1)
         boxes[name] = item['bbox'] = bbox
@@ -256,12 +264,34 @@ def place(cell, binding, geo, shapes, role, masters, floating=()):
     bus_port = next((p['name'] for p in cell['ports'] if ':' in p['name'] and '<' in p['name']), None)
     bus_pin = None
     by_side = defaultdict(int)
-    for port in cell['ports']:
+    ports = cell['ports']
+    active_rows = {}
+    if role in ('active_top', 'split_top'):
+        # Order each column by the terminal it serves. Align direct runs and
+        # leave a regular pitch for terminals that share a horizontal level.
+        member_rows = {member: points[0][0][1] - k * .25
+                       for net, points in sites.items() if ',' in net
+                       for k, member in enumerate(net.split(','))}
+        ordered = []
+        for side in ('left', 'right'):
+            side_ports = [p for p in ports if port_side(p, role) == side]
+            for p in side_ports:
+                net = p['name']
+                terminals = sites.get(net, [])
+                closest = sorted(terminals, key=lambda t: t[0][0], reverse=side == 'right')
+                active_rows[net] = closest[0][0][1] if closest else member_rows.get(net, top)
+            side_ports.sort(key=lambda p: -active_rows[p['name']])
+            previous = top + .5
+            for p in side_ports:
+                net = p['name']
+                previous = active_rows[net] = min(previous - .25, active_rows[net])
+            ordered.extend(side_ports)
+        ports = ordered
+    for port in ports:
         name = port['name']
         side = port_side(port, role)
         x = sch.snap(left if side == 'left' else right)
-        start_y = min([b[1] for b in boxes.values()] or [top]) + .5 if role == 'cap_unit' and side == 'right' else top
-        y = sch.snap(start_y - by_side[side] * .5)
+        y = sch.snap(active_rows.get(name, top - by_side[side] * .5))
         by_side[side] += 1
         xy = (x, y)
         lay['pins'].append(dict(port, xy=list(xy), side=side, orient='R0' if side == 'left' else 'MY'))
@@ -285,12 +315,14 @@ def place(cell, binding, geo, shapes, role, masters, floating=()):
             sites[net].insert(0, (tap, [escape], None))
             taps[net] = tap, escape
     priorities = {'SWG': 0, 'SW': 1, 'BOT_P': 2, 'BOT_N': 2}
-    priority = lambda n: (n in ('VDD', 'VDDB', 'VSS', '0'), priorities.get(n, 3), n)
-    _route(lay, sites, boxes, priority)
+    priority = lambda n: (n in ('VDD', 'VDDB', 'VSS', '0'), priorities.get(n, 3),
+                          0 if n in active_rows else 1, n)
     if taps:
         trunk = [(spine, y) for y in sorted(ys, reverse=True)]
         _wire(lay, bus_port, (bus_pin, (spine, bus_pin[1]), *trunk), bus=True)
         lay['bus_taps'] = {tap: (bus_port, net) for net, (tap, _) in taps.items()}
+    _route(lay, sites, boxes, priority)
+    if taps:
         for net, (tap, escape) in taps.items():
             _label(lay, net, tap, escape)
     for lab in lay['labels']:
@@ -352,10 +384,61 @@ def arrange_labels(lay):
                 break
 
 
+def wire_crossings(lay):
+    """Count unique unjoined crossings between different nets."""
+    horizontal, vertical = [], []
+    for wire in lay['wires']:
+        for a, b in zip(wire['pts'], wire['pts'][1:]):
+            if a[1] == b[1] and a[0] != b[0]:
+                horizontal.append((wire['net'], a[1], *sorted((a[0], b[0]))))
+            elif a[0] == b[0] and a[1] != b[1]:
+                vertical.append((wire['net'], a[0], *sorted((a[1], b[1]))))
+    # Endpoint overlaps are checked by the electrical connectivity checker.
+    vertical.sort(key=lambda segment: segment[1])
+    columns = [segment[1] for segment in vertical]
+    crossings = set()
+    for hnet, y, left, right in horizontal:
+        lo, hi = bisect_right(columns, left), bisect_left(columns, right)
+        crossings.update((x, y) for vnet, x, low, high in vertical[lo:hi] if hnet != vnet and low < y < high)
+    return crossings
+
+
+def _unit_errors(lay):
+    items = {i['name']: i for i in lay['instances']}
+    axis = items['MSW']['pins']['g'][0]
+    errors = []
+    if abs(items['INV']['pins']['OUT'][0] - axis) > sch.GRID:
+        errors.append('inverter and switch gate are off the centre line')
+    caps = {i['nodes'].get('p'): i for i in items.values() if i['role'] == 'cap'}
+    if {'P', 'N'} <= caps.keys():
+        resistors = {i['nodes'].get('n'): i for i in items.values() if i['role'] == 'res'}
+        pairs = [(caps['P'], caps['N']), (resistors[caps['P']['nodes']['n']], resistors[caps['N']['nodes']['n']])]
+        for left, right in pairs:
+            for term in ('p', 'n'):
+                x, y = left['pins'][term]
+                xx, yy = right['pins'][term]
+                if abs(x + xx - 2 * axis) > sch.GRID or abs(y - yy) > sch.GRID:
+                    errors.append('%s and %s are not mirrored' % (left['name'], right['name']))
+                    break
+    left_order = [p['name'] for p in lay['pins'] if p.get('side') == 'left']
+    right_order = [p['name'] for p in lay['pins'] if p.get('side') == 'right']
+    if left_order != ['SW', 'VDD', 'VSS'] or right_order not in (['N', 'P'], ['RTN', 'P']):
+        errors.append('cap unit pins are outside their column order')
+    return errors
+
+
 def geometry_errors(lay):
     """Report device collisions, off-grid or obstructed wires, and misplaced pins."""
     problems = []
     instances = [i for i in lay['instances'] if 'bbox' in i]
+    # Wires in role-based layouts can always use a labeled gap to avoid a
+    # crossing. Hand-drawn magnet templates may have two winding crossovers.
+    budget = 0 if 'role' in lay else 2
+    crossings = wire_crossings(lay)
+    if len(crossings) > budget:
+        problems.append('%d wire crossings exceed the budget of %d' % (len(crossings), budget))
+    if lay.get('role') == 'cap_unit':
+        problems.extend(_unit_errors(lay))
     for a, b in combinations(instances, 2):
         if _overlap(a['bbox'], b['bbox']):
             problems.append('%s overlaps %s' % (a['name'], b['name']))

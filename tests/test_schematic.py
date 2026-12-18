@@ -106,7 +106,7 @@ class PackagingTest(unittest.TestCase):
             project = default_project('class_b', 'tail')
             project['registers'].update(main={'bits': 5, 'value': 0}, aux={'bits': 2, 'value': 0})
             result = S.prepare('class_b', 'tail', project=project)
-        self.assertTrue(result['ok'], result['equivalence'])
+        self.assertTrue(result['ok'], (result['equivalence'], result['connectivity']))
         self.assertEqual({r['name']: r['bits'] for r in result['graph']['registers']},
                          {'main': 5, 'aux': 2})
 
