@@ -144,7 +144,7 @@ def path_binding_identity(binding, graph):
 
 
 def _legacy_bindings(binding):
-    # The stored binding can include the 12-10 RPO fields even when a matching
+    # The stored binding can include the legacy resistor binding fields even when a matching
     # saved interface/result was made before refresh_binding added those fields.
     yield binding
     without_rpo = _binding_without_fit_rules(binding, _RPO_RULES)

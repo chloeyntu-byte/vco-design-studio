@@ -127,7 +127,7 @@ the topology's tap switches and the leg length, then Flux `check()`. Its identit
 
 **Legs** (one total length per main leg, from the coil edge to the leg end): `lead` (default; the magnet's own Flux
 lead `leg_length`) or `estimate` (the user's values, else the pack recipe of the same structure, else a given
-interface file, else 0 µm with a warning). Plan mode measures the main magnet legs with the layout generator and falls back to an estimate if planning is unavailable.
+interface file, else 0 µm with a warning). Plan mode reads leg lengths from the external layout tool through `vco.interface.v1`. Studio uses an estimate with a warning when the interface or leg data is missing.
 
 **Quick model.** Runs the optional magnetic model tool (`$VCO_FMP`, else site `tools.fmp`) or Flux `quick_model()`.
 Shown at f0 and 2 f0: L / Q / k / SRF, deviation from the graph target and uncertainty. It is available only when the
@@ -211,8 +211,8 @@ stop with that message.
 
 `launch native export <generated> --library L --cell C --workspace W --output DIR [--execute]
 [--magnet-views nport|fit|quick|both|all]` exports the packaged hierarchy ([SCHEMATIC.md](SCHEMATIC.md)). The
-magnetic selection is recorded in the receipt (`passive_selection.applied`: `stock` or `not_applied`); the magnet
-cells keep their ideal models, because switching a drawn magnet's structure is a layout step.
+magnetic selection is recorded in the receipt. The external layout tool applies the switch request. Supply its
+`vco.interface.v1` file to native export. Studio checks the delivered structures, shielding and selected parameters.
 
 `--magnet-views` adds per-magnet views from `simulation.passive_model` (both = nport + fit, all = the three):
 `schematic_nport` for a magnet with a usable EM, `schematic_fit` for a usable fit, `schematic_quick` for a quick model

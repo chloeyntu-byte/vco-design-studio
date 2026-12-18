@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "vco.interface.v1",
   "title": "Active_TOP / Passive_TOP interface (VCO hierarchy contract v0.3; docs/INTERFACE_V1.md)",
-  "description": "One file per <TOP>. Sections active (layout-gen / RCopt), top_assembly (layout-gen), passive (Flux): each party writes only its own section and raises that section's revision. Units um, coordinates in the TOP frame. Section hash = sha256 of the canonical JSON of the section without revision / hash (coordinates on the 0.005 um grid, sort_keys, separators ',' ':').",
+  "description": "One file per <TOP>. Sections active (external layout tool / RCopt), top_assembly (external layout tool), passive (Flux): each party writes only its own section and raises that section's revision. Units um, coordinates in the TOP frame. Section hash = sha256 of the canonical JSON of the section without revision / hash (coordinates on the 0.005 um grid, sort_keys, separators ',' ':').",
   "type": "object",
   "required": ["schema", "revision", "top", "active", "top_assembly", "passive"],
   "properties": {
@@ -45,9 +45,9 @@
         "keepouts": {"type": "array", "items": {
           "type": "object", "required": ["layer", "bbox"],
           "properties": {"name": {"type": "string"}, "layer": {"type": "string"}, "bbox": {"$ref": "#/definitions/box"},
-                         "kind": {"enum": ["contact", "contact_strip", "m9", "m8_declared"], "description": "layout api 1.9 (contract 15(a)): contact = Active M9 under a connection point (Passive may overlap it only inside that point), m9 = other Active M9, m8_declared = declared M8 (gm drain bus under a leg, G35); api 1.15 / 1.16 (contract 19): contact_strip = Active M9 routing that ends at one connection point, buses included -- the M9 strip of a differential array bit (CT_MAIN/IB<k>, e.g. OUTP / OUTP__B2), every M9 shape of a single-ended array (CT_AUX bit strips and bus, SN / SN__AUX) and the Active_TOP pad linking that bus to its point; only outside every coil body (a shape reaching under coil_bounds is cut at the body edge, the piece under the body keeps its kind and has name + [under <magnet>]); may reach into the leg gap; api 1.18: only when its gap to Passive M9 (own-leg window of 10 um excepted) is > 5 um (clearance_um / clearance_to), else the original kind; Flux leaves it out of the EM dependency; with net and connection_point. Example: {\"name\": \"CT_AUX/IB2 M9\", \"layer\": \"M9\", \"bbox\": [[-29.0, -284.09], [-15.44, -280.09]], \"kind\": \"contact_strip\", \"net\": \"SN\", \"connection_point\": \"SN__AUX\"}"},
+                         "kind": {"enum": ["contact", "contact_strip", "m9", "m8_declared"], "description": "Keepout classification supplied by the external tool. The legacy kind strings are interface identifiers. Preserve the contact association and clearance metadata from the producing tool."},
                          "points": {"type": "array", "items": {"type": "string"}, "description": "connection points on this structure"},
-                         "net": {"type": "string", "description": "api 1.15, contact_strip only: net of the strip (the connection point's net, e.g. OUTP), written by layout-gen"},
+                         "net": {"type": "string", "description": "api 1.15, contact_strip only: net of the strip (the connection point's net, e.g. OUTP), written by external layout tool"},
                          "connection_point": {"type": "string", "description": "api 1.15, contact_strip only: the connection point the strip carries (e.g. OUTP__B2, SN__AUX); the strip meets that point's box with positive area or reaches it through touching contact strips of the same net, layer and point (api 1.16; self-checked; pin check contact_strip_point)"},
                          "clearance_um": {"type": "number", "description": "api 1.18 / 1.19, contact_strip only (contract 19, Flux interface_v1.contact_strip_clearance, EM_DEP_VERSION 6): smallest edge-to-edge distance (nm grid) from the strip minus its connection-point boxes to Passive M9 (coil bodies, legs / leads as drawn, the coil terminal stub from a leg root to its coil body, rings in Flux) minus the own-leg windows (box +- CONTACT_STRIP_WINDOW_FACTOR (2) x 5 = 10 um along the leg centre line, not past its ends); a contact structure needs nothing left or strictly > CONTACT_STRIP_MIN_PASSIVE_GAP_UM (5.0); a candidate at <= 5 um is unmarked (kind contact without points / net / connection_point)"},
                          "clearance_to": {"type": "string", "description": "api 1.18, contact_strip only: the nearest Passive M9 piece (e.g. L_TANK.L1, L_TAIL.L2 segment 2, L_TANK coil body)"},
@@ -79,7 +79,7 @@
                                                                   "bbox": {"$ref": "#/definitions/box"}},
                                                    "additionalProperties": false}},
         "pgs_ground": {"type": "object",
-                       "description": "layout api 1.9 (contract 15(b)): PGS_GND = end of the Passive M2 axis lead at the inner edge of the ground-ring landing strip; TOP draws the rest of the lead and the stack to the AP ring ({pin_layer, pins: [box], top_route: [{layer, box}], stack: {lo, hi, box}})"},
+                       "description": "PGS_GND joins the Passive ground pin to TOP ground ({pin_layer, pins: [box], top_route: [{layer, box}], stack: {lo, hi, box}})"},
         "ring_hash": {"type": "string"}
       },
       "additionalProperties": false
@@ -109,7 +109,7 @@
       "additionalProperties": true
     },
     "versions": {"type": "object"},
-    "layer_rules": {"type": "object", "description": "T-0647 b2a, outside every hashed section: the PDK layer data the layout was drawn with (layers.layer_rules_block): pdk, roles_file + roles_sha256 (data/layout_rules/<pdk>.roles.json, the Flux contract file), uses (Flux-facing functional uses -> layer names), leg_keepout_below, em_dep_keepout_margin_um, drc_overrides", "required": ["pdk", "roles_file", "uses"]}
+    "layer_rules": {"type": "object", "description": "Technology and layer metadata written by the external layout tool outside the hashed sections", "required": ["pdk", "roles_file", "uses"]}
   },
   "additionalProperties": false,
   "definitions": {
@@ -142,9 +142,9 @@
         "sides": {"type": "object"}, "net": {"type": "string"}, "pin": {"type": "string"}, "structure": {"type": "string"},
         "coil_gap_um": {"type": ["number", "null"]}, "rule": {"type": "string"}, "em": {"type": "string"},
         "segments": {"type": "array", "items": {"$ref": "#/definitions/box"},
-                     "description": "layout api 1.9 (contract 15(c)): the drawn rectangles of the ring after the openings where Passive M9 legs / leads cross it (EM uses these)"},
+                     "description": "Drawn ring rectangles after the openings where Passive legs cross it"},
         "openings": {"type": "array", "items": {"type": "object"},
-                     "description": "layout api 1.9: one per crossing {side, crossing (Passive M9 box, net), cut (removed box), width_um}"},
+                     "description": "One record per crossing with side, crossing, cut and width_um"},
         "connectivity": {"type": "object",
                          "description": "layout api 1.9: {connected: bool, pieces: n, via: how the pieces meet (ring itself / Active VDD net)}"}
       },

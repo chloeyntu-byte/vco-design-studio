@@ -174,7 +174,7 @@ class Selection(unittest.TestCase):
     def test_stock_from_the_pack_recipe(self):
         st = ps.stock('class_b', 'nmos', 'L_TANK', 'inductor', self.lib)
         self.assertEqual(st['structure'], 'differential_inductor')
-        self.assertIn('layout template', st['source'])
+        self.assertEqual(st['source'], 'schematic winding role')
 
     def test_normalize_class_and_structure_rules(self):
         p = catalog.default_project('class_b', 'nmos', 'demo_a')

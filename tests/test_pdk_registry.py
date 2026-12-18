@@ -183,7 +183,11 @@ class Validator(unittest.TestCase):
         rep = pdkreg.check(DEMO, purposes=['register', 'netlist'])
         self.assertEqual(rep['schema'], 'vco.pdk-check.v1')
         self.assertEqual(rep['purposes']['register'], 'ok')
-        self.assertEqual(rep['purposes']['layout'], 'ok')
+        self.assertEqual(rep['purposes']['netlist'], 'ok')
+        self.assertNotIn('layout', rep['purposes'])
+        binding = read_json(DEMO)
+        binding['layout'] = {'rules': 'external-rules.json'}
+        self.assertEqual(rep['purposes'], pdkreg.check(binding, purposes=['register', 'netlist'])['purposes'])
 
     def test_incomplete_binding_lists_what_to_fill(self):
         b = read_json(DEMO)

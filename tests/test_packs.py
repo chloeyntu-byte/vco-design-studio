@@ -1,4 +1,4 @@
-"""Structure packs (vco_studio/packs.py, docs/PACKS.md): registry, CLI, selftest, zero packs, layout pack validation.
+"""Structure packs (vco_studio/packs.py, docs/PACKS.md): registry, CLI, selftest, zero packs and external layout pack reporting.
 The bundled packs and isolated pack installations are used."""
 import fixture_env  # noqa: F401 - test bindings, no user site
 import json
@@ -16,7 +16,6 @@ from vco_studio import catalog, packs
 from vco_studio.common import ROOT
 
 FAMILIES = ['hegazi', 'murphy', 'lim', 'guo', 'du', 'class_b']
-LAYOUTS = ['hegazi.layout', 'murphy.layout', 'lim.layout', 'du.layout', 'class_b.layout']
 
 
 def _tmp():
@@ -57,7 +56,7 @@ class Registry(unittest.TestCase):
     def test_bundled_schematic_and_layout_packs(self):
         self.assertEqual([p.id for p in packs.families('schematic')], FAMILIES)
         self.assertEqual([f['id'] for f in catalog.list_studio_families()], FAMILIES)
-        self.assertEqual([p.id for p in packs.installed('layout')], LAYOUTS)
+        self.assertEqual(packs.installed('layout'), [])
         self.assertEqual(packs.errors(), [])
         p = packs.get('class_b')
         self.assertEqual(p.source, 'bundled')
@@ -154,7 +153,7 @@ class Cli(unittest.TestCase):
     def test_list_info_verify(self):
         code, out, _ = launch('pack', 'list')
         self.assertEqual(code, 0)
-        self.assertEqual({p['id'] for p in out['packs']}, set(FAMILIES + LAYOUTS))
+        self.assertEqual({p['id'] for p in out['packs']}, set(FAMILIES))
         self.assertEqual(out['roots'][-1]['source'], 'bundled')
         code, out, _ = launch('pack', 'info', 'class_b')
         self.assertEqual((code, out['manifest']['catalog']), (0, 'reference_baseline'))
@@ -212,7 +211,7 @@ class Cli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue((root / 'schematic' / 'newfam' / 'pack.json').is_file())
 
-    def test_layout_pack_is_usable(self):
+    def test_layout_pack_reports_external_tool(self):
         root = self.tmp / 'root'
         lay = root / 'layout' / 'class_b'
         (lay / 'templates').mkdir(parents=True)
@@ -222,11 +221,15 @@ class Cli(unittest.TestCase):
              'requires': [{'id': 'class_b'}], 'provides': {'variants': [{'id': 'nmos', 'template': 'templates/nmos.json'}]}}
         m['files_sha256'] = packs.file_manifest(lay)
         (lay / 'pack.json').write_text(json.dumps(m))
-        with PackEnv(root, bundled=True):
+        with PackEnv(root, bundled=False):
             self.assertIsNotNone(packs.get('class_b.layout'), packs.errors())
             res = packs.verify('class_b.layout')
-            self.assertEqual(res['status'], 'ok', res['errors'])
-            self.assertTrue(res['checks']['layout'])
+            self.assertEqual(res['status'], 'external')
+            self.assertEqual(res['message'], packs.EXTERNAL_LAYOUT)
+            self.assertEqual(packs.listing()['packs'][0]['status'], 'external')
+            env = {'VCO_PACKS_PATH': str(root), 'VCO_PACKS_BUNDLED': '0'}
+            code, result, _ = launch('pack', 'selftest', 'class_b.layout', env=env)
+            self.assertEqual((code, result['status']), (0, 'external'))
 
 
 class SchematicSelftest(unittest.TestCase):

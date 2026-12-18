@@ -1905,15 +1905,10 @@ def netlist_post(receipt_file, interface_file, output, *, dry_run=False):
     return result
 
 
-def _selection_applied(selection, specs, interface, project=None):
-    """How the selection reached the schematic: 'switched' (layout-gen switch on the default template), 'interface'
-    (a supplied interface already draws every selected structure), 'stock' (nothing to switch), 'not_applied'
-    (logical split / no layout path: ideal magnetic cells, selection recorded only). A supplied interface that draws
-    another structure than the selection is refused."""
+def _selection_applied(specs, interface, project):
+    """Report whether an external interface implements the selected magnet structures."""
     if not specs:
         return 'stock'
-    if selection.get('switch'):
-        return 'switched'
     if interface is None:
         return 'not_applied'
     drawn = {m['name']: m.get('structure') or (m.get('design') or {}).get('model')
@@ -1922,13 +1917,10 @@ def _selection_applied(selection, specs, interface, project=None):
     if wrong:
         raise ValueError('The layout interface does not draw the selected magnet structures: %s'
                          % ', '.join('%s selected %s / interface %s' % (k, a, b) for k, (a, b) in sorted(wrong.items())))
-    if project is not None:
-        # layout validation: the same structure is not enough -- shield switches, topology taps and the user's parameters must
-        # be what the supplied interface draws (the rebuild path checks the same after its switch)
-        from . import passive_select
-        bad = passive_select.interface_mismatch(project, specs, interface)
-        if bad:
-            raise ValueError('The layout interface differs from the magnetic selection: ' + '; '.join(bad))
+    from . import passive_select
+    bad = passive_select.interface_mismatch(project, specs, interface)
+    if bad:
+        raise ValueError('The layout interface differs from the magnetic selection: ' + '; '.join(bad))
     return 'interface'
 
 
@@ -1939,8 +1931,7 @@ def _magnetic_requests(report):
 
 
 def _passive_selection(project):
-    """(record, switch specs, pinned-Flux shared map getter) of the project's magnetics selection (docs/PASSIVE.md);
-    (None, {}) without a selection."""
+    """Return the selection record and the specs used to check an external interface."""
     if not project.get('magnetics'):
         return None, {}
     from . import fluxlink, passive_select
@@ -1954,63 +1945,7 @@ def _passive_selection(project):
     if lib is None:
         rec['flux'] = None
     specs = passive_select.switch_specs(project, lib)
-    if lib is not None and specs:
-        # compat (Flux >= ds-ui-api 397cde6): a structure / layout the pinned layout Flux does not have can only be
-        # refused where the layout switch draws it (_require_reference); every other export records the selection
-        missing = passive_select.not_in_reference(project, lib)
-        if missing:
-            rec['not_in_reference'] = {'reference': (lib.compat or {}).get('reference'), 'items': missing}
     return rec, specs
-
-
-def _require_reference(selection):
-    """The layout switch (physical demo_a split) draws the selection with the Flux the layout chain pins: a structure /
-    layout that Flux does not have is refused there."""
-    miss = (selection or {}).get('not_in_reference')
-    if miss:
-        raise ValueError('The configured Flux revision %s lacks selected magnet structures or leg layouts: %s' % (
-            miss['reference'], '; '.join(miss['items'])))
-
-
-def _switched_interface(generated, cell, specs, cache):
-    """(ctx report, interface, switch receipt): the magnets of ``specs`` switched by layout-gen's structure switch
-    (contract §27.5, pinned Flux) on a split build, then the split rebuilt on the switched interface (as ``launch layout
-    plan --passive-structure``), PGS / ring values written into the reference magnets first."""
-    from . import passive_select
-    from .layout import hier, passive_class, passive_switch, ringfit
-    from .layout.cli import flux_cache
-    from .layout.tools import load_profile
-    prof = load_profile(None)
-    fcache = flux_cache(prof, cache)
-    ref = passive_switch.reference_interface(generated, cell, cache_dir=cache)
-    reg = passive_class.registry(prof, fcache) or {}
-    specs = {k: dict(v) for k, v in specs.items()}
-    shared = reg.get('shared') or {
-        'pgs': {'enabled': 'pgs_enabled', 'extent': 'pgs_extent', 'width': 'pgs_width', 'spine_width': 'pgs_spine_width',
-                'spacing': 'pgs_spacing', 'shape': 'pgs_shape', 'connect_ring': 'pgs_connect_ring'},
-        'ring': {'enabled': 'ring_enabled', 'extent': 'ring_extent', 'width': 'ring_width', 'shape': 'ring_shape',
-                 'ground_route_width': 'ground_route_width'}}
-    # layout validation: the shield switches the selection asks for must be what the layout draws (checked after the rebuild)
-    wanted = {name: {shared[grp][k]: v for grp in ('pgs', 'ring') for k, v in (spec.get(grp) or {}).items()
-                     if k in ('enabled', 'connect_ring') and k in shared.get(grp, {})}
-              for name, spec in specs.items()}
-    if any((c or {}).get('ground') for c in (reg.get('classes') or {}).values()):
-        # the pinned Flux takes PGS / ring overrides and a preferred layout (ds-ui-api 397cde6, contract §27.5 GND)
-        specs = passive_select.native_switch_specs(specs, reg)
-    ref = passive_select.apply_shared(ref, specs, shared)
-    doc, rec = passive_switch.prepare(generated, cell, specs, interface=ref, cache_dir=cache)
-    override, points, dfi = ringfit.interface_inputs(generated, doc, None)
-    ctx, _top, _ring = ringfit.build_on_interface(generated, cell, cache_dir=cache, override=override, points=points,
-                                                  record=dfi, pin_mode=hier.interface_pin_mode(doc))
-    iface = hier.interface(ctx.split, ctx)
-    hier.carry_class_memory(iface, doc)        # alternatives / origin_structure: the switch memory (§27.12)
-    lost = passive_select.shield_mismatch(wanted, iface)
-    if lost:
-        raise ValueError('The layout did not draw the selected shield switches: ' + '; '.join(lost))
-    passive_switch.check_requests(rec, iface)
-    if not rec['check']['ok']:
-        raise ValueError('Layout checks failed after switching the magnet structure: %s' % json.dumps(rec['check'], ensure_ascii=False)[:600])
-    return ctx, iface, rec
 
 
 def export_generated(generated, target, output_dir, execute=False, cancel_event=None, flat=False, decap_from=None,
@@ -2030,7 +1965,6 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
     fam, var = project.get('family'), project.get('variant')
     from . import split_schematic
     from .hierarchy import mode_of
-    from .layout.ctx import generator_ready, design_pdk
     mode = mode_of(graph, hierarchy)
     # Program-built models have no PDK master. Split config decks restore them
     # during netlisting. Other exports retain their existing model advisory.
@@ -2042,8 +1976,6 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
             'Simulated with program-built models that have no PDK master; the native schematic uses the PDK device of '
             'the role instead (re-simulate natively before sign-off):\n' + '\n'.join(over) + '\n')
     selection, switch_specs = _passive_selection(project)
-    # a flat schematic keeps the template / ideal magnet cells: the structure switch only matters to the layout
-    # (docs/PASSIVE.md "Native export"); the selection is recorded (applied: not_applied)
     if mode == 'split' and not flat and not split_schematic.supports_split(graph):
         raise ValueError('Split schematic needs a naming-v2 graph with supported magnetic roles')
     if (interface is not None or snp or segmented_fit or flux_interface is not None) and (flat or mode != 'split'):
@@ -2091,61 +2023,22 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
             if mode != 'split':
                 raise ValueError('The schematic interface requires hierarchy split')
             split_schematic.validate_interface(interface, graph, target['cell'], binding=binding)
-        # logical split (ideal magnetics in Passive_TOP, no layout interface): designs layout-gen does not resolve
-        # (tail-R array, separate VDDB) and every PDK without a layout-gen path (only demo_a has one, see below)
-        logical_split = mode == 'split' and interface is None and (
-            no_layout or graph.get('tail_r') or any(p['name'] == 'VDDB' for p in graph['ports'])
-            or not generator_ready(design_pdk(generated), generated=generated)
-            or (graph.get('fabrication') or {}).get('status') != 'applied')
+        logical_split = mode == 'split' and interface is None
         requests = {}
         geometry_source = 'Ideal magnetic graph'
-        fab = graph.get('fabrication', {})
-        # bank styles whose flat magnetic export is resolved through layout-gen (structure pack native.magnetic_styles:
-        # class_b cmos scaled / replicate_mcap, hegazi tail scaled)
-        from . import packs as _packs
-        styles = set((_packs.setting(fam, 'native', 'magnetic_styles', {}) or {}).get(var) or ()) or None
-        if (not logical_split and (styles or mode == 'split') and generator_ready(design_pdk(generated), generated=generated)
-                and fab.get('status') == 'applied'
-                and (mode == 'split' or (fab.get('capacitor', {}).get('array') == 'mom'
-                                         and all(b['style'] in styles for b in graph.get('bank_style', {}).values())))):
-            needs_layout = interface is None if mode == 'split' else 'inductor' not in report
-            layout_pack_missing = False
-            if needs_layout:
-                from .layout.cli import build
-                output = Path(output_dir).resolve()
-                output.mkdir(parents=True, exist_ok=True)
-                try:
-                    with tempfile.TemporaryDirectory(prefix='.flux-', dir=output) as cache:
-                        if switch_specs and mode == 'split':
-                            _require_reference(selection)
-                            ctx, interface, switch_receipt = _switched_interface(generated, target['cell'],
-                                                                                switch_specs, cache)
-                            selection['switch'] = {k: switch_receipt.get(k) for k in
-                                                   ('flux_revision', 'magnets', 'active_requests', 'check', 'status')}
-                        else:
-                            ctx, _ = build(generated, target['cell'], cache_dir=cache, hierarchy=mode)
-                        report = ctx.report
-                        if mode == 'split':
-                            interface = interface if (switch_specs and mode == 'split') else hier.interface(ctx.split, ctx)
-                            split_schematic.validate_interface(interface, graph, target['cell'], binding=binding)
-                except _packs.PackNotInstalled as missing:
-                    if (missing.family != fam or missing.kind != 'layout' or decap_from is not None
-                            or snp or segmented_fit or flux_interface is not None):
-                        raise
-                    # A schematic ZIP can ship on its own. Use the ideal graph
-                    # when no physical interface or post-layout model was requested.
-                    layout_pack_missing = True
-                    logical_split = mode == 'split'
-                    geometry_source = 'Ideal magnetic graph (layout pack unavailable)'
-                else:
-                    geometry_source = 'default layout template resolved by layout-gen'
-            if mode != 'split' and not layout_pack_missing:
+        if mode != 'split' and 'inductor' in report:
+            # Existing flat receipt inputs carry per-magnet requests directly.
+            from . import packs
+            fab = graph.get('fabrication', {})
+            styles = (packs.setting(fam, 'native', 'magnetic_styles', {}) or {}).get(var) or ()
+            if (styles and fab.get('status') == 'applied' and fab.get('capacitor', {}).get('array') == 'mom'
+                    and all(b['style'] in styles for b in graph.get('bank_style', {}).values())):
                 requests = _magnetic_requests(report)
-                expected = set(_packs.setting(fam, 'native', 'expected_magnets', ['IND_TANK']))
+                expected = set(packs.setting(fam, 'native', 'expected_magnets', ['IND_TANK']))
                 if requests.keys() != expected:
                     raise ValueError('Layout receipt is missing magnetic cells: ' + ', '.join(sorted(expected - requests.keys())))
-        if mode == 'split' and interface is None and (not logical_split or snp or segmented_fit or flux_interface is not None):
-            raise ValueError('This split export requires a layout-gen interface')
+        if logical_split and (snp or segmented_fit or flux_interface is not None):
+            raise ValueError('Supply a vco.interface.v1 from the external layout tool using --interface')
         if interface:
             if flux_interface is not None:
                 from .common import read_json
@@ -2171,7 +2064,7 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
             geometry_source = ('Passive geometry and leg constraints from the layout interface' if interface
                                else 'Ideal magnetic graph and logical split contacts')
             prep['post'] = (split_schematic.post_status(interface, interface_dir, snp) if interface else
-                            {'status': 'blocked', 'reason': 'No physical layout interface.',
+                            {'status': 'blocked', 'reason': 'Supply vco.interface.v1 from the external layout tool for post-layout netlisting.',
                              'passive_view': 'schematic_fit', 'snp': ''})
             if prep['post']['snp']:
                 prep['post']['touchstone_identity'] = split_schematic.touchstone_identity(interface, prep['post']['snp'])
@@ -2183,7 +2076,7 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
         if no_layout:
             prep['no_layout'] = True
         if selection is not None:
-            selection['applied'] = _selection_applied(selection, switch_specs, interface, project)
+            selection['applied'] = _selection_applied(switch_specs, interface, project)
             prep['passive_selection'] = selection
         res = export_layout(prep, target, output_dir, execute, cancel_event)
     if over and isinstance(res, dict) and res.get('hierarchy_mode') != 'split':

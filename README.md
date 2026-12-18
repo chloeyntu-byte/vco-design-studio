@@ -39,7 +39,7 @@ It also works on a phone:
 
 ## What it does
 
-- Browse LC VCO structures from installed **structure packs**: a paper-style topology drawing, a wired **circuit graph** of every cell of the packaged hierarchy (every net a drawn wire, a details panel with the PDK device and every parameter as the netlist writes it) and a device / net table. Packs are installed, verified, exported and removed with `launch pack ...` or the **Structure packs** dialog; the repository bundles six schematic packs and five layout packs.
+- Browse LC VCO structures from installed **structure packs**: a paper-style topology drawing, a wired **circuit graph** of every cell of the packaged hierarchy (every net a drawn wire, a details panel with the PDK device and every parameter as the netlist writes it) and a device / net table. Packs are installed, verified, exported and removed with `launch pack ...` or the **Structure packs** dialog; the repository bundles six schematic packs.
 - Register PDKs by their **device binding**: supply levels come from the binding, identities do not depend on file paths, and `launch pdk check` reports what a binding still lacks for netlists, fabrication, native export or LVS source netlists. A new PDK is onboarded from a Virtuoso workspace with `launch pdk onboard`; its device parameters are **recognized** from the CDF (names, prompts, units), with fins and fingers kept apart for FinFET masters.
 - Bind a project to a **work library** of your Virtuoso workspace: its technology attachment locks the matching registered PDK, native builds write the new cells into that library, and the Flux hand-off carries it (`launch worklib ...`).
 - Choose the **magnetic structure** of every inductor and transformer cell in the **Passive structures…** dialog or with `launch passive ...` (needs Flux Studio v1.3.0 or later; without it the pack defaults stay, see Integrations). Centre taps follow the topology, and a magnet cell gets a GND pin only when it has a ground shield or ring.
@@ -81,7 +81,7 @@ The same example from the CLI:
 ./launch pack verify class_b
 ```
 
-The six bundled schematic packs include Class-B NMOS, tail-biased and CMOS variants. The demo_a binding and its example layout stack are fictional. Use your own measurements for comparisons.
+The six bundled schematic packs include Class-B NMOS, tail-biased and CMOS variants. The demo_a binding is fictional. Use your own measurements for comparisons.
 
 Output directories must be new or empty. Keep runtime outputs outside the program directory.
 
@@ -267,13 +267,13 @@ Use `./launch site` to inspect configured tool roots. Missing tools make their o
 
 ## Split hierarchy, layout and hand-off
 
-The native exporter builds Active_TOP and Passive_TOP under a common top. Use the logical split for
-schematic-only work, or supply a physical interface to replay the layout partition and Passive model.
-Layout templates, parameter records and rule validation are described in [Layout](docs/LAYOUT.md).
-Use the [hand-off contract](docs/INTERFACE_V1.md) to send a generated design to Layout RCopt or Flux.
+The native exporter builds Active_TOP and Passive_TOP under a common top. Use `--hierarchy split` for a
+logical split or supply an external `vco.interface.v1` file to replay the physical partition and Passive model.
+The layout generator is a separate tool. Studio writes file-based hand-offs for it, Layout RCopt and Flux.
+See the [interface contract](docs/INTERFACE_V1.md).
 
 ## Validation scope
 
-The example binding supports offline generation, logical split and demonstration layout rules. Device
+The example binding supports offline circuit generation and logical split. Device
 models, calibrated magnetic models, qualified process rules and native tool profiles come from the
 user environment. Physical replay, extraction and electrical signoff require those inputs and results.

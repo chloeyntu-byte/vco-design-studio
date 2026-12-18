@@ -7,20 +7,12 @@ appear in the Studio, in the CLI (`launch catalog`, `baselines`, `describe`, `pr
 Without the pack the family is absent everywhere, and a project that names it is refused with `PackNotInstalled`.
 Code: `vco_studio/packs.py`.
 
-**What ships.** This repository bundles one pack: the **synthetic example** `packs/schematic/class_b` (variants `nmos`
-and `tail`). Every value in it (device sizes, losses, the magnet recipe) is fictional; it exists so that the program
-runs and can be tried without any real structure pack. Real structure packs are not part of this repository, and no
-lookup tables, evidence or coefficient rows ship with the example.
+**What ships.** Studio bundles six schematic packs, Class-B, Du, Guo, Hegazi, Lim and Murphy. The
+`demo_a` binding is fictional. Pack generation and self-tests run offline with that binding.
 
-## Layout on disk
-
-```
-<pack root>/
-  schematic/<family>/   id <family>          kind schematic
-  layout/<family>/      id <family>.layout   kind layout
-```
-
-Layout packs provide templates, variant metadata and offline selftests. Check either kind with launch pack verify and run its regression cases with launch pack selftest.
+Schematic packs live at `<pack root>/schematic/<family>/`. A `<family>.layout` pack belongs to the
+separate layout tool. Studio can list external pack metadata for hand-off and reports its verify and
+self-test status as `external`.
 
 A schematic pack may hold:
 
@@ -73,7 +65,7 @@ launch pack verify <id> [--write-manifest] [--no-selftest] [--write-selftest]
 launch pack install <dir|zip> [--to ROOT] [--trust-code] [--force]
 launch pack remove <id> [--from ROOT] [--force]
 launch pack export <id> --out <zip>
-launch pack new <family> [--kind schematic|layout] [--to ROOT]
+launch pack new <family> [--to ROOT]
 ```
 
 - `verify` checks the schema, `files_sha256`, the `api` requirement, every variant's design recipe, the coefficients

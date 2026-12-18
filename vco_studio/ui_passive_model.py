@@ -14,12 +14,12 @@ from __future__ import annotations
 import copy
 import tkinter as tk
 from pathlib import Path
-from tkinter import ttk
+from tkinter import filedialog, ttk
 
 from . import fieldwork_tk as fw
 
 KIND_LABELS = {'ideal': 'Ideal (graph)', 'quick': 'Quick model (realized geometry)', 'em': 'EM (nport)', 'em_fit': 'EM fit'}
-LEG_LABELS = {'lead': 'Lead only', 'estimate': 'Estimate', 'plan': 'Layout plan'}
+LEG_LABELS = {'lead': 'Lead only', 'estimate': 'Estimate', 'plan': 'Interface file'}
 USER_LEGS = 'user values'      # passive_model.resolve_legs source of the user's own leg lengths
 
 
@@ -72,7 +72,7 @@ class ModelGroup:
         ttk.Label(row, text='Leg length').pack(side='left')
         legs = rec.get('legs') or {}
         self.leg_mode = tk.StringVar(value=LEG_LABELS.get(legs.get('mode', 'lead'), LEG_LABELS['estimate']))
-        cb = ttk.Combobox(row, textvariable=self.leg_mode, values=list(LEG_LABELS.values()), state='readonly', width=12)
+        cb = ttk.Combobox(row, textvariable=self.leg_mode, values=list(LEG_LABELS.values()), state='readonly', width=15)
         cb.pack(side='left', padx=4)
         self.leg_vars = {}
         for r in pm.MAIN_LEGS[self.cls]:
@@ -115,6 +115,21 @@ class ModelGroup:
                 req['length_um'] = vals
         return req
 
+    def _model_inputs(self):
+        legs = self.legs_request()
+        if legs['mode'] != 'plan':
+            return {'legs_request': legs}
+        from .common import read_json
+        from .handoff import find_interface
+        generated = self.d.app.generated_dir
+        path = find_interface(generated) if generated is not None else None
+        if path is None:
+            path = filedialog.askopenfilename(title='Open external layout interface', parent=self.d.top,
+                                              filetypes=[('Interface JSON', '*.json')])
+        if path:
+            return {'legs_request': legs, 'interface': read_json(path)}
+        return None
+
     def project(self):
         """The Studio project with the dialog's current selection and model records (a working copy)."""
         p = self.d.working_project()
@@ -146,8 +161,11 @@ class ModelGroup:
 
     def run_quick(self):
         def go():
+            inputs = self._model_inputs()
+            if inputs is None:
+                return
             p = self.project()
-            blk = self.pm.compute_quick(p, self.d.model_path(), self.name, self.d.lib, self.legs_request())
+            blk = self.pm.compute_quick(p, self.d.model_path(), self.name, self.d.lib, **inputs)
             self._commit(p)
             if blk.get('scs') and blk.get('status') == 'ok':
                 self.kind.set('quick')
@@ -159,8 +177,11 @@ class ModelGroup:
         from tkinter import messagebox
 
         def go():
+            inputs = self._model_inputs()
+            if inputs is None:
+                return
             p = self.project()
-            path, package, rd = pe.handoff(p, self.d.model_path(), self.name, self.d.lib, self.legs_request())
+            path, package, rd = pe.handoff(p, self.d.model_path(), self.name, self.d.lib, **inputs)
             self._commit(p)
             opened = pe.open_flux(self.d.lib, path, p)
             messagebox.showinfo('Hand off to Flux for EM', '\n'.join([opened['message']] + pe.instructions(path, package)),
@@ -185,7 +206,7 @@ class ModelGroup:
         return ports.replace(' ', '')
 
     def run_import(self):
-        from tkinter import filedialog, messagebox
+        from tkinter import messagebox
         from . import passive_em as pe
         snp = filedialog.askopenfilename(title='Choose EM result (.sNp)', parent=self.d.top,
                                          filetypes=[('Touchstone', '*.s*p'), ('All files', '*')])
@@ -203,10 +224,13 @@ class ModelGroup:
                 return
 
         def go():
+            inputs = self._model_inputs()
+            if inputs is None:
+                return
             p = self.project()
             blk, rows = pe.import_snp(p, self.d.model_path(), self.name, snp, self.d.lib, meta, False,
                                       ports=ports, reference='stack_bottom' if meta is None else None,
-                                      legs_request=self.legs_request())
+                                      **inputs)
             if blk['geometry_match'] != 'exact' and not blk.get('accepted'):
                 diff = blk.get('differences') or [r['message'] for r in rows if r['check'] == 'geometry' and not r['ok']]
                 if messagebox.askyesno('Import EM result', 'EM geometry vs realized geometry: %s\n\n%s\n\nUse this EM '
@@ -239,7 +263,7 @@ class ModelGroup:
 
     def run_adopt(self):
         """Adopt Flux geometry: a Flux candidate's geometry becomes the selection (size mode exact, Flux lead legs)."""
-        from tkinter import filedialog, messagebox
+        from tkinter import messagebox
         from . import passive_em as pe
         em = self.record().get('em') or {}
         start = None

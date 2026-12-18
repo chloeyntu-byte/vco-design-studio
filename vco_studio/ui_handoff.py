@@ -11,7 +11,7 @@ class HandoffPanel:
         self.app = app
         self.generated = tk.StringVar()
         self.variant = tk.StringVar()
-        self.status = tk.StringVar(value='Generate circuit files to prepare a layout hand-off.')
+        self.status = tk.StringVar(value='Generate circuit files to prepare a profile for the external layout tool.')
         self.no_emx = tk.BooleanVar(value=False)
         self.profile = None
         parent.columnconfigure(1, weight=1)
@@ -21,7 +21,7 @@ class HandoffPanel:
         ttk.Label(parent, text='Generated design').grid(row=1, column=0, sticky='w', pady=6)
         ttk.Entry(parent, textvariable=self.generated, state='readonly').grid(row=1, column=1, sticky='ew', padx=8)
         ttk.Label(parent, text='Layout variant').grid(row=2, column=0, sticky='w', pady=6)
-        self.variants = ttk.Combobox(parent, state='readonly', textvariable=self.variant, width=26)
+        self.variants = ttk.Combobox(parent, state='normal', textvariable=self.variant, width=26)
         self.variants.grid(row=2, column=1, sticky='w', padx=8)
         ttk.Checkbutton(parent, text='Draw the Passive without EM extraction', variable=self.no_emx).grid(
             row=3, column=1, sticky='w', padx=8, pady=4)
@@ -40,18 +40,19 @@ class HandoffPanel:
     def refresh(self):
         ready = (self.app.generated_dir is not None
                  and self.app.generated_revision == self.app.revision and not self.app.busy)
+        previous = self.generated.get()
         self.generated.set(str(self.app.generated_dir) if ready else '')
         self.write_button.configure(state='normal' if ready else 'disabled')
         values = handoff.layout_variants(self.app.family_id, self.app.variant_id.get()) if ready else ()
         self.variants.configure(values=values)
-        if self.variant.get() not in values:
-            self.variant.set(values[0] if values else '')
+        if values and previous != self.generated.get():
+            self.variant.set(values[0])
 
     def follow(self, path, profile):
         self.profile = Path(path)
         self.variant.set(profile['structure']['variant'])
         self.no_emx.set(profile.get('passive', {}).get('emx') == 'none')
-        self.status.set('Profile: %s' % path)
+        self.status.set('External layout profile at %s' % path)
         self.launch_button.configure(state='normal')
 
     def save(self):

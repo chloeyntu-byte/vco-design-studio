@@ -47,7 +47,7 @@ bindings, and keeps its temporary files in one folder that is removed at the end
   installed magnetic fitting tool with its own view writers).
 - The same without `DISPLAY`: 249 tests, all passed, 13 skipped (the 8 above plus 5 GUI tests).
 - New tests cover structure packs (registry, shadowing, install / export / remove, tamper and `--trust-code` refusals,
-  selftest, zero packs, layout packs refused), the PDK registry (new PDK accepted everywhere, supply from the binding,
+  selftest, zero packs, external layout pack reporting), the PDK registry (new PDK accepted everywhere, supply from the binding,
   capability report, path-independent identity, onboarding merge), passive-structure selection with a stand-in Flux
   library (discovery order, class filtering, taps fixed by the topology, records, CLI, dialog) and per-magnet models
   (identity, Touchstone import rules, geometry warnings and confirmation, native model views on the flat hierarchy),

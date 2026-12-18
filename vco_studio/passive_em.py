@@ -266,7 +266,7 @@ def geometry_match(cand, job, rd, lib):
 
 
 def import_snp(project, project_path, name, snp, lib, flux_meta=None, reference_only=False, ports=None,
-               reference=None, legs_request=None, accept=False):
+               reference=None, legs_request=None, accept=False, interface=None):
     """Check a single-magnet Touchstone (docs/PASSIVE.md), copy it with its Flux metadata to
     ``passive-models/<M>/<d8>/em-<sha12>/`` and record ``em``. Returns (block, checks). Raises ModelError when a
     correctness rule refuses the file (file, ports, reference, technology, band). A geometry that differs from the
@@ -365,7 +365,7 @@ def import_snp(project, project_path, name, snp, lib, flux_meta=None, reference_
     rd = None
     try:
         req = legs_request or pm.stored_legs_request(rec)
-        rd = pm.realized_design(project, name, lib, req)
+        rd = pm.realized_design(project, name, lib, req, interface=interface)
     except pm.ModelError as exc:
         ck.add('geometry', False, 'warning', 'no realized geometry to compare (%s)' % exc)
     geometry, differences, rows = geometry_match(cand, job, rd, lib)
@@ -660,7 +660,7 @@ def cli(command, args, project, path, iface):
             raise pm.ModelError('--reference-only and --enable exclude each other: a reference import cannot be enabled '
                                 '(drop --reference-only; add --accept when the geometry differs)')
         blk, rows = import_snp(project, path, args.magnet, args.snp, lib, args.flux_meta, args.reference_only,
-                               args.ports, args.reference, pm.parse_legs(args.legs), accept=args.accept)
+                               args.ports, args.reference, pm.parse_legs(args.legs), accept=args.accept, interface=iface)
         out, code = {'em': blk, 'checks': rows, 'project': str(path)}, 0
         if args.enable:
             pr = pm.problems(project, args.magnet, None, 'em')

@@ -1,4 +1,4 @@
-"""Offline tests of split hand-offs and binding-provided layout data."""
+"""Offline tests of split schematics and external hand-offs."""
 import fixture_env  # noqa: F401
 
 import contextlib
@@ -9,9 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from vco_studio import catalog, generator, handoff, native, postcal
-from vco_studio.common import electrical_hash, read_json, write_json
-from vco_studio.layout import ctx, hier, layers, ringfit
+from vco_studio import catalog, generator, handoff, interface_v1, native, passive_model, postcal
+from vco_studio.common import electrical_hash, write_json
 
 
 class LayoutHandoffTests(unittest.TestCase):
@@ -27,37 +26,58 @@ class LayoutHandoffTests(unittest.TestCase):
         self.assertEqual(handoff.read_profile(path), profile)
         self.assertEqual(profile['design']['graph_hash'], manifest['graph_hash'])
         self.assertEqual(profile['passive']['emx'], 'none')
-        self.assertEqual(profile['layout']['template'], 'pack:class_b.layout/templates/cmos.json')
+        self.assertIsNone(profile['layout']['template'])
+        self.assertNotIn('layout_gen', profile['tools'])
         self.assertEqual(profile['run']['root_rel'], 'rcopt')
 
-    def test_layout_rules_come_from_design_binding(self):
-        generated = self.root / 'design'
-        generated.mkdir()
-        roles = ctx._layout_data('demo_a')['roles']
-        roles['pdk'] = 'example_b'
-        roles['layers']['metal9']['gds'] = [203, 4]
-        rules = self.root / 'roles.json'
-        write_json(rules, roles)
-        project = catalog.default_project('class_b', 'nmos')
-        path = self.root / 'binding.json'
-        binding = read_json(project['binding'])
-        binding['pdk']['id'] = 'example_b'
-        binding['layout'] = {'roles': rules.name}
-        write_json(path, binding)
-        project['binding'] = str(path)
-        project['pdk'] = 'example_b'
-        generator.generate(project, generated)
-        pdk = ctx.rules_pdk(generated, {})
-        self.assertEqual(pdk, 'example_b')
-        actual = ctx.load_rules(pdk, generated=generated)
-        self.assertEqual(ringfit.magnetic_stream_layers(actual, 'coil_body'), ((203, 4),))
-        self.assertEqual(layers.layer(actual, 'ground_route'), 'M2')
-        self.assertEqual(layers.layer(actual, 'via_leg'), layers.via(actual, 'top-1', 'leg'))
-        contact = actual['taps']['ptap']['via']
-        self.assertEqual(layers.layer(actual, contact), 'TAP_CONTACT')
-        self.assertIn('TAP_CONTACT', actual['vias'])
-        with self.assertRaisesRegex(ctx.PdkMismatch, 'requires demo_a'):
-            ctx.rules_pdk(generated, {'pdk': 'demo_a'})
+    def test_profile_passes_external_layout_variant_and_interface(self):
+        design = self.root / 'design'
+        generator.generate(catalog.default_project('class_b', 'cmos'), design)
+        interface = self.root / 'interface.json'
+        profile = handoff.build_profile(design, self.root / 'run',
+                                        variant='cmos_external', interface=interface)
+        self.assertEqual(profile['structure']['base_variant'], 'cmos')
+        self.assertEqual(profile['structure']['variant'], 'cmos_external')
+        self.assertEqual(profile['layout']['interface'], str(interface))
+
+    def test_external_leg_lengths_and_legacy_estimate_fallback(self):
+        project = catalog.default_project('class_b', 'cmos')
+        design = {'parameters': {'leg_length': 5}}
+        interface = {'passive': {'magnets': [
+            {'name': 'L_TANK', 'design': design,
+             'legs': [{'leg': 'L1', 'length_um': 10}, {'leg': 'L2', 'length_um': 20}]}]}}
+        args = (project, 'L_TANK', 'inductor', 'differential_inductor', design, {'mode': 'plan'})
+        legs = passive_model.resolve_legs(*args, interface=interface)
+        self.assertEqual(legs['length_um'], {'P': 15, 'N': 25})
+        frozen = passive_model.stored_legs_request({'legs': legs})
+        self.assertEqual(passive_model.resolve_legs(*args[:-1], frozen)['length_um'], legs['length_um'])
+        fallback = passive_model.resolve_legs(*args)
+        self.assertEqual(fallback['mode'], 'estimate')
+        self.assertIn('external layout tool', fallback['warnings'][0])
+
+    def test_em_dependency_state_preserves_external_flux_verification(self):
+        interface = {'passive': {'assembly_hash': 'passive', 'em': {
+            'assembly_hash': 'passive', 'ring_hash': 'ring', 'em_dep_hash': 'digest', 'em_dep_version': 2}},
+            'top_assembly': {'ring_hash': 'ring'}}
+        def flux(_document):
+            return {'status': 'ok', 'em_dep_hash': 'digest', 'em_dep_version': 2}
+        self.assertEqual(interface_v1.em_status(interface, flux=flux), 'current')
+        self.assertEqual(interface_v1.em_status(interface, flux=lambda _: {'status': 'unavailable'}), 'unknown')
+        interface['top_assembly']['ring_hash'] = 'changed'
+        self.assertEqual(interface_v1.em_stale_sections(interface, flux=flux), ['ring'])
+        self.assertTrue(interface_v1.validate(interface))
+
+    def test_default_split_and_no_layout_prepare_the_same_graph(self):
+        design = self.root / 'design'
+        generator.generate(catalog.default_project('class_b', 'cmos'), design)
+        target = {'library': 'demo_lib', 'cell': 'VCO_DUT', 'workspace': str(self.root)}
+        implicit = native.export_generated(design, target, self.root / 'implicit', hierarchy='split')
+        write_json(design / 'interface.json', {'schema': 'invalid'})
+        explicit = native.export_generated(design, target, self.root / 'explicit', hierarchy='split', no_layout=True)
+        self.assertEqual(implicit['packaged_graph_hash'], explicit['packaged_graph_hash'])
+        self.assertEqual(implicit['configs'], explicit['configs'])
+        with self.assertRaisesRegex(ValueError, 'vco.interface.v1'):
+            native.export_generated(design, target, self.root / 'rejected', hierarchy='split')
 
     def test_viewer_uses_the_split_package(self):
         from vco_studio.graphview import package
@@ -74,8 +94,8 @@ class LayoutHandoffTests(unittest.TestCase):
         active.mkdir(parents=True)
         (active / 'master.tag').touch()
         interface = {'top': {'cell': 'TOP'}, 'active': {}, 'passive': {'port_order': []}, 'top_assembly': {}}
-        interface['active']['hash'] = hier.section_hash(interface['active'])
-        interface['top_assembly']['hash'] = hier.section_hash(interface['top_assembly'])
+        interface['active']['hash'] = interface_v1.section_hash(interface['active'])
+        interface['top_assembly']['hash'] = interface_v1.section_hash(interface['top_assembly'])
         path = self.root / 'interface.json'
         write_json(path, interface)
         graph = {'name': 'TOP', 'instances': [], 'ports': []}
