@@ -238,10 +238,8 @@ class StudioApp:
             ttk.Entry(target, textvariable=var, width=24).grid(row=row, column=1, sticky='ew', pady=4)
         target.columnconfigure(1, weight=1)
         ttk.Label(design, text='Dimensions are synthetic seeds. Validate user devices, startup, noise and tuning coverage before adoption.', wraplength=300, foreground=fw.WARN).pack(fill='x', pady=8)
-        self.netlist_button = ttk.Button(left, text='Generate circuit files', command=lambda: self.generate(False), style='Primary.TButton')
+        self.netlist_button = ttk.Button(left, text='Generate', command=self.generate, style='Primary.TButton')
         self.netlist_button.pack(fill='x', pady=4)
-        self.native_button = ttk.Button(left, text='Build in native workspace', command=lambda: self.generate(True))
-        self.native_button.pack(fill='x', pady=4)
         # the work library first (docs/WORK_LIBRARY.md): workspace + library picked from lists, PDK locked from it
         from .ui_worklib import WorkLibPanel, ParamMapPanel
         # library and PDK detection (cds.lib, work library, technology -> PDK, registered PDKs, device discovery) is
@@ -299,8 +297,6 @@ class StudioApp:
         # one button per row: side by side the second one was cut off by the fixed-width side panel
         ttk.Button(onbar, text='Merge into registered binding', command=self.merge_into_registered).pack(fill='x')
         ttk.Button(onbar, text='Check capabilities', command=self.check_binding).pack(fill='x', pady=(4, 0))
-        ttk.Label(pdkpage, text='New PDK: discover, resolve, merge into a similar registered binding, check capabilities, '
-                  'save to a binding directory (docs/NEW_PDK.md).', wraplength=310, foreground=fw.DIM).pack(fill='x', pady=(4, 0))
         self.param_panel = ParamMapPanel(self, pdkpage)
         ttk.Label(pdkpage, textvariable=self.binding_status, wraplength=315, foreground=fw.WARN).pack(fill='x', pady=8)
         self.pages = ttk.Notebook(right)
@@ -858,47 +854,92 @@ class StudioApp:
         self.binding_status.set('Found {} libraries; select devices and resolve the binding.'.format(len(libs)))
         self._set_text(self.artifacts, json.dumps(result, ensure_ascii=False, indent=2))
 
+    def _choose_model(self, binding):
+        from . import worklib
+        path = filedialog.askopenfilename(title=worklib.MISSING_MODEL, parent=self.root,
+                                          filetypes=[('Spectre models', '*.scs *.lib'), ('All files', '*')])
+        if not path:
+            return binding
+        try:
+            include = worklib.model_include(path)
+        except (OSError, ValueError) as error:
+            self._log('WARN', str(error))
+            self.status.set(worklib.MISSING_MODEL)
+            return binding
+        kept = [x for x in binding.get('model_includes', [])
+                if not worklib.studio_model(x.get('path')) and not worklib.missing_models({'model_includes': [x]})]
+        return worklib.with_models(binding, kept if include in kept else kept + [include])
+
+    def _persist_model_selection(self, path, binding, previous=None):
+        from . import pdkreg, worklib
+        if not path or Path(path).parent.resolve() != pdkreg.USER_DIR.resolve():
+            return binding
+        previous = previous if previous is not None else read_json(path, pdkreg.BINDING_SCHEMA)
+        repaired = worklib.with_models(worklib.repair_models(previous), binding['model_includes'])
+        if worklib.save_model_repair(path, previous, repaired):
+            return read_json(path, pdkreg.BINDING_SCHEMA)
+        return binding
+
+    def _load_model_selection(self, binding, path):
+        from . import pdkreg, worklib
+        if Path(path).parent.resolve() != pdkreg.USER_DIR.resolve() or not worklib.missing_models(binding):
+            return binding
+        previous = read_json(path, pdkreg.BINDING_SCHEMA)
+        chosen = self._choose_model(binding)
+        return self._persist_model_selection(path, chosen, previous) if chosen is not binding else binding
+
     def resolve_binding(self):
-        from . import pdk
+        from . import pdk, worklib
         workspace = self.workspace.get().strip()
-        roles = self.device_rows.selections()
-        includes = []
-        for row in self.model_text.get('1.0', 'end').splitlines():
-            if row.strip():
-                path, _, section = row.strip().partition('|')
-                include = {'path': path.strip()}
-                if section.strip():
-                    include['section'] = section.strip()
-                includes.append(include)
         if not workspace:
             self._error(ValueError('Provide a workspace'))
             return
-        self._start('Resolve terminals and CDF', lambda cancel, log: pdk.resolve_binding(workspace, roles, model_includes=includes, lock=pdk.site_lock()),
+        try:
+            includes = []
+            for row in self.model_text.get('1.0', 'end').splitlines():
+                if row.strip():
+                    path, _, section = row.strip().partition('|')
+                    if not worklib.studio_model(path.strip()):
+                        includes.append(worklib.model_include(path.strip(), section.strip() or None))
+            if not includes:
+                self.status.set(worklib.MISSING_MODEL)
+                includes = self._choose_model({'model_includes': []})['model_includes']
+                if not includes:
+                    return
+        except (OSError, ValueError) as error:
+            self._error(error)
+            return
+        rec = self.worklib.record or {'workspace': workspace, 'cds_lib': str(Path(workspace) / 'cds.lib')}
+        roles = self.device_rows.selections()
+        if not roles:
+            self._error(ValueError('Choose at least one device before resolving CDF'))
+            return
+        self._start('Resolve terminals and CDF',
+                    lambda cancel, log: worklib.resolve_devices(rec, dict(self.binding, model_includes=includes),
+                                                               roles, pdk.load_profile(), cancel),
                     self._resolved_binding)
 
-    def _resolved_binding(self, b):
-        from . import modules
-        # the inductor is always the ideal analogLib inductor (magnetic structures: "Passive structures...")
-        b.setdefault('roles', {})['ind'] = copy.deepcopy(modules.IDEAL_IND)
-        b = self._confirm_extra_terminals(b)
-        if getattr(self.worklib, 'pending_tech', None):
-            self._apply_binding(b)
-            self.worklib.adopt_resolved(b)
-        elif self.worklib.confirm_binding_change(b):
-            self._apply_binding(b)
+    def _resolved_binding(self, binding):
+        binding = self._confirm_extra_terminals(binding)
+        if not self.worklib.adopt_resolved(binding) and self.worklib.confirm_binding_change(binding):
+            self._apply_binding(binding)
 
     def _confirm_extra_terminals(self, b):
         """A MOS master with more terminals than D G S B (a 6-terminal RF device): its extra terminals are not mapped
         by the Studio. Ask once per device whether to wire them to the ground net of its cell; on No the device stays
         unresolved (choose a 4-terminal device)."""
         from . import modules
+        answers = {}
         for key, nets in modules.pending_extra(b):
             e = modules.entry(b, key) or {}
+            master = (e.get('library'), e.get('cell'), e.get('view'), tuple(sorted(nets.items())))
             text = ('%s (%s) has terminals the Studio does not map: %s.\n\nWire them as proposed?\n%s\n\nYes: use '
                     'this device with these connections. No: keep it unresolved and choose a 4-terminal device.'
                     % (modules.label(key), e.get('cell'), ', '.join(nets),
                        '\n'.join('  %s -> %s net of its cell' % kv for kv in nets.items())))
-            if self.ask_extra(key, text):
+            if master not in answers:
+                answers[master] = self.ask_extra(key, text)
+            if answers[master]:
                 b = modules.confirm_extra(b, key)
                 self._log('INFO', '%s: extra terminals confirmed (%s)' % (key, ', '.join('%s->%s' % kv for kv in nets.items())))
             else:
@@ -982,9 +1023,13 @@ class StudioApp:
         path = filedialog.askopenfilename(title='Load device binding', filetypes=[('JSON', '*.json')], parent=self.root)
         if path:
             try:
-                binding = read_json(path, 'vco.binding.v1')
+                from . import pdkreg
+                binding, _ = pdkreg.load_binding(path)
+                if binding.get('schema') != pdkreg.BINDING_SCHEMA:
+                    raise ValueError('Expected a vco.binding.v1 binding')
                 if not self.worklib.confirm_binding_change(binding):
                     return
+                binding = self._load_model_selection(binding, path)
                 self._binding_workspace(binding)
                 self._apply_binding(binding)
                 self._log('INFO', 'Loaded binding: ' + path)
@@ -1020,6 +1065,7 @@ class StudioApp:
             binding, path = pdkreg.load_binding(self.registered_pdk.get())
             if not self.worklib.confirm_binding_change(binding):
                 return
+            binding = self._load_model_selection(binding, path)
             binding = self.param_overrides(binding, self.registered_pdk.get())
             self._binding_workspace(binding)
             self._apply_binding(binding)
@@ -1084,40 +1130,56 @@ class StudioApp:
         path = filedialog.asksaveasfilename(title='Save device binding', defaultextension='.json', initialfile='binding.json', parent=self.root)
         if path:
             try:
-                save_json(path, self.binding)
+                from . import worklib
+                binding = dict(worklib.repair_models(self.binding))
+                binding.pop('registration', None)
+                save_json(path, binding)
                 self._log('INFO', 'Saved binding: ' + path)
             except Exception as error:
                 self._error(error)
 
-    def generate(self, execute_native=False):
+    def generate(self):
+        from . import pdk, pdkreg, worklib
+        if self.busy:
+            return
         try:
-            project = self.collect_project()
             if not self.binding.get('roles'):
-                raise ValueError('No PDK binding yet: load a registered PDK or resolve a binding on the Device binding page')
-            native_ok = bool(project['workspace'] and project['target_library'] and project['target_cell'])
-            if execute_native and not native_ok:
-                raise ValueError('Provide a workspace, library and cell for native construction (an existing library is allowed; existing cells are protected)')
-            if execute_native and (self.binding.get('unresolved') or self.binding.get('status') != 'resolved'):
-                raise ValueError('Binding unresolved; read the actual masters / CDF and resolve the model mapping first (not needed for Spectre files only)')
-            from .pdkreg import workspace_of
-            bws = workspace_of(self.binding)
-            if native_ok and bws and not self.worklib.record and Path(bws).resolve() != Path(project['workspace']).resolve():
-                self._log('INFO', 'Workspace %s differs from the binding\'s %s: building in the current workspace (its cds.lib must define the PDK libraries)'
-                          % (project['workspace'], bws))
-            wl_target, conflicts = self.worklib.export_target(project['target_cell'])
-            if wl_target and (project['target_library'] != wl_target['library']
-                              or Path(project['workspace'] or '/').resolve() != Path(wl_target['workspace']).resolve()):
-                wl_target, conflicts = None, []     # the user typed another library / workspace: no work-library export
-            if execute_native and wl_target and conflicts:
-                if not self.worklib.ask('Cells exist in the work library', 'Work library %s already has: %s\nReplace them? '
-                                        '(No cancels this build; you can change the output cell name.)'
-                                        % (wl_target['library'], ', '.join(conflicts[:12]) + (' …' if len(conflicts) > 12 else ''))):
-                    self._log('INFO', 'Cancelled: %s in work library %s not replaced' % (', '.join(conflicts), wl_target['library']))
-                    return
-                wl_target['overwrite'] = True
-            if native_ok and not wl_target:
-                self._log('INFO', 'No work library: the native build goes to library %s (choose a work library on the '
-                          'Device binding page to build straight into a library of your workspace)' % project['target_library'])
+                raise ValueError('Choose a work library or load a device binding first.')
+            binding = self.binding
+            pid = pdkreg.binding_pdk_id(binding)[0]
+            if (pdkreg.entry(pid) or {}).get('source') != 'core':
+                binding = worklib.repair_models(binding, (self.worklib.record or {}).get('cds_lib'))
+            if worklib.missing_models(binding):
+                self.status.set(worklib.MISSING_MODEL)
+                chosen = self._choose_model(binding)
+                if chosen is not binding:
+                    registration = self.worklib.registration
+                    if registration:
+                        path, previous = registration
+                        chosen = self._persist_model_selection(path, chosen, previous)
+                        self.worklib.registration = (path, chosen)
+                    self._apply_binding(chosen)
+                self.status.set(worklib.MISSING_MODEL if chosen is binding else 'Model selected · ready to generate')
+                return
+            if binding is not self.binding:
+                self._apply_binding(binding)
+            project = self.collect_project()
+            target, conflicts = self.worklib.export_target(project['target_cell'])
+            if not (target and project['target_cell'] and project['target_library'] == target['library']
+                    and Path(project['workspace'] or '/').resolve() == Path(target['workspace']).resolve()):
+                target = None
+            profile = pdk.virtuoso_profile(fallback=self.binding.get('profile')) if target else None
+            reason = 'choose a work library' if not target else 'Virtuoso is unavailable' if not profile else None
+            if not reason and (self.binding.get('unresolved') or self.binding.get('status') != 'resolved'):
+                reason = 'device binding needs review'
+            if not reason and conflicts:
+                cells = ', '.join(conflicts[:12]) + (' …' if len(conflicts) > 12 else '')
+                if self.worklib.ask('Cells exist in the work library', 'Replace %s in %s?' % (cells, target['library'])):
+                    target['overwrite'] = True
+                else:
+                    reason = 'existing cells were kept'
+            if not reason:
+                target['profile'] = profile
             output = Path(project['output_root']).expanduser().resolve() / (dt.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + self.window_id + '-' + uuid.uuid4().hex[:6])
             if output == INSTALL_ROOT or INSTALL_ROOT in output.parents:
                 raise ValueError('Choose an output folder outside the program directory')
@@ -1125,33 +1187,31 @@ class StudioApp:
         except Exception as error:
             self._error(error)
             return
-        def work(cancel, log):
-            from .runner import site_locked
-            if not execute_native:
-                return build(cancel, log)           # scripts only: no Virtuoso / Spectre child
-            with site_locked(cancel_event=cancel, log=log):     # held for the whole native build
-                return build(cancel, log)
 
-        def build(cancel, log):
+        def work(cancel, log):
             from . import generator, native
+            from .runner import SolverInterrupted, site_locked
             log('Generating circuit: ' + str(output))
             if cancel.is_set():
                 raise InterruptedError('Cancelled')
             manifest = generator.generate(copy.deepcopy(project), output)
+            result = {'output': str(output), 'manifest': manifest, 'revision': revision}
             if cancel.is_set():
-                return {'output': str(output), 'manifest': manifest, 'cancelled': True, 'revision': revision}
-            if not native_ok:
-                log('Spectre files only (no workspace / library / cell given: no native build scripts)')
-                return {'output': str(output), 'manifest': manifest, 'native': {}, 'revision': revision}
-            target = wl_target or {'workspace': project['workspace'], 'library': project['target_library'], 'cell': project['target_cell']}
-            if wl_target:
-                log('Writing into work library %s (%s)%s' % (target['library'], target['workspace'],
-                                                             ', replacing cells of the same names' if target.get('overwrite') else ''))
-            log('Building in native workspace' if execute_native else 'Exporting native build scripts')
-            receipt = native.export_generated(output, target, output / 'native', execute=execute_native,
-                                              cancel_event=cancel)
-            return {'output': str(output), 'manifest': manifest, 'native': receipt, 'revision': revision}
-        self._start('Circuit generation' + (' / native build' if execute_native else ''), work, self._generated)
+                return dict(result, cancelled=True)
+            if reason:
+                return dict(result, native_skipped=reason)
+            try:
+                with site_locked(cancel_event=cancel, log=log):
+                    log('Building native cells in ' + target['library'])
+                    receipt = native.export_generated(output, target, output / 'native', execute=True, cancel_event=cancel)
+            except (SolverInterrupted, InterruptedError):
+                return dict(result, cancelled=True)
+            except Exception as error:  # noqa: BLE001 - the generated files are already usable
+                log(str(error))
+                return dict(result, cancelled=cancel.is_set(), native_error=str(error).splitlines()[0])
+            return dict(result, native=receipt)
+
+        self._start('Circuit generation' + (' / native build' if not reason else ''), work, self._generated)
 
     def _generated(self, result):
         self.generated_dir = Path(result['output'])
@@ -1163,12 +1223,14 @@ class StudioApp:
         self._log('INFO', 'Outputs: ' + str(self.generated_dir))
         if result.get('cancelled'):
             self.status.set('Cancelled remaining stages; generated files retained')
-        elif not result.get('native'):
-            self.status.set('Circuit files generated; provide a workspace to export native scripts')
+        elif result.get('native_skipped'):
+            self.status.set('Circuit files generated · native build skipped: ' + result['native_skipped'])
+        elif result.get('native_error'):
+            self.status.set('Circuit files generated · native build failed: ' + result['native_error'])
         elif result.get('native', {}).get('status') == 'verified':
             self.status.set('Native connectivity and netlist verified; performance unqualified')
         else:
-            self.status.set('Circuit and native scripts generated; native build not executed')
+            self.status.set('Circuit files generated · inspect the native build receipt')
 
     def run_tool(self, tool):
         if tool == 'tbgen':
@@ -1293,7 +1355,7 @@ class StudioApp:
         revision = self.revision
         self.cancel_event = threading.Event()
         self.cancel_button.configure(state='normal')
-        for button in [self.netlist_button, self.native_button, self.discover_button, self.resolve_button] + list(self.family_buttons.values()) + self.tool_buttons:
+        for button in [self.netlist_button, self.discover_button, self.resolve_button] + list(self.family_buttons.values()) + self.tool_buttons:
             button.configure(state='disabled')
         self.variant_box.configure(state='disabled')
         self.status.set(label + ' running')
@@ -1313,6 +1375,11 @@ class StudioApp:
         try:
             while True:
                 kind, token, payload = self.events.get_nowait()
+                if kind == 'registry':
+                    self._refresh_registered()
+                    if payload:
+                        self._log('INFO', 'Background discovery registered %d PDK(s).' % payload)
+                    continue
                 if token != self.job_token:
                     continue
                 if kind == 'log':
@@ -1322,7 +1389,7 @@ class StudioApp:
                     self.progress.stop()
                     self.progress.configure(mode='determinate', value=0)
                     self.cancel_button.configure(state='disabled')
-                    for button in [self.netlist_button, self.native_button, self.discover_button, self.resolve_button] + list(self.family_buttons.values()) + self.tool_buttons:
+                    for button in [self.netlist_button, self.discover_button, self.resolve_button] + list(self.family_buttons.values()) + self.tool_buttons:
                         button.configure(state='normal')
                     self.variant_box.configure(state='readonly')
                     if kind == 'error':

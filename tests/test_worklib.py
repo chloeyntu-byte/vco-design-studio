@@ -297,32 +297,65 @@ class WorkLibUITests(unittest.TestCase):
         target, conflicts = panel.export_target(project['target_cell'])
         self.assertEqual((target['library'], conflicts), ('WORK', []))
 
-    def test_no_automatic_check_under_a_site_lock(self):
+    def wait_for_job(self):
+        t = time.monotonic() + 10
+        while self.app.busy and time.monotonic() < t:
+            self.root.update()
+            time.sleep(.01)
+        self.assertFalse(self.app.busy, self.app.status.get())
+
+    def test_automatic_check_under_a_site_lock(self):
         panel = self.app.worklib
         panel.load_workspace(str(self.ws.cds))
+        profile = {'virtuoso': 'virt'}
+        attachment = {'tech_library': 'example_tech', 'methods': {}, 'cells': 0, 'receipt': {}}
         with mock.patch.object(pdk, 'site_lock', return_value=['my-lock', '--']), \
-                mock.patch.object(panel, 'probe') as probe:
-            panel.choose_library('WORK', probe=True)
-        probe.assert_not_called()
-        self.assertIn('Check with Virtuoso', self.app.log_path.read_text())
-        with mock.patch.object(pdk, 'site_lock', return_value=None), mock.patch.object(panel, 'probe') as probe:
-            panel.choose_library('WORK', probe=True)
+                mock.patch.object(pdk, 'virtuoso_profile', return_value=profile), \
+                mock.patch.object(worklib, 'probe_tech', return_value=attachment) as probe:
+            panel.choose_library('WORK')
+            self.assertIn('Recognizing PDK', panel.info.get())
+            self.wait_for_job()
         probe.assert_called_once()
+        self.assertEqual(panel.record['tech_source'], 'virtuoso')
+        self.assertTrue(panel.record['locked'])
 
-    def test_new_pdk_offers_onboarding(self):
-        oa_library(self.ws.root / 'ws' / 'NEWP', 'unknown_tech')
-        with open(self.ws.cds, 'a') as f:
-            f.write('DEFINE NEWP ./NEWP\n')
-        panel = self.app.worklib
-        panel.load_workspace(str(self.ws.root / 'ws'))
-        panel.choose_library('NEWP', probe=False)
-        self.root.update()
-        self.assertIsNone(panel.record['pdk'])
-        # the technology library is taken as the device library of a new PDK at once (no Virtuoso needed)
-        self.assertIn('PDK: new, from technology library unknown_tech', panel.info.get())
-        self.assertTrue(panel.onboard_button.winfo_ismapped() or panel.onboard_button.winfo_manager())
-        self.assertEqual(self.app.device_rows.library.get(), 'unknown_tech')
-        self.assertEqual(panel.pending_tech, 'unknown_tech')
+    def test_one_generate_button_with_and_without_native_runtime(self):
+        from contextlib import nullcontext
+        from vco_studio import native, runner
+        app, panel = self.app, self.app.worklib
+        app.load_example()
+        panel.load_workspace(str(self.ws.cds))
+        panel.choose_library('WORK', probe=False)
+        self.assertEqual(app.netlist_button.cget('text'), 'Generate')
+        self.assertFalse(hasattr(app, 'native_button'))
+        with mock.patch.object(pdk, 'virtuoso_profile', return_value=None), \
+                mock.patch.object(native, 'export_generated') as export:
+            app.netlist_button.invoke()
+            self.wait_for_job()
+        export.assert_not_called()
+        self.assertTrue((app.generated_dir / 'graph.json').is_file())
+        self.assertIn('native build skipped: Virtuoso is unavailable', app.status.get())
+
+        with mock.patch.object(pdk, 'virtuoso_profile', return_value={'virtuoso': 'virt'}), \
+                mock.patch.object(runner, 'site_locked', return_value=nullcontext()) as lock, \
+                mock.patch.object(native, 'export_generated', return_value={'status': 'verified'}) as export:
+            app.netlist_button.invoke()
+            self.wait_for_job()
+            export.assert_called_once()
+            args, kwargs = export.call_args
+            self.assertEqual(args[1]['library'], 'WORK')
+            self.assertTrue(kwargs['execute'])
+            lock.assert_called_once()
+            self.assertIn('Native connectivity and netlist verified', app.status.get())
+            (Path(panel.record['library_path']) / app.target_cell.get()).mkdir()
+            panel.ask = mock.Mock(return_value=False)
+            export.reset_mock()
+            app.netlist_button.invoke()
+            self.wait_for_job()
+            panel.ask.assert_called_once()
+            export.assert_not_called()
+            self.assertTrue((app.generated_dir / 'graph.json').is_file())
+            self.assertIn('existing cells were kept', app.status.get())
 
     def test_param_panel_edit(self):
         import copy

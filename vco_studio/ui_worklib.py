@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import threading
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -11,8 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 from . import fieldwork_tk as fw
 
 KIND_TEXT = {'design': 'design library', 'pdk': 'PDK / technology', 'cadence': 'Cadence reference'}
-NO_WORKLIB = ('No work library: native builds use the Library of the Design page (a new library under the output '
-              'folder unless the workspace already defines it).')
+NO_WORKLIB = 'Choose a work library to recognize its PDK and enable the native build.'
 
 
 class WorkLibPanel:
@@ -23,6 +23,7 @@ class WorkLibPanel:
         self.app = app
         self.record = None              # stored work-library record (worklib.stored) or None
         self.libs = []
+        self.registration = self.detection_status = None
         self.cds_lib = tk.StringVar()
         self.library = tk.StringVar()
         self.info = tk.StringVar(value=NO_WORKLIB)
@@ -40,19 +41,12 @@ class WorkLibPanel:
         self.library_box = ttk.Combobox(row, textvariable=self.library, state='readonly', width=20)
         self.library_box.pack(side='left', fill='x', expand=True, padx=(8, 0))
         self.library_box.bind('<<ComboboxSelected>>', lambda e: self.choose_library(self.library.get()))
-        self.info_label = tk.Text(box, height=4, width=36, wrap='word', relief='flat', borderwidth=0, spacing2=3,
-                                  background=fw.PANEL, foreground=fw.TEXT, font='TkDefaultFont')
-        self.info_label.pack(fill='x', pady=(4, 0))
-        self.info.trace_add('write', lambda *a: self._show_info())
-        self._show_info()
         row = ttk.Frame(box)
         row.pack(fill='x', pady=(2, 0))
-        self.probe_button = ttk.Button(row, text='Check with Virtuoso', command=self.probe)
+        self.probe_button = ttk.Button(row, text='Re-check with Virtuoso', command=self.probe)
         self.probe_button.pack(side='left')
         self.clear_button = ttk.Button(row, text='Clear', command=self.clear, style='Ghost.TButton')
         self.clear_button.pack(side='right')
-        # shown only when no registered binding declares the technology library
-        self.onboard_button = ttk.Button(box, text='Fill device rows from the technology library', command=self.onboard)
         app.root.after_idle(self._site_default)
 
     def _site_default(self):
@@ -64,43 +58,35 @@ class WorkLibPanel:
             self.app._log('WARN', 'Site default work library unavailable: %s' % error)
             return
         if d and not self.record and self.load_workspace(d['cds_lib']):
-            self.choose_library(d['library'], probe=False)
+            self.choose_library(d['library'])
         elif not self.record and self.autodetect():
             design = [r for r in self.libs if r['kind'] == 'design' and r.get('exists')]
             if len(design) == 1:            # one design library in the workspace: take it
-                self.choose_library(design[0]['name'], probe=False)
+                self.choose_library(design[0]['name'])
 
     # ------------------------------------------------------------------ display
-    def _show_info(self):
-        t = self.info_label
-        t.configure(state='normal')
-        t.delete('1.0', 'end')
-        t.insert('1.0', self.info.get())
-        t.configure(state='disabled')
-
-    def _describe(self):
-        r = self.record
-        if not r:
-            return NO_WORKLIB
-        src = {'virtuoso': 'read by Virtuoso', 'static': 'read from the library files'}.get(r.get('tech_source'), r.get('tech_source') or '')
-        tech = r.get('tech_library') or '(no technology library attached)'
-        if r.get('pdk') and r.get('locked'):
-            pdk = 'PDK: %s - locked by the work library' % r['pdk']
-        elif r.get('pdk'):
-            pdk = 'PDK: %s - lock released by the user' % r['pdk']
-        else:
-            how = (r.get('pdk_match') or {}).get('how')
-            pdk = ('PDK: several registered PDKs match; choose one' if how == 'ambiguous' else
-                   'PDK: new, from technology library %s - device rows filled from its cells; check them and '
-                   'click "Resolve terminals and CDF" to save and lock it' % (r.get('tech_library') or '?'))
-        return 'Technology library: %s (%s)\n%s' % (tech, src, pdk)
-
     def _refresh(self):
-        self.info.set(self._describe())
-        if self.record and not self.record.get('pdk'):
-            self.onboard_button.pack(fill='x', pady=(4, 0))
-        else:
-            self.onboard_button.pack_forget()
+        rec = self.record
+        if not rec:
+            self.info.set(NO_WORKLIB)
+            return
+        source = 'Virtuoso' if rec.get('tech_source') == 'virtuoso' else 'library files'
+        state = self.detection_status
+        if not state and rec.get('pdk'):
+            lock = 'locked by the work library' if rec.get('locked') else 'lock released by the user'
+            state = 'PDK %s · %s' % (rec['pdk'], lock)
+        self.info.set('%s · %s (%s) · %s' % (rec['library'], rec.get('tech_library') or 'unknown technology',
+                                             source, state or 'PDK unresolved'))
+
+    def _scan_workspace(self):
+        from . import worklib
+        cds, rows, events = self.cds_lib.get(), self.libs, self.app.events
+
+        def scan():
+            added = worklib.scan_registry(cds, rows)
+            events.put(('registry', None, len(added)))
+
+        threading.Thread(target=scan, name='vco-pdk-registry', daemon=True).start()
 
     # ------------------------------------------------------------------ actions
     def choose(self):
@@ -127,6 +113,7 @@ class WorkLibPanel:
             self.app._error(error)
             return False
         self.cds_lib.set(sel['cds_lib'])
+        self._scan_workspace()
         values = ['%s  · %s' % (r['name'], KIND_TEXT[r['kind']]) for r in self.libs]
         self.library_box.configure(values=values)
         self.library.set('')
@@ -153,86 +140,122 @@ class WorkLibPanel:
         return self.load_workspace(str(found))
 
     def choose_library(self, text, probe=True):
-        name = text.split()[0] if text else ''
+        app = self.app
+        if app.busy:
+            self.library.set(self.record['library'] if self.record else '')
+            return
+        name = text.split('  · ', 1)[0] if text else ''
         if not name:
             return
-        self.library.set(name)
-        from . import worklib
+        from . import pdk, pdkreg, worklib
+        from .common import read_json
+        cds = self.cds_lib.get()
         try:
-            rec = worklib.describe(self.cds_lib.get(), name, probe=False)
-        except Exception as error:  # noqa: BLE001
-            self.app._error(error)
-            return
-        self._adopt(rec, 'static')
-        if probe and not self.app.busy:
-            from . import pdk
-            if rec.get('tech_library') and pdk.site_lock():
-                # the static reading already named the technology; under a site sim_lock_command the Virtuoso check
-                # may have to queue, so it waits for the button
-                self.app._log('INFO', 'Technology library read from the library files; press Check with Virtuoso to '
-                              'confirm it (the site sim_lock_command may make the check wait for a free slot)')
+            rec = worklib.describe(cds, name, probe=False)
+            profile = pdk.virtuoso_profile() if probe else None
+            if profile is not None:
+                profile.setdefault('runtime_root', str(app.runtime / 'native'))
+            self.library.set(name)
+            self.record = worklib.stored(rec)
+            app.workspace.set(rec['workspace'])
+            app.target_library.set(name)
+            self.registration = None
+            app.registered_pdk.set(rec['pdk'] or '')
+            app.device_rows.set_libraries([])
+            app.device_rows.set_cells({})
+            path = pdkreg.binding_file(rec['pdk']) if rec['pdk'] else None
+            initial = read_json(path) if path else {'schema': 'vco.binding.v1', 'roles': {}, 'status': 'unresolved'}
+            if path and path.parent.resolve() == pdkreg.USER_DIR.resolve():
+                initial = dict(initial, model_includes=[x for x in initial.get('model_includes', [])
+                                                        if not worklib.studio_model(x.get('path'))])
+            app._apply_binding(initial)
+            self.detection_status = 'Recognizing PDK and reading CDF' if profile else 'Recognizing PDK'
+            self._refresh()
+            if probe:
+                def identify(cancel, log):
+                    result = worklib.bind(cds, name, probe=bool(profile), profile=profile, cancel_event=cancel)
+                    if 'error' in result:
+                        log(result['error'])
+                    return result
+                app._start(self.info.get(), identify, self._recognized)
             else:
-                self.probe()
-
-    def _adopt(self, rec, how):
-        from . import worklib
-        old = self.record
-        self.record = worklib.stored(rec)
-        kept_unlocked = bool(old and old.get('library') == rec['library'] and old.get('pdk') == rec.get('pdk')
-                             and not old.get('locked'))
-        self.record['locked'] = bool(rec.get('pdk')) and not kept_unlocked
-        self.app.workspace.set(rec['workspace'])
-        self.app.target_library.set(rec['library'])
-        self._refresh()
-        if self.record['locked'] and not self._bound_to(rec['pdk']):
-            self._lock(rec['pdk'])
-        elif self.record['locked']:
-            self.app.registered_pdk.set(rec['pdk'])
-        self.app._log('INFO', 'Work library %s (%s): technology library %s -> PDK %s' % (
-            rec['library'], how, rec.get('tech_library'), rec.get('pdk') or 'no match'))
-        if not rec.get('pdk') and rec.get('tech_library') and (rec.get('pdk_match') or {}).get('how') != 'ambiguous':
-            self.onboard()           # the technology library is the device library of a new PDK
-        self.app._changed()
-
-    def _bound_to(self, pid):
-        from .pdkreg import binding_pdk_id
-        b = self.app.binding
-        return bool(b.get('roles')) and binding_pdk_id(b)[0] == pid
-
-    def _lock(self, pid):
-        from . import pdkreg
-        if self._bound_to(pid):
-            return
-        try:
-            binding, path = pdkreg.load_binding(pid)
-            binding = self.app.param_overrides(binding, pid)
-            self.app.registered_pdk.set(pid)
-            self.app._apply_binding(binding)
-            self.app._log('INFO', 'PDK %s locked by the work library (%s)' % (pid, path))
+                self._recognized(worklib.bind(cds, name, probe=False))
         except Exception as error:  # noqa: BLE001
-            self.app._error(error)
+            app._error(error)
 
     def probe(self):
-        if not self.record or self.app.busy:
-            return
-        from . import worklib
-        cds, lib = self.record['cds_lib'], self.record['library']
-        self.app._start('Read the work library technology with Virtuoso (read-only)',
-                        lambda cancel, log: worklib.describe(cds, lib, probe=True, cancel_event=cancel), self._probed)
+        if self.record:
+            self.choose_library(self.record['library'])
 
-    def _probed(self, rec):
-        if not self.record or rec['library'] != self.record.get('library'):
+    def _recognized(self, result):
+        from . import pdkreg, worklib
+        app = self.app
+        if app.cancel_event.is_set():
+            self.detection_status = 'PDK recognition cancelled'
+            self._refresh()
             return
-        if rec.get('tech_source') != 'virtuoso':
-            self.app._log('WARN', 'Virtuoso check failed, the static reading stays: %s' % (rec.get('tech_probe') or {}).get('error', '')[-300:])
-        methods = (rec.get('tech_probe') or {}).get('methods') or {}
-        if methods:
-            self.app._log('INFO', 'Technology library readings: ' + ', '.join('%s=%s' % kv for kv in methods.items()))
-        self._adopt(rec, 'Virtuoso' if rec.get('tech_source') == 'virtuoso' else 'static')
-        self.app._status_pdk()
+        rec, binding, path = (result[k] for k in ('record', 'binding', 'path'))
+        self.record = worklib.stored(rec)
+        self.detection_status = result.get('issue')
+        error = (rec.get('tech_probe') or {}).get('error')
+        if error:
+            app._log('WARN', 'Virtuoso technology check: ' + error)
+        if binding is None:
+            if rec.get('pdk_match', {}).get('how') == 'ambiguous':
+                self.detection_status = 'Several PDKs match; choose a registered PDK'
+                if not app.detect_shown.get():
+                    app._toggle_detect()
+                messagebox.showinfo('Choose a registered PDK', self.detection_status, parent=app.root)
+            else:
+                self.detection_status = self.detection_status or 'Technology attachment unresolved'
+            self._refresh()
+            app.status.set(self.info.get())
+            return
+        previous = binding
+        app.registered_pdk.set(rec['pdk'])
+        tech = rec.get('tech_library')
+        location = worklib.technology_path(rec['cds_lib'], tech) if tech else None
+        if location:
+            app.device_rows.set_libraries([tech])
+            app.device_rows.set_cells(worklib.static_cells(location))
+        binding = result.get('live', binding)
+        if 'live' in result:
+            binding = app._confirm_extra_terminals(binding)
+        if pdkreg.entry(rec['pdk'])['source'] != 'core' and worklib.missing_models(binding):
+            app.status.set(worklib.MISSING_MODEL)
+            binding = app._choose_model(binding)
+            if worklib.missing_models(binding):
+                self.detection_status = worklib.MISSING_MODEL
+            elif 'live' not in result:
+                binding = app._persist_model_selection(path, binding)
+        if 'live' in result:
+            # Re-read the cached metadata, or use the updated binding if another window saved first.
+            worklib.cache_resolution(path, previous, binding)
+            binding, _ = pdkreg.load_binding(rec['pdk'], cds_lib=rec['cds_lib'])
+        self.registration = (path, binding)
+        app._apply_binding(app.param_overrides(binding, rec['pdk']))
+        app._refresh_registered()
+        review = result.get('review')
+        remaining = [row for row in binding.get('unresolved', [])
+                     if row.get('role') != 'models' and row.get('kind') != 'extra_terminals']
+        if 'live' in result and remaining:
+            review = 'Review the unresolved mappings on the Device binding page.'
+        if review:
+            messagebox.showinfo('Review device mappings', review, parent=app.root)
+        if not self.detection_status and binding.get('unresolved'):
+            self.detection_status = 'Review device mappings'
+        if not self.detection_status and binding.get('status') == 'resolved':
+            self.detection_status = 'PDK %s · CDF resolved · locked by the work library' % rec['pdk']
+        elif self.detection_status and self.record.get('locked'):
+            self.detection_status = 'PDK %s locked · %s' % (rec['pdk'], self.detection_status)
+        self._refresh()
+        app.status.set(self.info.get())
+        app._log('INFO', '%s (%s)' % (self.info.get(), path))
 
     def clear(self):
-        self.record = None
+        if self.app.busy:
+            return
+        self.record = self.registration = self.detection_status = None
         self.cds_lib.set('')
         self.library.set('')
         self.library_box.configure(values=[])
@@ -253,64 +276,29 @@ class WorkLibPanel:
                       % (self.record['library'], self.record.get('tech_library'), self.record['pdk'], pid or 'a custom binding'))
         if ok:
             self.record['locked'] = False
+            self.registration = self.detection_status = None
             self._refresh()
             self.app._log('WARN', 'Work library PDK lock released by the user (%s -> %s)' % (self.record['pdk'], pid))
         return ok
 
-    def onboard(self, quiet=False):
-        """New PDK: no registered binding declares the work library's technology library, so that library is taken
-        as the device library. The device rows are filled from its cells (read from the library folders, no
-        Virtuoso) and the model list from model files found near it; after the user checks them, "Resolve terminals
-        and CDF" reads the real masters and the result is saved as a registered PDK named after the technology
-        library (user binding folder), which the work library then locks."""
-        if not self.record or not self.record.get('tech_library'):
-            return
-        from . import worklib
-        app = self.app
-        tech = self.record['tech_library']
-        app.workspace.set(self.record['workspace'])
-        try:
-            seed = worklib.seed_binding(self.record['cds_lib'], tech)
-        except Exception as error:  # noqa: BLE001 - the library is not defined / readable here: preset its name only
-            if not app.device_rows.library.get():
-                app.device_rows.set_cells({}, library=tech)
-            self.pending_tech = tech
-            app._log('WARN', 'New PDK %s: %s; the device library is preset to it, choose the cells after "Discover '
-                     'devices of the workspace"' % (tech, error))
-            return
-        cells = sorted(seed['cells'])
-        app.device_rows.set_libraries([tech])
-        app.device_rows.set_cells(seed['cells'], library=tech)
-        app.device_rows.view.set('symbol')
-        app.device_rows.fill(seed['modules'], aux_separate=False)
-        if seed['models'] and not app.model_text.get('1.0', 'end').strip():
-            app.model_text.delete('1.0', 'end')
-            app.model_text.insert('1.0', seed['models'][0])
-        self.pending_tech = tech
-        app._log('INFO', 'New PDK from technology library %s (%s): %d cells; devices guessed %s; model file %s. Check '
-                 'the device rows and the model file, then click "Resolve terminals and CDF": the binding is saved as '
-                 'PDK %s and locked.' % (tech, seed['path'], len(cells),
-                                         '; '.join('%s: %s' % (m, ', '.join('%s=%s' % kv for kv in sorted(v.items())))
-                                                   for m, v in seed['modules'].items() if v and m != 'aux_array') or 'none',
-                                         seed['models'][0] if seed['models'] else 'not found (add it)', tech))
-
     def adopt_resolved(self, binding):
-        """After "Resolve terminals and CDF" for a new PDK: register the binding under the technology library and
-        lock it."""
-        tech = getattr(self, 'pending_tech', None)
-        if not tech or not self.record or self.record.get('pdk'):
-            return
+        """Cache CDF after a user corrects the rows of an automatic registration."""
         from . import worklib
-        try:
-            path = worklib.register_binding(binding, tech)
-            rec = worklib.describe(self.record['cds_lib'], self.record['library'], probe=False)
-        except Exception as error:  # noqa: BLE001
-            self.app._error(error)
-            return
-        self.pending_tech = None
-        self.app._log('INFO', 'New PDK %s saved to %s and locked by the work library' % (tech, path))
-        self._adopt(rec, 'static')
-        self.app._refresh_registered()
+        if not self.registration or not self.record.get('locked'):
+            return False
+        path, previous = self.registration
+        if (previous.get('registration') or {}).get('source') != 'auto':
+            return False
+        binding = dict(binding, **{k: previous[k] for k in ('pdk', 'technology', 'name')})
+        if not worklib.cache_resolution(path, previous, binding, edited_rows=True):
+            return False
+        from .pdkreg import load_binding
+        binding, _ = load_binding(path)
+        self.registration = (path, binding)
+        self.detection_status = None
+        self._refresh()
+        self.app._apply_binding(binding)
+        return True
 
     # ------------------------------------------------------------------ project
     def to_project(self, project):
@@ -321,6 +309,7 @@ class WorkLibPanel:
         return project
 
     def from_project(self, project):
+        self.registration = self.detection_status = None
         wl = project.get('work_library')
         if not isinstance(wl, dict) or not wl.get('cds_lib'):
             self.record = None
@@ -332,6 +321,7 @@ class WorkLibPanel:
         try:
             from . import worklib
             self.libs = worklib.libraries(wl['cds_lib'])
+            self._scan_workspace()
             self.library_box.configure(values=['%s  · %s' % (r['name'], KIND_TEXT[r['kind']]) for r in self.libs])
         except Exception:  # noqa: BLE001 - a moved workspace: the record is still shown
             pass
