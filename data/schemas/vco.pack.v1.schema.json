@@ -334,7 +334,7 @@
             "array",
             "object"
           ],
-          "description": "layout packs: recipes generators/<name>.json (schema vco.layout.template_generator.v1: core generator, outputs [{function, template, seed, sha256}]); launch pack verify re-generates and compares"
+          "description": "external layout packs: template-generator recipes"
         },
         "fixtures": {
           "type": "array",

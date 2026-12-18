@@ -109,6 +109,9 @@ class PackDialog:
             self._show('Install failed: %s' % error)
             messagebox.showerror('Install failed', str(error), parent=self.top)
             return None
+        if out['status'] == 'external':
+            self._show(out['message'])
+            return out
         self.refresh()
         self._show('Installed %s %s → %s%s' % (out['id'], out.get('version') or '', out['path'],
                                           ('\n' + out['note']) if out.get('note') else ''))
@@ -163,6 +166,9 @@ class PackDialog:
             return None
         finally:
             self.top.config(cursor='')
+        if out['status'] == 'external':
+            self._show(out['message'])
+            return out
         lines = ['%s: %s' % (id, out['status']), 'checks: ' + json.dumps(out['checks'], ensure_ascii=False)]
         lines += ['  ' + e for e in out['errors']]
         st = out.get('selftest')

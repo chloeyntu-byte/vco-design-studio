@@ -10,7 +10,9 @@ The exporter writes SKILL, the packaged graph, a names table and a request recei
 Active_TOP contains the core and tuning devices. Passive_TOP contains the magnet cells and the connections that return
 the independent Active contacts to the tank. The top level instantiates and connects both.
 
-Provide --interface for a vco.interface.v1 file. Provide --snp for the Passive n-port and --segmented-fit for its
+Pass `--interface` with a [vco.interface.v1](INTERFACE_V1.md) file from the external layout tool. Both bare
+`--hierarchy split` and `--hierarchy split --no-layout` can prepare a logical split. The latter ignores
+a neighboring interface file. Provide `--snp` for the Passive n-port and --segmented-fit for its
 segmented model. --decap-from accepts a DECAP or layout receipt with matching identity. --flux-interface cross-checks
 the Active interface used for EM. --magnet-views selects the magnet electrical model configurations.
 

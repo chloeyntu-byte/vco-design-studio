@@ -51,6 +51,7 @@ QUICK_ACCEPTABLE = ('fit_gate_failed', 'out_of_domain', 'proxy')
 KIND_LABEL = {'ideal': 'ideal (graph)', 'quick': 'quick model', 'em': 'EM (nport)', 'em_fit': 'EM fit'}
 LEG_LABEL = {'lead': 'lead only', 'estimate': 'estimate'}
 USER_LEGS = 'user values'   # ``source`` of user-given leg lengths
+INTERFACE_LEGS = 'interface legs + Flux lead'
 STALE = 'stale'             # prefix of the warnings of an outdated model record
 
 
@@ -285,17 +286,8 @@ def _stock_layers(project, name, structure):
     if not quick_calibration(project)[0] and not fit_ok(project):
         return {}
     from .passive_select import pilot_magnets
-    from .passive_select import _template_section
     rec = (pilot_magnets().get('%s/%s' % (project['family'], project['variant'])) or {}).get(name)
-    if rec and rec.get('model') == structure and rec.get('layers'):
-        return dict(rec['layers'])
-    try:
-        sec = _template_section(project['family'], project['variant'], name)
-    except Exception:  # noqa: BLE001 - a missing layout pack only loses the stock metals
-        sec = None
-    if sec and sec.get('model') == structure and isinstance(sec.get('layers'), dict):
-        return dict(sec['layers'])
-    return {}
+    return dict(rec['layers']) if rec and rec.get('model') == structure and rec.get('layers') else {}
 
 
 # ------------------------------------------------------------------------------------------------ digest
@@ -369,7 +361,8 @@ def interface_legs(iface, name):
         lead = float(((m.get('design') or {}).get('parameters') or {}).get('leg_length') or 0)
         out = {}
         for leg in m.get('legs') or []:
-            role = pin_role.get(str(leg.get('pin') or leg.get('name') or ''), leg.get('role') or leg.get('pin'))
+            pin = leg.get('leg') or leg.get('pin') or leg.get('name')
+            role = (m.get('port_map') or {}).get(pin) or pin_role.get(pin) or leg.get('role') or pin
             if leg.get('length_um') is not None and role:
                 out[str(role)] = lead + float(leg['length_um'])
         return out
@@ -398,7 +391,7 @@ def resolve_legs(project, name, cls, structure, design, request=None, generated=
     """{mode, length_um: {main role: um}, source, warnings}: the total leg length from the coil edge to the leg end
     (one port at the leg end) per main leg. Modes: ``lead`` (only the Flux lead ``leg_length``), ``estimate`` (the
     user's values, else the pack recipe of the same structure, else a given interface; 0 with a warning when none),
-    ``plan`` (the layout plan of the legs; falls back to
+    ``plan`` (the external interface leg lengths; falls back to
     estimate with a warning)."""
     req = dict(request or {})
     mode = req.get('mode') or 'lead'           # default: the magnet's own Flux lead (docs/PASSIVE.md "Legs")
@@ -408,43 +401,25 @@ def resolve_legs(project, name, cls, structure, design, request=None, generated=
     given = req.get('length_um') or {}
     if mode == 'lead':
         return {'mode': mode, 'length_um': {r: lead for r in roles}, 'source': 'Flux lead leg_length', 'warnings': []}
-    if mode == 'plan':
-        got = None
-        if magnets_of(project)[name]['role'] not in ('tank', 'transformer'):
-            warnings.append('The layout plan reports only main magnet legs. Using an estimate for %s.' % name)
-        else:
-            try:
-                got = plan_legs(project, generated)
-            except Exception as exc:  # noqa: BLE001 - reported, falls back to estimate
-                warnings.append('Layout plan unavailable (%s). Using an estimate.' % exc)
-        if got:
-            # layout-gen draws the Flux lead of its template (inductor.leg_length, 5 um) and its legs below it
-            from .passive_select import _template_section
-            try:
-                sec = _template_section(project['family'], project['variant'], name) or {}
-            except Exception:  # noqa: BLE001
-                sec = {}
-            if isinstance(sec.get('leg_length'), (int, float)):
-                lead = float(sec['leg_length'])
-            by = got.get('length_by_winding_um') or {}
-            vals = {}
-            for r in roles:
-                w = 'primary' if r.startswith('P') and cls == 'transformer' else 'secondary' if cls == 'transformer' else None
-                vals[r] = lead + float(by.get(w, got['length_um']) if w else got['length_um'])
-            return {'mode': 'plan', 'length_um': vals, 'source': 'Layout plan legs plus Flux template lead %g µm' % lead,
+    if mode == 'plan' and interface is None and generated is not None:
+        candidate = Path(generated) / 'interface.json'
+        if candidate.is_file():
+            interface = read_json(candidate)
+    if interface is not None and (mode == 'plan' or not given):
+        legs = interface_legs(interface, name)
+        if all(r in legs for r in roles):
+            return {'mode': mode, 'length_um': {r: legs[r] for r in roles}, 'source': INTERFACE_LEGS,
                     'warnings': warnings}
-        mode = 'estimate'
     if given:
         vals = {r: float(given.get(r, given.get('*', 0.0))) for r in roles}
         missing = [r for r in roles if r not in given and '*' not in given]
         if missing:
             warnings.append('legs %s have no length: 0 used' % '/'.join(missing))
-        return {'mode': 'estimate', 'length_um': vals, 'source': USER_LEGS, 'warnings': warnings}
-    if interface is not None:
-        legs = interface_legs(interface, name)
-        if legs and all(r in legs for r in roles):
-            return {'mode': 'estimate', 'length_um': {r: legs[r] for r in roles}, 'source': 'interface legs + Flux lead',
-                    'warnings': warnings}
+        source = req.get('source', USER_LEGS)
+        return {'mode': mode, 'length_um': vals, 'source': source, 'warnings': warnings}
+    if mode == 'plan':
+        warnings.append('Supply vco.interface.v1 with leg lengths for %s from the external layout tool. Using an estimate.'
+                        % name)
     val, src = _recipe_leg(project, name, structure)
     if val is not None:
         return {'mode': 'estimate', 'length_um': {r: val for r in roles}, 'source': src, 'warnings': warnings}
@@ -452,38 +427,6 @@ def resolve_legs(project, name, cls, structure, design, request=None, generated=
     return {'mode': 'estimate', 'length_um': {r: 0.0 for r in roles}, 'source': 'none (0)', 'warnings': warnings,
             'missing': True}
 
-
-
-def plan_legs(project, generated=None):
-    """``legs`` of ``launch layout api plan`` (pure Python layout-gen plan, no drawing) of the project's design."""
-    import shutil
-    import tempfile
-    from .layout import api
-    tmp = Path(tempfile.mkdtemp(prefix='pm-plan-'))
-    try:
-        if generated is None:
-            from .generator import generate
-            generate(copy.deepcopy(project), tmp / 'gen')
-            generated = tmp / 'gen'
-        from .layout import ctx
-        rules = ctx.load_rules(ctx.design_pdk(generated), generated=generated)
-        if rules.get('offline_example'):
-            from argparse import Namespace
-            from .layout.cli import footprint_plan
-            out = footprint_plan(Namespace(out=tmp / 'footprint', generated=generated, template=None, set=[],
-                                          cell='VCO_DUT', profile=None))
-            lengths = out.get('leg_length_um') or {}
-            if out.get('status') == 'ok' and 'legs' in lengths:
-                return {'length_um': lengths['legs']}
-            raise ModelError('No main leg length in the footprint plan')
-        s = api.session(str(generated), workdir=str(tmp / 'layout-api'))
-        r = s.plan({})
-        if r.get('status') != 'ok':
-            raise ModelError('plan status %s' % r.get('status'))
-        return r.get('legs') or None
-    finally:
-        if tmp is not None:
-            shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _leg_value(legs, cls):
@@ -804,8 +747,9 @@ def stored_legs_request(rec):
     if not legs:
         return None
     out = {'mode': legs.get('mode', 'estimate')}
-    if legs.get('source') == USER_LEGS and legs.get('length_um'):
+    if legs.get('source') in (USER_LEGS, INTERFACE_LEGS) and legs.get('length_um'):
         out['length_um'] = dict(legs['length_um'])
+        out['source'] = legs['source']
     return out
 
 
@@ -1250,8 +1194,8 @@ def cli_register(ps):
     x.add_argument('project')
     x.add_argument('--magnet', action='append', help='magnet (repeatable; quick default: every magnet)')
     x.add_argument('--legs', help='lead | estimate[:L | :P=..,N=..] | plan (quick)')
-    x.add_argument('--generated', help='Generated design used by the layout leg plan')
-    x.add_argument('--interface', help='vco.interface.v1 whose leg lengths are the estimate')
+    x.add_argument('--generated', help='Generated directory containing an external interface.json')
+    x.add_argument('--interface', help='External vco.interface.v1 providing leg lengths')
     x.add_argument('--accept', action='store_true', help='quick: enable a quick model with status fit_gate_failed / '
                    'out_of_domain / proxy; em / em_fit: confirm an EM whose geometry differs from the selection or is '
                    'unverified (em_fit: also a fit above its gate)')
@@ -1267,6 +1211,7 @@ def cli_register(ps):
     x.add_argument('project')
     x.add_argument('snp')
     x.add_argument('--magnet', required=True)
+    x.add_argument('--interface', help='External vco.interface.v1 providing leg lengths')
     x.add_argument('--flux-meta', help='Flux c<id>-candidate.json (job.json beside it in c<id>/ is read too)')
     x.add_argument('--reference-only', action='store_true', help='import for reference only (never enabled)')
     x.add_argument('--ports', help='without --flux-meta: port roles in file order, e.g. P,N,CT (user declared)')

@@ -82,14 +82,6 @@ def magnets(family, variant, naming='v2'):
 
 
 # ------------------------------------------------------------------------------------------------ stock structure
-def _template_section(family, variant, name):
-    """Find the magnetic section of an installed layout template."""
-    from .layout import floorplan, ringfit
-    tpl = floorplan.load_template(family, variant)
-    path = ringfit._section_of(tpl, {'name': name})
-    return ringfit._get(tpl, path) if path else None
-
-
 def _pilot_sources():
     """{'<family>/<variant>': (magnet recipes, selection id)} of the installed schematic packs (``provides.magnets``)."""
     from . import packs
@@ -109,25 +101,19 @@ def pilot_magnets():
 
 
 def stock(family, variant, name, cls=None, lib=None):
-    """{'structure', 'params' (explicit stock values; ``auto`` = sized by the layout), 'source'} of a magnet: the
-    pack's magnets.json recipe, else the Flux class default (a layout template section first, where a layout chain
-    provides one: :func:`_template_section`)."""
-    from . import packs
-    try:
-        sec = _template_section(family, variant, name)
-    except (packs.PackNotInstalled, OSError, ValueError, KeyError):
-        sec = None
+    """Resolve the stock magnet from the schematic recipe or its winding role."""
     recipe = (pilot_magnets().get('%s/%s' % (family, variant)) or {}).get(name)
-    if sec and sec.get('model'):
-        if recipe and recipe.get('model') == sec['model']:
-            return {'structure': sec['model'], 'params': dict(recipe.get('parameters') or {}),
-                    'source': 'pack magnets.json %s' % recipe.get('case')}
-        params = {k: v for k, v in sec.items() if k not in ('model', 'cell', 'instance', 'ports', 'layers')
-                  and not isinstance(v, (dict, list))}
-        return {'structure': sec['model'], 'params': params, 'source': 'layout template %s/%s' % (family, variant)}
     if recipe:
         return {'structure': recipe['model'], 'params': dict(recipe.get('parameters') or {}),
                 'source': 'pack magnets.json %s' % recipe.get('case')}
+    role = next((m['role'] for m in magnets(family, variant) if m['name'] == name), None)
+    model = {'tank': 'differential_inductor', 'tail': 'octagonal_inductor',
+             'transformer': 'coplanar_transformer', 'head': 'octagonal_inductor'}.get(role)
+    if model and family != 'guo':
+        # The stock tank and transformer windings expose their centre taps.
+        taps = {'tank': {'center_tap': True}, 'transformer': {'primary_center_tap': True,
+                                                            'secondary_center_tap': True}}
+        return {'structure': model, 'params': taps.get(role, {}), 'source': 'schematic winding role'}
     if lib is not None and cls:
         return {'structure': lib.default_structure(cls), 'params': {}, 'source': 'Flux class default'}
     return {'structure': None, 'params': {}, 'source': 'unknown'}
@@ -714,12 +700,6 @@ def _pdk(project):
         return None
 
 
-def layout_chain(pdk):
-    """Whether the registered binding enables physical layout generation."""
-    from .layout.ctx import generator_ready, load_rules_file
-    return generator_ready(pdk) and not load_rules_file(pdk).get('offline_example', False)
-
-
 def check(family, variant, sel, lib, pdk=None):
     """{magnet: {ok, errors, warnings, layout, move}}: Flux offline check of each entry plus the DS rules (centre
     taps, layer roles, port layout against the stock one)."""
@@ -974,53 +954,6 @@ def interface_mismatch(project, specs, iface, shared=None):
             elif not _same_value(v, params[k]):
                 out.append('%s.%s=%s (interface draws %s)' % (name, k, v, params[k]))
     return out
-
-
-def native_switch_specs(specs, reg):
-    """Switch specs for a pinned Flux that takes PGS / ring overrides and a preferred layout (registry classes carry
-    ``ground``): ``pgs`` / ``ring`` become Flux-name overrides, ``layout_pref`` becomes ``layout`` and its ``set``
-    values leave the overrides (Flux checks them against the layout itself)."""
-    shared = reg.get('shared') or {}
-    out = {}
-    for name, spec in specs.items():
-        spec = dict(spec)
-        ov = dict(spec.get('overrides') or {})
-        for grp in ('pgs', 'ring'):
-            for short, v in (spec.pop(grp, None) or {}).items():
-                ov[(shared.get(grp) or {}).get(short, '%s_%s' % (grp, short))] = v
-        lay = spec.pop('layout_pref', None)
-        if lay:
-            spec['layout'] = lay
-            row = next((x for st in reg.get('structures') or [] if st.get('id') == spec['structure']
-                        for x in st.get('port_layouts') or [] if x.get('id') == lay), None)
-            for k in ((row or {}).get('set') or {}):
-                ov.pop(k, None)
-        if ov:
-            spec['overrides'] = ov
-        else:
-            spec.pop('overrides', None)
-        out[name] = spec
-    return out
-
-
-def apply_shared(iface, specs, shared):
-    """Write the PGS / ring values of ``specs`` into the magnets of a reference interface (Flux design parameters;
-    the switch keeps them) and drop them from the specs. Returns the patched copy."""
-    doc = copy.deepcopy(iface)
-    for m in (doc.get('passive') or {}).get('magnets') or []:
-        spec = specs.get(m.get('name'))
-        if not spec:
-            continue
-        params = (m.get('design') or {}).get('parameters')
-        for grp in ('pgs', 'ring'):
-            vals = spec.pop(grp, None) or {}
-            for short, v in vals.items():
-                flux = shared[grp][short]
-                if params is not None:
-                    params[flux] = v
-                if isinstance(m.get(grp), dict):
-                    m[grp][short] = v
-    return doc
 
 
 def tap_short(policy):

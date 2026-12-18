@@ -525,7 +525,7 @@ def _file_sha(path):
 def _bank_switch_and_supply(p,g,graphs,par,migration):
     """Bank switch device and bank logic supply.
     Switch: when the binding names a low-Vt RF switch (binding.bank_switch: neither PDK ships an RF LVT, so it is the
-    PDK RF NMOS with its core Vth shifted to the logic LVT, data/pdk_models, tools/make_rf_lvt_models.py), every NMOS
+    PDK RF NMOS with its core Vth shifted to the logic LVT, a legacy generated model file), every NMOS
     in a bank unit (CT_R3U_*; the drivers live in 'inv') is netlisted with it at the same geometry. bank_switch_lvt=0
     keeps the RF standard-Vt device.
     Supply: when the bank logic level differs from VDD, the banks' VDD pin (drivers) goes to a separate net VDDB and the

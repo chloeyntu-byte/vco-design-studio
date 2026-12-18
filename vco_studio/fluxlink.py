@@ -108,6 +108,10 @@ for op in req['ops']:
             if a.get('layout') and 'layout' in inspect.signature(flux_api.switch_structure).parameters:
                 kw['layout'] = a['layout']
             out[op] = flux_api.switch_structure(a['magnet'], a['structure'], **kw)
+        elif op == 'em_dependency':
+            import interface_v1
+            out[op] = {'em_dep_hash': interface_v1.em_dependency_hash(a['interface']),
+                       'em_dep_version': interface_v1.EM_DEP_VERSION}
         elif op == 'digest':
             out[op] = ({'sha256': flux_api.design_digest(a['design']),
                         'canonical': (flux_api.canonical_design(a['design'])

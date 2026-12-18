@@ -49,7 +49,6 @@ PURPOSES = {
     'mom': 'MOM capacitor arrays (capacitor array = mom, the design-flow default) and MOM DECAP / fixed caps',
     'tail_r': 'switched tail-resistor array of the self-biased cores (tail_r)',
     'native': 'native Virtuoso schematic export (OA masters, workspace, runtime profile)',
-    'layout': 'layout planning with user-supplied technology rules',
     'cdl': 'LVS source netlist (CDL) of every device role',
     'lvs': 'Calibre LVS of the exported schematic',
 }
@@ -665,16 +664,6 @@ def check(binding, path=None, purposes=None, used_roles=None):
           'fmp magnetic fit calibrated' if ok_fit else why + ': native export builds no schematic_fit / config_fit '
           '(config_ideal, config_nport stay)', '' if ok_fit else 'magnetics {fit_calibrated: true, flux_technology} '
           'after a Flux technology file and an fmp calibration exist for this PDK')
-    # ---- layout planning
-    from .layout.ctx import load_rules_file
-    try:
-        layout_rules = load_rules_file(pid, binding=b, source=path)
-        available = layout_rules.get('generator_ready', True) is not False
-        detail = 'layout rules loaded' if available else 'layout generation disabled by the binding'
-    except (OSError, ValueError, KeyError) as exc:
-        available, detail = False, str(exc)
-    _item(items, 'layout.rules', ['layout'], 'ok' if available else 'missing', detail,
-          '' if available else 'layout.rules or layout.roles in the binding')
     # ---- CDL / LVS
     for role in [r for r in want if r in roles]:
         if roles[role].get('library') == 'analogLib':

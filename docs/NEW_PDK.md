@@ -214,12 +214,3 @@ nested model file therefore changes `physical_identity`; moving the whole tree d
 
 Model paths in a shipped binding may use the site token `@repo/...` (the repository root); the generator expands it
 when the binding is loaded.
-
-
-## Layout rules
-
-Set the binding's layout.roles to a role map, or layout.rules to a rule document. A binding can use an inline
-object or a file path relative to its own directory. A role map declares functional layers, via definitions,
-device frames, resistance and stream mappings. For Flux geometry supply layout.flux_technology and a site
-layout_profile with flux.source and flux.revision. See [Layout generation](LAYOUT.md) for offline planning
-and [the fictitious layout roles](../examples/layout_roles.json) for the supported forms.

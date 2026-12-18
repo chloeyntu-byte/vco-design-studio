@@ -2,7 +2,7 @@
 
 * :func:`build_profile` writes a run profile (schema ``vco.run.profile.v1``, data/schemas/) for one generated design:
   structure (family / variant / installed packs), design directory, layout inputs, EMX f_max, tool repositories and
-  commits, run root. Paths are absolute; templates are logical ``pack:`` references when a layout pack is installed.
+  commits, run root. Paths are absolute; templates are logical ``pack:`` references when an external layout pack is registered.
 * :func:`launch_rcopt` starts ``lrcopt gui --profile P --page flow`` in its own session (setsid): it never blocks the
   caller and survives the Studio window.
 * :func:`read_status` reads the ``vco.tool.status.v1`` file RCopt keeps in its run directory (read only).
@@ -111,12 +111,20 @@ def tools_section():
     from . import site
     s = site.load()
     lp = _layout_profile()
-    tools = {'ds': _repo(ROOT), 'layout_gen': _repo(ROOT)}
+    tools = {'ds': _repo(ROOT)}
+    layout = _tool_entry('layout_gen')
+    if layout.get('root'):
+        tools['layout_gen'] = _repo(_abs(layout['root']), bin=_abs(layout.get('bin')),
+                                    python=_abs(layout.get('python')))
     flux = lp.get('flux') or {}
     if flux.get('source'):
-        # pinned by native/profiles/layout-*.json: the layout API runs a git-archive copy of exactly this revision
+        # Preserve the external tool's configured Flux revision in the profile.
         tools['flux'] = {'root': str(flux['source']), 'commit': flux.get('revision'), 'pinned': True,
                          'pinned_by': s.get('layout_profile')}
+    else:
+        flux = _tool_entry('flux')
+        if flux.get('root'):
+            tools['flux'] = _repo(_abs(flux['root']))
     fmp = _tool_entry('fmp')
     if fmp.get('root'):
         script = Path(_abs(fmp['root']))
@@ -217,7 +225,7 @@ def find_band(generated_dir):
 
 def layout_template(family, variant, base_variant=None):
     """(reference, absolute path, source) of the layout template; the reference is ``pack:<family>.layout/...`` when the
-    layout pack has it, else the legacy repo path (source ``legacy_path``); (None, None, None) when there is none."""
+    layout pack has it, or (None, None, None) when the external tool resolves its own template."""
     from . import packs
     pack = packs.get(packs.pack_id(family, 'layout'))
     if pack is not None:
@@ -229,11 +237,6 @@ def layout_template(family, variant, base_variant=None):
             except (FileNotFoundError, ValueError):
                 continue
             return pack.ref(path.relative_to(pack.dir.resolve()).as_posix()), str(path), 'pack'
-    for v in (variant, base_variant):
-        if v:
-            legacy = ROOT / 'data' / 'layout' / family / ('%s.json' % v)
-            if legacy.is_file():
-                return str(legacy), str(legacy), 'legacy_path'
     return None, None, None
 
 
@@ -244,15 +247,6 @@ def layout_variants(family, variant):
     pack = packs.get(packs.pack_id(family, 'layout'))
     if pack is not None:
         out += [v['id'] for v in pack.variants() if v.get('base_variant') == variant and v['id'] != variant]
-    else:
-        base = ROOT / 'data' / 'layout' / family
-        # an unpacked family with legacy data/layout/<family>/<variant>_*.json (no bundled family since layout api 1.29)
-        if base.is_dir():
-            schem = packs.get(packs.pack_id(family, 'schematic'))
-            known = {v['id'] for v in schem.variants()} if schem is not None else set()
-            for p in sorted(base.glob(variant + '_*.json')):
-                if p.stem not in known:
-                    out.append(p.stem)
     return out
 
 
@@ -278,35 +272,8 @@ def schema():
 
 def validate(profile):
     """Errors of a profile ([] = valid) against data/schemas/vco.run.profile.v1.schema.json."""
-    from .layout.schemacheck import validate as check
+    from .schemacheck import validate as check
     return check(profile, schema())
-
-
-# Design features the layout generator does not implement yet (docs/LAYOUT_GAPS.md). Judged on the generated graph.json
-# (what the layout API consumes): graph.tail_r = tail-resistor array (project key tail_r), a VDDB top port = separate bank
-# logic supply (parameter bank_supply_separate = 1, or vdd_bank != vdd; every new design-flow cell has it).
-GAP_TEXT = {'G63': 'switched tail resistor array', 'G64': 'separate VDDB supply'}
-
-
-def layout_gaps(generated_dir):
-    """[{'gap', 'what', 'field'}] of the unsupported layout features in a generated design ([] = supported)."""
-    try:
-        graph = _read(Path(generated_dir) / 'graph.json')
-    except (OSError, ValueError):
-        return []
-    out = []
-    if graph.get('tail_r'):
-        out.append({'gap': 'G63', 'what': GAP_TEXT['G63'], 'field': 'graph.json tail_r'})
-    if 'VDDB' in {p.get('name') for p in graph.get('ports') or [] if isinstance(p, dict)}:
-        out.append({'gap': 'G64', 'what': GAP_TEXT['G64'], 'field': 'graph.json ports[VDDB]'})
-    return out
-
-
-def gap_reason(gaps):
-    return 'Layout cannot implement %s (%s)' % ('/'.join(g['what'] for g in gaps), '/'.join(g['gap'] for g in gaps))
-
-
-FORCE_HINT = '. Use --force for a development fixture. The profile records the reason.'
 
 
 def design_pdk(project):
@@ -325,44 +292,6 @@ def design_pdk(project):
         pid = pdkreg.canonical(project.get('pdk')) or (str(project['pdk']).lower() if project.get('pdk') else None)
     return pid, b
 
-
-def layout_pdk(generated_dir):
-    """{'pdk', 'ok', 'reason', 'missing'}: can the layout chain build this design's PDK? ``pdkreg.require(binding,
-    ['layout'])`` on the design's binding (its ``layout`` block, else the registered binding's, else the defaults)."""
-    from . import pdkreg
-    try:
-        project = _read(Path(generated_dir) / 'project.json')
-    except (OSError, ValueError) as exc:
-        return {'pdk': None, 'ok': False, 'reason': 'Cannot read project.json: %s' % exc, 'missing': []}
-    pid, b = design_pdk(project)
-    if not pid:
-        return {'pdk': None, 'ok': False, 'missing': ['pdk: not recorded'],
-                'reason': 'The project or binding must identify its technology before layout.'}
-    b = dict(b)
-    meta = dict(b.get('pdk') or {})
-    meta['id'] = pid
-    b['pdk'] = meta
-    from .layout.ctx import generator_ready
-    ok = generator_ready(pid, generated=generated_dir)
-    return {'pdk': pid, 'ok': ok,
-            'reason': '' if ok else 'No enabled layout rules for %s. Configure the binding.' % pid,
-            'missing': [] if ok else ['layout.rules']}
-
-
-
-def _refusal(generated_dir, gaps=None):
-    """(gaps, pdk state, refusal text or None) shared by availability / build_profile / write_profile."""
-    gaps = layout_gaps(generated_dir) if gaps is None else gaps
-    state = layout_pdk(generated_dir)
-    parts = ([gap_reason(gaps)] if gaps else []) + ([state['reason']] if not state['ok'] else [])
-    return gaps, state, ('；'.join(parts) if parts else None)
-
-
-def _refuse(text, state):
-    from .pdkreg import BindingIncomplete
-    if not state['ok']:
-        raise BindingIncomplete(text + FORCE_HINT)
-    raise ValueError(text + FORCE_HINT)
 
 
 def freeze_state(generated_dir):
@@ -448,20 +377,12 @@ def passive_selection(project):
 
 def build_profile(generated_dir, run_root, variant=None, interface=None, cell=DEFAULT_CELL, created_by='ds',
                   force=False, no_emx=False):
-    """The vco.run.profile.v1 document of one generated design (not written). A design with a feature the layout does
-    not implement yet (:func:`layout_gaps`) is refused unless ``force`` (layout self-tests; recorded in ``forced``).
-    ``no_emx``: ``passive.emx = "none"`` (RCopt lets Flux draw the Passive only, no EMX; em_status not_solved, layout
-    / LVS / DRC / extraction only). By default the field is not written (RCopt solves the Passive as before)."""
+    """Build a vco.run.profile.v1 for the external layout tool and RCopt.
+    ``force`` is accepted for compatibility. Layout capability checks belong to the external tool."""
     from . import packs
     facts = design_facts(generated_dir)
-    gaps, pstate, refusal = _refusal(facts['generated_dir'])
-    if refusal and not force:
-        _refuse(refusal, pstate)
     family, schem_variant = facts['family'], facts['variant']
     variant = variant or schem_variant
-    if variant not in layout_variants(family, schem_variant) and variant != schem_variant:
-        raise ValueError('Layout variant %s is unavailable for %s/%s. Available variants: %s' % (variant, family, schem_variant,
-                                                         ', '.join(layout_variants(family, schem_variant))))
     base = _base_variant(family, variant, schem_variant)
     ref, tpath, tsource = layout_template(family, variant, base)
     f_max, f_src, f_file, f_min, f0 = find_band(facts['generated_dir'])
@@ -475,7 +396,7 @@ def build_profile(generated_dir, run_root, variant=None, interface=None, cell=DE
         'schema': PROFILE_SCHEMA, 'created_by': created_by,
         'created': dt.datetime.now(dt.timezone.utc).astimezone().isoformat(timespec='seconds'),
         'structure': structure,
-        'design': {'generated_dir': facts['generated_dir'], 'graph_hash': facts['graph_hash'], 'pdk': pstate['pdk']},
+        'design': {'generated_dir': facts['generated_dir'], 'graph_hash': facts['graph_hash'], 'pdk': design_pdk(facts['project'])[0]},
         'layout': {'interface': iface, 'template': ref, 'template_source': tsource, 'template_path': tpath,
                    'options': None, 'cell': cell or DEFAULT_CELL, 'hierarchy': 'split',
                    'drc': True},                                   # contract v1.1: DS hand-off runs DRC in the ring
@@ -490,12 +411,8 @@ def build_profile(generated_dir, run_root, variant=None, interface=None, cell=DE
     sel = passive_selection(facts['project'])
     if sel:
         # docs/PASSIVE.md: the Studio's magnetic structure choice; ``switch`` is a ``--passive-switch`` document
-        # (layout plan / api.session(passive_structures=)), ``pgs`` / ``ring`` entries are applied by layout-gen
+        # consumed by the external layout tool, including the ground shield and ring settings.
         profile['passive'].update(sel)
-    if refusal:
-        profile['forced'] = {'forced': True, 'reason': refusal, 'gaps': gaps}
-        if not pstate['ok']:
-            profile['forced']['pdk'] = {'id': pstate['pdk'], 'missing': pstate['missing']}
     errors = validate(profile)
     if errors:
         raise ValueError('Profile does not satisfy %s: %s' % (PROFILE_SCHEMA, '; '.join(errors[:8])))
@@ -506,9 +423,6 @@ def write_profile(generated_dir, out_root=None, profile_out=None, run_root=None,
     """Write the profile; returns (profile path, profile). Default location:
     ``<out_root>/handoff/<timestamp>-<family>-<variant>/profile.json`` with run root ``<that dir>/rcopt``."""
     facts = design_facts(generated_dir)
-    _gaps, pstate, refusal = _refusal(facts['generated_dir'])
-    if refusal and not kw.get('force'):              # refuse before any folder is created
-        _refuse(refusal, pstate)
     if profile_out:
         path = Path(profile_out).expanduser().resolve()
         if path.exists():
@@ -594,13 +508,7 @@ def availability(generated_dir, stale=False):
     if not generated_dir or not (Path(generated_dir) / 'manifest.json').is_file():
         return False, 'Generate circuit files or open an existing profile.'
     if stale:
-        return False, '设计输入在生成后已改动：请重新生成，再Design hand-off。'
-    gaps = layout_gaps(generated_dir)
-    if gaps:
-        return False, gap_reason(gaps) + '。'
-    state = layout_pdk(generated_dir)
-    if not state['ok']:
-        return False, state['reason']
+        return False, 'Generate the circuit files again to hand off the current design.'
     try:
         lrcopt_config()
     except NotConfigured as exc:
@@ -721,18 +629,11 @@ def add_to_layout_arguments(p):
     p.add_argument('--no-launch', action='store_true', help='only write the profile')
     p.add_argument('--no-emx', action='store_true', help='draw the Passive only: the profile gets passive.emx "none" (Flux '
                    'assembles Passive_TOP, no EMX; RCopt marks it em_status not_solved, never a trusted Passive)')
-    p.add_argument('--force', action='store_true', help='layout self-tests only: hand over a design with a feature the '
-                   'layout does not support yet (tail_r G63, VDDB G64) or whose PDK misses the layout capability '
-                   '(launch pdk check <pdk> --purpose layout); the profile records forced + reason')
+    p.add_argument('--force', action='store_true', help='accepted for compatibility with earlier hand-off commands')
     return p
 
 
 def cli_to_layout(args):
-    from . import pdkreg
-    if not args.force:                                # the validator's text, exit 2 (BindingIncomplete is a ValueError)
-        state = layout_pdk(design_facts(args.design)['generated_dir'])
-        if not state['ok']:
-            raise pdkreg.BindingIncomplete(state['reason'] + FORCE_HINT)
     path, profile = write_profile(args.design, out_root=args.out_root, profile_out=args.profile_out,
                                   run_root=args.run_root, variant=args.layout_variant, interface=args.interface,
                                   cell=args.cell, force=args.force, no_emx=getattr(args, 'no_emx', False))
@@ -744,9 +645,13 @@ def cli_to_layout(args):
     if profile.get('forced'):
         out['forced'] = profile['forced']
     if not args.no_launch:
-        record = launch_rcopt(path, args.page)
-        record.pop('process', None)
-        out.update(status='launched', launch=record)
+        try:
+            record = launch_rcopt(path, args.page)
+        except NotConfigured as exc:
+            out['warnings'].append(str(exc))
+        else:
+            record.pop('process', None)
+            out.update(status='launched', launch=record)
     return out
 
 

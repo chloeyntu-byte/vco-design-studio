@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from .common import read_json, sha256
-from .layout import hier
+from . import hierarchy as hier, interface_v1
 from .split_schematic import package, passive_open_ports, supports_split, touchstone_identity, validate_active_identity
 
 OPEN_FORMULA = 'Scc + Sco (I - Soo)^-1 Soc'
@@ -126,7 +126,7 @@ def attach(graph, source):
     if (interface.get('schema') != 'vco.interface.v1' or interface['top']['structure'] != structure):
         raise ValueError('Passive nport interface must match the graph structure')
     validate_active_identity(interface)
-    em_state = hier.em_status(interface)
+    em_state = interface_v1.em_status(interface)
     if em_state in ('stale', 'unknown'):
         raise ValueError('Passive nport interface marks the EM model %s' % em_state)
     identity = touchstone_identity(interface, path)

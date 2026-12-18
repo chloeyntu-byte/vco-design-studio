@@ -250,9 +250,5 @@
       }
     }
   },
-  "qualification": "Fictional example only. No semiconductor models, technology rules or performance evidence supplied.",
-  "layout": {
-    "roles": "@repo/examples/layout_roles.json",
-    "offline_example": true
-  }
+  "qualification": "Fictional example only. No semiconductor models, technology rules or performance evidence supplied."
 }

@@ -1,8 +1,7 @@
 """Structure packs: the registry of installed structure families (docs/PACKS.md, schema ``vco.pack.v1``).
 
-One structure family = one *schematic* pack (``<root>/schematic/<family>/``, id ``<family>``) and, later, one *layout*
-pack (``<root>/layout/<family>/``, id ``<family>.layout``). Each pack folder holds a ``pack.json`` manifest and the
-family's files (topologies, schematic draw/ui specs, paper figures, structure notes ...).
+DS uses schematic packs (``<root>/schematic/<family>/``). Each pack holds a manifest and its topologies,
+schematic and UI specs, paper figures and notes. DS can read metadata of external layout packs for hand-off.
 
 Pack roots, searched in order (first hit wins per id; a pack shadowed from a lower-priority root is a warning listed by
 ``launch pack list`` with both roots; two packs with one id at the same priority level are an error):
@@ -39,6 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = 'vco.pack.v1'
 SCHEMA_FILE = ROOT / 'data' / 'schemas' / 'vco.pack.v1.schema.json'
 KINDS = ('schematic', 'layout')
+EXTERNAL_LAYOUT = 'Layout pack — used by the separate layout tool, not by DS.'
 BUNDLED = ROOT / 'packs'
 MANIFEST = 'pack.json'
 _ID = re.compile(r'^[a-z][a-z0-9_]*(\.layout)?$')
@@ -182,7 +182,7 @@ class Pack:
         if self._hooks is not None:
             return self._hooks or None
         rel = self.provides.get('hooks')
-        if not rel:
+        if not rel or self.kind == 'layout':
             self._hooks = False
             return None
         init = self.path(rel)
@@ -217,9 +217,13 @@ class Pack:
                 'root': str(self.root), 'source': self.source}
 
     def summary_row(self):
-        return {'id': self.id, 'kind': self.kind, 'family': self.family, 'version': self.version, 'order': self.order,
+        row = {'id': self.id, 'kind': self.kind, 'family': self.family, 'version': self.version, 'order': self.order,
                 'name': self.text('name'), 'variants': [v['id'] for v in self.variants()], 'root': str(self.root),
                 'source': self.source, 'path': str(self.dir), 'hooks': bool(self.provides.get('hooks'))}
+
+        if self.kind == 'layout':
+            row.update(status='external', message=EXTERNAL_LAYOUT)
+        return row
 
 
 # ------------------------------------------------------------------------------------------------ discovery + cache
@@ -318,11 +322,13 @@ def _load():
                                  % (manifest['id'], label, root, first.dir, first.source, first.root)})
             continue
         found[manifest['id']] = Pack(d, manifest, root, label)
-    # a pack whose requirement is missing is unusable (a layout pack without its schematic pack): reported, not loaded
+    # Check dependencies of the schematic packs DS loads.
     changed = True
     while changed:
         changed = False
         for p in list(found.values()):
+            if p.kind == 'layout':
+                continue
             for req in p.manifest.get('requires') or []:
                 if req['id'] not in found:
                     errors.append({'path': str(p.dir), 'error': 'pack %s requires %s, which is not installed (pack not '
@@ -450,7 +456,7 @@ def collect(resource, kind=None):
     if provider is not None:
         for value, path in provider():
             out.append(Contribution('core', None, value, path))
-    for p in sorted((p for p in _load()['packs'].values() if kind is None or p.kind == kind), key=lambda p: p.id):
+    for p in sorted(installed('schematic') if kind in (None, 'schematic') else (), key=lambda p: p.id):
         if resource in p.provides:
             for value, path in _expand(p, p.provides[resource]):
                 out.append(Contribution(p.id, p, value, path))
@@ -658,11 +664,12 @@ def provenance(families_or_packs):
 
 
 def record_provenance(record, family):
-    """``record`` with ``packs``: provenance of the schematic and layout packs of ``family`` (records only; never part of a
+    """``record`` with ``packs``: provenance of the schematic pack of ``family`` (records only; never part of a
     hash). Unchanged when the family has no installed pack."""
     if not family or not isinstance(record, dict):
         return record
-    prov = [p.provenance() for p in (get(pack_id(family, 'schematic')), get(pack_id(family, 'layout'))) if p is not None]
+    pack = get(pack_id(family, 'schematic'))
+    prov = [pack.provenance()] if pack is not None else []
     return dict(record, packs=prov) if prov else record
 
 
@@ -701,69 +708,47 @@ def _api_ok(manifest):
     def t(v):
         return tuple(int(x) for x in re.findall(r'\d+', v)[:3])
     errs = []
-    for key, what, have in (('ds', 'design system', version), ('layout', 'layout api', _layout_api)):
-        want = (manifest.get('api') or {}).get(key)
-        if not want:
-            continue
+    want = (manifest.get('api') or {}).get('ds')
+    if want:
         m = re.match(r'^\s*>=\s*([0-9.]+)\s*$', want)
         if not m:
-            errs.append('unsupported api.%s requirement %r' % (key, want))
-        elif t(have()) < t(m.group(1)):
-            errs.append('needs %s %s, this is %s' % (what, want, have()))
+            errs.append('unsupported api.ds requirement %r' % want)
+        elif t(version()) < t(m.group(1)):
+            errs.append('needs design system %s, this is %s' % (want, version()))
     return errs
 
 
-def _layout_api():
-    from .layout.api import API_VERSION
-    return API_VERSION
-
-
 def verify(id, selftest=True):
-    """Schema + files_sha256 + declared files + api check of an installed pack. Schematic packs: also every variant's
-    recipe, the coefficients and, with ``selftest``, the selftest (regenerate the reference projects, generator only).
-    Layout packs: also the static layout checks (mechanisms, hooks, extends, rows) and, with ``selftest``, the selftest
-    (Python plan only, no EDA)."""
+    """Verify the schematic pack and optionally regenerate its self-test projects."""
     p = get(id)
+    if id.endswith('.layout'):
+        return {'schema': 'vco.pack.verify.v1', 'id': id, 'status': 'external',
+                'message': EXTERNAL_LAYOUT, 'checks': {}, 'errors': [], 'pack': p.summary_row() if p else None}
     if p is None:
-        fam, _, kind = id.partition('.')
-        raise PackNotInstalled(fam, kind or 'schematic')
+        raise PackNotInstalled(id)
     errs = validate_manifest(p.manifest, p.dir, p.kind) + check_files(p.dir, p.manifest) + _api_ok(p.manifest)
     checks = {'schema': not validate_manifest(p.manifest, p.dir, p.kind), 'files_sha256': not check_files(p.dir, p.manifest),
               'api': not _api_ok(p.manifest), 'selftest': 'not_declared'}
-    if p.kind == 'schematic':
-        from . import catalog
-        bad = []
-        for v in p.variants():
-            try:
-                catalog.recipe(p.family, v['id'])
-            except Exception as exc:  # noqa: BLE001 - reported
-                bad.append('%s: %s' % (v['id'], exc))
-        checks['recipes'] = not bad
-        errs += bad
-        cerr = coefficient_errors(p)
-        checks['coefficients'] = not cerr
-        errs += cerr
+    from . import catalog
+    bad = []
+    for v in p.variants():
+        try:
+            catalog.recipe(p.family, v['id'])
+        except Exception as exc:  # noqa: BLE001 - reported
+            bad.append('%s: %s' % (v['id'], exc))
+    checks['recipes'] = not bad
+    errs += bad
+    cerr = coefficient_errors(p)
+    checks['coefficients'] = not cerr
+    errs += cerr
     out = {}
-    if p.kind == 'schematic':
-        if selftest and p.provides.get('selftest'):
-            st = schematic_selftest(p)
-            checks['selftest'] = st['status']
-            out['selftest'] = st
-            errs += ['selftest case %s differs' % c for c in st.get('failed') or []]
-        elif p.provides.get('selftest'):
-            checks['selftest'] = 'skipped'
-    if p.kind == 'layout':
-        from .layout import packreg
-        lerr = packreg.check(p)
-        checks['layout'] = not lerr
-        errs += lerr
-        if selftest and p.provides.get('selftest'):
-            st = packreg.selftest(p)
-            checks['selftest'] = st['status']
-            out['selftest'] = st
-            errs += ['selftest case %s differs' % c for c in st.get('failed') or []]
-        elif p.provides.get('selftest'):
-            checks['selftest'] = 'skipped'
+    if selftest and p.provides.get('selftest'):
+        st = schematic_selftest(p)
+        checks['selftest'] = st['status']
+        out['selftest'] = st
+        errs += ['selftest case %s differs' % c for c in st.get('failed') or []]
+    elif p.provides.get('selftest'):
+        checks['selftest'] = 'skipped'
     return dict({'schema': 'vco.pack.verify.v1', 'id': p.id, 'status': 'ok' if not errs else 'failed', 'checks': checks,
                  'errors': errs, 'pack': p.summary_row()}, **out)
 
@@ -850,23 +835,18 @@ def schematic_selftest(p, write=False):
 
 
 def write_selftest(id):
-    """Record the selftest values of a pack (schematic: generator goldens; layout: plan goldens), then files_sha256."""
-    p = get(id)
-    if p is None:
-        raise PackNotInstalled(*id.partition('.')[::2])
-    if p.kind == 'layout':
-        from .layout import packreg
-        packreg.selftest(p, write=True)
-    else:
-        schematic_selftest(p, write=True)
+    """Regenerate schematic self-test values and refresh files_sha256."""
+    if id.endswith('.layout'):
+        return {'id': id, 'status': 'external', 'message': EXTERNAL_LAYOUT}
+    schematic_selftest(require(id), write=True)
     return write_manifest(id)
 
 
 def write_manifest(id):
     """Refresh files_sha256 of a pack in place (maintainers, after editing pack files)."""
-    p = get(id)
-    if p is None:
-        raise PackNotInstalled(*id.partition('.')[::2])
+    if id.endswith('.layout'):
+        return {'id': id, 'status': 'external', 'message': EXTERNAL_LAYOUT}
+    p = require(id)
     m = json.loads((p.dir / MANIFEST).read_text(encoding='utf-8'))
     m['files_sha256'] = file_manifest(p.dir)
     _write_manifest(p.dir / MANIFEST, m)
@@ -932,6 +912,8 @@ def install(src, to=None, trust_code=False, force=False):
     with tempfile.TemporaryDirectory(prefix='vco-pack-') as tmp:
         d = _source_dir(src, tmp)
         m = json.loads((d / MANIFEST).read_text(encoding='utf-8'))
+        if m.get('kind') == 'layout':
+            return {'id': m.get('id'), 'status': 'external', 'message': EXTERNAL_LAYOUT}
         errs = validate_manifest(m)
         if errs:
             raise ValueError('invalid pack.json: ' + '; '.join(errs))
@@ -1009,6 +991,8 @@ def export(id, out):
 
 
 def new(family, kind='schematic', to=None):
+    if kind == 'layout':
+        return {'id': pack_id(family, kind), 'status': 'external', 'message': EXTERNAL_LAYOUT}
     if not re.match(r'^[a-z][a-z0-9_]*$', family):
         raise ValueError('family id must match [a-z][a-z0-9_]*')
     root = Path(to) if to else _default_target_root()
@@ -1018,13 +1002,10 @@ def new(family, kind='schematic', to=None):
     pid = pack_id(family, kind)
     m = {'schema': SCHEMA, 'id': pid, 'kind': kind, 'family': family,
          'name': {'zh': family, 'en': family}, 'summary': {'zh': '', 'en': ''}, 'version': '0.1.0', 'order': 1000,
-         'api': {'ds': '>=' + _ds_version()}, 'requires': [] if kind == 'schematic' else [{'id': family, 'version': '>=0.1.0'}],
+         'api': {'ds': '>=' + _ds_version()}, 'requires': [],
          'license': 'UNLICENSED', 'provides': {'variants': []}}
-    if kind == 'schematic':
-        (dest / 'topologies').mkdir(parents=True)
-        (dest / 'schematic').mkdir()
-    else:
-        (dest / 'templates').mkdir(parents=True)
+    (dest / 'topologies').mkdir(parents=True)
+    (dest / 'schematic').mkdir()
     m['files_sha256'] = file_manifest(dest)
     _write_manifest(dest / MANIFEST, m)
     reload()
@@ -1048,8 +1029,9 @@ def listing():
 def info(id):
     p = get(id)
     if p is None:
-        fam, _, kind = id.partition('.')
-        raise PackNotInstalled(fam, kind or 'schematic')
+        if id.endswith('.layout'):
+            return {'id': id, 'status': 'external', 'message': EXTERNAL_LAYOUT}
+        raise PackNotInstalled(id)
     out = dict(p.summary_row(), manifest={k: v for k, v in p.manifest.items() if k != 'files_sha256'},
                files=len(p.manifest.get('files_sha256') or {}), files_sha256=p.manifest_digest(),
                required_by=dependents(p.id))
@@ -1060,18 +1042,16 @@ def info(id):
 
 def cli_register(sub):
     c = sub.add_parser('pack', help='structure packs: list / info / verify / install / remove / export / new',
-                       description='Structure packs (one family = one schematic pack + one layout pack).')
+                       description='Schematic structure packs. Layout packs are used by the external layout tool.')
     ps = c.add_subparsers(dest='pack_command', metavar='<pack command>')
     ps.required = True
     ps.add_parser('list', help='installed packs, pack roots, duplicates and errors')
     x = ps.add_parser('info', help='manifest of one pack')
     x.add_argument('id')
-    x = ps.add_parser('verify', help='schema, files_sha256, api and recipe checks of one pack + its selftest '
-                      '(schematic: generator goldens, no simulation; layout: layout checks + Python plan goldens)')
+    x = ps.add_parser('verify', help='schema, file, API and recipe checks plus offline schematic self-test')
     x.add_argument('id')
     x.add_argument('--write-manifest', action='store_true', help='refresh files_sha256 first (maintainers)')
-    x.add_argument('--no-selftest', action='store_true', help='skip the selftest (schematic: regenerate the reference '
-                   'projects; layout: plans)')
+    x.add_argument('--no-selftest', action='store_true', help='skip regenerating the schematic reference projects')
     x.add_argument('--write-selftest', action='store_true', help='record the selftest values first, then refresh '
                    'files_sha256 (maintainers, after a reviewed structure / template / generator change)')
     x = ps.add_parser('selftest', help='Run the declared pack selftest')
@@ -1109,16 +1089,11 @@ def cli_dispatch(args):
         elif args.write_manifest:
             write_manifest(args.id)
         out = verify(args.id, selftest=not getattr(args, 'no_selftest', False))
-        return out, (0 if out['status'] == 'ok' else 1)
+        return out, (0 if out['status'] in ('ok', 'external') else 1)
     if c == 'selftest':
-        pack = get(args.id)
-        if pack is None:
-            raise ValueError('No installed pack named %s' % args.id)
-        if pack.kind == 'layout':
-            from .layout import packreg
-            out = packreg.selftest(pack)
-        else:
-            out = schematic_selftest(pack)
+        if args.id.endswith('.layout'):
+            return {'id': args.id, 'status': 'external', 'message': EXTERNAL_LAYOUT}, 0
+        out = schematic_selftest(require(args.id))
         return out, (0 if out['status'] == 'ok' else 1)
     if c == 'install':
         return install(args.source, args.to, trust_code=args.trust_code, force=args.force), 0

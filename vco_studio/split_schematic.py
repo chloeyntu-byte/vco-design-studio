@@ -1,41 +1,24 @@
-"""The schematic side of the layout-gen Active_TOP / Passive_TOP interface."""
+"""The schematic side of the Active_TOP / Passive_TOP interface."""
 import copy
 import re
 from pathlib import Path
 
 from .common import ROOT, read_json, sha256
 from .identities import graph_hashes
-from .layout import hier, passive_class
+from . import hierarchy as hier, interface_v1, passive_class
+from .passive_select import _pilot_sources, pilot_magnets
+
 
 def supports_split(graph):
-    # a structure pack can declare that its family has no released split floorplan (flags.split false: Guo's fixed
+    # a structure pack can declare that its family has no supported schematic split (flags.split false: Guo's fixed
     # head circuit)
     from . import packs
     return (graph.get('naming') == 'v2' and packs.setting(graph.get('family'), 'flags', 'split', True) is not False
             and any(inst['role'] == 'ind' for inst in graph['instances']))
 
 
-def _pilot_sources():
-    """{'<family>/<variant>': (magnet recipes, selection id)} of the installed schematic packs (``provides.magnets``)."""
-    from . import packs
-    out = {}
-    for c in packs.collect('magnets', 'schematic'):
-        value = c.value if isinstance(c.value, dict) else {}
-        for structure, recipes in (value.get('magnets') or {}).items():
-            if c.pack is None or structure.split('/')[0] == c.pack.family:
-                out[structure] = (recipes, (value.get('source') or {}).get('id'))
-    return out
-
-
-def pilot_magnets():
-    """Flux pilot magnet recipes by structure (``{'<family>/<variant>': {magnet: recipe}}``), merged from the installed
-    schematic packs (``provides.magnets``; was data/flux-pilot-selection.json, Flux pilot selection 20261130)."""
-    return {k: v[0] for k, v in _pilot_sources().items()}
-
-
 def validate_interface(interface, graph, cell, *, binding=None):
-    if interface.get('schema') != 'vco.interface.v1':
-        raise ValueError('Expected vco.interface.v1 for schematic split')
+    interface_v1.validate_schematic_fields(interface)
     top = interface['top']
     if top['structure'] != '%s/%s' % (graph['family'], graph['variant']) or top['cell'] != cell:
         raise ValueError('Interface belongs to a different structure or top cell')
@@ -50,15 +33,15 @@ def validate_interface(interface, graph, cell, *, binding=None):
 
 def validate_active_identity(interface, flux_interface=None):
     active = interface['active']
-    if active.get('hash') and active['hash'] != hier.section_hash(active):
+    if active.get('hash') and active['hash'] != interface_v1.section_hash(active):
         raise ValueError('Interface active section hash differs from its contents')
-    stale = hier.em_stale_sections(interface) or []
+    stale = interface_v1.em_stale_sections(interface) or []
     if 'flux_unavailable' in stale:
-        raise ValueError('Cannot verify the Flux EM dependency: pinned Flux is unavailable')
+        raise ValueError('Cannot verify the Flux EM dependency: configured Flux is unavailable')
     if 'em_dep' in stale or 'active' in stale:
         raise ValueError('Interface EM dependency differs from the Flux EM interface')
     if flux_interface is not None:
-        if flux_interface.get('schema') != hier.SCHEMA:
+        if flux_interface.get('schema') != interface_v1.SCHEMA:
             raise ValueError('Expected vco.interface.v1 for the Flux interface')
         for key in ('cell', 'structure'):
             if flux_interface['top'][key] != interface['top'][key]:
@@ -113,7 +96,7 @@ def magnetic_requests(interface, packaged):
         structure = row.get('structure') or design['model']
         cls = passive_class.structure_class(registry, structure) or row.get('class')
         shape = passive_class.symbol_shape(registry, structure)
-        stock_model = passive_class.template_structure(interface['top']['structure'], row)
+        stock_model = passive_class.stock_structure(interface['top']['structure'], row)
         restyle = bool(stock_model and structure != stock_model)
         # Flux (b17ef37) writes origin_structure on the first switch (the template's structure, never
         # overwritten, outside em_dep): it decides first. Without it, Flux records each structure when
@@ -139,7 +122,7 @@ def magnetic_requests(interface, packaged):
         requests[instances[magnet]['master']] = request
         cases[magnet] = recipe['case'] if recipe else row['geometry_hash']
     return requests, {'id': selection_id if used_recipe else 'layout-interface',
-                      'sha256': hier.section_hash(requests), 'cases': cases}
+                      'sha256': interface_v1.section_hash(requests), 'cases': cases}
 
 
 def post_status(interface, directory=None, snp=None, av_extracted=False):
@@ -155,7 +138,7 @@ def post_status(interface, directory=None, snp=None, av_extracted=False):
     if em and path:
         if em.get('port_order') != interface['passive']['port_order']:
             raise ValueError('Passive EM port order differs from interface.passive.port_order')
-        stale = hier.em_stale_sections(interface)
+        stale = interface_v1.em_stale_sections(interface)
         if stale:       # stale, or unknown (flux_unavailable: the EM dependency could not be checked, contract §18)
             raise ValueError('Passive EM data is %s for: %s' % ('unknown' if stale == ['flux_unavailable'] else 'stale',
                                                                 ', '.join(stale)))
@@ -218,7 +201,7 @@ def touchstone_identity(interface, path):
                 'passive_revision': passive.get('revision'), 'hash': passive.get('assembly_hash')}
     top = interface['top_assembly']
     ring_geometry = {key: top[key] for key in ('gnd_ring', 'vdd_ring')}
-    ring = {'hash': hier.section_hash(ring_geometry), 'ground_pins': grounds,
+    ring = {'hash': interface_v1.section_hash(ring_geometry), 'ground_pins': grounds,
             'pin': top['gnd_ring'].get('pin'), 'flux_hash': em.get('flux_ring_hash'),
             'em_reference': em.get('reference')}
     if not all(assembly.values()):
@@ -229,7 +212,7 @@ def touchstone_identity(interface, path):
         raise ValueError('Passive Touchstone port order is missing or has duplicates')
     if em and em.get('port_order') != order:
         raise ValueError('Passive EM port order differs from interface.passive.port_order')
-    assembly['section_hash'] = hier.section_hash({key: value for key, value in passive.items() if key != 'em'})
+    assembly['section_hash'] = interface_v1.section_hash({key: value for key, value in passive.items() if key != 'em'})
     points = interface.get('active', {}).get('connection_points', []) + top.get('connection_points', [])
     refs = [row['name'] for row in points if row['kind'] == 'pgs' and row['name'] not in order]
     if len(refs) > 1 or any(ref not in grounds for ref in refs):
@@ -358,7 +341,6 @@ def _tail_points(active, passive, tail):
 
 def package(flat, interface=None, *, cell=None):
     """Build the split from the delivery's pin table, or from logical winding roles."""
-    from .layout.ringfit import magnet_roles
 
     if interface:
         passive_section = interface['passive']
@@ -372,7 +354,7 @@ def package(flat, interface=None, *, cell=None):
         rows = _logical_rows(pk, split)
         order = [r['name'] for r in rows if r['kind'] != 'pgs']
         magnets = [{'name': inst['name']} for inst in pk['subcircuits'][-1]['instances']]
-    main, tails = magnet_roles({'magnets': magnets})
+    main, tails = hier.magnet_roles({'magnets': magnets})
     main_name = main['name'] if main else None
     active, passive = pk['subcircuits'][-2:]
     classes = {inst['name']: 'transformer' if {'P1', 'S1'} <= inst['nodes'].keys() else 'inductor'

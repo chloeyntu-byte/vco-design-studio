@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "vco.run.profile.v1",
   "title": "Run profile of the tool contract v1 (DS / Layout RCopt / console)",
-  "description": "One file that lets a tool start configured on one design (CONTRACT §1). Paths are absolute; layout.template is a logical pack:<family>.layout/... reference when a layout pack provides it, else a legacy repo path (layout.template_source = legacy_path). Fields are only added, never removed; readers ignore unknown fields (e.g. console.*). Paths never enter any hash.",
+  "description": "One file that lets a tool start configured on one design (CONTRACT §1). Paths are absolute. layout.template can reference an externally registered layout pack. A null template delegates resolution to the external layout tool. Fields are only added, never removed; readers ignore unknown fields (e.g. console.*). Paths never enter any hash.",
   "type": "object",
   "required": ["schema", "created_by", "created", "structure", "design", "layout", "emx", "run", "tools", "contract"],
   "properties": {
@@ -52,7 +52,7 @@
                      "emx": {"type": "string", "enum": ["solve", "none"],
                              "description": "solve (default when absent): Flux EMX; none: Flux draws Passive_TOP only, no EMX (em_status not_solved, never a trusted Passive)"},
                      "selection": {"type": ["object", "null"], "description": "DS magnetic structure selection (vco.passive_selection.v1: magnets, digest, stock, switched, flux provenance; docs/PASSIVE.md)"},
-                     "switch": {"type": ["object", "null"], "description": "--passive-switch document of the non-stock magnets {magnet: {structure, mode, overrides, legs, pgs, ring}}; pgs / ring are applied by layout-gen"}}
+                     "switch": {"type": ["object", "null"], "description": "--passive-switch document of the non-stock magnets {magnet: {structure, mode, overrides, legs, pgs, ring}}; pgs / ring are applied by the external layout tool"}}
     },
     "emx": {
       "type": "object",

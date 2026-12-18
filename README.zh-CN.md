@@ -240,7 +240,7 @@ Flux Studio、磁件拟合工具、Tank Scan Lab、Z11 和 **external circuit op
 
 ## 分离层级、版图与交接
 
-公开版包含六个原理图结构包和五个版图结构包。原生导出支持 Active_TOP、Passive_TOP 和连接两者的顶层。
-可使用逻辑分离生成 SKILL，或传入物理接口以采用版图连接点与 Passive 模型。详见
-[原生导出](docs/NATIVE.md)、[版图](docs/LAYOUT.md)和[交接契约](docs/INTERFACE_V1.md)。
+Studio 提供六个原理图结构包。原生导出支持 Active_TOP、Passive_TOP 和连接两者的顶层。
+可使用逻辑分离生成 SKILL，也可通过外部 `vco.interface.v1` 文件读取版图连接点与 Passive 模型。
+版图生成器是独立工具，通过文件与 Studio 交接。详见[原生导出](docs/NATIVE.md)和[交接契约](docs/INTERFACE_V1.md)。
 示例工艺仅供离线验证。真实工艺规则、模型和工具配置由用户提供。

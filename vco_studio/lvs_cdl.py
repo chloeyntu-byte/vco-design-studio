@@ -278,7 +278,7 @@ def write(generated, out, cell='VCO_DUT', svrf=None, allow_ideal=False, decap=No
 
     ``decap``: the layout's DECAP configuration (engine/frame.decap receipt, or a layout receipt file holding it):
     the DECAP subcircuit and its instances follow the drawn columns (:func:`apply_decap`).
-    ``hierarchy``: 'split' writes the Active_TOP / Passive_TOP hierarchy (layout.hier.split_packaged: <TOP> = the two
+    ``hierarchy``: 'split' writes the Active_TOP / Passive_TOP hierarchy (hierarchy.split_packaged: <TOP> = the two
     instances, <TOP>_ACTIVE with one port per connection point, <TOP>_PASSIVE a black box, CT_<REG> ports B<k>_P/N);
     default: the design's own (graph ``hierarchy``, flat when absent)."""
     from .schematic import prepare
@@ -306,13 +306,13 @@ def write(generated, out, cell='VCO_DUT', svrf=None, allow_ideal=False, decap=No
         res['problems'].append('graph has no applied fabrication rules (%s): geometry not on the PDK grid' % fab.get('status', 'missing'))
     if res['problems'] and not allow_ideal:
         raise ValueError('not an LVS source: ' + '; '.join(res['problems'][:8]))
-    from .layout import hier
+    from . import hierarchy as hier, interface_v1
     split = None
     if hier.mode_of(graph, hierarchy) == hier.SPLIT:
         if names['naming'] != 'v2':
             raise ValueError('hierarchy split needs naming v2 (NAMING.md 12.1)')
         roles, shielded = {}, None
-        if (decap or {}).get('schema') == hier.SCHEMA:
+        if (decap or {}).get('schema') == interface_v1.SCHEMA:
             magnets = (decap.get('passive') or {}).get('magnets') or []
             roles = {m['name']: m.get('role') for m in magnets}
             shielded = hier.interface_shielded(decap)     # magnetic port revision 2: PGS_GND only when shielded
