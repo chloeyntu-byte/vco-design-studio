@@ -7,6 +7,10 @@ from tkinter import ttk
 from . import array_scaling, generator, ideal_passive, modules
 from .common import format_number
 
+
+def _nh(henry):
+    return '%.4g' % (float(henry) * 1e9)
+
 STYLE_LABELS = {'replicate_mcap': 'replicate-mcap'}
 SLOT_LABELS = {'switch': 'MOS switch', 'switch_p': 'PMOS switch', 'cap': 'Capacitor', 'res': 'Bias resistor'}
 
@@ -73,7 +77,7 @@ class ArrayPanel:
         passive = ttk.LabelFrame(parent, text='Ideal passive configuration', padding=8)
         passive.pack(fill='x', pady=4)
         passive.columnconfigure(0, weight=1)
-        ttk.Label(passive, text='Differential L (H)').grid(row=0, column=0, sticky='w')
+        ttk.Label(passive, text='Differential L (nH)').grid(row=0, column=0, sticky='w')
         ttk.Entry(passive, textvariable=self.l_h, width=21).grid(row=0, column=1, sticky='ew', padx=(4, 0))
         ttk.Label(passive, text='Winding Q').grid(row=1, column=0, sticky='w', pady=3)
         ttk.Entry(passive, textvariable=self.q, width=8).grid(row=1, column=1, sticky='w', padx=(4, 0))
@@ -100,7 +104,7 @@ class ArrayPanel:
         self.manual_l = 'inductance_h' in passive
         self.quiet = True
         try:
-            self.l_h.set(format_number(passive['inductance_h']) if self.manual_l else '')
+            self.l_h.set(_nh(passive['inductance_h']) if self.manual_l else '')
             self.q.set(format_number(passive.get('q', ideal_passive.DEFAULT_Q)))
         finally:
             self.quiet = False
@@ -128,7 +132,7 @@ class ArrayPanel:
                 for mod, slots in array_scaling.options({'array_scaling': edits}).items()}
         if include_ideal:
             if self.manual_l:
-                l_h = array_scaling.positive(self.l_h.get(), 'Differential inductance L (H)')
+                l_h = 1e-9 * array_scaling.positive(self.l_h.get(), 'Differential inductance L (nH)')
             elif project['binding'].get('roles'):
                 try:
                     l_h = self._estimate(project)['inductance_h']
@@ -192,7 +196,7 @@ class ArrayPanel:
                 self._show_l('')
             return
         if not self.manual_l:
-            self._show_l(format_number(estimate['inductance_h']))
+            self._show_l(_nh(estimate['inductance_h']))
         lines = ['%s LSB %.3g fF (%s)' % (name.capitalize(), bank['lsb_f'] * 1e15, ', '.join(bank['sources']))
                  for name, bank in estimate['banks'].items()]
         fixed = estimate.get('fixed_caps_f') or {}

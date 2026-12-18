@@ -225,7 +225,7 @@ class ActualTkTests(unittest.TestCase):
         cap['value'].set('4')
         panel.refresh()
         self.assertIn('Main LSB 24 fF', panel.cap_note.get())
-        panel.l_h.set('2n')
+        panel.l_h.set('2')  # nH
         panel.q.set('18')
         collected = app.collect_project()
         self.assertNotIn('switch_device', collected)
@@ -236,7 +236,7 @@ class ActualTkTests(unittest.TestCase):
         self.assertEqual(panel.rows[('array', 'cap')]['value'].get(), '4')
         self.assertEqual(panel.q.get(), '18')
         panel.recompute()
-        self.assertNotEqual(float(panel.l_h.get()), 2e-9)
+        self.assertNotEqual(float(panel.l_h.get()), 2.0)
         app.bank_style.set('scaled')
         panel.refresh()
         self.assertEqual(panel.rows[('array', 'cap')]['selection'].get(), 'Fingers')
