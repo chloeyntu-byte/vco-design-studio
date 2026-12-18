@@ -184,7 +184,12 @@ def _registry(key):
 def _cache_key():
     from . import site
     s = site.load()
-    return (os.environ.get('VCO_BINDINGS_PATH') or '', json.dumps(s.get('binding_dirs') or []), s.get('_file'))
+    try:
+        user_stamp = USER_DIR.stat().st_mtime_ns
+    except OSError:
+        user_stamp = None
+    return (os.environ.get('VCO_BINDINGS_PATH') or '', json.dumps(s.get('binding_dirs') or []), s.get('_file'),
+            str(USER_DIR), user_stamp)
 
 
 def registry():
@@ -368,7 +373,7 @@ def _sections(path, size, mtime):
     names = set()
     with open(path, 'r', errors='replace') as f:
         for line in f:
-            m = re.match(r'\s*section\s+([A-Za-z0-9_.]+)', line)
+            m = re.match(r'\s*\.?section\s+([A-Za-z0-9_.-]+)', line, re.I)
             if m:
                 names.add(m.group(1))
     return frozenset(names)
@@ -741,17 +746,23 @@ LIVE_ROLE_FIELDS = ('library', 'cell', 'view', 'model', 'terminals', 'netlist_te
 LIVE_ROLE_DEFAULTS = ('seed_parameters', 'limits')
 
 
-def load_binding(ref):
+def load_binding(ref, *, cds_lib=None):
     """(binding dict, path) of a binding file or a registered PDK id / alias."""
     if ref is None:
         return None, None
-    p = Path(str(ref))
-    if p.is_file():
-        return read_json(p), p
-    f = binding_file(ref)
-    if f is None:
+    path = Path(str(ref))
+    if not path.is_file():
+        path = binding_file(ref)
+    if path is None:
         raise ValueError(unknown_message(ref))
-    return read_json(f), f
+    binding = read_json(path)
+    if path.parent.resolve() == USER_DIR.resolve():
+        from . import worklib
+        repaired = worklib.repair_models(binding, cds_lib)
+        if worklib.save_model_repair(path, binding, repaired):
+            repaired = read_json(path)
+        binding = repaired
+    return binding, path
 
 
 def relocate_models(binding, mapping):
@@ -928,6 +939,11 @@ def onboard(out, workspace=None, base=None, roles=None, model_includes=None, pro
         rows.append({'path': 'pdk', 'before': merged.get('pdk'), 'after': meta})
     merged['pdk'] = meta
     merged.setdefault('schema', BINDING_SCHEMA)
+    if workspace or Path(out).parent.resolve() == USER_DIR.resolve():
+        from .worklib import repair_models
+        repaired = repair_models(merged)
+        rows += diff(merged, repaired)
+        merged = repaired
     rep = check(merged, path=out)
     result = {'schema': 'vco.pdk-onboard.v1', 'out': str(out), 'from': str(base_path) if base_path else None,
               'workspace': workspace, 'diff': rows, 'check': {k: rep[k] for k in ('pdk', 'verdict', 'purposes', 'missing')},

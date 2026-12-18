@@ -71,6 +71,17 @@ def auto_profile():
     return profile
 
 
+def virtuoso_profile(profile=None, *, fallback=None):
+    """A usable profile for this host, or None when the executable is unavailable."""
+    import shutil
+    try:
+        prof = load_profile(profile, fallback=fallback)
+    except (OSError, ValueError):
+        return None
+    search = os.pathsep.join([*(prof.get('prepend_path') or ()), os.environ.get('PATH', '')])
+    return prof if shutil.which(prof.get('virtuoso') or '', path=search) else None
+
+
 class NativeWorkerError(RuntimeError):
     def __init__(self, folder, returncode, tail):
         self.returncode = returncode
@@ -87,6 +98,11 @@ def site_lock():
     return _site_lock()
 
 
+def workspace_mapping(workspace):
+    path = Path(workspace).resolve()
+    return path / 'cds.lib' if path.is_dir() else path
+
+
 def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=None, ocean=False, lock=None):
     """Run a SKILL body in a batch Virtuoso of the native runtime profile. ``lock``: an argv prefix (the site
     ``sim_lock_command``) the Virtuoso child runs under; the timeout then counts from the moment the lock is held (the
@@ -96,7 +112,7 @@ def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=N
     if lock and held_lock():
         lock = None
     profile = load_profile(profile)
-    source = Path(workspace).resolve() / 'cds.lib'
+    source = workspace_mapping(workspace)
     if not source.is_file():
         raise ValueError('Workspace has no cds.lib: ' + str(source))
     folder = Path(folder).resolve()
@@ -187,7 +203,7 @@ def skill_tokens(text):
     return [a or b for a,b in re.findall(r'"([^"]*)"|([^()\s]+)', text)]
 
 
-def inspect_masters(workspace, selections, profile=None, lock=None):
+def inspect_masters(workspace, selections, profile=None, lock=None, cancel_event=None):
     profile = load_profile(profile)
     folder = _folder(profile, 'masters')
     out = folder / 'masters.tsv'
@@ -208,7 +224,8 @@ when(cdf
 dbClose(cv)
 ''' % (role, sq(lib), sq(lib), sq(cell), sq(view), sq(lib), sq(cell))
     body += 'close(o)'
-    receipt = run_skill(workspace, body, folder, profile, lock=lock)
+    options = {'cancel_event': cancel_event} if cancel_event is not None else {}
+    receipt = run_skill(workspace, body, folder, profile, lock=lock, **options)
     result, current = {}, None
     for line in out.read_text().splitlines():
         p = line.split('\t')
@@ -264,7 +281,7 @@ def extra_net(pin):
     return 'ground'
 
 
-def resolve_binding(workspace, roles, name='binding', model_includes=None, profile=None, lock=None):
+def resolve_binding(workspace, roles, name='binding', model_includes=None, profile=None, lock=None, cancel_event=None):
     """Read the masters of ``roles`` ({key: {library, cell, view}}) and resolve their terminals and CDF. A key is a
     global role (nmos, pmos, cap, res, ind) or a module slot 'slot@module' (modules.py: 'switch@array'), which goes
     to ``module_roles``. Each master is read once however many keys use it. A 3-terminal capacitor or resistor records
@@ -278,8 +295,10 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
         if master not in first:
             first[master] = role
             unique[role] = selection
-    metadata = inspect_masters(workspace, unique, profile, lock=lock)
-    result = {'schema':'vco.binding.v1', 'name':name, 'workspace':str(Path(workspace).resolve()), 'cds_lib':str(Path(workspace).resolve()/'cds.lib'), 'technology':None, 'model_includes':model_includes or [], 'roles':{}, 'unresolved':[], 'profile':profile}
+    options = {'cancel_event': cancel_event} if cancel_event is not None else {}
+    metadata = inspect_masters(workspace, unique, profile, lock=lock, **options)
+    mapping = workspace_mapping(workspace)
+    result = {'schema':'vco.binding.v1', 'name':name, 'workspace':str(mapping.parent), 'cds_lib':str(mapping), 'technology':None, 'model_includes':model_includes or [], 'roles':{}, 'unresolved':[], 'profile':profile}
     for role, selection in roles.items():
         info = metadata[first[(selection.get('library'), selection.get('cell'), selection.get('view', 'symbol'))]]
         kind = modules.base_role(role)

@@ -215,6 +215,15 @@ def library_path(cds_lib, library):
     return hit['path'] if hit else None
 
 
+def technology_path(cds_lib, technology):
+    """Resolve a technology attachment even when its spelling differs in case from a DEFINE."""
+    from .pdkreg import _norm
+    entries = cds_entries(cds_lib)
+    exact = [e['path'] for e in entries if e.get('name') == technology]
+    matches = [e['path'] for e in entries if e.get('name') and _norm(e['name']) == _norm(technology)]
+    return exact[0] if exact else matches[0] if len(matches) == 1 else None
+
+
 # ------------------------------------------------------------------------------------------------ technology
 def tech_static(libpath):
     """Technology library a library is attached to, read from its OA ``data.dm`` (the 'techLibName' attribute
@@ -236,7 +245,7 @@ def tech_static(libpath):
     return None
 
 
-def probe_tech(workspace, library, profile=None, timeout=180, cancel_event=None, lock='site'):
+def probe_tech(workspace, library, profile=None, timeout=180, cancel_event=None, lock='site', cds_lib=None):
     """Read-only Virtuoso batch (native runtime profile; site ``sim_lock_command`` prefix if configured): the
     technology library of ``library`` by three methods. Returns {'tech_library', 'methods': {name: value|None},
     'library_path', 'receipt'}."""
@@ -259,7 +268,7 @@ fprintf(o "CELLS\\t%%d\\n" length(lib~>cells))
 close(o)''' % {'out': sq(out), 'lib': sq(library)}
     if lock == 'site':
         lock = pdk.site_lock()
-    receipt = pdk.run_skill(workspace, body, folder, prof, timeout=timeout, cancel_event=cancel_event, lock=lock)
+    receipt = pdk.run_skill(cds_lib or workspace, body, folder, prof, timeout=timeout, cancel_event=cancel_event, lock=lock)
     methods, path, cells = {}, None, None
     for line in out.read_text().splitlines():
         k, _, v = line.partition('\t')
@@ -359,27 +368,134 @@ def guess_roles(cells):
 
 
 def model_candidates(libpath, limit=12):
-    """Spectre model files near a technology library: ``models`` / ``model`` folders inside it and inside up to
-    three folders above it (only those folders are searched), *.scs / *.lib files holding sections, a 'tt' section
-    first. A starting point for the model include list."""
+    """Find sectioned models near the real technology path, with nominal Spectre models first."""
+    from .pdkreg import model_sections
     here = Path(libpath).resolve()
-    found = []
-    for up in [here] + list(here.parents)[:3]:
-        for d in _children(up):
-            if d.name.lower() in ('models', 'model'):
-                found += [f for f in _walk(d, depth=4) if f.suffix.lower() in ('.scs', '.lib')][:300]
     seen, out = set(), []
-    for f in found:
-        if str(f) in seen:
-            continue
-        seen.add(str(f))
-        try:
-            head = f.read_text(errors='replace')[:200000].lower()
-        except OSError:
-            continue
-        if 'section' in head:
-            out.append((0 if 'section tt' in head else 1, 0 if 'spectre' in str(f).lower() else 1, len(str(f)), str(f)))
+    folders = ('models', 'model', 'spectre', 'hspice')
+    for depth, up in enumerate((here, *here.parents)):
+        if up == up.parent:
+            break
+        roots = [d for d in _children(up) if d.name.lower() in folders]
+        if up.name.lower() in folders:
+            roots.append(up)
+        for d in roots:
+            files = sorted(f for f in _walk(d, depth=4) if f.suffix.lower() in ('.scs', '.lib'))
+            for f in files[:300]:
+                path = f.resolve()
+                if path in seen or studio_model(path):
+                    continue
+                seen.add(path)
+                try:
+                    sections = model_sections(path)
+                except OSError:
+                    continue
+                if sections:
+                    out.append((not any(x.lower() == 'tt' for x in sections),
+                                path.suffix.lower() != '.scs' and 'spectre' not in str(path).lower(),
+                                depth, -len(sections), len(str(path)), str(path)))
+        # A library mapping marks a package root. Otherwise keep the nearby search and accept a higher model tree.
+        if (depth > 0 and (_is_file(up / 'cds.lib') or _is_file(up / 'lib.defs'))) or (depth >= 3 and roots):
+            break
     return [row[-1] for row in sorted(out)][:limit]
+
+
+def model_include(path, section=None):
+    """A readable user model and its nominal section, if the file declares sections."""
+    from .pdkreg import _resolve_model_path, model_sections
+    if not path or studio_model(path):
+        raise ValueError('Choose a PDK model file outside the Studio installation.')
+    path = _resolve_model_path(path).resolve()
+    sections = sorted(model_sections(path))
+    if section and section not in sections:
+        raise ValueError('Model section %s is not in %s.' % (section, path.name))
+    section = section or next((x for x in sections if x.lower() == 'tt'), None)
+    if not section:
+        section = next((x for x in sections if re.search(r'(?:^|[_-])tt(?:$|[_-])', x, re.I)), None)
+    section = section or next(iter(sections), None)
+    return dict(path=str(path), **({'section': section} if section else {}))
+
+
+def _discovered_includes(path, binding):
+    from . import modeldeps, modules, pdkreg
+    include = model_include(path)
+    models = {role.get('model') for _, role in modules.entries(binding) if role.get('library') != 'analogLib'}
+    if not models - {None}:
+        return [include]
+    sections = modeldeps.nominal_sections(path, pdkreg.model_sections(path), models)
+    return [{'path': include['path'], 'section': section} for section in sections] or [include]
+
+
+def studio_model(value):
+    """Recognize shipped model paths, including paths persisted by an older installation."""
+    from .common import ROOT
+    from .pdkreg import _resolve_model_path
+    if not value:
+        return False
+    raw = str(value)
+    if raw == '@repo' or raw.startswith('@repo/'):
+        return True
+    path = _resolve_model_path(raw).resolve()
+    if path == ROOT or ROOT in path.parents or path.name.lower() == 'placeholder.scs':
+        return True
+    for parent in path.parents:
+        if parent.name.lower() != 'examples':
+            continue
+        install = parent.parent
+        if (re.sub(r'[^a-z0-9]', '', install.name.lower()).startswith('vcodesignstudio')
+                or (install / 'vco_studio').is_dir()):
+            return True
+    return False
+
+
+def missing_models(binding):
+    from .pdkreg import _resolve_model_path
+    includes = binding.get('model_includes') or []
+    return not includes or any(not x.get('path') or not _is_file(_resolve_model_path(x['path']))
+                               or not os.access(_resolve_model_path(x['path']), os.R_OK) for x in includes)
+
+
+MISSING_MODEL = 'Choose a readable PDK model file before generating.'
+
+
+def with_models(binding, includes):
+    """Replace the model list and clear diagnostics that referred to the old list."""
+    out = dict(binding, model_includes=includes)
+    unresolved = [row for row in binding.get('unresolved', []) if not isinstance(row, dict) or row.get('role') != 'models']
+    out['unresolved'] = unresolved
+    if includes and binding.get('status') == 'unresolved' and not unresolved and binding.get('unresolved'):
+        if (binding.get('registration') or {}).get('cdf') != 'unresolved':
+            out['status'] = 'resolved'
+    return out
+
+
+def repair_models(binding, cds_lib=None):
+    """Drop leaked program includes and look for replacements in the PDK's workspace."""
+    includes = binding.get('model_includes') or []
+    safe = [x for x in includes if not studio_model(x.get('path'))]
+    switch = binding.get('bank_switch') or {}
+    bad_switch = studio_model(switch.get('include'))
+    if len(safe) == len(includes) and not bad_switch:
+        return binding
+    if not safe and includes:
+        technology = binding.get('technology')
+        if isinstance(technology, dict):
+            technology = technology.get('library')
+        workspace = binding.get('workspace')
+        mapping = cds_lib or binding.get('cds_lib') or (Path(workspace) / 'cds.lib' if workspace else None)
+        if mapping:
+            libraries = [technology] + [r.get('library') for r in (binding.get('roles') or {}).values()
+                                         if isinstance(r, dict) and r.get('library') not in ('analogLib', 'basic')]
+            for library in dict.fromkeys(n for n in libraries if n):
+                location = technology_path(mapping, library)
+                candidates = model_candidates(location, limit=1) if location else []
+                if candidates:
+                    safe = _discovered_includes(candidates[0], binding)
+                    break
+    out = with_models(binding, safe)
+    if bad_switch:
+        out.pop('bank_switch', None)
+    return out
 
 
 def _children(d):
@@ -412,7 +528,7 @@ def seed_binding(cds_lib, tech_library):
     """The starting point of a new PDK whose devices are in ``tech_library``: its folder, cells, guessed global roles,
     the per-module guess (``modules``: {module: {slot: cell}}, the aux array = the main array) and model file
     candidates."""
-    path = library_path(cds_lib, tech_library)
+    path = technology_path(cds_lib, tech_library)
     if not path or not readable_dir(path):
         raise ValueError('technology library %s is not readable from %s' % (tech_library, cds_lib))
     from .modules import global_roles, guess
@@ -423,11 +539,80 @@ def seed_binding(cds_lib, tech_library):
             'modules': modules, 'models': model_candidates(path)}
 
 
-def register_binding(binding, tech_library, folder=None):
-    """Save a binding resolved for a new technology library as a registered PDK (id = the technology library) in
-    the user binding folder; the work library then matches and locks it. Returns the file."""
+def _registration_hash(binding):
+    from hashlib import sha256
+    payload = {k: v for k, v in binding.items() if k != 'registration'}
+    return sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def _mark_auto(binding, cdf):
+    return dict(binding, registration={'source': 'auto', 'cdf': cdf, 'hash': _registration_hash(binding)})
+
+
+def pending_cdf(binding):
+    reg = binding.get('registration') or {}
+    return reg.get('source') == 'auto' and reg.get('cdf') == 'unresolved'
+
+
+def _write_binding(path, binding, previous=None, backup=False):
+    """Publish a complete file, checking the snapshot under a registry directory lock."""
+    import datetime as dt
+    import fcntl
+    from tempfile import NamedTemporaryFile
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if previous is not None and (path.is_symlink() or not path.is_file() or read_json(path) != previous):
+            return False
+        with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, prefix='.binding-', delete=False) as stream:
+            temp = Path(stream.name)
+            try:
+                json.dump(binding, stream, indent=2, ensure_ascii=False)
+                stream.write('\n')
+                stream.flush()
+                if previous is None:
+                    try:
+                        os.link(temp, path)
+                    except FileExistsError:
+                        return False
+                else:
+                    if backup:
+                        stamp = dt.datetime.now()
+                        while True:
+                            saved = path.with_name(path.name + '.bak-' + stamp.strftime('%Y%m%d-%H%M%S'))
+                            try:
+                                os.link(path, saved)
+                                break
+                            except FileExistsError:
+                                stamp += dt.timedelta(seconds=1)
+                    os.replace(temp, path)
+            finally:
+                temp.unlink(missing_ok=True)
+    finally:
+        os.close(fd)
+    from .pdkreg import reset_cache
+    reset_cache()
+    return True
+
+
+def save_model_repair(path, previous, repaired):
+    """Replace a user registry binding only when it still matches the loaded snapshot."""
     from . import pdkreg
-    b = dict(binding)
+    if (not path or Path(path).parent.resolve() != pdkreg.USER_DIR.resolve()
+            or repaired is previous or missing_models(repaired)):
+        return False
+    if pending_cdf(previous) and previous['registration'].get('hash') == _registration_hash(previous):
+        repaired = _mark_auto(repaired, 'unresolved')
+    return _write_binding(path, repaired, previous=previous, backup=True)
+
+
+def register_binding(binding, tech_library, folder=None, *, auto=False, cdf='unresolved'):
+    """Create a PDK registration. Existing entries are never overwritten by discovery."""
+    from . import pdkreg
+    b = dict(repair_models(binding))
     b.setdefault('schema', pdkreg.BINDING_SCHEMA)
     meta = dict(b.get('pdk') or {})
     pid = re.sub(r'[^a-z0-9_]+', '_', tech_library.lower()).strip('_') or 'pdk'
@@ -436,12 +621,140 @@ def register_binding(binding, tech_library, folder=None):
     b['pdk'] = meta
     b['technology'] = b.get('technology') or tech_library
     b.setdefault('name', tech_library)
+    if auto:
+        b = _mark_auto(b, cdf)
     d = Path(folder) if folder else pdkreg.USER_DIR
-    d.mkdir(parents=True, exist_ok=True)
-    out = d / ('%s.json' % re.sub(r'[^A-Za-z0-9_.-]+', '_', meta['id']))
-    out.write_text(json.dumps(b, indent=2, ensure_ascii=False) + '\n')
-    pdkreg.reset_cache()
-    return out
+    stem = re.sub(r'[^A-Za-z0-9_.-]+', '_', meta['id'])
+    for suffix in range(1, 1000):
+        pid = stem if suffix == 1 else '%s_%d' % (stem, suffix)
+        path = d / (pid + '.json')
+        match = match_pdk(tech_library)
+        if match['pdk']:
+            return Path(pdkreg.binding_file(match['pdk']))
+        if pdkreg.entry(pid):
+            continue
+        b['pdk']['id'] = pid
+        if auto:
+            b = _mark_auto(b, cdf)
+        if _write_binding(path, b):
+            return path
+        pdkreg.reset_cache()
+    raise ValueError('No available registration name for %s.' % tech_library)
+
+
+def _static_binding(cds_lib, tech_library):
+    from . import modules
+    seed = seed_binding(cds_lib, tech_library)
+    views = lambda cells: {k: {'library': tech_library, 'cell': c, 'view': 'symbol'} for k, c in cells.items()}
+    return {'workspace': str(Path(cds_lib).parent), 'cds_lib': str(cds_lib), 'technology': tech_library,
+            'roles': views(seed['roles']), 'module_roles': {m: views(cells)
+                                                             for m, cells in modules.module_overrides(seed['modules']).items()},
+            'model_includes': [model_include(seed['models'][0])] if seed['models'] else [],
+            'status': 'unresolved', 'unresolved': [{'reason': 'Device terminals and CDF have not been read.'}]}
+
+
+def scan_registry(cds_lib, rows=None):
+    """Statically pre-register technology libraries and leave CDF resolution until use."""
+    from .pdkreg import _norm
+    rows = libraries(cds_lib) if rows is None else rows
+    attached = {_norm(r['tech']) for r in rows if r.get('tech') and r['kind'] == 'design'}
+    added = []
+    for row in rows:
+        name, path = row['name'], Path(row['path'])
+        if (row['kind'] == 'cadence' or not readable_dir(path)
+                or not (_is_file(path / 'tech.db') or _norm(name) in attached)):
+            continue
+        if match_pdk(name)['how']:
+            continue
+        try:
+            added.append(register_binding(_static_binding(cds_lib, name), name, auto=True))
+        except (OSError, ValueError):
+            continue
+    return added
+
+
+def cache_resolution(path, previous, binding, *, edited_rows=False):
+    """Cache live CDF only for an unedited automatic registration."""
+    from . import pdkreg
+    reg = previous.get('registration') or {}
+    if (Path(path).parent.resolve() == pdkreg.USER_DIR.resolve() and reg.get('source') == 'auto'
+            and (edited_rows or pending_cdf(previous)) and reg.get('hash') == _registration_hash(previous)):
+        value = _mark_auto(repair_models(binding), 'read')
+        return _write_binding(path, value, previous=previous)
+    return False
+
+
+def resolve_devices(rec, binding, selections, profile, cancel_event=None):
+    from . import modules, pdk
+    mapping = Path(rec['cds_lib'])
+    live = pdk.resolve_binding(rec['workspace'] if mapping.name == 'cds.lib' else mapping, selections,
+                               model_includes=binding.get('model_includes') or [], profile=profile,
+                               lock=pdk.site_lock(), cancel_event=cancel_event)
+    live['roles']['ind'] = copy.deepcopy(modules.IDEAL_IND)
+    live.update({k: binding[k] for k in ('pdk', 'technology', 'name') if k in binding})
+    return live
+
+
+def bind(cds_lib, library, *, probe=True, profile=None, cancel_event=None, scan=False):
+    """Recognize a work library, register an unknown PDK and resolve a pristine seed when Virtuoso is available."""
+    from . import modules, pdk, pdkreg
+    runtime = pdk.virtuoso_profile(profile) if probe else None
+    rec = describe(cds_lib, library, probe=bool(runtime), profile=runtime, cancel_event=cancel_event)
+    if scan:
+        scan_registry(rec['cds_lib'])
+    result = {'record': rec, 'binding': None, 'path': None}
+    if cancel_event is not None and cancel_event.is_set():
+        return result
+    tech = rec.get('tech_library')
+    if tech and not rec['pdk'] and rec['pdk_match']['how'] != 'ambiguous':
+        try:
+            register_binding(_static_binding(rec['cds_lib'], tech), tech, auto=True)
+        except (OSError, ValueError) as exc:
+            result['issue'] = str(exc)
+            return result
+        match = match_pdk(tech, library)
+        rec.update(pdk=match['pdk'], pdk_match={k: match[k] for k in ('how', 'name', 'candidates')},
+                   locked=bool(match['pdk']))
+    if not rec['pdk']:
+        return result
+    try:
+        binding, path = pdkreg.load_binding(rec['pdk'], cds_lib=rec['cds_lib'])
+    except (OSError, ValueError) as exc:
+        result['issue'] = str(exc)
+        return result
+    result.update(binding=binding, path=str(path))
+    if not pending_cdf(binding):
+        return result
+    if binding['registration'].get('hash') != _registration_hash(binding):
+        result['issue'] = 'This binding was edited; review its device rows and resolve CDF.'
+        result['review'] = result['issue']
+        return result
+    if missing_models(binding):
+        location = technology_path(rec['cds_lib'], tech) if tech else None
+        models = model_candidates(location, limit=1) if location else []
+        if models:
+            repaired = with_models(binding, [model_include(models[0])])
+            if save_model_repair(path, binding, repaired):
+                binding, _ = pdkreg.load_binding(path)
+                result['binding'] = binding
+    if not {'nmos', 'cap', 'res'} <= binding['roles'].keys():
+        result['issue'] = 'Choose devices for the empty binding rows, then resolve CDF.'
+        result['review'] = result['issue']
+        return result
+    if not runtime:
+        result['issue'] = 'CDF pending; Virtuoso is unavailable.'
+        return result
+    try:
+        live = resolve_devices(rec, binding, dict(modules.entries(binding)), runtime, cancel_event)
+        if len(live['model_includes']) == 1:
+            model = live['model_includes'][0]['path']
+            if _is_file(model):
+                live = with_models(live, _discovered_includes(model, live))
+        result['live'] = live
+    except (OSError, ValueError, RuntimeError) as exc:
+        result['issue'] = 'Virtuoso could not resolve CDF; see the log.'
+        result['error'] = str(exc)
+    return result
 
 
 def describe(cds_lib, library, probe=True, profile=None, cancel_event=None, lock='site'):
@@ -456,13 +769,16 @@ def describe(cds_lib, library, probe=True, profile=None, cancel_event=None, lock
                          'work library has to be readable)' % (library, path))
     rec = dict(sel, schema=SCHEMA, library=library, library_path=path, exists=True)
     static = tech_static(path)
+    if static == Path(path).name and _is_file(Path(path) / 'tech.db'):
+        static = library
     rec['tech_static'] = static
     if probe:
         try:
-            got = probe_tech(sel['workspace'], library, profile, cancel_event=cancel_event, lock=lock)
+            mapping = sel['cds_lib'] if Path(sel['cds_lib']).name != 'cds.lib' else None
+            got = probe_tech(sel['workspace'], library, profile, cancel_event=cancel_event, lock=lock, cds_lib=mapping)
             rec['tech_probe'] = {k: got[k] for k in ('methods', 'cells')}
             rec['tech_probe']['log'] = got['receipt'].get('log')
-            rec['tech_library'], rec['tech_source'] = got['tech_library'], 'virtuoso'
+            rec['tech_library'], rec['tech_source'] = (got['tech_library'], 'virtuoso') if got['tech_library'] else (static, 'static')
         except Exception as exc:  # noqa: BLE001 - recorded; the static reader stands in
             rec['tech_probe'] = {'error': str(exc)[-600:]}
             rec['tech_library'], rec['tech_source'] = static, 'static'
@@ -572,6 +888,8 @@ def cell_conflicts(rec, cell):
 
 def native_target(rec, cell, overwrite=False):
     t = {'workspace': rec['workspace'], 'library': rec['library'], 'cell': cell, 'work_library': True}
+    if rec.get('cds_lib') and Path(rec['cds_lib']).name != 'cds.lib':
+        t['cds_lib'] = rec['cds_lib']
     if overwrite:
         t['overwrite'] = True
     return t
@@ -605,6 +923,11 @@ def cli_register(sub):
     ws.required = True
     x = ws.add_parser('libs', help='libraries of a workspace cds.lib (INCLUDE / SOFTINCLUDE followed), design libraries first')
     x.add_argument('cds_lib', help='workspace directory or its cds.lib')
+    x = ws.add_parser('bind', help='recognize a work library, register its PDK and resolve device CDF when available')
+    x.add_argument('--cds-lib', required=True, help='workspace directory or its cds.lib')
+    x.add_argument('--library', required=True)
+    x.add_argument('--profile', help='native runtime profile JSON')
+    x.add_argument('--no-probe', action='store_true', help='use only static library and model discovery')
     x = ws.add_parser('set', help='set the work library of a project, read its technology library (Virtuoso, read-only) '
                       'and lock the project binding to the matching registered PDK')
     x.add_argument('project')
@@ -627,6 +950,22 @@ def cli_dispatch(args):
     if c == 'libs':
         sel = select(args.cds_lib)
         return dict(sel, schema=SCHEMA, libraries=libraries(sel['cds_lib'])), 0
+    if c == 'bind':
+        result = bind(args.cds_lib, args.library, probe=not args.no_probe, profile=args.profile, scan=True)
+        rec, binding, path = (result[k] for k in ('record', 'binding', 'path'))
+        if 'live' in result:
+            live = result['live']
+            if cache_resolution(path, binding, live):
+                binding = live
+        issue = result.get('issue')
+        if binding and missing_models(binding):
+            issue = MISSING_MODEL + ' Update model_includes in the binding.'
+        if not binding and not issue:
+            issue = 'Select a registered PDK for the technology library.'
+        return {'schema': SCHEMA, 'work_library': stored(rec), 'binding': path,
+                'status': binding.get('status') if binding else 'unresolved',
+                'unresolved': binding.get('unresolved', []) if binding else [],
+                'next': issue}, 0 if binding else 2
     if c == 'set':
         project = json.loads(Path(args.project).read_text(encoding='utf-8'))
         rec = describe(args.cds_lib, args.library, probe=not args.no_probe, profile=args.profile)

@@ -69,7 +69,8 @@ def resolve_project(project):
     if isinstance(binding,str):
         from .catalog import resolve_binding_ref
         location = Path(resolve_binding_ref(binding))
-        binding = read_json(location)
+        from .pdkreg import load_binding
+        binding, _ = load_binding(location, cds_lib=(base.get('work_library') or {}).get('cds_lib'))
         if isinstance(binding.get('layout'), dict):
             binding['layout'] = dict(binding['layout'])
             for key in ('rules', 'roles', 'overrides', 'flux_technology'):

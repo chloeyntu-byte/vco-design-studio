@@ -31,7 +31,9 @@ _SPICE_INC = re.compile(r'^\.(include|inc)\s+(?:"([^"]+)"|\'([^\']+)\'|(\S+))', 
 _SPICE_LIB = re.compile(r'^\.lib\s+(?:"([^"]+)"|\'([^\']+)\'|(\S+))(?:\s+(\S+))?', re.I)
 _SECTION = re.compile(r'^section\s+(\S+)', re.I)
 _END = re.compile(r'^(endsection|\.endl)\b', re.I)
-_KEYS = ('include', 'ahdl_include', '.inc', '.lib', 'section', 'endsection', '.endl')
+_DEFINITION = re.compile(r'^(?:inline\s+)?\.?(?:model|subckt)\s+([^\s({]+)', re.I)
+_KEYS = ('include', 'ahdl_include', '.inc', '.lib', 'section', 'endsection', '.endl',
+         'model', '.model', 'subckt', '.subckt', 'inline')
 
 
 def _sha(path):
@@ -49,7 +51,7 @@ def _parse(path):
     hit = _CACHE.get(key)
     if hit is not None:
         return hit
-    top, sections, current = [], {}, None
+    top, sections, definitions, current = [], {}, {}, None
     with open(path, 'r', errors='replace') as f:
         for raw in f:
             line = raw.strip()
@@ -60,6 +62,10 @@ def _parse(path):
                 continue
             line = re.sub(r'\s//.*$', '', line)
             target = top if current is None else sections[current]
+            model = _DEFINITION.match(line)
+            if model:
+                definitions.setdefault(current, set()).add(model.group(1).lower())
+                continue
             m = _END.match(line)
             if m:
                 current = None
@@ -86,11 +92,44 @@ def _parse(path):
                 else:                                # .lib SECTION ... .endl
                     current = name.lower()
                     sections.setdefault(current, [])
-    out = {'sha256': _sha(path), 'top': top, 'sections': sections}
+    out = {'sha256': _sha(path), 'top': top, 'sections': sections, 'definitions': definitions}
     if len(_CACHE) > 64:
         _CACHE.clear()
     _CACHE[key] = out
     return out
+
+
+def nominal_sections(path, sections, models):
+    """Choose nominal sections covering known CDF models, following their nested includes."""
+    def reachable(file, section, seen):
+        node = (file, section)
+        if node in seen or len(seen) >= MAX_DEPTH:
+            return set()
+        seen.add(node)
+        try:
+            deck = _parse(file)
+        except OSError:
+            return set()
+        found = set(deck['definitions'].get(section, ()))
+        items = deck['sections'].get(section, ()) if section else deck['top']
+        for kind, name, child_section in items:
+            if kind == 'include':
+                child = os.path.normpath(os.path.join(os.path.dirname(file), name))
+                found.update(reachable(child, child_section.lower() if child_section else None, seen))
+        return found
+
+    wanted = {m.lower() for m in models if m}
+    selected = []
+    for section in sorted(sections, key=lambda name: (name.lower() != 'tt', len(name), name)):
+        if not re.search(r'(?:^|[_-])tt(?:$|[_-])', section, re.I):
+            continue
+        hit = wanted & reachable(str(path), section.lower(), set())
+        if hit:
+            selected.append(section)
+            wanted -= hit
+        if not wanted:
+            break
+    return selected
 
 
 def _key(text, absolute, top_dir):
