@@ -430,3 +430,29 @@ class SiteLockTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class MappingDiscoveryTests(unittest.TestCase):
+    """cds.lib / cds.lib.<x> / cds_<x>.lib found by itself; unreadable or missing includes do not block."""
+
+    def test_names_order_and_select(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            for n in ('cds_abc.lib', 'cds.lib.abc', 'cds.lib.bak-1', 'other.lib'):
+                (d / n).write_text('DEFINE A a\n')
+            self.assertEqual([p.name for p in worklib.mapping_files(d)], ['cds.lib.abc', 'cds_abc.lib'])
+            self.assertEqual(Path(worklib.select(d)['cds_lib']).name, 'cds.lib.abc')
+            self.assertEqual(Path(worklib.select(d / 'cds_abc.lib')['cds_lib']).name, 'cds_abc.lib')
+            self.assertEqual(worklib.discover([d / 'none', d]).name, 'cds.lib.abc')
+            self.assertIsNone(worklib.discover([d / 'none']))
+
+    def test_missing_include_skipped_and_chosen_library_must_be_readable(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            (d / 'mine').mkdir()
+            (d / 'cds.lib').write_text('SOFTINCLUDE gone.lib\nINCLUDE missing.lib\nDEFINE Mine mine\nDEFINE Lost lost\n')
+            names = [e['name'] for e in worklib.cds_entries(d / 'cds.lib') if e.get('name')]
+            self.assertEqual(names, ['Mine', 'Lost'])
+            self.assertEqual(len(worklib.skipped(d / 'cds.lib')), 1)
+            with self.assertRaises(ValueError):
+                worklib.describe(d / 'cds.lib', 'Lost', probe=False)

@@ -86,8 +86,8 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 
 - **左侧 Design 页**：拓扑变体、工作点、调谐码、调谐阵列构造和输出目标。主操作是 **Generate circuit files**，
   **Build in native workspace** 执行原生构建。
-- **左侧 Device binding 页**：最上面是 **Work library**（工作库）面板，下面依次是已注册 PDK、工作区器件发现与绑定解析，
-  最后是 **Device parameter mapping**（器件参数映射）表。
+- **左侧 Device binding 页**：最上面是 **Work library**（工作库）面板；器件绑定的全部设置（已注册 PDK、工作区器件发现与
+  绑定解析、**Device parameter mapping** 器件参数映射表）收在 **Device binding settings** 按钮里，点开才显示。
 - **Topology**（第一页；新选的结构停在这里）：按论文画法画出的变体，标注就是原理图实例路径。**Structure notes…**
   按钮以排好版的对话框显示机理、校准、参考数据的条件和来源。
 - **Circuit graph**（电路图）：每次显示封装层级中的一个 cell（层级下拉、**Up**、双击模块进入）。每个网络都是一条实际
@@ -111,6 +111,10 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 真实结构包放进 `packs_dirs` 或 `$VCO_PACKS_PATH` 所列目录（`launch pack install <zip|目录>`），见[结构包](docs/PACKS.md)。Flux Studio 通过 `$VCO_FLUX_PATH` 或 `tools.flux` 找到，见[无源结构](docs/PASSIVE.md)。
 
 ## 工作库与 PDK 锁定
+
+Studio 会自己找工作区的库定义文件：在 Studio 文件夹所在的目录、Studio 文件夹本身或当前目录里找 `cds.lib`、`cds.lib.<x>`
+或 `cds_<x>.lib`，找不到才需要手动选。被 INCLUDE 的库定义文件如果不存在或没有读权限（比如同事的），会跳过并给出提示，
+只要你选的那个库能访问即可。
 
 在 Virtuoso 工作区里选一个已有的库作为项目的**工作库**（Device binding 页：**Choose cds.lib…**，再从列表中选库；或用
 `launch worklib set`）。Studio 读出这个库挂接的工艺库，并锁定在 `technology` 或 `pdk.aliases` 中声明了这个名字的

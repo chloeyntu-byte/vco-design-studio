@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.2.2
+
+- The workspace mapping is found by itself: `cds.lib`, `cds.lib.<x>` or `cds_<x>.lib` (backup copies ignored) in the
+  folder holding the Studio folder, the Studio folder or the current directory; the file dialog accepts the same names.
+  With one design library in the workspace it is taken as the work library.
+- INCLUDE / SOFTINCLUDE files that are missing or not readable by the user are skipped with a note instead of stopping
+  the load; only the chosen work library has to be readable.
+- Every device-binding setting of the Device binding page is folded behind the **Device binding settings** button.
+
 ## v1.2.1
 
 ### Work library and PDK lock

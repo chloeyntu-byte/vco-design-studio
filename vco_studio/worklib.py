@@ -38,19 +38,79 @@ FLUX_LIBRARY_ENV = 'TFGEN_LIBRARY'          # read by Flux Studio v1.3.1+; works
 
 
 # ------------------------------------------------------------------------------------------------ cds.lib
+def is_mapping_name(name):
+    """A library mapping file name: ``cds.lib``, ``cds.lib.<x>`` or ``cds_<x>.lib`` (backup copies excluded)."""
+    low = name.lower()
+    if any(mark in low for mark in ('.bak', '~', '.orig', '.old', '.swp')):
+        return False
+    return low == 'cds.lib' or low.startswith('cds.lib.') or (low.startswith('cds_') and low.endswith('.lib'))
+
+
+def mapping_files(folder):
+    """The library mapping files of a folder: ``cds.lib`` first, then ``cds.lib.<x>``, then ``cds_<x>.lib``."""
+    try:
+        names = [e.name for e in os.scandir(str(folder)) if e.is_file() and is_mapping_name(e.name)]
+    except OSError:
+        return []
+    rank = lambda n: (0 if n.lower() == 'cds.lib' else 1 if n.lower().startswith('cds.lib.') else 2, n.lower())
+    return [Path(folder) / n for n in sorted(names, key=rank)]
+
+
+def search_folders():
+    """Where the Studio looks for the workspace mapping by itself: the folder holding the Studio folder, the Studio
+    folder, the current directory."""
+    root = Path(__file__).resolve().parents[1]
+    return [root.parent, root, Path.cwd()]
+
+
+def discover(folders=None):
+    """The first library mapping file found (cds.lib, cds.lib.<x>, cds_<x>.lib), or None."""
+    seen = set()
+    for folder in folders or search_folders():
+        key = os.path.realpath(str(folder))
+        if key in seen:
+            continue
+        seen.add(key)
+        found = mapping_files(folder)
+        if found:
+            return found[0]
+    return None
+
+
 def select(path):
-    """{'workspace', 'cds_lib'} of a picked workspace directory or cds.lib file."""
+    """{'workspace', 'cds_lib'} of a picked workspace directory or library mapping file (cds.lib, cds.lib.<x>,
+    cds_<x>.lib)."""
     p = Path(os.path.expandvars(str(path))).expanduser()
     if p.is_dir():
-        cds = p / 'cds.lib'
+        found = mapping_files(p)
+        if not found:
+            raise ValueError('no cds.lib (or cds.lib.<x> / cds_<x>.lib) found in %s' % p)
+        cds = found[0]
     else:
         cds = p
     if not cds.is_file():
-        raise ValueError('no cds.lib found: %s (choose a workspace directory or its cds.lib)' % p)
+        raise ValueError('no library mapping file found: %s (choose a workspace directory or its cds.lib)' % p)
     cds = cds.resolve()
-    if cds.name != 'cds.lib':
-        raise ValueError('the library definition file of a workspace must be named cds.lib (Virtuoso convention): %s' % cds)
     return {'workspace': str(cds.parent), 'cds_lib': str(cds)}
+
+
+def _is_file(p):
+    try:
+        return Path(p).is_file()
+    except OSError:
+        return False
+
+
+def _is_dir(p):
+    try:
+        return Path(p).is_dir()
+    except OSError:
+        return False
+
+
+def readable_dir(p):
+    """A library folder this user can open (list and read)."""
+    return _is_dir(p) and os.access(str(p), os.R_OK | os.X_OK)
 
 
 def cds_entries(cds_lib, _seen=None, _depth=0):
@@ -66,14 +126,21 @@ def cds_entries(cds_lib, _seen=None, _depth=0):
         return out
     if key in seen or _depth > 20:
         return out
-    if not path.is_file():
+    if not _is_file(path):
         return out
     seen.add(key)
+    try:
+        text = path.read_text(errors='replace')
+    except OSError as error:
+        # someone else's included mapping this user cannot read: its libraries are just not offered
+        if _depth == 0:
+            raise ValueError('cannot read %s (%s)' % (path, error.strerror or error))
+        return [{'name': None, 'path': str(path), 'file': str(path), 'exists': False, 'unreadable': True}]
 
     def full(x):
         q = Path(os.path.expandvars(x)).expanduser()
         return q if q.is_absolute() else path.parent / q
-    for raw in path.read_text(errors='replace').splitlines():
+    for raw in text.splitlines():
         line = raw.split('#', 1)[0].strip()
         if not line or line.startswith('--'):
             continue
@@ -85,12 +152,16 @@ def cds_entries(cds_lib, _seen=None, _depth=0):
         if head == 'DEFINE' and len(words) >= 3:
             lib = full(words[2])
             out = [e for e in out if e['name'] != words[1]]
-            out.append({'name': words[1], 'path': str(lib.resolve()), 'file': str(path), 'exists': lib.is_dir()})
+            try:
+                libp = str(lib.resolve())
+            except OSError:
+                libp = str(lib)
+            out.append({'name': words[1], 'path': libp, 'file': str(path), 'exists': _is_dir(lib)})
         elif head == 'UNDEFINE' and len(words) >= 2:
             out = [e for e in out if e['name'] != words[1]]
         elif head in ('INCLUDE', 'SOFTINCLUDE') and len(words) >= 2:
             inc = full(words[1])
-            if not inc.is_file():
+            if not _is_file(inc):
                 if head == 'INCLUDE':
                     out.append({'name': None, 'path': str(inc), 'file': str(path), 'exists': False, 'missing_include': True})
                 continue
@@ -125,13 +196,18 @@ def libraries(cds_lib):
         foreign = Path(sel_dir) not in Path(e['path']).parents
         if _cadence_root(e['path']) or (tech == 'cdsDefTechLib' and foreign) or e['name'] in ('analogLib', 'basic', 'cdsDefTechLib', 'functional', 'US_8ths', 'ahdlLib', 'rfLib'):
             kind = 'cadence'
-        elif e['name'] in roles or (Path(e['path']) / 'tech.db').is_file() or (Path(e['path']) / 'techfile.cds').is_file():
+        elif e['name'] in roles or _is_file(Path(e['path']) / 'tech.db') or _is_file(Path(e['path']) / 'techfile.cds'):
             kind = 'pdk'
         else:
             kind = 'design'
         rows.append(dict(e, kind=kind, tech=tech))
     order = {'design': 0, 'pdk': 1, 'cadence': 2}
     return sorted(rows, key=lambda r: (order[r['kind']], r['name'].lower()))
+
+
+def skipped(cds_lib):
+    """Included mapping files that were missing or unreadable (they do not block; their libraries are not offered)."""
+    return [e['path'] for e in cds_entries(cds_lib) if not e.get('name')]
 
 
 def library_path(cds_lib, library):
@@ -145,7 +221,7 @@ def tech_static(libpath):
     string), else None. A library with its own technology database (tech.db) is its own technology library."""
     p = Path(libpath)
     dm = p / 'data.dm'
-    if dm.is_file():
+    if _is_file(dm):
         try:
             data = dm.read_bytes()[:1 << 20]
         except OSError:
@@ -155,7 +231,7 @@ def tech_static(libpath):
             m = re.match(rb'[\x00-\x1f]*([A-Za-z_][A-Za-z0-9_.\-]*)', data[i + len(b'techLibName'):i + 200])
             if m:
                 return m.group(1).decode('ascii', 'replace')
-    if (p / 'tech.db').is_file():
+    if _is_file(p / 'tech.db'):
         return p.name
     return None
 
@@ -260,7 +336,10 @@ def describe(cds_lib, library, probe=True, profile=None, cancel_event=None, lock
     path = library_path(sel['cds_lib'], library)
     if path is None:
         raise ValueError('library %s is not defined in %s (INCLUDE files followed)' % (library, sel['cds_lib']))
-    rec = dict(sel, schema=SCHEMA, library=library, library_path=path, exists=Path(path).is_dir())
+    if not readable_dir(path):
+        raise ValueError('library %s cannot be opened: %s does not exist or this user cannot read it (only the chosen '
+                         'work library has to be readable)' % (library, path))
+    rec = dict(sel, schema=SCHEMA, library=library, library_path=path, exists=True)
     static = tech_static(path)
     rec['tech_static'] = static
     if probe:

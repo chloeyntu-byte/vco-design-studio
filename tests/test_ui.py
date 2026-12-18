@@ -120,7 +120,12 @@ class ActualTkTests(unittest.TestCase):
         self.assertGreater(self.app.viewer.canvas.winfo_width(), 400)
         self.app.settings.select(1)
         self.root.update()
+        # the device-binding settings stay folded behind one button until opened
+        self.assertFalse(self.app.roles_frame.winfo_ismapped())
+        self.app._toggle_binding()
+        self.root.update()
         self.assertTrue(self.app.roles_frame.winfo_ismapped())
+        self.app._toggle_binding()
 
     def test_page_order_guide_and_advanced_tools(self):
         app = self.app

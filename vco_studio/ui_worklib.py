@@ -65,6 +65,10 @@ class WorkLibPanel:
             return
         if d and not self.record and self.load_workspace(d['cds_lib']):
             self.choose_library(d['library'], probe=False)
+        elif not self.record and self.autodetect():
+            design = [r for r in self.libs if r['kind'] == 'design' and r.get('exists')]
+            if len(design) == 1:            # one design library in the workspace: take it
+                self.choose_library(design[0]['name'], probe=False)
 
     # ------------------------------------------------------------------ display
     def _show_info(self):
@@ -102,7 +106,7 @@ class WorkLibPanel:
         if self.app.busy:
             return
         path = filedialog.askopenfilename(title='Choose the cds.lib of a Virtuoso workspace', parent=self.app.root,
-                                          filetypes=[('cds.lib', 'cds.lib'), ('All files', '*')])
+                                          filetypes=[('Library mapping files', 'cds.lib cds.lib.* cds_*.lib'), ('All files', '*')])
         if path:
             self.load_workspace(path)
 
@@ -126,7 +130,26 @@ class WorkLibPanel:
         self.library_box.configure(values=values)
         self.library.set('')
         self.app._log('INFO', 'Workspace %s: %d libraries (design libraries first)' % (sel['cds_lib'], len(self.libs)))
+        gone = worklib.skipped(sel['cds_lib'])
+        if gone:
+            # someone else's included mapping without read permission: informational, only the chosen library matters
+            self.app._log('INFO', '%d INCLUDE file(s) missing or not readable, skipped (no effect on use): %s'
+                          % (len(gone), ', '.join(gone[:3])))
         return True
+
+    def autodetect(self):
+        """Load the workspace mapping found next to the Studio (cds.lib, cds.lib.<x>, cds_<x>.lib) when no work library
+        is set; without one the user picks it."""
+        from . import worklib
+        if self.cds_lib.get():
+            return False
+        found = worklib.discover()
+        if not found:
+            self.app._log('INFO', 'No cds.lib (or cds.lib.<x> / cds_<x>.lib) next to the Studio; choose the workspace '
+                          'on the PDK page')
+            return False
+        self.app._log('INFO', 'Found the workspace mapping %s by itself; choose the work library in the list' % found)
+        return self.load_workspace(str(found))
 
     def choose_library(self, text, probe=True):
         name = text.split()[0] if text else ''
