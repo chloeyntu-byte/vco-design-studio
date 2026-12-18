@@ -331,15 +331,6 @@ def match_pdk(tech_library, library=None):
 
 # ------------------------------------------------------------------------------------------------ new PDK from a
 # technology library: when no registered binding declares it, the technology library itself is the device library
-ROLE_HINTS = {
-    'nmos': (('nmos', 'nch', 'nfet'), ('rf',)),
-    'pmos': (('pmos', 'pch', 'pfet'), ('rf',)),
-    'cap': (('mim', 'mom', 'cap'), ('rf',)),
-    'res': (('res', 'rpo', 'poly'), ()),
-}
-SKIP_CELL = ('dummy', 'dnw', 'esd', 'pad', 'bjt', 'diode', 'var', 'mvar', 'na', 'iso', '25', '33', 'hv', 'nw', 'pw')
-
-
 def static_cells(libpath):
     """{cell: [views]} of an OA library read from its folders (no Virtuoso)."""
     out = {}
@@ -360,23 +351,11 @@ def static_cells(libpath):
 
 
 def guess_roles(cells):
-    """{role: cell} guessed from cell names (a symbol view required): the role keyword, RF devices preferred, plain
-    names before variants. Only a starting point; the user checks it before resolving."""
-    out = {}
-    for role, (keys, prefer) in ROLE_HINTS.items():
-        best = None
-        for cell, views in cells.items():
-            low = cell.lower()
-            if 'symbol' not in views or not any(k in low for k in keys):
-                continue
-            if any(x in re.split(r'_+', low) for x in SKIP_CELL):
-                continue
-            score = (0 if any(p in low for p in prefer) else 1, len(cell), cell)
-            if best is None or score < best[0]:
-                best = (score, cell)
-        if best:
-            out[role] = best[1]
-    return out
+    """{role: cell} of the global roles guessed from cell names (a symbol view required): the gm core's nmos / pmos
+    and the main array's capacitor / resistor of ``modules.guess``. Only a starting point; the user checks it before
+    resolving."""
+    from .modules import global_roles, guess
+    return global_roles(guess(cells))
 
 
 def model_candidates(libpath, limit=12):
@@ -430,14 +409,18 @@ def _walk(d, depth):
 
 
 def seed_binding(cds_lib, tech_library):
-    """The starting point of a new PDK whose devices are in ``tech_library``: its folder, cells, guessed roles and
-    model file candidates."""
+    """The starting point of a new PDK whose devices are in ``tech_library``: its folder, cells, guessed global roles,
+    the per-module guess (``modules``: {module: {slot: cell}}, the aux array = the main array) and model file
+    candidates."""
     path = library_path(cds_lib, tech_library)
     if not path or not readable_dir(path):
         raise ValueError('technology library %s is not readable from %s' % (tech_library, cds_lib))
+    from .modules import global_roles, guess
     cells = static_cells(path)
-    return {'tech_library': tech_library, 'path': path, 'cells': cells, 'roles': guess_roles(cells),
-            'models': model_candidates(path)}
+    modules = guess(cells)
+    modules['aux_array'] = dict(modules.get('array') or {})
+    return {'tech_library': tech_library, 'path': path, 'cells': cells, 'roles': global_roles(modules),
+            'modules': modules, 'models': model_candidates(path)}
 
 
 def register_binding(binding, tech_library, folder=None):

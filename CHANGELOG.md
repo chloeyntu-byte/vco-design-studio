@@ -1,5 +1,33 @@
 # Changelog
 
+## v1.2.4
+
+- Devices by circuit module: a binding's `module_roles` overrides the global roles per module (`gm`, `array`,
+  `aux_array`, and `bias`, `driver`, `tail_array`, `fixed` for later rows), by slot (`array.switch`, `array.cap`,
+  `array.res` ...). The aux array falls back to the main array, every module to the global roles. The module of a device
+  comes from the graph structure in one place (`vco_studio/modules.py`); generation gives each device of an overridden
+  module the binding role `<role>@<module>`, so the netlist, the native export and the CDL use its master and parameter
+  map. Bindings with only global roles are untouched: the same netlist, `graph_hash`, `physical_identity` and
+  `binding_hash` as v1.2.3 (tested against the v1.2.3 values of the example); `module_roles` is not identity by itself.
+- Device binding page: the device rows are grouped by module (gm core: nmos, pmos; main capacitor array: switch,
+  capacitor, bias resistor; aux capacitor array: same as the main array until separated; inductor / transformer: the
+  ideal analogLib inductor, fixed). Each row is a cell of the device library (view `symbol`); MOS rows have a Vt list
+  with the tiers that exist for that cell. **Resolve terminals and CDF** reads each master once. Ideal inductors,
+  capacitors and resistors are always analogLib; the Studio writes `roles.ind` itself.
+- New-PDK device guess per module with generic name rules: MOS = n / p with a MOS word, a Vt tier or a digit; never
+  thick-oxide I/O devices or masters named with more than four terminals; gm prefers RF, the array switch the lvt tier;
+  capacitors and resistors prefer 3-terminal versions, then 2-terminal / unsuffixed ones, RF first.
+- 3-terminal passives: a third CDF pin that is a substrate / bulk pin is recorded as `bulk_terminal` and wired to the
+  ground net of the device's cell (`graph.json` `tied_terminals`); the Spectre netlist writes it when the component's
+  `termOrder` lists it, the native schematic always, the CDL when `cdl.terminal_order` lists it (an `R` element as its
+  third node, like auCdl; the auCdl comparison checks it). 2-terminal passives are unchanged.
+- MOS masters with more than four terminals: the extra terminals are recorded as `extra_terminals`, the role stays
+  unresolved and the Studio asks before wiring them (to the cell ground); generation refuses an unconfirmed device.
+- Native schematic layout: placed devices keep their binding role, so a device whose master differs from the plain
+  role (a per-module device, a 3-terminal resistor) gets every pin wired (found on a real 180 nm workspace).
+- Without a configured native runtime profile the Studio uses the `virtuoso` / `ocean` on `PATH` or under `$CDSHOME`
+  (`pdk.auto_profile`); a clear error says what to do when none is found.
+
 ## v1.2.3
 
 - New PDK straight from the work library: when no registered binding declares the library's technology library, that

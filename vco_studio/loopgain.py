@@ -243,8 +243,11 @@ def run(generated_dir, output_dir, f_hz=None, timeout_s=300, span=0.4, points=40
     for i in range(top_start + 1, top_end):
         m = re.match(r'^(\S+)\s+\(([^)]*)\)\s+(.*)$', lines[i])
         if m and m.group(1) in names:
-            role = next(x for x in core if x['name'] == m.group(1))['role']
-            o = order.get(role, ['d', 'g', 's', 'b'])
+            x = next(x for x in core if x['name'] == m.group(1))
+            role = x['role']
+            # a gm device of its own module (binding module_roles) has its own terminal order
+            o = (binding.get('roles', {}).get(x.get('binding_role') or '') or {}).get('netlist_terminal_order') \
+                or order.get(role, ['d', 'g', 's', 'b'])
             devices[m.group(1)] = {'line': i, 'role': role, 'order': o, 'model_tail': m.group(3), 'term': dict(zip(o, m.group(2).split()))}
     pair = [n for n in devices if not n.startswith('MB')]
     # reference pair: two devices of one type whose gates are driven from the other side

@@ -137,7 +137,6 @@ class StudioApp:
         self.switch_device = tk.StringVar()
         self.hierarchy = tk.StringVar(value='flat')
         self.array_vars = {key: tk.StringVar() for key in ('nh', 'aspect', 'nf_max')}
-        self.role_vars = {}
         self._loading = False
         self._build()
         if self.family_id is not None:
@@ -267,7 +266,7 @@ class StudioApp:
         # library and PDK detection (cds.lib, work library, technology -> PDK, registered PDKs, device discovery) is
         # folded behind one button with a one-line summary; the device bindings below stay visible (user 2026-12-18)
         self.detect_shown = tk.BooleanVar(value=False)
-        detecttoggle = ttk.Button(pdkpage, text='Library and PDK detection \u25b8')
+        detecttoggle = ttk.Button(pdkpage, text='Library and PDK detection [+]')
         detecttoggle.pack(fill='x', pady=(0, 2))
         detectframe = ttk.Frame(pdkpage)
         self.worklib = WorkLibPanel(self, detectframe)
@@ -278,7 +277,7 @@ class StudioApp:
         def _toggle_detect(button=detecttoggle, frame=detectframe):
             shown = not self.detect_shown.get()
             self.detect_shown.set(shown)
-            button.configure(text='Library and PDK detection \u25be' if shown else 'Library and PDK detection \u25b8')
+            button.configure(text='Library and PDK detection [-]' if shown else 'Library and PDK detection [+]')
             if shown:
                 frame.pack(fill='x', after=button)
             else:
@@ -298,26 +297,10 @@ class StudioApp:
         self.discover_button = ttk.Button(detectframe, text='Discover devices of the workspace (Virtuoso)',
                                           command=self.discover_pdk)
         self.discover_button.pack(fill='x', pady=(0, 4))
-        self.roles_frame = ttk.Frame(pdkpage)
-        self.roles_frame.pack(fill='x', pady=8)
-        ttk.Label(self.roles_frame, text='Role').grid(row=0, column=0, sticky='w')
-        ttk.Label(self.roles_frame, text='library / cell / view').grid(row=0, column=1, sticky='w')
-        for i, role in enumerate(('nmos', 'pmos', 'cap', 'res', 'ind')):
-            ttk.Label(self.roles_frame, text=role).grid(row=i+1, column=0, sticky='nw', pady=4)
-            rf = ttk.Frame(self.roles_frame)
-            rf.grid(row=i+1, column=1, sticky='ew', pady=4)
-            variables = [tk.StringVar() for _ in range(3)]
-            widgets = []
-            for j, var in enumerate(variables):
-                box = ttk.Combobox(rf, textvariable=var, width=(14 if j == 0 else 12))
-                box.grid(row=0 if j < 2 else 1, column=j if j < 2 else 0, sticky='ew', padx=(0, 4), pady=4)
-                widgets.append(box)
-                box.bind('<<ComboboxSelected>>', lambda e, role=role: self._role_options(role))
-                var.trace_add('write', lambda *a: self._binding_dirty())
-            variables[2].set('symbol')
-            self.role_vars[role] = (variables, widgets)
-        self.roles_frame.columnconfigure(1, weight=1)
-        ttk.Label(pdkpage, text='res binds bank bias resistors. Primitive inductors use\nanalogLib/ind; magnetic structures: header "Passive structures...".', wraplength=310, foreground=fw.DIM).pack(fill='x', pady=4)
+        # device rows by circuit module (gm core, main / aux capacitor array, inductor fixed): ui_devices.py
+        from .ui_devices import DevicePanel
+        self.device_rows = DevicePanel(self, pdkpage)
+        self.roles_frame = self.device_rows.frame
         ttk.Label(pdkpage, text='Model files (path | section, one per line)').pack(anchor='w', pady=(4, 0))
         self.model_text = tk.Text(pdkpage, height=3, width=30, wrap='none')
         self.model_text.pack(fill='x', pady=4)
@@ -876,26 +859,15 @@ class StudioApp:
     def _discovered(self, result):
         self.discovery = result
         libs = [lib['name'] for lib in result.get('libraries', [])]
-        for role, (_variables, widgets) in self.role_vars.items():
-            widgets[0].configure(values=libs)
-            self._role_options(role)
+        self.device_rows.set_libraries(libs)
+        self.device_rows._library_chosen()
         self.binding_status.set('Found {} libraries; select devices and resolve the binding.'.format(len(libs)))
         self._set_text(self.artifacts, json.dumps(result, ensure_ascii=False, indent=2))
-
-    def _role_options(self, role):
-        if not self.discovery:
-            return
-        variables, widgets = self.role_vars[role]
-        lib = next((v for v in self.discovery.get('libraries', []) if v['name'] == variables[0].get()), {})
-        cells = lib.get('cells', [])
-        widgets[1].configure(values=[v['name'] for v in cells])
-        cell = next((v for v in cells if v['name'] == variables[1].get()), {})
-        widgets[2].configure(values=cell.get('views', ['symbol']))
 
     def resolve_binding(self):
         from . import pdk
         workspace = self.workspace.get().strip()
-        roles = {role: dict(zip(('library', 'cell', 'view'), (var.get().strip() for var in values))) for role, (values, _widgets) in self.role_vars.items() if any(var.get().strip() for var in values[:2])}
+        roles = self.device_rows.selections()
         includes = []
         for row in self.model_text.get('1.0', 'end').splitlines():
             if row.strip():
@@ -911,11 +883,36 @@ class StudioApp:
                     self._resolved_binding)
 
     def _resolved_binding(self, b):
+        from . import modules
+        # the inductor is always the ideal analogLib inductor (magnetic structures: "Passive structures...")
+        b.setdefault('roles', {})['ind'] = copy.deepcopy(modules.IDEAL_IND)
+        b = self._confirm_extra_terminals(b)
         if getattr(self.worklib, 'pending_tech', None):
             self._apply_binding(b)
             self.worklib.adopt_resolved(b)
         elif self.worklib.confirm_binding_change(b):
             self._apply_binding(b)
+
+    def _confirm_extra_terminals(self, b):
+        """A MOS master with more terminals than D G S B (a 6-terminal RF device): its extra terminals are not mapped
+        by the Studio. Ask once per device whether to wire them to the ground net of its cell; on No the device stays
+        unresolved (choose a 4-terminal device)."""
+        from . import modules
+        for key, nets in modules.pending_extra(b):
+            e = modules.entry(b, key) or {}
+            text = ('%s (%s) has terminals the Studio does not map: %s.\n\nWire them as proposed?\n%s\n\nYes: use '
+                    'this device with these connections. No: keep it unresolved and choose a 4-terminal device.'
+                    % (modules.label(key), e.get('cell'), ', '.join(nets),
+                       '\n'.join('  %s -> %s net of its cell' % kv for kv in nets.items())))
+            if self.ask_extra(key, text):
+                b = modules.confirm_extra(b, key)
+                self._log('INFO', '%s: extra terminals confirmed (%s)' % (key, ', '.join('%s->%s' % kv for kv in nets.items())))
+            else:
+                self._log('WARN', '%s: extra terminals %s not confirmed; the device stays unresolved' % (key, ', '.join(nets)))
+        return b
+
+    def ask_extra(self, key, text):
+        return messagebox.askyesno('Unmapped device terminals', text, parent=self.root)
 
     def _binding_vdd(self):
         """Start VDD of the active binding (pdkreg.supply default), None without a bound PDK."""
@@ -957,10 +954,7 @@ class StudioApp:
         self._loading = True
         try:
             self._update_switch_devices(default=not old_loading and self.switch_device.get() == previous_default)
-            for role, (variables, _widgets) in self.role_vars.items():
-                value = binding.get('roles', {}).get(role, {})
-                for var, key in zip(variables, ('library', 'cell', 'view')):
-                    var.set(value.get(key, 'symbol' if key == 'view' else ''))
+            self.device_rows.load(binding)
             self.model_text.delete('1.0', 'end')
             self.model_text.insert('1.0', '\n'.join(row['path'] + (' | ' + row['section'] if row.get('section') else '') for row in binding.get('model_includes', [])))
             self.model_text.edit_modified(False)

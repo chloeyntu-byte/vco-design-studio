@@ -321,7 +321,7 @@ class WorkLibUITests(unittest.TestCase):
         # the technology library is taken as the device library of a new PDK at once (no Virtuoso needed)
         self.assertIn('PDK: new, from technology library unknown_tech', panel.info.get())
         self.assertTrue(panel.onboard_button.winfo_ismapped() or panel.onboard_button.winfo_manager())
-        self.assertEqual(self.app.role_vars['nmos'][0][0].get(), 'unknown_tech')
+        self.assertEqual(self.app.device_rows.library.get(), 'unknown_tech')
         self.assertEqual(panel.pending_tech, 'unknown_tech')
 
     def test_param_panel_edit(self):

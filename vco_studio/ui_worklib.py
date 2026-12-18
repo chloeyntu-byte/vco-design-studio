@@ -272,23 +272,17 @@ class WorkLibPanel:
         try:
             seed = worklib.seed_binding(self.record['cds_lib'], tech)
         except Exception as error:  # noqa: BLE001 - the library is not defined / readable here: preset its name only
-            for role in ('nmos', 'pmos', 'cap', 'res'):
-                if not app.role_vars[role][0][0].get():
-                    app.role_vars[role][0][0].set(tech)
+            if not app.device_rows.library.get():
+                app.device_rows.set_cells({}, library=tech)
             self.pending_tech = tech
             app._log('WARN', 'New PDK %s: %s; the device library is preset to it, choose the cells after "Discover '
                      'devices of the workspace"' % (tech, error))
             return
         cells = sorted(seed['cells'])
-        for role in ('nmos', 'pmos', 'cap', 'res'):
-            variables, widgets = app.role_vars[role]
-            variables[0].set(tech)
-            widgets[0].configure(values=[tech])
-            widgets[1].configure(values=cells)
-            if seed['roles'].get(role):
-                variables[1].set(seed['roles'][role])
-                widgets[2].configure(values=seed['cells'][seed['roles'][role]])
-            variables[2].set('symbol')
+        app.device_rows.set_libraries([tech])
+        app.device_rows.set_cells(seed['cells'], library=tech)
+        app.device_rows.view.set('symbol')
+        app.device_rows.fill(seed['modules'], aux_separate=False)
         if seed['models'] and not app.model_text.get('1.0', 'end').strip():
             app.model_text.delete('1.0', 'end')
             app.model_text.insert('1.0', seed['models'][0])
@@ -296,7 +290,8 @@ class WorkLibPanel:
         app._log('INFO', 'New PDK from technology library %s (%s): %d cells; devices guessed %s; model file %s. Check '
                  'the device rows and the model file, then click "Resolve terminals and CDF": the binding is saved as '
                  'PDK %s and locked.' % (tech, seed['path'], len(cells),
-                                         ', '.join('%s=%s' % kv for kv in sorted(seed['roles'].items())) or 'none',
+                                         '; '.join('%s: %s' % (m, ', '.join('%s=%s' % kv for kv in sorted(v.items())))
+                                                   for m, v in seed['modules'].items() if v and m != 'aux_array') or 'none',
                                          seed['models'][0] if seed['models'] else 'not found (add it)', tech))
 
     def adopt_resolved(self, binding):
@@ -402,7 +397,8 @@ class ParamMapPanel:
             self.edit(int(item))
 
     def cdf_names(self, role):
-        b = (self.app.binding.get('roles') or {}).get(role) or {}
+        from .modules import entry
+        b = entry(self.app.binding, role) or {}
         return sorted(((b.get('provenance') or {}).get('metadata') or {}).get('cdf') or {})
 
     def edit(self, index, values=None):

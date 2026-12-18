@@ -1490,6 +1490,13 @@ def generic_geometry(role, terminals):
     return {'pins': pins, 'bbox': [-0.5, -0.5, 0.5, 0.5], 'shapes': [], 'generic': True}
 
 
+def _keep_binding_role(item, inst):
+    """A placed item keeps the instance's binding role (a bank switch model, a per-module device '<role>@<module>'):
+    its terminals are that role's, not the plain role's."""
+    if inst.get('binding_role'):
+        item['binding_role'] = inst['binding_role']
+
+
 def _placed_pins(inst, binding, geo):
     key = inst['master'] if inst.get('master', '').startswith('@') or '/' in inst.get('master', '') else _master_key(inst, binding)
     if key not in geo and not key.startswith('@'):
@@ -1648,6 +1655,7 @@ def auto_layout(sub, binding, geo, shapes_by_key, kind=None):
             xy = [snap(x - b[0] + 0.5), snap(y - b[3] - 0.5)]
             item = {'name': inst['name'], 'master': _master_key(inst, binding), 'role': inst['role'], 'xy': xy,
                     'orient': orient, 'nodes': inst['nodes'], 'ideal': inst.get('ideal')}
+            _keep_binding_role(item, inst)
             item['pins'] = _placed_pins(item, binding, geo)
             insts.append(item)
             x += (b[2] - b[0]) + 1.25
@@ -1718,6 +1726,7 @@ def plan_layout(sub, plan, binding, geo):
             pl = plan['instances'][inst['name']]
         item = {'name': inst['name'], 'master': _master_key(inst, binding), 'role': inst['role'],
                 'xy': [snap(pl['xy'][0]), snap(pl['xy'][1])], 'orient': pl.get('orient', 'R0'), 'nodes': inst['nodes'], 'ideal': inst.get('ideal')}
+        _keep_binding_role(item, inst)
         if item['orient'] not in ORIENTS:
             raise ValueError('Invalid orientation for %s' % inst['name'])
         item['pins'] = _placed_pins(item, binding, geo)
@@ -1800,6 +1809,7 @@ def plan_layout(sub, plan, binding, geo):
 def _mk(inst, binding, geo, xy, orient='R0'):
     item = {'name': inst['name'], 'master': _master_key(inst, binding), 'role': inst['role'],
             'xy': [snap(xy[0]), snap(xy[1])], 'orient': orient, 'nodes': inst['nodes'], 'ideal': inst.get('ideal')}
+    _keep_binding_role(item, inst)
     item['pins'] = _placed_pins(item, binding, geo)
     return item
 
@@ -1863,7 +1873,7 @@ def template_cross_pair(sub, binding, geo):
     if key not in geo:
         geo[key] = generic_geometry(a['role'], _terms(a, binding))
     pins = geo[key]['pins']
-    t = binding['roles'][a['role']]['terminals']
+    t = binding['roles'][a.get('binding_role') or a['role']]['terminals']
     G, D, S_ = pins[t['g']], pins[t['d']], pins[t['s']]
     sgn = 1 if a['role'] == 'nmos' else -1
     if not (G[0] < D[0] and abs(D[0] - S_[0]) < 1e-9 and (D[1] - S_[1]) * sgn > 0):

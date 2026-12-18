@@ -56,7 +56,9 @@ def portable_view(binding):
     """The binding without paths and host fields: what a realized design depends on (current identity form)."""
     if not isinstance(binding, dict):
         return binding
-    out = {k: v for k, v in binding.items() if k not in _HOST_FIELDS}
+    # module_roles (modules.py) is not identity by itself: the devices it realizes enter as their derived roles
+    # ('<role>@<module>') in roles, so a module entry that changes nothing changes no identity
+    out = {k: v for k, v in binding.items() if k not in _HOST_FIELDS and k != 'module_roles'}
     out['model_includes'] = [{'model': model_ref(i.get('path'), i), 'section': i.get('section')}
                              for i in binding.get('model_includes') or []]
     if isinstance(binding.get('roles'), dict):

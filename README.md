@@ -93,8 +93,8 @@ The window has a header with the global actions (**Structure packs**, **Passive 
 - **Side panel, Design**: topology variant, operating point, tuning controls, tuning-array construction and the output
   target. **Generate circuit files** is the main action; **Build in native workspace** runs the native build.
 - **Side panel, Device binding**: **Library and PDK detection** (work library, registered PDKs, device discovery) is
-  folded behind one button with a one-line summary; the device rows, model files and the **Device parameter
-  mapping** table stay visible.
+  folded behind one button with a one-line summary; the device rows (grouped by circuit module), model files and the
+  **Device parameter mapping** table stay visible.
 - **Topology** (first page; a newly chosen structure opens here): the variant drawn the way its paper draws it, labels
   = schematic instance paths. **Structure notes…** opens the mechanism, calibration, reference conditions and
   provenance as a formatted dialog.
@@ -126,6 +126,19 @@ INCLUDEd mapping file that is missing or that you may not read (for example a co
 only the library you choose has to be readable. When no registered binding declares the technology library, that
 library becomes the device library of a new PDK: the device rows are filled from its cells and a model file near it is
 proposed; after **Resolve terminals and CDF** the binding is saved under `~/.vco-design-studio/bindings` and locked.
+
+Devices are chosen **per circuit module**: gm core (nmos, pmos), main capacitor array (switch, capacitor, bias
+resistor), aux capacitor array (the main array's devices unless you separate it) and the inductor / transformer, which
+is always the ideal analogLib inductor (structures come from **Passive structures…**); ideal capacitors and resistors
+are analogLib too. Each row lists every cell of the device library; a MOS row has a Vt list with the threshold-voltage
+tiers that exist for that cell. The guess for a new PDK follows generic name rules: RF MOS for the gm core, the lvt
+tier for the array switch, 3-terminal capacitors and resistors first, never a MOS master with more than four terminals.
+A 3-terminal capacitor or resistor gets its substrate pin on the ground of its cell; a MOS with extra terminals is used
+only after you confirm how they are wired. A binding with only global roles generates exactly what it did before.
+Details: [docs/BINDINGS.md](docs/BINDINGS.md) "Devices by module".
+
+Without a configured native runtime profile the Studio uses the `virtuoso` (and `ocean`) your shell finds on `PATH` or
+under `$CDSHOME`; a profile is only needed for another Virtuoso or an environment script.
 
 Pick an existing library of your Virtuoso workspace as the project's **work library** (Device binding page: **Choose
 cds.lib…**, then the library from the list; or `launch worklib set`). The Studio reads which technology library it is

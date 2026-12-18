@@ -21,6 +21,7 @@ import re
 from pathlib import Path
 
 from .common import sha256, write_json
+from .modules import base_role
 
 PIN_TEXT_LAYERS = [('BBPIN%d' % k, 130 + k, 'metal%d' % k) for k in range(1, 10)] + [('BBPINAP', 126, 'metal10')]
 _SUFFIX = [(1e12, 'T'), (1e9, 'G'), (1e6, 'MEG'), (1e3, 'K'), (1.0, ''), (1e-3, 'm'), (1e-6, 'u'), (1e-9, 'n'),
@@ -114,12 +115,14 @@ def build(packaged, binding, cell='VCO_DUT'):
                 from .resistors import sheet_resistance
                 role_ = roles.get(inst.get('binding_role') or inst['role']) or {}
                 ohm = sheet_resistance(float(values['l']), float(values['w']), role_['resistance_model'])
+                # a 3-terminal resistor (cdl terminal_order p n b): the substrate is the third node, as the auCdl
+                # netlister writes it (R<name> a b sub <ohm> $[model] ...)
                 lines.append('R%s %s %s $[%s] %s' % (inst['name'], ' '.join(nets), eng(ohm), cdl['model'], ' '.join(params)))
                 continue
             name_token = ('M' if cdl.get('mos_primitive') else 'X') + inst['name']
             lines.append('%s %s %s %s' % (name_token, ' '.join(nets), cdl['model'], ' '.join(params)))
             if set(cdl['terminal_order']) >= {'d', 'g', 's'} or set(cdl['terminal_order']) >= {'D', 'G', 'S'} \
-                    or (inst.get('binding_role') or inst['role']) in ('nmos', 'pmos'):
+                    or base_role(inst.get('binding_role') or inst['role']) in ('nmos', 'pmos'):
                 sim = inst.get('model_override') or (roles.get(inst.get('binding_role') or inst['role']) or {}).get('model') \
                     or cdl['model']
                 p_ = inst['parameters']
@@ -367,7 +370,10 @@ def parse(text):
             cur['devices'][name] = (model, pos[:4], kv)
         else:
             kind = name[0].upper()
-            cur['devices'][name] = (kind, pos[:2] if kind in ('R', 'L', 'C') else ([] if kind == 'K' else pos), kv)
+            # R a b [sub] <value>: every node before the value (a 3-terminal resistor's substrate included)
+            nets = (pos[:-1] if len(pos) >= 3 else pos[:2]) if kind == 'R' else pos[:2] if kind in ('L', 'C') else (
+                [] if kind == 'K' else pos)
+            cur['devices'][name] = (kind, nets, kv)
     return cells
 
 

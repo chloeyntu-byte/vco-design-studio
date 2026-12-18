@@ -1,0 +1,238 @@
+"""Device rows of the Device binding page, grouped by circuit module (modules.py): gm core (nmos, pmos), main capacitor
+array (switch, capacitor, bias resistor), aux capacitor array (same as the main array unless separated), inductor /
+transformer (the ideal analogLib inductor, fixed). Each row is a cell of the device library (default: the
+technology library, view symbol); MOS rows have a threshold-voltage tier list with the tiers that exist in the
+library. docs/BINDINGS.md "Devices by module"."""
+import tkinter as tk
+from tkinter import ttk
+
+from . import modules
+from . import fieldwork_tk as fw
+
+FIXED_IND = 'ideal: analogLib/ind (fixed) · structure: Passive structures…'
+FIXED_RC = 'Ideal C / R: analogLib/cap, analogLib/res (fixed)'
+
+
+class DevicePanel:
+    def __init__(self, app, parent):
+        self.app = app
+        self.frame = ttk.Frame(parent)
+        self.frame.pack(fill='x', pady=8)
+        self.cells = {}                     # {cell: [views]} of the device library
+        self.rows = {}                      # (module, slot) -> {'cell': StringVar, 'box', 'vt': StringVar|None, 'vtbox'}
+        self.library = tk.StringVar()
+        self.view = tk.StringVar(value='symbol')
+        self.aux_separate = tk.BooleanVar(value=False)
+        self._quiet = False
+        head = ttk.Frame(self.frame)
+        head.pack(fill='x')
+        ttk.Label(head, text='Library').grid(row=0, column=0, sticky='w')
+        self.library_box = ttk.Combobox(head, textvariable=self.library, width=16)
+        self.library_box.grid(row=0, column=1, sticky='ew', padx=4)
+        ttk.Label(head, text='view').grid(row=0, column=2, sticky='w')
+        self.view_box = ttk.Combobox(head, textvariable=self.view, width=8, values=['symbol'])
+        self.view_box.grid(row=0, column=3, sticky='w', padx=(4, 0))
+        head.columnconfigure(1, weight=1)
+        self.library_box.bind('<<ComboboxSelected>>', lambda e: self._library_chosen())
+        self.library.trace_add('write', lambda *a: self._dirty())
+        self.view.trace_add('write', lambda *a: self._dirty())
+        self.groups = {}
+        for m in modules.MODULES:
+            if not m.get('ui'):
+                continue
+            self._group(m)
+        ind = ttk.Frame(self.frame)
+        ind.pack(fill='x', pady=(6, 0))
+        ttk.Label(ind, text='Inductor / transformer', style='Section.TLabel').pack(anchor='w')
+        self.ind_label = ttk.Label(ind, text=FIXED_IND, wraplength=300, foreground=fw.DIM)
+        self.ind_label.pack(anchor='w', padx=(10, 0))
+        ttk.Label(self.frame, text=FIXED_RC, wraplength=300, foreground=fw.DIM).pack(anchor='w', pady=(4, 0))
+        self._show_aux()
+
+    # ------------------------------------------------------------------ layout
+    def _group(self, m):
+        box = ttk.Frame(self.frame)
+        box.pack(fill='x', pady=(6, 0))
+        title = ttk.Frame(box)
+        title.pack(fill='x')
+        ttk.Label(title, text=m['label'], style='Section.TLabel').pack(side='left')
+        body = ttk.Frame(box)
+        body.pack(fill='x', padx=(10, 0))
+        self.groups[m['id']] = {'frame': box, 'body': body}
+        if m.get('fallback'):
+            # the check box first: packed after the note it was pushed out of the narrow side panel
+            ttk.Checkbutton(title, text='separate', variable=self.aux_separate,
+                            command=self._aux_toggled).pack(side='right')
+            self.groups[m['id']]['same'] = ttk.Label(title, text='· same as main array', foreground=fw.DIM)
+            self.groups[m['id']]['same'].pack(side='left', padx=4)
+        labels = {s: lab for s, _r, lab in m['slots']}
+        for i, slot in enumerate(m.get('ui_slots') or [s for s, _r, _l in m['slots']]):
+            ttk.Label(body, text=labels[slot]).grid(row=i, column=0, sticky='w', pady=2)
+            var = tk.StringVar()
+            cbox = ttk.Combobox(body, textvariable=var, width=18)
+            cbox.grid(row=i, column=1, sticky='ew', padx=4, pady=2)
+            row = {'cell': var, 'box': cbox, 'vt': None, 'vtbox': None, 'role': modules.slot_role(m['id'], slot)}
+            if row['role'] in ('nmos', 'pmos'):
+                vt = tk.StringVar()
+                vbox = ttk.Combobox(body, textvariable=vt, width=5, state='readonly')
+                vbox.grid(row=i, column=2, sticky='w', pady=2)
+                vbox.bind('<<ComboboxSelected>>', lambda e, k=(m['id'], slot): self.set_vt(k, self.rows[k]['vt'].get()))
+                row.update(vt=vt, vtbox=vbox)
+            var.trace_add('write', lambda *a, k=(m['id'], slot): self._cell_changed(k))
+            self.rows[(m['id'], slot)] = row
+        body.columnconfigure(1, weight=1)
+
+    def _show_aux(self):
+        g = self.groups.get('aux_array')
+        if not g:
+            return
+        if self.aux_separate.get():
+            g['same'].configure(text='· own devices')
+            g['body'].pack(fill='x', padx=(10, 0))
+        else:
+            g['same'].configure(text='· same as main array')
+            g['body'].pack_forget()
+
+    def _aux_toggled(self):
+        if self.aux_separate.get():
+            self._quiet = True
+            try:
+                for slot in ('switch', 'cap', 'res'):
+                    if ('aux_array', slot) in self.rows and not self.rows[('aux_array', slot)]['cell'].get():
+                        self.rows[('aux_array', slot)]['cell'].set(self.rows[('array', slot)]['cell'].get())
+            finally:
+                self._quiet = False
+        self._show_aux()
+        self._dirty()
+
+    # ------------------------------------------------------------------ values
+    def _dirty(self):
+        if not self._quiet:
+            self.app._binding_dirty()
+
+    def _cell_changed(self, key):
+        self._refresh_vt(key)
+        self._dirty()
+
+    def _refresh_vt(self, key):
+        row = self.rows[key]
+        if not row['vtbox']:
+            return
+        cell = row['cell'].get().strip().split('/')[-1]
+        tiers = list(modules.vt_variants(cell, self.cells))
+        row['vtbox'].configure(values=tiers)
+        t = modules.vt_tier(cell)
+        row['vt'].set(t[0] if t and t[0] in tiers else '')
+
+    def set_vt(self, key, tier):
+        """Switch a MOS row to another threshold-voltage tier: the same cell name with the tier replaced, when that
+        cell exists in the library. Returns the new cell or None."""
+        row = self.rows[key]
+        cell = row['cell'].get().strip()
+        lib, _, name = cell.rpartition('/')
+        new = modules.with_vt(name, tier, self.cells)
+        if new:
+            row['cell'].set((lib + '/' if lib else '') + new)
+        else:
+            self._refresh_vt(key)
+        return new
+
+    def set_cells(self, cells, library=None):
+        """Cell options of the device library ({cell: [views]} or a list of names)."""
+        self.cells = dict(cells) if isinstance(cells, dict) else {c: ['symbol'] for c in cells}
+        names = sorted(self.cells)
+        for key, row in self.rows.items():
+            row['box'].configure(values=names)
+            self._refresh_vt(key)
+        if library is not None:
+            self._quiet = True
+            try:
+                self.library.set(library)
+            finally:
+                self._quiet = False
+
+    def set_libraries(self, names):
+        self.library_box.configure(values=list(names))
+
+    def _library_chosen(self):
+        lib = self.library.get().strip()
+        discovery = getattr(self.app, 'discovery', None) or {}
+        found = next((v for v in discovery.get('libraries', []) if v['name'] == lib), None)
+        if found:
+            self.set_cells({c['name']: c.get('views', ['symbol']) for c in found.get('cells', [])})
+
+    def clear(self):
+        self._quiet = True
+        try:
+            for row in self.rows.values():
+                row['cell'].set('')
+            self.aux_separate.set(False)
+        finally:
+            self._quiet = False
+        self._show_aux()
+
+    def fill(self, per_module, library=None, aux_separate=None):
+        """Set the rows from {module: {slot: cell | {library, cell, view}}} (a missing aux array = the main array)."""
+        self._quiet = True
+        try:
+            if library is not None:
+                self.library.set(library)
+            for (module, slot), row in self.rows.items():
+                value = (per_module.get(module) or {}).get(slot)
+                if value is None and module == 'aux_array':
+                    value = (per_module.get('array') or {}).get(slot)
+                row['cell'].set(self._text(value))
+            if aux_separate is not None:
+                self.aux_separate.set(bool(aux_separate))
+        finally:
+            self._quiet = False
+        self._show_aux()
+
+    def _text(self, value):
+        if not value:
+            return ''
+        if isinstance(value, str):
+            return value
+        lib = value.get('library') or ''
+        cell = value.get('cell') or ''
+        return cell if not lib or lib == self.library.get().strip() else '%s/%s' % (lib, cell)
+
+    def load(self, binding):
+        """Rows from a binding: the effective device of every shown module slot; the library is the global nmos
+        library (or the first one bound)."""
+        roles = binding.get('roles') or {}
+        lib = next((roles[r].get('library') for r in ('nmos', 'pmos', 'cap', 'res')
+                    if (roles.get(r) or {}).get('library') and roles[r]['library'] != 'analogLib'), '')
+        view = next((roles[r].get('view') for r in ('nmos', 'pmos', 'cap', 'res') if (roles.get(r) or {}).get('view')), 'symbol')
+        self._quiet = True
+        try:
+            self.library.set(lib)
+            self.view.set(view or 'symbol')
+        finally:
+            self._quiet = False
+        per = {m: {s: e for s, e in slots.items() if e.get('cell')} for m, slots in modules.choices(binding).items()}
+        aux = bool(((binding.get('module_roles') or {}).get('aux_array')))
+        self.fill(per, aux_separate=aux)
+
+    def selection(self, key):
+        """{library, cell, view} of a row, or None when empty."""
+        text = self.rows[key]['cell'].get().strip()
+        if not text:
+            return None
+        lib, _, cell = text.rpartition('/')
+        return {'library': lib or self.library.get().strip(), 'cell': cell, 'view': self.view.get().strip() or 'symbol'}
+
+    def per_module(self):
+        return {m: {s: self.selection((m, s)) for (mm, s) in self.rows if mm == m and self.selection((m, s))}
+                for m in {k[0] for k in self.rows}}
+
+    def selections(self):
+        """Masters to resolve: the global roles (gm nmos / pmos, main-array cap / res) and every module slot whose
+        device differs from what it falls back to, as 'slot@module'. The inductor is not read: it is the fixed
+        ideal analogLib inductor."""
+        per = self.per_module()
+        out = dict(modules.global_roles(per))
+        for module, slots in modules.module_overrides(per, self.aux_separate.get()).items():
+            for slot, sel in slots.items():
+                out['%s@%s' % (slot, module)] = sel
+        return out

@@ -37,8 +37,38 @@ def load_profile(profile=None, *, fallback=None):
     if isinstance(path, dict):
         return copy.deepcopy(path)
     if not path:
-        raise ValueError('Select a native runtime profile (VCO_STUDIO_NATIVE_PROFILE).')
+        return auto_profile()
     return json.loads(site.resolve(path).read_text())
+
+
+def _cadence_tool(name):
+    """A Cadence executable on PATH, else under $CDSHOME / $CDS_INST_DIR / $CDSDIR (tools/dfII/bin, tools/bin)."""
+    import shutil
+    found = shutil.which(name)
+    if found:
+        return found
+    for var in ('CDSHOME', 'CDS_INST_DIR', 'CDSDIR'):
+        root = os.environ.get(var)
+        for sub in ('tools/dfII/bin', 'tools/bin', 'bin'):
+            if root and (Path(root) / sub / name).is_file():
+                return str(Path(root) / sub / name)
+    return None
+
+
+def auto_profile():
+    """The runtime profile of this machine when none is configured: the virtuoso (and ocean) the user's own shell
+    finds, its environment inherited as it is. A configured profile ($VCO_STUDIO_NATIVE_PROFILE or site
+    ``native_profile``) is only needed for another Virtuoso or an environment script."""
+    virtuoso = _cadence_tool('virtuoso')
+    if not virtuoso:
+        raise ValueError('Virtuoso was not found: start the Studio from a shell where `virtuoso` runs (its Cadence '
+                         'environment loaded), or set $VCO_STUDIO_NATIVE_PROFILE to a JSON with "virtuoso" (and '
+                         'optionally "environment_script", "ocean").')
+    profile = {'name': 'auto', 'virtuoso': virtuoso, 'source': 'PATH'}
+    ocean = _cadence_tool('ocean')
+    if ocean:
+        profile['ocean'] = ocean
+    return profile
 
 
 class NativeWorkerError(RuntimeError):
@@ -217,20 +247,66 @@ def _one_alias(names, aliases):
     return matches[0] if len(matches) == 1 else None
 
 
+# substrate / bulk pin of a 3-terminal passive (and the bulk of a MOS): names a CDF uses for it
+BULK_PIN = re.compile(r'^(?:B|BULK|BODY|SUB|PSUB|NSUB|VSUB|SUBSTRATE|NW|NWELL|PW|PWELL|DNW)$|SUB|BULK', re.I)
+
+
+def _bulk_pin(names, taken):
+    """The one pin of ``names`` not in ``taken`` when it looks like a substrate / bulk pin, else None."""
+    rest = [n for n in names if n not in taken]
+    return rest[0] if len(rest) == 1 and BULK_PIN.search(rest[0]) else None
+
+
+def extra_net(pin):
+    """Proposed connection of an extra MOS terminal (shown for confirmation, never applied silently): the ground net
+    of the device's cell, the one net every packaged module has. Zero bias on a well or substrate junction keeps it
+    off; a different connection needs a 4-terminal device or an edited schematic."""
+    return 'ground'
+
+
 def resolve_binding(workspace, roles, name='binding', model_includes=None, profile=None, lock=None):
+    """Read the masters of ``roles`` ({key: {library, cell, view}}) and resolve their terminals and CDF. A key is a
+    global role (nmos, pmos, cap, res, ind) or a module slot 'slot@module' (modules.py: 'switch@array'), which goes
+    to ``module_roles``. Each master is read once however many keys use it. A 3-terminal capacitor or resistor records
+    its substrate pin as ``bulk_terminal``; a MOS with more than four terminals records ``extra_terminals`` and stays
+    unresolved until the user confirms them (modules.confirm_extra)."""
+    from . import modules
     profile = load_profile(profile)
-    metadata = inspect_masters(workspace, roles, profile, lock=lock)
+    unique, first = {}, {}
+    for role, selection in roles.items():
+        master = (selection.get('library'), selection.get('cell'), selection.get('view', 'symbol'))
+        if master not in first:
+            first[master] = role
+            unique[role] = selection
+    metadata = inspect_masters(workspace, unique, profile, lock=lock)
     result = {'schema':'vco.binding.v1', 'name':name, 'workspace':str(Path(workspace).resolve()), 'cds_lib':str(Path(workspace).resolve()/'cds.lib'), 'technology':None, 'model_includes':model_includes or [], 'roles':{}, 'unresolved':[], 'profile':profile}
     for role, selection in roles.items():
-        info = metadata[role]
+        info = metadata[first[(selection.get('library'), selection.get('cell'), selection.get('view', 'symbol'))]]
+        kind = modules.base_role(role)
         names = [p['name'] for p in info['pins']]
-        canonical = ['d','g','s','b'] if role in ('nmos','pmos') else ([] if role == 'mutual' else ['p','n'])
-        if role in ('cap','res','ind') and len(names) == 3:
-            canonical.append('b')
+        canonical = ['d','g','s','b'] if kind in ('nmos','pmos') else ([] if kind == 'mutual' else ['p','n'])
         terminals = {key:_one_alias(names,PIN_ALIASES[key]) for key in canonical}
+        bulk = None
+        if kind in ('cap','res','ind') and len(names) == 3:
+            bulk = _one_alias(names, PIN_ALIASES['b']) or _bulk_pin(names, set(terminals.values()))
+            terminals['b'] = bulk
+        extra = {}
+        if kind in ('nmos','pmos') and len(names) > 4 and all(terminals.values()):
+            for pin in names:
+                if pin not in terminals.values():
+                    extra['x_' + re.sub(r'[^a-z0-9]+', '_', pin.lower()).strip('_')] = {'pin': pin, 'net': extra_net(pin)}
+            terminals.update({k: v['pin'] for k, v in extra.items()})
+            result['unresolved'].append({'role': role, 'kind': 'extra_terminals', 'actual': names,
+                                         'extra': {v['pin']: v['net'] for v in extra.values()},
+                                         'reason': '%s has %d terminals; the Studio maps D G S B only. Extra terminals %s '
+                                                   'are not mapped: confirm them (%s) or choose a 4-terminal device'
+                                                   % (selection.get('cell'), len(names), ', '.join(v['pin'] for v in extra.values()),
+                                                      ', '.join('%s -> %s' % (v['pin'], v['net']) for v in extra.values()))})
         for key, actual in terminals.items():
             if actual is None:
-                result['unresolved'].append({'role':role, 'reason':'Ambiguous or missing terminal '+key, 'actual':names})
+                result['unresolved'].append({'role':role, 'reason':('Third terminal of %s is not a substrate pin '
+                                             '(SUB / BULK / B / PSUB / NW ...)' % selection.get('cell')) if key == 'b' and kind in ('cap','res')
+                                             else 'Ambiguous or missing terminal '+key, 'actual':names})
         if set(filter(None,terminals.values())) != set(names):
             result['unresolved'].append({'role':role, 'reason':'Unmapped master terminals', 'actual':names})
         params = info['cdf']
@@ -263,7 +339,7 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
         # widened recognition (data/pdk_param_aliases.json): adds canonical parameters the exact aliases above did
         # not find (fins, total width, MOM layers, resistor segments ...); never replaces one they found
         from . import pdkparams
-        rec = pdkparams.recognize(role, info)
+        rec = pdkparams.recognize(kind, info)
         review = []
         for key, hit in rec['params'].items():
             if hit['confirm']:
@@ -277,7 +353,7 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
                 if hit['netlist'] and key not in netmap:
                     netmap[key] = hit['netlist']
         finfet = rec['finfet']
-        required = pdkparams.required('mos', finfet) if role in ('nmos','pmos') else ()
+        required = pdkparams.required('mos', finfet) if kind in ('nmos','pmos') else ()
         for key in required:
             if key not in netmap:
                 result['unresolved'].append({'role':role,'reason':'No verified canonical sizing mapping for '+key})
@@ -285,13 +361,15 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
             result['unresolved'].append({'role':role,'reason':'FinFET master: fins (nfin -> %s) and fingers (nf -> %s) are '
                                          'separate; give roles.%s.fin {"parameter": "nfin", "w_per_fin": <m>} (effective '
                                          'width per fin from the PDK) so w becomes fins' % (parameter_map.get('nfin'), parameter_map.get('nf'), role)})
-        if role=='cap' and not ('c' in netmap or 'l' in netmap and ('w' in netmap or 'nf' in netmap)):
+        if kind=='cap' and not ('c' in netmap or 'l' in netmap and ('w' in netmap or 'nf' in netmap)):
             result['unresolved'].append({'role':role,'reason':'No verified capacitance/geometry parameter mapping'})
-        if role=='res' and not ('r' in netmap or 'l' in netmap and 'w' in netmap):
+        if kind=='res' and not ('r' in netmap or 'l' in netmap and 'w' in netmap):
             result['unresolved'].append({'role':role,'reason':'No verified resistance/geometry parameter mapping'})
         inverse = {actual:key for key,actual in terminals.items()}
         netorder = [inverse[pin] for pin in sim.get('termOrder',[]) if pin in inverse]
-        if len(netorder) != len(terminals):
+        # a 3-terminal passive whose Spectre component has two terminals (the substrate pin is physical only): the
+        # netlist leaves it out, the native schematic still wires it to ground
+        if len(netorder) != len(terminals) and not (bulk and netorder and set(terminals) - set(netorder) == {'b'}):
             result['unresolved'].append({'role':role,'reason':'CDF Spectre termOrder does not cover canonical terminals'})
         seed = {key:params[actual]['default'] for key,actual in parameter_map.items() if actual in params and params[actual]['default'] is not None and key in ('l','w','nf','m','layer','mimflag','mf','r','c') and key in netmap}
         netdefaults = {}
@@ -299,7 +377,16 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
             value=params.get(key,{}).get('default')
             if value is not None and str(value).strip() and not (isinstance(value,str) and ('Par(' in value or value in ('t','nil'))):
                 netdefaults[key]=value
-        result['roles'][role] = dict(selection, view=selection.get('view','symbol'), model=model, terminals=terminals, netlist_terminal_order=netorder, seed_parameters=seed, netlist_defaults=netdefaults, parameter_map=parameter_map, netlist_parameter_map=netmap, defaults={key:value['default'] for key,value in params.items() if value['default'] is not None}, limits={}, provenance={'source':'live OA master / effective cell CDF', 'metadata':info}, parameter_recognition={'kind': rec['kind'], 'finfet': finfet, 'params': {k: {x: v[x] for x in ('cdf', 'netlist', 'confidence', 'confirm')} for k, v in rec['params'].items()}, 'review': review})
+        entry = dict(selection, view=selection.get('view','symbol'), model=model, terminals=terminals, netlist_terminal_order=netorder, seed_parameters=seed, netlist_defaults=netdefaults, parameter_map=parameter_map, netlist_parameter_map=netmap, defaults={key:value['default'] for key,value in params.items() if value['default'] is not None}, limits={}, provenance={'source':'live OA master / effective cell CDF', 'metadata':info}, parameter_recognition={'kind': rec['kind'], 'finfet': finfet, 'params': {k: {x: v[x] for x in ('cdf', 'netlist', 'confidence', 'confirm')} for k, v in rec['params'].items()}, 'review': review})
+        if bulk:
+            entry['bulk_terminal'] = bulk          # wired to the ground of the device's cell (modules.tie_terminals)
+        if extra:
+            entry['extra_terminals'] = extra       # used only after the user confirms them (modules.confirm_extra)
+        if '@' in role:
+            module, slot = modules.split_key(role)
+            result.setdefault('module_roles', {}).setdefault(module, {})[slot] = entry
+        else:
+            result['roles'][role] = entry
     _apply_profiles(result, model_includes is None)
     result['status'] = 'unresolved' if result['unresolved'] else 'resolved'
     result['identity'] = hashlib.sha256(json.dumps(result,sort_keys=True).encode()).hexdigest()
@@ -318,7 +405,8 @@ def _apply_profiles(binding, auto_models):
     known=[json.loads(p.read_text()) for p in (ROOT/'native/profiles').glob('pdk-*.json')]
     models=[]
     binding['ideal_roles']={'ind':{'library':'analogLib','cell':'ind','loss':'explicit graph series/parallel resistors'},'fixed_cap':{'library':'analogLib','cell':'cap','scope':'exact fixed capacitors in graph'},'loss_res':{'library':'analogLib','cell':'res','scope':'explicit winding loss only'}}
-    for role,b in binding['roles'].items():
+    from .modules import entries
+    for role,b in entries(binding):
         if role=='ind' and (b['library'],b['cell'])!=('analogLib','ind'):
             binding['unresolved'].append({'role':'ind','reason':'PDK magnetic master requires verified same-port inductance/loss/mutual adapter; this graph uses analogLib ind with explicit winding loss.'})
         for key,val in list(b['seed_parameters'].items()):
@@ -345,7 +433,7 @@ def _apply_profiles(binding, auto_models):
             models.extend(profile.get('model_includes',[]))
     if auto_models:
         binding['model_includes']=list({(m['path'],m.get('section','')):m for m in models}.values())
-    if any(b['library']!='analogLib' for b in binding['roles'].values()) and not binding['model_includes']:
+    if any(b['library']!='analogLib' for _r, b in entries(binding)) and not binding['model_includes']:
         binding['unresolved'].append({'role':'models','reason':'No verified model include profile; supply model_includes for selected PDK.'})
     for model in binding['model_includes']:
         if not Path(model['path']).is_file():

@@ -5,6 +5,7 @@ from .common import ROOT,read_json,write_json,sha256,electrical_hash,evaluate_ex
 from .catalog import get_variant,default_project,LEGACY_BANK_STYLE
 from .fabrication import LEGACY_CAPACITOR,refresh_binding
 from . import bank_device, naming, pdkparams, resistors
+from . import modules as _modules
 from . import packs as _packs
 from .identities import binding_identity, physical_hash, binding_hash as _binding_hash, model_identity as _model_identity
 from .site import resolve as resolve_path
@@ -144,10 +145,16 @@ def _scale_switch(vals,scale,limits):
     vals['w']=w;vals['nf']=float(nf)
     if 'm' in vals or m!=1:vals['m']=float(m)
 
-def _series_count(vals,scale,binding,linear=False):
+def _module_role(inst,default):
+    """Binding role of a device whose module has its own device (modules.assign: '<role>@<module>'); else ``default``,
+    the role these sites have always used."""
+    key=inst.get('binding_role') or ''
+    return key if '@' in key else default
+
+def _series_count(vals,scale,binding,linear=False,role='cap'):
     """Smallest number n (1..4) of equal series capacitors whose geometry (n x the target capacitance each) stays inside
     the cap role's declared l/w domain; 1 when the scaled unit is legal or no limit is declared."""
-    lim=(binding.get('roles',{}).get('cap',{}).get('limits') or binding.get('limits',{}).get('cap') or {})
+    lim=(binding.get('roles',{}).get(role,{}).get('limits') or binding.get('limits',{}).get('cap') or {})
     lmin=(lim.get('l') or [None])[0];wmin=(lim.get('w') or [None])[0]
     if not lmin and not wmin:return 1
     for n in range(1,5):
@@ -340,7 +347,7 @@ def _scaled_banks(g,byname,graphs,styles,binding,aspect=None,sw_unit=None):
             base=copy.deepcopy(byname['inv']);base['name']=name
             for x in base['instances']:
                 if x['role'] in ('nmos','pmos') and not x.get('ideal'):
-                    scale_device_width(x['parameters'],factor,roles.get(x['role'],{}).get('limits',{}))
+                    scale_device_width(x['parameters'],factor,roles.get(_module_role(x,x['role']),{}).get('limits',{}))
                 elif x['role'] in ('nmos','pmos'):x['parameters']['w']*=factor
             invs[name]=base
         return name
@@ -357,7 +364,7 @@ def _scaled_banks(g,byname,graphs,styles,binding,aspect=None,sw_unit=None):
             for x in cell['instances']:
                 vals=x['parameters']
                 if x['role']=='cap' and style=='scaled' and f>1:
-                    scale_cap_strip(vals,f,roles.get('cap',{}) if not x.get('ideal') else {},fab,aspect)
+                    scale_cap_strip(vals,f,roles.get(_module_role(x,'cap'),{}) if not x.get('ideal') else {},fab,aspect)
                 elif x['role']=='cap':
                     role = x.get('binding_role') or x['role']
                     cap_binding = roles.get(role, {})
@@ -378,7 +385,7 @@ def _scaled_banks(g,byname,graphs,styles,binding,aspect=None,sw_unit=None):
                     else:scale_device_width(vals,f,roles.get(x.get('binding_role') or x['role'],{}).get('limits',{}))
                 if x['role']=='nmos' and sw_unit and not x.get('ideal'):split_switch(vals,sw_unit['nf_max'])
                 elif x['role']=='res' and f>1:
-                    scale_resistor(vals,f,roles.get('res',{}) if not x.get('ideal') else {})
+                    scale_resistor(vals,f,roles.get(_module_role(x,'res'),{}) if not x.get('ideal') else {})
                     if 'r_ohm' in x:x['r_ohm']/=f
                 elif x['role']=='subckt' and x['master']=='inv':x['master']=inv_cell(f)
             cell['instances'].extend(parallel_caps)
@@ -592,6 +599,9 @@ def make_graph(project):
                 inst['nodes']={k:val for k,val in inst['nodes'].items() if not re.fullmatch(r'B\d+',k)}
                 inst['nodes'].update({pin:reg+'_'+pin for pin in pins})
         record=next(x for x in g['registers'] if x['name']==reg);record.update(bits=bits,default=value,pins_msb_first=[reg+'_'+n for n in pins])
+    # per-module devices (binding module_roles, modules.py): instances of an overridden module get their derived
+    # binding role before migration and scaling; a binding without module_roles is untouched
+    p['binding']=_modules.assign(g,p['binding'])
     migration=[]
     from .catalog import resolve_binding_ref, DEFAULT_BINDING
     source_binding=expand_model_paths(read_json(resolve_binding_ref(DEFAULT_BINDING)))
@@ -599,7 +609,7 @@ def make_graph(project):
     for sub in graphs:
         for inst in sub['instances']:
             if inst.get('ideal') or inst['role']=='subckt':continue
-            binding=p['binding'].get('roles',{}).get(inst['role'],{})
+            binding=p['binding'].get('roles',{}).get(inst.get('binding_role') or inst['role'],{})
             if model_source_changed and binding.get('model')==inst.get('source_model') and binding.get('geometry_policy') not in ('target_seed','preserve_verified'):
                 raise ValueError('Same model name from different model files requires explicit geometry_policy target_seed or preserve_verified: '+inst['role'])
             if model_source_changed and binding.get('model')==inst.get('source_model') and binding.get('geometry_policy')=='preserve_verified':
@@ -645,21 +655,21 @@ def make_graph(project):
                     if not inst['name'].startswith('MB'):
                         vals['l'] *= length_scale
                     vals['w']*=par['core_width_scale']
-                    wmin=(p['binding'].get('roles',{}).get(role,{}).get('limits',{}).get('w') or [None,None])[0]
+                    wmin=(p['binding'].get('roles',{}).get(device_role,{}).get('limits',{}).get('w') or [None,None])[0]
                     if wmin and vals['w']<wmin*(1-1e-12) and vals.get('nf',1)>1:
                         # below the finger-width limit: fewer fingers at the same total width
                         total=vals['w']*vals['nf'];nf=max(1,math.floor(total/wmin));vals['nf']=float(nf);vals['w']=total/nf
-                    wmax=(p['binding'].get('roles',{}).get(role,{}).get('limits',{}).get('w') or [None,None])[1]
+                    wmax=(p['binding'].get('roles',{}).get(device_role,{}).get('limits',{}).get('w') or [None,None])[1]
                     if wmax and vals['w']>wmax*(1+1e-12) and 'nf' in vals:
                         # keep the finger width legal: scale the finger count instead (same total width)
                         total=vals['w']*vals['nf'];nf=math.ceil(total/wmax);vals['nf']=float(nf);vals['w']=total/nf
-                    nfmax=(p['binding'].get('roles',{}).get(role,{}).get('limits',{}).get('nf') or [None,None])[1]
-                    if nfmax and vals.get('nf',0)>nfmax and 'm' in p['binding'].get('roles',{}).get(role,{}).get('netlist_parameter_map',{}):
+                    nfmax=(p['binding'].get('roles',{}).get(device_role,{}).get('limits',{}).get('nf') or [None,None])[1]
+                    if nfmax and vals.get('nf',0)>nfmax and 'm' in p['binding'].get('roles',{}).get(device_role,{}).get('netlist_parameter_map',{}):
                         # beyond the finger limit: parallel multiplier m (same total width)
                         total=vals['w']*vals['nf']*vals.get('m',1);mult=math.ceil(vals['nf']/nfmax);nf=math.ceil(vals['nf']/mult)
                         vals['m']=float(vals.get('m',1)*mult);vals['nf']=float(nf);vals['w']=total/(nf*vals['m'])
                     if not inst['name'].startswith('MB'):
-                        _core_total(vals,par,p['binding'].get('roles',{}).get(role,{}))
+                        _core_total(vals,par,p['binding'].get('roles',{}).get(device_role,{}))
                 if role=='ind':vals['l']*=par['L_scale']
                 if role=='res' and inst['name'].startswith('RSL'):vals['r']*=par['L_scale']*par['loss_scale']
                 if role=='res' and inst['name'].startswith('RPL'):vals['r']*=par['L_scale']/par['loss_scale']
@@ -689,16 +699,16 @@ def make_graph(project):
                 # bank bias resistors (off-state Q, bank pre-tune bankpre.search_r): ideal R scales r, a poly resistor
                 # its length, then its width (bias_resistor_geometry)
                 if 'r' in vals:vals['r']*=rs
-                elif 'l' in vals:bias_resistor_geometry(vals,rs,p['binding'].get('roles',{}).get(role,{}))
+                elif 'l' in vals:bias_resistor_geometry(vals,rs,p['binding'].get('roles',{}).get(_module_role(inst,role),{}))
             if graph['name'].startswith('CT_R3U_') and role=='cap':
                 scale=par['aux_cap_scale'] if graph['name'].endswith('_aux') else par['bank_cap_scale']
                 if 'l' in vals and 'w' in vals:
-                    n=_series_count(vals,scale,p['binding'])
+                    n=_series_count(vals,scale,p['binding'],role=_module_role(inst,'cap'))
                     if n>1:splits.append((graph,inst,n))
                     vals['l']*=math.sqrt(n*scale);vals['w']*=math.sqrt(n*scale)
                 elif 'l' in vals:
                     # finger-length capacitor (native finger MOM): C ~ l, the same series stack below the length floor
-                    n=_series_count(vals,scale,p['binding'],linear=True)
+                    n=_series_count(vals,scale,p['binding'],linear=True,role=_module_role(inst,'cap'))
                     if n>1:splits.append((graph,inst,n))
                     vals['l']*=n*scale
                 elif scale!=1:raise ValueError('Target capacitor has no supported geometric scale; use a validated explicit override')
@@ -803,6 +813,9 @@ def make_graph(project):
     resistors.record_geometry_targets(g,p['binding'])
     g['fabrication']=_fabricate(g,p,p['binding'])
     bank_device.add_cdf_geometry(g, p['binding'])
+    # terminals a device has and the template does not wire: a 3-terminal passive's substrate on its cell's ground,
+    # confirmed extra MOS terminals (modules.tie_terminals); nothing for 2-terminal passives and 4-terminal MOS
+    _modules.tie_terminals(g,p['binding'])
     g['parameters']=copy.deepcopy(par);g['binding_identity']=binding_identity(p['binding'],g);g['notes']+=['Reference dimensions are a seed; any migration/scaling invalidates prior performance and LUT qualification.']
     return g,p
 

@@ -12,6 +12,56 @@ Supply a `vco.binding.v1` JSON. Its `roles` map canonical roles to user masters:
 `{ "path": "/path/to/device-model.scs", "section": "tt" }`; paths may use `@repo/` for repository-relative files.
 Example limits are not technology rules. Encode only limits verified from your device documentation.
 
+## Devices by module
+
+The global `roles` (`nmos`, `pmos`, `cap`, `res`, `ind`) are the devices of every part of the circuit. A gm core, a
+capacitor array and its switch often need different devices, so `module_roles` overrides them per circuit module
+(`vco_studio/modules.py`):
+
+```json
+"module_roles": {
+  "array":     {"switch": {<role entry>}, "cap": {<role entry>}, "res": {<role entry>}},
+  "aux_array": {"cap": {<role entry>}}
+}
+```
+
+| Module | Slots (graph role) | Devices in the graph | Falls back to |
+|---|---|---|---|
+| `gm` | `nmos`, `pmos` | top-level MOS (the cross-coupled core) | global roles |
+| `array` | `switch` (nmos), `cap`, `res` (bias resistor), `switch_p` (pmos) | the cells of register `main` (`CT_R3U_main`, `CT_R3B<k>_main`) | global roles |
+| `aux_array` | same as `array` | the cells of every other register | `array`, then global roles |
+| `bias` | `nmos`, `pmos` | top-level `MB*` (tail / bias) | global roles |
+| `driver` | `nmos`, `pmos` | the bank driver inverters (`inv`, `inv_x<k>`) | global roles |
+| `tail_array` | `switch`, `switch_p`, `res` | the tail resistor array cells (`TR_N`, `TR_P`) | global roles |
+| `fixed` | `cap`, `res` | top-level non-ideal capacitors / resistors | global roles |
+
+A role entry has the same fields as a global role. An entry with the same library / cell / view as the role it falls
+back to may be partial (it inherits the rest); an entry of another master is complete (resolved). On generation each
+device of an overridden module gets the binding role `<graph role>@<module>` (for example `nmos@array`) and that entry
+is added to the generated `binding.json`; the netlist, the native export and the CDL use it. A device that already has
+a binding role of its own (a bank switch model chosen by `switch_device`, a MOM, a tail resistor) keeps it. Module
+entries that change nothing change nothing: a binding with only global roles generates exactly what it generated
+before (the same netlist, `graph_hash`, `physical_identity` and `binding_hash`), and `module_roles` itself is not part
+of any identity; the devices it realizes are.
+
+**Ideal elements are fixed.** An ideal inductor, capacitor or resistor is always `analogLib` `ind` / `cap` / `res`;
+`roles.ind` must stay `analogLib/ind` (magnetic structures are chosen in **Passive structures…**). The Studio writes
+`roles.ind` itself and shows no inductor row.
+
+**Substrate pin of a passive.** A capacitor or resistor master with three terminals whose third pin is a substrate /
+bulk pin (`B`, `BULK`, `SUB`, `PSUB`, `NW` ...) records it as `bulk_terminal`. The generator wires it to the ground net
+of the cell the device is in (`VSS`), records each such connection in `graph.json` `tied_terminals`, and writes it in
+the netlist when the Spectre component lists it (CDF `termOrder`), in the native schematic always, and in the CDL when
+the role's `cdl.terminal_order` lists it (an `R` element gets it as the third node, `R<name> a b <sub> <ohm>`, the form
+the auCdl netlister writes). Two-terminal passives (and masters without a substrate pin) are
+unchanged.
+
+**MOS with more than four terminals.** A MOS master with extra terminals (a 6-terminal RF device with deep n-well and
+substrate pins) records them as `extra_terminals` and stays unresolved until you confirm them: the Studio asks once per
+device whether to wire them to the ground net of its cell (**Yes**) or to keep the device unresolved and choose a
+4-terminal one (**No**). Nothing is wired silently; generation refuses an unconfirmed device. The device guess never
+proposes such a master.
+
 Register a binding by putting it in a directory listed in the site JSON's `binding_dirs` or in `$VCO_BINDINGS_PATH`
 (its `pdk.id` and aliases then work everywhere: `launch project --binding <id>`, the spec `pdk` field, the Studio's
 registered-PDK list), or pass a binding file path directly. Supply values come from the binding (`vdd_nominal`,

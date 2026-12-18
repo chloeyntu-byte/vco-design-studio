@@ -490,11 +490,17 @@ def check(binding, path=None, purposes=None, used_roles=None):
           sup['bank_logic'] if sup['bank_logic'] else 'not declared: bank logic at the core VDD',
           '' if b.get('bank_logic_vdd') else 'bank_logic_vdd: logic level of the bank switch drivers (the thin-oxide device rating)')
     # ---- device roles
-    roles = b.get('roles') or {}
+    from . import modules
+    # global roles and the per-module devices (module_roles, as 'slot@module'; derived 'role@module' entries of a
+    # generated design are in roles)
+    roles = dict(b.get('roles') or {})
+    module_keys = {k for k, _e in modules.entries(b) if '@' in k and k not in roles}
+    roles.update({k: e for k, e in modules.entries(b) if k in module_keys})
     ideal = b.get('ideal_roles') or {}
-    want = sorted(set(used_roles) if used_roles is not None else set(DEVICE_ROLES))
+    want = sorted(set(used_roles) if used_roles is not None else set(DEVICE_ROLES) | module_keys)
     for role in want:
         r = roles.get(role)
+        kind = modules.base_role(role)
         if r is None:
             if role == 'ind' or role in ideal:
                 _item(items, 'roles.%s' % role, ['netlist'], 'ok', 'ideal (%s)' % (ideal.get(role) or {'library': 'analogLib'}).get('library', 'analogLib'))
@@ -506,7 +512,11 @@ def check(binding, path=None, purposes=None, used_roles=None):
         if not r.get('model'):
             miss.append('model')
         pm = _role_params(r)
-        if role in ('nmos', 'pmos'):
+        extra = r.get('extra_terminals') or {}
+        if extra and not r.get('extra_confirmed'):
+            miss.append('confirmation of the unmapped terminals %s (or a 4-terminal device)'
+                        % ', '.join(v.get('pin', k) for k, v in sorted(extra.items())))
+        if kind in ('nmos', 'pmos'):
             fin = r.get('fin') if isinstance(r.get('fin'), dict) else None
             finned = bool(fin and fin.get('w_per_fin') and fin.get('canonical', 'nfin') in pm)
             miss += ['netlist_parameter_map.%s' % k for k in MOS_KEYS if k not in pm and not (k == 'w' and 'total_w' in pm)
@@ -517,10 +527,10 @@ def check(binding, path=None, purposes=None, used_roles=None):
             if not r.get('netlist_terminal_order'):
                 _item(items, 'roles.%s.terminal_order' % role, ['netlist'], 'warning', 'no netlist_terminal_order: '
                       'the graph terminal order d g s b is netlisted', 'netlist_terminal_order (CDF Spectre termOrder)')
-        elif role == 'cap':
+        elif kind == 'cap':
             if not ('c' in pm or ('l' in pm and ('w' in pm or 'nf' in pm)) or {'nv', 'nh'} <= set(pm)):
                 miss.append('netlist_parameter_map c | l+w | l+nf (capacitance or geometry)')
-        elif role == 'res':
+        elif kind == 'res':
             if not ('r' in pm or {'l', 'w'} <= set(pm)):
                 miss.append('netlist_parameter_map r | l+w')
         if miss:
@@ -528,7 +538,7 @@ def check(binding, path=None, purposes=None, used_roles=None):
                   'complete roles.%s (launch pdk onboard reads them from the CDF)' % role)
         else:
             _item(items, 'roles.%s' % role, ['netlist'], 'ok', r.get('model'))
-        if role in ('nmos', 'pmos', 'cap', 'res') and not (r.get('limits') or (b.get('limits') or {}).get(role)):
+        if kind in ('nmos', 'pmos', 'cap', 'res') and not (r.get('limits') or (b.get('limits') or {}).get(kind)):
             _item(items, 'limits.%s' % role, ['netlist'], 'warning', 'no model-domain limits',
                   'roles.%s.limits {l: [min,max], w: [...], nf: [...]} from the model file domain' % role)
     # bank switch device
@@ -725,7 +735,8 @@ def format_report(rep):
 # role fields read from the live OA master / CDF (pdk.resolve_binding); everything else in a role is engineered data
 # (limits from the model domain, cdl, resistance_model, native_derived, geometry_policy, notes) and is kept
 LIVE_ROLE_FIELDS = ('library', 'cell', 'view', 'model', 'terminals', 'netlist_terminal_order', 'parameter_map',
-                    'netlist_parameter_map', 'netlist_defaults', 'defaults', 'provenance')
+                    'netlist_parameter_map', 'netlist_defaults', 'defaults', 'provenance', 'bulk_terminal',
+                    'extra_terminals')
 # taken from the live CDF only when the base has none (a base seed value, e.g. the 12 kohm bias resistor, is engineered)
 LIVE_ROLE_DEFAULTS = ('seed_parameters', 'limits')
 
@@ -833,6 +844,10 @@ def merge(base, live):
             if lr.get(k) and not br.get(k):
                 br[k] = copy.deepcopy(lr[k])
         br.setdefault('limits', {})
+    # per-module devices (module_roles): a probed module slot replaces the base's entry of that slot
+    for module, slots in (live.get('module_roles') or {}).items():
+        for slot, entry in (slots or {}).items():
+            out.setdefault('module_roles', {}).setdefault(module, {})[slot] = copy.deepcopy(entry)
     # unresolved: the base's entries for roles the probe did not touch or could not resolve either, plus the probe's
     # entries except those of a resolved --from role it would downgrade (reported, not copied)
     probed = set(live.get('roles') or {})

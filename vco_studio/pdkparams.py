@@ -49,7 +49,11 @@ def table(path=None):
 
 
 def role_kind(role, b=None, path=None):
-    """mos | mom | mim | res | None (inductor, ideal roles)."""
+    """mos | mom | mim | res | None (inductor, ideal roles). A module role key ('switch@array', 'cap@aux_array',
+    'nmos@gm') is the kind of the graph role it realizes."""
+    if '@' in str(role):
+        from .modules import base_role
+        role = base_role(role)
     data = _load(str(path or TABLE))
     b = b or {}
     cdf = _cdf(b)
@@ -248,8 +252,9 @@ def netlist_values(b, values):
 def role_rows(binding):
     """[{role, kind, canonical, cdf, netlist, confidence, confirm, source}] for the PDK page: the binding's own
     mapping (source 'binding') plus recognized parameters it lacks (source 'recognized')."""
+    from .modules import entries
     rows = []
-    for role, b in sorted((binding or {}).get('roles', {}).items()):
+    for role, b in sorted(entries(binding)):
         rec = recognize(role, b)
         if rec['kind'] is None:
             continue
@@ -279,8 +284,9 @@ def role_rows(binding):
 def set_mapping(binding, role, canonical, cdf=None, netlist=None, confirmed=True):
     """Set one canonical parameter of a role (cdf name -> parameter_map, Spectre name -> netlist_parameter_map;
     '' removes it). Returns the edited binding (copy)."""
+    from .modules import entry
     out = copy.deepcopy(binding)
-    b = out.setdefault('roles', {}).setdefault(role, {})
+    b = entry(out, role, create=True)
     for key, value in (('parameter_map', cdf), ('netlist_parameter_map', netlist)):
         if value is None:
             continue
@@ -300,8 +306,9 @@ def override_file(folder, pdk_id):
 
 def save_override(folder, pdk_id, binding, roles=None):
     """Write the parameter mappings of ``binding`` (all roles or ``roles``) as a user override file."""
+    from .modules import entries
     data = {'schema': OVERRIDE_SCHEMA, 'pdk': pdk_id, 'roles': {}}
-    for role, b in (binding.get('roles') or {}).items():
+    for role, b in entries(binding):
         if roles and role not in roles:
             continue
         keep = {k: copy.deepcopy(b[k]) for k in ('parameter_map', 'netlist_parameter_map', 'parameter_confirmed', 'fin')
@@ -322,9 +329,10 @@ def apply_overrides(binding, folder, pdk_id):
     data = json.loads(path.read_text(encoding='utf-8'))
     if data.get('schema') != OVERRIDE_SCHEMA:
         raise ValueError('%s is not a %s file' % (path, OVERRIDE_SCHEMA))
+    from .modules import entry
     out = copy.deepcopy(binding)
     for role, fields in (data.get('roles') or {}).items():
-        b = out.setdefault('roles', {}).setdefault(role, {})
+        b = entry(out, role, create=True)
         for k, v in fields.items():
             b[k] = copy.deepcopy(v)
     out['parameter_overrides'] = str(path)

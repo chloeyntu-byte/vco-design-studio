@@ -87,7 +87,7 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 - **左侧 Design 页**：拓扑变体、工作点、调谐码、调谐阵列构造和输出目标。主操作是 **Generate circuit files**，
   **Build in native workspace** 执行原生构建。
 - **左侧 Device binding 页**：库与 PDK 识别（工作库、已注册 PDK、器件发现）收在 **Library and PDK detection** 按钮里，
-  平时只显示一行摘要；具体的器件绑定、模型文件和 **Device parameter mapping** 器件参数映射表直接显示。
+  平时只显示一行摘要；按电路模块分组的器件行、模型文件和 **Device parameter mapping** 器件参数映射表直接显示。
 - **Topology**（第一页；新选的结构停在这里）：按论文画法画出的变体，标注就是原理图实例路径。**Structure notes…**
   按钮以排好版的对话框显示机理、校准、参考数据的条件和来源。
 - **Circuit graph**（电路图）：每次显示封装层级中的一个 cell（层级下拉、**Up**、双击模块进入）。每个网络都是一条实际
@@ -117,6 +117,16 @@ Studio 会自己找工作区的库定义文件：在 Studio 文件夹所在的�
 只要你选的那个库能访问即可。如果没有已注册的绑定声明这个工艺库，就把这个工艺库当作新 PDK 的器件库：按它的 cell
 自动填好器件行，并给出附近找到的模型文件；点 **Resolve terminals and CDF** 后，绑定保存到 `~/.vco-design-studio/bindings`
 并锁定。
+
+器件**按电路模块**选择：gm 核心（nmos、pmos）、主电容阵列（开关、电容、偏置电阻）、辅助电容阵列（默认与主阵列相同，
+勾选后可单独选）、电感 / 变压器（固定为 analogLib 的理想电感，结构在 **Passive structures…** 里选）；理想电容、理想电阻
+同样固定用 analogLib。每行列出器件库的全部 cell；MOS 行旁有 Vt 下拉框，只列出该 cell 在库里实际存在的阈值档位。新 PDK
+的默认器件按通用的命名规则猜测：gm 用 RF 版 MOS，阵列开关优先 lvt 档，电容和电阻优先三端版本，端子多于四个的 MOS 不会
+被选中。三端电容 / 电阻的衬底端接所在 cell 的地；带额外端子的 MOS 要你确认接法后才会使用。只有全局器件的旧绑定生成结果
+与之前完全一致。详见 [docs/BINDINGS.md](docs/BINDINGS.md) 的 “Devices by module”。
+
+没有配置 native runtime profile 时，Studio 使用你的 shell 在 `PATH` 或 `$CDSHOME` 下找到的 `virtuoso`（和 `ocean`）；
+只有要用另一套 Virtuoso 或环境脚本时才需要 profile。
 
 在 Virtuoso 工作区里选一个已有的库作为项目的**工作库**（Device binding 页：**Choose cds.lib…**，再从列表中选库；或用
 `launch worklib set`）。Studio 读出这个库挂接的工艺库，并锁定在 `technology` 或 `pdk.aliases` 中声明了这个名字的

@@ -49,3 +49,25 @@ class NewPdkFromTechnology(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AutoRuntimeProfile(unittest.TestCase):
+    """Without a configured runtime profile the Studio uses the virtuoso the user's shell finds."""
+
+    def test_virtuoso_on_path_or_a_clear_error(self):
+        from vco_studio import pdk
+        with tempfile.TemporaryDirectory() as t:
+            v = Path(t) / 'virtuoso'
+            v.write_text('#!/bin/sh\n')
+            v.chmod(0o755)
+            env = {'PATH': t, 'VCO_STUDIO_NATIVE_PROFILE': ''}
+            with mock.patch.dict(os.environ, env), mock.patch('vco_studio.site.load', return_value={}):
+                prof = pdk.load_profile()
+                self.assertEqual(prof['virtuoso'], str(v))
+                self.assertEqual(prof['name'], 'auto')
+            with mock.patch.dict(os.environ, {'PATH': '/nonexistent', 'VCO_STUDIO_NATIVE_PROFILE': '', 'CDSHOME': '',
+                                              'CDS_INST_DIR': '', 'CDSDIR': ''}), \
+                    mock.patch('vco_studio.site.load', return_value={}):
+                with self.assertRaises(ValueError) as ctx:
+                    pdk.load_profile()
+                self.assertIn('Virtuoso was not found', str(ctx.exception))

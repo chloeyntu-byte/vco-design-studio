@@ -45,7 +45,8 @@ The registration block:
 | `supply.vdd_nominal`, `supply.vdd_max` | register | core device rated supply and the highest core supply (V) |
 | `supply.vdd_design` | register | optional `vdd_design {min, max, step, bank_logic_v}` with `max <= vdd_max`; else derived (section 4) |
 | `supply.bank_logic_vdd` | register | logic level of the bank switch drivers / register bits (separate net `VDDB`) |
-| `roles.nmos/pmos/cap/res/ind` | netlist | `model`, `netlist_terminal_order`, `netlist_parameter_map` (MOS: l, w, nf, m; cap: c, or l and w; res: r, or l and w); `ind` may stay the ideal analogLib inductor |
+| `roles.nmos/pmos/cap/res/ind` | netlist | `model`, `netlist_terminal_order`, `netlist_parameter_map` (MOS: l, w, nf, m; cap: c, or l and w; res: r, or l and w); `ind` is the ideal analogLib inductor |
+| `roles.<slot>@<module>` | netlist | the same for each per-module device of `module_roles` ([BINDINGS.md](BINDINGS.md) "Devices by module"); a MOS with unconfirmed `extra_terminals` is missing |
 | `limits.<role>` | netlist (warning) | `roles.<role>.limits` from the model domain |
 | `switch.bank` | netlist | the bank switch device (section 6) |
 | `models.includes`, `models.sections`, `models.file` | netlist | `model_includes [{path, section}]`: every file readable (paths resolved like the generator: `@repo/`, site `path_map` tokens, `pack:` / `core:`), every section defined |
@@ -98,6 +99,18 @@ and `./launch pdk check demo_a --purpose simulate` exits 2 (`models.content`: th
 
 The Studio **Device binding** page does the same: pick a registered PDK and **Load** it, or **Discover devices** in a
 workspace and **Resolve terminals and CDF**, **Merge into registered binding** (shows the diff) and **Check capabilities**.
+Its device rows are grouped by circuit module (gm core, main and aux capacitor array); a module whose device differs
+from the global role is stored in `module_roles` (`pdk resolve --roles` accepts the same keys, `"switch@array"`).
+
+### Device guess of a new PDK
+
+For a technology library that no binding declares, the rows are filled from its cell names by generic rules
+(`modules.guess`; no vendor name is built in): a MOS is `n` / `p` followed by a MOS word (`mos`, `ch`, `fet`), a
+threshold-voltage tier (`lvt`, `svt`, `hvt`, `ulvt` ...) or a digit; thick-oxide I/O devices (25 / 33 / 50) and masters
+named with more than four terminals (`_6t`) are never proposed. The gm core prefers RF devices, then the lvt / standard
+tier; the array switch prefers the lvt tier, then RF. A capacitor (`mom`, `mim`, `cap`) prefers `3t`, then `2t` or no
+suffix, RF first; a resistor prefers `3t`. The aux array starts as the main array. Each MOS row's Vt list offers the
+tiers that exist for the same cell name.
 
 A work library of the workspace (Device binding page, **Work library**; [WORK_LIBRARY.md](WORK_LIBRARY.md)) whose
 technology library no registered binding declares offers **New PDK: onboard…**, which starts this procedure with the

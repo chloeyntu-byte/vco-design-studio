@@ -183,7 +183,9 @@ def design_model(gen, merge_rule=True):
     devices = {}
     for e in elements:
         if e['name'] in core_names:
-            o = order.get(roles[e['name']], ['d', 'g', 's', 'b'])
+            x = next(i for i in core if i['name'] == e['name'])
+            o = (binding.get('roles', {}).get(x.get('binding_role') or '') or {}).get('netlist_terminal_order') \
+                or order.get(roles[e['name']], ['d', 'g', 's', 'b'])
             devices[e['name']] = {'role': roles[e['name']], 'term': dict(zip(o, e['nodes']))}
     pair = [n for n in devices if not n.startswith('MB')]
     ref = sorted(pair, key=lambda n: (devices[n]['term']['d'] not in ('OUTP', 'OUTN'), devices[n]['role'], n))[:2]

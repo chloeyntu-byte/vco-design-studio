@@ -64,9 +64,17 @@ The **Device binding** page, top to bottom:
   library whose technology no registered binding declares offers **New PDK: onboard…**. See
   [WORK_LIBRARY.md](WORK_LIBRARY.md).
 - **Registered PDK** — pick a registered PDK and **Load** it (the synthetic `demo_a` ships).
-- Workspace, **Discover devices**, the role table, model files, **Resolve terminals and CDF**, **Load binding** /
-  **Save binding**, **Merge into registered binding** (diff against a similar binding) and **Check capabilities**
-  (the same report as `launch pdk check`, [NEW_PDK.md](NEW_PDK.md)).
+- **Devices by module** — the device library (default: the technology library) and view (default `symbol`), then one
+  group per circuit module: **gm core** (nmos, pmos), **Main capacitor array** (switch, capacitor, bias resistor),
+  **Aux capacitor array** (same as the main array until **separate** is ticked), **Inductor / transformer** (the ideal
+  analogLib inductor, fixed; structures in **Passive structures…**). Each row is a cell of the device library (type
+  `lib/cell` for another library); a MOS row has a Vt list with the threshold-voltage tiers that exist in the library
+  for that cell, and choosing one switches the cell to the same name with that tier. Ideal C / R are analogLib, fixed.
+  [BINDINGS.md](BINDINGS.md) "Devices by module".
+- **Discover devices**, model files, **Resolve terminals and CDF** (each master read once; a MOS with more than four
+  terminals asks before its extra terminals are wired), **Load binding** / **Save binding**, **Merge into registered
+  binding** (diff against a similar binding) and **Check capabilities** (the same report as `launch pdk check`,
+  [NEW_PDK.md](NEW_PDK.md)).
 - **Device parameter mapping** — per role: canonical parameter, CDF name, netlist name and source (`binding`, `found`,
   `confirm`). Double-click to edit; **Save as user override** keeps the edits in `<runtime>/pdk-param-overrides/` for
   that PDK ([NEW_PDK.md](NEW_PDK.md) "Parameter recognition").
