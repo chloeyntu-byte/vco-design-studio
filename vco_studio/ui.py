@@ -901,11 +901,6 @@ class StudioApp:
                     path, _, section = row.strip().partition('|')
                     if not worklib.studio_model(path.strip()):
                         includes.append(worklib.model_include(path.strip(), section.strip() or None))
-            if not includes:
-                self.status.set(worklib.MISSING_MODEL)
-                includes = self._choose_model({'model_includes': []})['model_includes']
-                if not includes:
-                    return
         except (OSError, ValueError) as error:
             self._error(error)
             return
