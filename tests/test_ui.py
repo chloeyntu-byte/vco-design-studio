@@ -196,6 +196,48 @@ class ActualTkTests(unittest.TestCase):
         self.assertEqual(v.path, 'TOP/GM')
         self.assertEqual(app.pages.select(), str(v))
 
+    def test_array_controls_and_legacy_switch_round_trip(self):
+        from test_array_scaling import fixture_binding
+        app = self.app
+        p = catalog.default_project('class_b', 'nmos', fixture_binding())
+        p['switch_device'] = 'switch_lvt'
+        app.apply_project(p)
+        panel = app.array_panel
+        panel.refresh()
+        self.assertFalse(hasattr(app, 'switch_device_box'))
+        self.assertIn('Ignored legacy switch_device', app.log_path.read_text())
+        self.assertEqual(panel.style.get(), 'replicate-mcap')
+        self.assertIn('Binding/CDF totalCap', panel.cap_note.get())
+        cap = panel.rows[('array', 'cap')]
+        self.assertEqual(cap['selection'].get(), 'Auto · multiplier')
+        self.assertEqual(cap['value'].get(), '1')
+        cap['box'].set('Fingers')
+        cap['box'].event_generate('<<ComboboxSelected>>')
+        self.assertEqual(cap['value'].get(), '2')
+        cap['value'].set('4')
+        panel.refresh()
+        self.assertIn('Main LSB 24 fF', panel.cap_note.get())
+        panel.l_h.set('2n')
+        panel.q.set('18')
+        collected = app.collect_project()
+        self.assertNotIn('switch_device', collected)
+        self.assertEqual(collected['array_scaling']['array']['cap'], {'param': 'nf', 'value': 4})
+        self.assertEqual(collected['ideal_passive'], {'inductance_h': 2e-9, 'q': 18})
+        app.apply_project(collected)
+        panel.refresh()
+        self.assertEqual(panel.rows[('array', 'cap')]['value'].get(), '4')
+        self.assertEqual(panel.q.get(), '18')
+        panel.recompute()
+        self.assertNotEqual(float(panel.l_h.get()), 2e-9)
+        app.bank_style.set('scaled')
+        panel.refresh()
+        self.assertEqual(panel.rows[('array', 'cap')]['selection'].get(), 'Fingers')
+        cap = panel.rows[('array', 'cap')]
+        cap['box'].set(cap['auto'])
+        cap['box'].event_generate('<<ComboboxSelected>>')
+        self.assertNotIn('array_scaling', app.collect_project())
+        self.assertEqual(cap['selection'].get(), 'Auto · l')
+
     def test_frozen_background_result_and_cancel(self):
         applied=[]
         def work(cancel, log):
