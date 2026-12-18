@@ -1,16 +1,34 @@
 # Changelog
 
-## Unreleased
+## v1.3.0
 
-- Open VCO TB Generator from Advanced tools or `launch tb`. The work-library handoff carries the
-  generated DUT interface, default operating point and register values. Edit the test conditions in the
-  generator and keep design frequency in Studio.
+- **Active / Passive split.** `launch native export --hierarchy split` writes TOP with Active_TOP on the left and
+  Passive_TOP on the right; `--no-layout` gives the logical split without a layout interface. Passive_TOP carries the
+  per-magnet views (ideal, quick, em, em_fit, nport) and the no-layout pre-simulation (one port at the leg end, the
+  other taps shorted).
+- **Interfaces for other tools.** `--interface` reads a `vco.interface.v1` from an external layout tool; `--snp`,
+  `--segmented-fit`, `--decap-from`, `native netlist-post`, `postcal`, the optimizer run profile (`launch to-layout`,
+  **Design hand-off** page) and the Flux hand-off. The layout generator itself is a separate tool, not part of the
+  Studio. Contract: docs/INTERFACE_V1.md.
+- **Structure packs**: Class-B, Du, Guo, Hegazi, Lim and Murphy schematic packs (all variants).
+- **VCO TB Generator.** Advanced tools → **Open VCO TB Generator** (or `launch tb`) exports the DUT into the work
+  library and opens VCO TB Generator (found next to the Studio folder, or chosen once) with a `vco.tb-request.v1`.
+  One click there writes schematic, config and maestro of one TB cell in the same work library. Supply, bias,
+  temperature and default codes are set in the TB Generator; the Studio keeps the design frequency.
+- **Tuning array units.** For the chosen array construction each device (MOS switch, capacitor, bias resistor) shows
+  the parameter that scales, its real CDF name from the binding and its value; a list picks another parameter
+  (e.g. fins instead of fingers). Stored as `array_scaling`, used by the netlist and the native export.
+- **Ideal passive configuration.** The capacitor LSB is read from the device's capacitance parameter when it has one
+  (otherwise a rough estimate), the tank's differential capacitance with every bit on gives the ideal inductance at
+  the design frequency; L (nH) and Q are editable and used by the ideal tank.
+- **Array switch** is chosen with the per-module devices on the Device binding page (the separate list is gone).
+- **Readable schematics.** Inputs and supplies in a left pin column, outputs on the right; Active_TOP top to bottom
+  with the P side left and the N side right; CT unit cells mirror-symmetric (control on top, inverter, bias resistors,
+  switch, capacitors left and right). Pins are not wired: they join the circuit by net name. Every multi-bit control
+  is one bus pin at every level (`MAIN<n:0>`, `AUX<m:0>`); bit nets are `MAIN<k>` in OA and netlists (mapping to the
+  Studio's Spectre names in docs/NAMING.md). The circuit graph draws the same placement as the native schematic.
 
 ## v1.2.4
-
-- Design tuning arrays show the active device parameter names and unit values. Explicit parameter choices apply
-  to generated netlists and native schematics. The Design tab estimates all-on capacitance and provides editable
-  ideal tank inductance and Q. The array switch master is selected in Device binding.
 
 - Devices by circuit module: a binding's `module_roles` overrides the global roles per module (`gm`, `array`,
   `aux_array`, and `bias`, `driver`, `tail_array`, `fixed` for later rows), by slot (`array.switch`, `array.cap`,
