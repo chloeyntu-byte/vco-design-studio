@@ -19,7 +19,7 @@ class NewPdkFromTechnology(unittest.TestCase):
         tech = t / 'acme18'
         tech.mkdir()
         (tech / 'tech.db').write_text('x')
-        for c in ('nch_rf', 'nch_25', 'pch_rf', 'pch_dnw', 'mimcap_rf', 'rppoly', 'nch'):
+        for c in ('nfet_rf', 'nfet_25', 'pfet_rf', 'pfet_dnw', 'platecap_rf', 'res_poly', 'nfet'):
             (tech / c / 'symbol').mkdir(parents=True)
         (t / 'models' / 'spectre').mkdir(parents=True)
         (t / 'models' / 'spectre' / 'acme18.scs').write_text('library x\nsection tt\nends tt\n')
@@ -37,7 +37,7 @@ class NewPdkFromTechnology(unittest.TestCase):
         self.assertEqual(rec['tech_library'], 'acme18')
         self.assertIsNone(rec['pdk'])
         seed = worklib.seed_binding(rec['cds_lib'], 'acme18')
-        self.assertEqual(seed['roles'], {'nmos': 'nch_rf', 'pmos': 'pch_rf', 'cap': 'mimcap_rf', 'res': 'rppoly'})
+        self.assertEqual(seed['roles'], {'nmos': 'nfet_rf', 'pmos': 'pfet_rf', 'cap': 'platecap_rf', 'res': 'res_poly'})
         self.assertEqual([Path(p).name for p in seed['models']], ['acme18.scs'])
         roles = {r: {'library': 'acme18', 'cell': c, 'view': 'symbol'} for r, c in seed['roles'].items()}
         path = worklib.register_binding({'name': 'x', 'roles': roles}, 'acme18')
