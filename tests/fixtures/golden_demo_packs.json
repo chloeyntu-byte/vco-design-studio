@@ -1,0 +1,62 @@
+{
+  "nmos/replicate_mcap": {
+    "graph_hash": "420f62b1e13736b95c0c42e91d2fc2791c14918239661a70c24fcf9edca7c1c7",
+    "physical_identity": "0e1a23050423163a3aa5f4116059a8a7c98ee8024edbd819c9fdbf971294a108",
+    "binding_hash": "a5b3d94af6ee7ac95fb106e5b8661a96e7b87b448269d9df90b80c448d408358",
+    "circuit.scs": "f96b8f3c15421491723798820bf68b377b9927e6a3e8734e665dc3bc6f2b1a94",
+    "tb.scs": "e66caeb1a393412c18c364dd9c27b18f717a106f711ecf40a48fdba848fe3034",
+    "graph.json": "73eaf5b74cc330bfbad93949f19375c47507b5231c9179572675fc17a5e52aad",
+    "names.json": "71601c03d6dcf5f0fbc2dd8ac755f3a317847d20f26b36dc5b09252d7bc082b8",
+    "fabrication.json": "4e9a69bf7467b3c9a06f66ed75dcdf97fa14e99dae06a8be1a85c45d2cd5286b"
+  },
+  "nmos/replicate": {
+    "graph_hash": "9b5321bdac18fa611f0cef232cb0dda6ee46c4895d56f367103e867ee9ae8a34",
+    "physical_identity": "3e4872199f1b52bd5859397161edf9bd10d17ab56cb5336cc6599b5b7ac06f5a",
+    "binding_hash": "a5b3d94af6ee7ac95fb106e5b8661a96e7b87b448269d9df90b80c448d408358",
+    "circuit.scs": "27dd12d60700fa899938ea2842970204694adf00839084fa26d3b6afefa507a4",
+    "tb.scs": "e66caeb1a393412c18c364dd9c27b18f717a106f711ecf40a48fdba848fe3034",
+    "graph.json": "f10dc8e9fa72a9caf01263cf2af73bf1693f99cc85c2abb5c900de8e6c589667",
+    "names.json": "e8c10c2e7f50abbe1bf96846f17761c81a4577f8807d3c46580a14f12d9b8780",
+    "fabrication.json": "fae0184f84c4254c8ff49b6367580ad9b3ba090519d1adc25a5bffff8273e4a2"
+  },
+  "nmos/scaled": {
+    "graph_hash": "98f2dc132d9b02e9dfc0e07f085aeb50d5f5de98e48600863597aa2c18c30e01",
+    "physical_identity": "aaf15405b6b68b91c8db56d9f0448b993539a0fdaaec0b4064d088444737a1b0",
+    "binding_hash": "a5b3d94af6ee7ac95fb106e5b8661a96e7b87b448269d9df90b80c448d408358",
+    "circuit.scs": "9a0af87473b082b4fdbb7f3570932f39acbc543f9252ee0b48f89dea1cf0d7fb",
+    "tb.scs": "e66caeb1a393412c18c364dd9c27b18f717a106f711ecf40a48fdba848fe3034",
+    "graph.json": "3a842479667846e704fe6d3156ae6566490e5e299355d69d6b875ccb5ea5dae7",
+    "names.json": "71601c03d6dcf5f0fbc2dd8ac755f3a317847d20f26b36dc5b09252d7bc082b8",
+    "fabrication.json": "4e9a69bf7467b3c9a06f66ed75dcdf97fa14e99dae06a8be1a85c45d2cd5286b"
+  },
+  "tail/replicate_mcap": {
+    "graph_hash": "c5be6c535efc46c46f0595d40f06b36460bfa4e82073ed28ac5cfcedf28fdc38",
+    "physical_identity": "1ffc969e260d8dda277edc505786ade9f099aa2e63609a411546e3456ef1ce8d",
+    "binding_hash": "a5b3d94af6ee7ac95fb106e5b8661a96e7b87b448269d9df90b80c448d408358",
+    "circuit.scs": "72d106839d48aed0a40b8ffeb3f3ff5462944509fbcde48af6d162c7be502f4b",
+    "tb.scs": "a1d83c7bc33b34e49313aba2b980bebd239b0b65355020d62af5daf5ba5bdbec",
+    "graph.json": "719b23f2bf9901de64e96823d45ef8f20c0852b8476e35693eb0f55c7aefc4d6",
+    "names.json": "79d9f3277044350b98ec62e9b1d0382f017f1d7277c7f0191701481a9e5d3b17",
+    "fabrication.json": "b5c841d7bfd8617c9f34c6004b4ea39a496aef553386a6491ce90c09befaddd6"
+  },
+  "tail/replicate": {
+    "graph_hash": "ab1a8fe5cacc7de9357dab43fdd6b27a74fb3214dd8eb540e0da7479b95fcaa0",
+    "physical_identity": "fd7486e1b283d54e9e8e8f6b54035107ad3cf159c829e9625b1f3c62be3c54ae",
+    "binding_hash": "a5b3d94af6ee7ac95fb106e5b8661a96e7b87b448269d9df90b80c448d408358",
+    "circuit.scs": "8e746aa60f1e1f1a53f2f526a1da7da20a76436571ee0b669a4ea368eb04464a",
+    "tb.scs": "a1d83c7bc33b34e49313aba2b980bebd239b0b65355020d62af5daf5ba5bdbec",
+    "graph.json": "5fd8276a5704e816ecfb217f2f7c0c9d7a6a7425d866803766c78bacc2115104",
+    "names.json": "70cb3cfe42370198f1e5dee95851fa3f3df30979d9c95213ce38fe64c9ba4070",
+    "fabrication.json": "2ac709c68c8bbeaac9594b0763b83764ef24d5896f08dd347d8e5321d3aa41b5"
+  },
+  "tail/scaled": {
+    "graph_hash": "b3512ca35808b7d1236ef0801f7711cf83ac0030749e16389a847f6e4c6b75dc",
+    "physical_identity": "155b236b21d4fffc6682cda098771dfa1394a27f3c287d41bc2cf78f70a3181a",
+    "binding_hash": "a5b3d94af6ee7ac95fb106e5b8661a96e7b87b448269d9df90b80c448d408358",
+    "circuit.scs": "3e824eec29d7e4e1da9f97b5b95fa7b04fdd34bd8acdde9e2e3b1fb66fe4f230",
+    "tb.scs": "a1d83c7bc33b34e49313aba2b980bebd239b0b65355020d62af5daf5ba5bdbec",
+    "graph.json": "a3e693972904b8a8cb27aa2acc51c595f68504ffe4fe970a5f43901f8c1f2274",
+    "names.json": "79d9f3277044350b98ec62e9b1d0382f017f1d7277c7f0191701481a9e5d3b17",
+    "fabrication.json": "b5c841d7bfd8617c9f34c6004b4ea39a496aef553386a6491ce90c09befaddd6"
+  }
+}

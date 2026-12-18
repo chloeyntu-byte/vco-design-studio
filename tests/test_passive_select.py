@@ -174,7 +174,7 @@ class Selection(unittest.TestCase):
     def test_stock_from_the_pack_recipe(self):
         st = ps.stock('class_b', 'nmos', 'L_TANK', 'inductor', self.lib)
         self.assertEqual(st['structure'], 'differential_inductor')
-        self.assertIn('magnets.json', st['source'])
+        self.assertIn('layout template', st['source'])
 
     def test_normalize_class_and_structure_rules(self):
         p = catalog.default_project('class_b', 'nmos', 'demo_a')
@@ -297,14 +297,22 @@ class Identity(unittest.TestCase):
         self.assertEqual(r['passive_selection']['applied'], 'not_applied')
         self.assertTrue(any('selection recorded only' in x for x in r['limitations']))
 
-    def test_split_and_no_layout_are_not_part_of_this_release(self):
-        from vco_studio import native
+    def test_split_and_no_layout_export_the_logical_hierarchy(self):
+        from vco_studio import generator, native
         from vco_studio.hierarchy import mode_of
-        with self.assertRaisesRegex(ValueError, 'layout chain'):
-            mode_of({'hierarchy': 'split'})
+        self.assertEqual(mode_of({'hierarchy': 'split'}), 'split')
         self.assertEqual(mode_of({}), 'flat')
-        with self.assertRaises(SystemExit):                    # no such option in this release
-            native.main(['export', '/nonexistent', '--library', 'L', '--cell', 'C', '--output', '/o', '--no-layout'])
+        with tempfile.TemporaryDirectory() as out:
+            out = Path(out)
+            generator.generate(catalog.default_project('class_b', 'cmos', 'demo_a'), out / 'design')
+            result = native.export_generated(out / 'design', {'library': 'L', 'cell': 'C', 'workspace': str(out)},
+                                             out / 'native', hierarchy='split', no_layout=True)
+            self.assertEqual(result['status'], 'prepared')
+            self.assertEqual(result['hierarchy_mode'], 'split')
+            self.assertTrue({'C_ACTIVE', 'C_PASSIVE'} <= set(result['hierarchy'].values()))
+            with self.assertRaisesRegex(ValueError, 'logical split'):
+                native.export_generated(out / 'design', {'library': 'L', 'cell': 'C', 'workspace': str(out)},
+                                        out / 'invalid', hierarchy='flat', no_layout=True)
 
     def test_cli_set_and_passive_commands(self):
         from vco_studio import cli

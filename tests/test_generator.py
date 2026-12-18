@@ -4,19 +4,22 @@ from contextlib import ExitStack
 from unittest.mock import patch
 from pathlib import Path
 from synthetic_topology import use_two_banks
-from vco_studio.catalog import get_variant,list_families,default_project
+from vco_studio.catalog import get_variant,list_studio_families,default_project
 from vco_studio.generator import make_graph,validate_graph,generate
 from vco_studio.characterize import bank_ac
 
 class GeneratorTests(unittest.TestCase):
  def test_all_variants_and_main_widths(self):
-  for fam in list_families():
+  for fam in list_studio_families():
    for v in fam['variants']:
     p=default_project(fam['id'],v['id']);p['registers']['main']={'bits':6,'value':43}
     g,p=make_graph(p);self.assertTrue(validate_graph(g,p['binding'])['valid'])
     self.assertEqual(sum(x['name'].upper().startswith('MAIN_B') for x in g['ports']),6)
     bank=next(x for x in g['subcircuits'] if x['name']=='CT_R3_main');self.assertEqual(len(bank['instances']),6)   # replicate_mcap: one cell per bit
-    self.assertEqual(set(p['registers']), {'main'})
+    for name, register in p['registers'].items():
+     bits = register['bits']
+     ports = [x for x in g['ports'] if x['name'].upper().startswith(name.upper()+'_B')]
+     self.assertEqual(len(ports), bits, (fam['id'], v['id'], name))
  def test_independent_register_widths_on_synthetic_graph(self):
   with ExitStack() as stack:
    use_two_banks(stack)

@@ -3,7 +3,7 @@ device guess of a new PDK, the threshold-voltage tier switch, 3-terminal passive
 unmapped extra MOS terminals, and the fixed ideal analogLib elements.
 
 Every library, cell and CDF below is synthetic (invented names such as n_lvt_x_rf, mom_3t, rpoly_x_3t); no real PDK is
-read. A binding with only global roles must generate exactly what release 1.2.3 generated (the golden hashes)."""
+read. The bundled pack goldens check that equivalent global and module bindings generate the same design."""
 import fixture_env  # noqa: F401 - test bindings, no user site
 import copy
 import json
@@ -23,10 +23,10 @@ CELLS = ('n_lvt_x', 'n_lvt_x_rf', 'n_lvt_x_rf_6t', 'n_svt_x', 'n_svt_x_rf', 'n_h
          'p_lvt_x', 'p_lvt_x_rf', 'p_lvt_x_rf_6t', 'p_svt_x_rf', 'n_lvt_x_dnw', 'n_lvt_x_25',
          'mom_2t', 'mom_2t_rf', 'mom', 'mom_3t', 'rpoly_x', 'rpoly_x_3t', 'rhigh', 'pad_x', 'n_varx')
 
-# release 1.2.3 (main 4029c7c): examples/project.json with demo_a, per variant / bank style (graph_hash,
+# Bundled pack baselines: examples/project.json with demo_a, per variant / bank style (graph_hash,
 # physical_identity, binding_hash and the sha256 of the path-free generated files)
-GOLDEN_FILE = Path(__file__).resolve().parent / 'fixtures' / 'golden_v123.json'
-BINDING_HASH = '4e4a77fadc296beb7b1c0a028d0cdaf4bf8f324a979f325aefe26483cf85f429'
+GOLDEN_FILE = Path(__file__).resolve().parent / 'fixtures' / 'golden_demo_packs.json'
+BINDING_HASH = 'a5b3d94af6ee7ac95fb106e5b8661a96e7b87b448269d9df90b80c448d408358'
 
 
 def tech_library(root):

@@ -8,7 +8,7 @@ from vco_studio.generator import make_graph,validate_graph
 
 class EvidenceTests(unittest.TestCase):
  def test_catalog_baseline_has_real_bank(self):
-  self.assertEqual([family['id'] for family in list_families()], ['class_b'])
+  self.assertEqual({family['id'] for family in list_families()}, {'du', 'guo', 'hegazi', 'lim', 'murphy'})
   g,p=make_graph(default_project('class_b'))
   self.assertTrue(validate_graph(g,p['binding'])['valid'])
   self.assertEqual(set(p['registers']),{'main'})
@@ -65,6 +65,7 @@ class AuditTests(unittest.TestCase):
  def test_same_named_model_different_source_requires_policy(self):
   from vco_studio.common import read_json,ROOT
   b=read_json(ROOT/'data/pdk_bindings/demo_a.json');b['model_includes']=[{'path':'/tmp/other-process.scs','section':'tt'}]
+  b['roles']['nmos']['model']='nmos'
   for role in b['roles'].values():role.pop('geometry_policy',None)
   with self.assertRaisesRegex(ValueError,'Same model name'):make_graph(default_project('class_b',binding=b))
 

@@ -56,9 +56,7 @@ Other files:
   repository; set `VCO_STUDIO_PAPER_FIGURES` to a folder with your own crops. Papers and their figures remain under
   their publishers' copyright; this repository's licence does not cover them.
 
-Hierarchy: this release exports the packaged hierarchy described above (project `hierarchy` = `flat`). The
-Active_TOP / Passive_TOP split belongs to the layout chain, which is not included; a project or design that asks for
-`split` is refused.
+The packaged hierarchy uses project hierarchy flat. Set hierarchy split with naming v2 to export Active_TOP and Passive_TOP under a common top. See [Native export](NATIVE.md).
 
 ## Bank styles
 

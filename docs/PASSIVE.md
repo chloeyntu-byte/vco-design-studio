@@ -127,8 +127,7 @@ the topology's tap switches and the leg length, then Flux `check()`. Its identit
 
 **Legs** (one total length per main leg, from the coil edge to the leg end): `lead` (default; the magnet's own Flux
 lead `leg_length`) or `estimate` (the user's values, else the pack recipe of the same structure, else a given
-interface file, else 0 µm with a warning). A leg-length plan from the layout generator is not part of this release:
-`--legs` accepts `lead` and `estimate` only (a stored `plan` record falls back to `estimate` with a warning).
+interface file, else 0 µm with a warning). Plan mode measures the main magnet legs with the layout generator and falls back to an estimate if planning is unavailable.
 
 **Quick model.** Runs the optional magnetic model tool (`$VCO_FMP`, else site `tools.fmp`) or Flux `quick_model()`.
 Shown at f0 and 2 f0: L / Q / k / SRF, deviation from the graph target and uncertainty. It is available only when the
@@ -223,8 +222,10 @@ magnet view is compared with the DS model in one Spectre SP run at f0 / 2 f0 (re
 and quick views need the optional magnetic model tool. On a PDK whose binding does not declare
 `magnetics.fit_calibrated: true`, the receipt records `schematic_fit: skipped` with the reason.
 
-## Not included in this release
 
-The Active_TOP / Passive_TOP split hierarchy, the layout structure switch, a whole-Passive_TOP n-port
-(`simulation.passive_nport` is refused) and the leg `plan` mode belong to the layout chain, which is not part of this
-repository.
+## Whole Passive_TOP model
+
+Use a split interface and a leg-end Touchstone file with native export. The pre-simulation freezes the reduced model
+with its port order and content digest, leaves designated open ports unloaded and preserves the Active connections.
+Set simulation.passive_nport to the frozen interface and Touchstone record to use that model in Spectre. Use
+simulation.passive_model for the mutually exclusive per-magnet mode. See [Native export](NATIVE.md).

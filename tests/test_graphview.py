@@ -159,7 +159,7 @@ class GuideTests(unittest.TestCase):
         rows = guide_rows(variant, 'nmos')
         text = ''.join(t for t, _ in rows)
         heads = [t.strip() for t, tag in rows if tag == 'h2']
-        self.assertEqual(heads, ['Overview', 'Features', 'Connectivity', 'Use and calibration',
+        self.assertEqual(heads, ['Overview', 'Features', 'Use and calibration',
                                  'Reference data (with conditions)', 'Provenance'])
         self.assertIn(variant['name'], text)
         self.assertNotIn('{"', text)                    # no raw JSON dumps

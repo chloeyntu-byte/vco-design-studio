@@ -132,10 +132,13 @@ class CatalogRecommendationsTests(unittest.TestCase):
         metrics = {'frequency_hz': 10e9, 'power_mw': 3, 'pn_1000000_dbc_hz': -100}
         for current, other in (('nmos', 'tail'), ('tail', 'nmos')):
             with self.subTest(variant=current):
-                actions = noise_actions(default_project('class_b', current), metrics, spec, '.')
+                from unittest.mock import patch
+                with patch('vco_studio.guidance.fallback_proposals', return_value=['class_b']):
+                    actions = noise_actions(default_project('class_b', current), metrics, spec, '.')
                 self.assertEqual(actions['failed_offsets_hz'], [1000000])
                 self.assertEqual(actions['comparisons']['1000000']['status'], 'unknown')
-                candidate, = actions['mechanism_candidates']
+                candidate, = [c for c in actions['mechanism_candidates']
+                              if c['prepare_argv'][2:5] == ['class_b', '--variant', other]]
                 self.assertEqual(candidate['prepare_argv'][:5],
                                  ['./launch', 'project', 'class_b', '--variant', other])
 

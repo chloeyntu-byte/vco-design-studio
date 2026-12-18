@@ -39,7 +39,7 @@ It also works on a phone:
 
 ## What it does
 
-- Browse LC VCO structures from installed **structure packs**: a paper-style topology drawing, a wired **circuit graph** of every cell of the packaged hierarchy (every net a drawn wire, a details panel with the PDK device and every parameter as the netlist writes it) and a device / net table. Packs are installed, verified, exported and removed with `launch pack ...` or the **Structure packs** dialog; the repository bundles one synthetic Class-B example pack.
+- Browse LC VCO structures from installed **structure packs**: a paper-style topology drawing, a wired **circuit graph** of every cell of the packaged hierarchy (every net a drawn wire, a details panel with the PDK device and every parameter as the netlist writes it) and a device / net table. Packs are installed, verified, exported and removed with `launch pack ...` or the **Structure packs** dialog; the repository bundles six schematic packs and five layout packs.
 - Register PDKs by their **device binding**: supply levels come from the binding, identities do not depend on file paths, and `launch pdk check` reports what a binding still lacks for netlists, fabrication, native export or LVS source netlists. A new PDK is onboarded from a Virtuoso workspace with `launch pdk onboard`; its device parameters are **recognized** from the CDF (names, prompts, units), with fins and fingers kept apart for FinFET masters.
 - Bind a project to a **work library** of your Virtuoso workspace: its technology attachment locks the matching registered PDK, native builds write the new cells into that library, and the Flux hand-off carries it (`launch worklib ...`).
 - Choose the **magnetic structure** of every inductor and transformer cell in the **Passive structures…** dialog or with `launch passive ...` (needs Flux Studio v1.3.0 or later; without it the pack defaults stay, see Integrations). Centre taps follow the topology, and a magnet cell gets a GND pin only when it has a ground shield or ring.
@@ -81,7 +81,7 @@ The same example from the CLI:
 ./launch pack verify class_b
 ```
 
-The bundled pack `packs/schematic/class_b/` (variants `nmos` and `tail`) and the binding `data/pdk_bindings/demo_a.json` are **synthetic**: every value is fictional and none comes from a real design or PDK. Use your own measurements for comparisons.
+The six bundled schematic packs include Class-B NMOS, tail-biased and CMOS variants. The demo_a binding and its example layout stack are fictional. Use your own measurements for comparisons.
 
 Output directories must be new or empty. Keep runtime outputs outside the program directory.
 
@@ -263,40 +263,15 @@ Flux Studio, the magnetic fitting tool, Tank Scan Lab, Z11 and an **external cir
 
 Use `./launch site` to inspect configured tool roots. Missing tools make their optional functions unavailable; they do not affect the offline quick start.
 
-## Limitations
+## Split hierarchy, layout and hand-off
 
-- Native export is the packaged (flat) hierarchy only. The Active/Passive split hierarchy, the logical split (`--no-layout`) and everything that needs the layout chain (layout generation, layout packs, the magnet structure switch drawn in a layout, Passive_TOP n-ports, the leg-length plan) are not part of this release. `--magnet-views` applies to the flat export.
-- The magnetic structure selection is recorded with the design and its native receipt; in the schematic the magnet cells keep their ideal models unless a per-magnet model view is requested.
-- Quick magnet models and fitted (`schematic_fit`) views need a calibration that your binding declares (`magnetics.quick_calibrated`, `magnetics.fit_calibrated`); the example binding declares none, so those views are omitted.
-- Synthetic geometry is for software demonstration, with no startup, tuning-range, phase-noise, reliability or PVT guarantee. The topology drawing omits some detail; the circuit graph is authoritative.
-- External tool adapters require compatible user installations. Sparse representative controls do not establish full-band coverage. The program does not perform physical layout, DRC/LVS signoff or extraction. Real EDA execution (including the Virtuoso check of a work library and the native build into it) has not been validated for this public release; the parameter recognition was tested on synthetic CDF data only.
+The native exporter builds Active_TOP and Passive_TOP under a common top. Use the logical split for
+schematic-only work, or supply a physical interface to replay the layout partition and Passive model.
+Layout templates, parameter records and rule validation are described in [Layout](docs/LAYOUT.md).
+Use the [hand-off contract](docs/INTERFACE_V1.md) to send a generated design to Layout RCopt or Flux.
 
-## Not included in this repository
+## Validation scope
 
-The following are not part of this repository:
-
-- Real structure packs (the paper structures and their drawings, lookup rows, evidence and magnet recipes). Only the synthetic Class-B example pack ships, in `packs/schematic/class_b/`.
-- Device bindings for a real PDK. `data/pdk_bindings/demo_a.json` is fictional; replace it with your own verified binding (see [docs/NEW_PDK.md](docs/NEW_PDK.md)).
-- The layout chain: layout generator, layout packs, split hierarchy, layout-parasitic tools.
-- Knowledge, evidence and lookup data from real designs.
-- The optional external tools (Flux Studio, the magnetic fitting tool, Tank Scan Lab, Z11, an external circuit optimizer) and your Cadence and Spectre environment.
-
-If you need one of these, or an example for your setup, please open a [GitHub issue](https://github.com/chloeyntu-byte/vco-design-studio/issues); the maintainer will reply there.
-
-## RF-FIELDWORK
-
-- Lab home (all tools, narrated films and progress): https://rf-fieldwork.com/?lang=en
-- This tool's page (with a narrated film): https://rf-fieldwork.com/vco/?lang=en
-- VCO Structure Lab (tune the structures in the browser): https://rf-fieldwork.com/vco-lab/?lang=en
-
-Other open-source tools:
-
-- [Flux Studio](https://github.com/chloeyntu-byte/flux-studio): parametric RF passives, EMX sweeps, multi-objective search and SNPFit
-- [Tank Scan Lab](https://github.com/chloeyntu-byte/tank-scan-lab): LC tank scans (f0, Rp, gm, startup margin, loss shares), capacitor-array C/Q and resonance
-- [Layout 3D Viewer](https://github.com/chloeyntu-byte/layout-3d-viewer): read IC layouts in 3D, locate pins and trace connections
-- [VCO ISF Explorer](https://github.com/chloeyntu-byte/vco-isf-explorer): ISF, flicker-noise up-conversion and phase-noise contributions
-- [Crescendo](https://github.com/chloeyntu-byte/crescendo): automatic device-size optimization inside Cadence Maestro
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+The example binding supports offline generation, logical split and demonstration layout rules. Device
+models, calibrated magnetic models, qualified process rules and native tool profiles come from the
+user environment. Physical replay, extraction and electrical signoff require those inputs and results.

@@ -238,40 +238,9 @@ Flux Studio、磁件拟合工具、Tank Scan Lab、Z11 和 **external circuit op
 
 用 `./launch site` 查看已配置的工具目录。缺少工具仅影响对应可选功能，不影响离线快速开始。
 
-## 限制
+## 分离层级、版图与交接
 
-- 原生导出只有封装层级（flat）。Active/Passive 分离层级、逻辑分离（`--no-layout`）以及所有依赖版图链的功能（版图生成、版图包、在版图中切换磁件结构、Passive_TOP n-port、腿长规划）都不在本版本中。`--magnet-views` 用于 flat 导出。
-- 磁件结构选择随设计和原生回执一起记录；原理图里的磁件 cell 保持理想模型，除非要求生成逐磁件模型视图。
-- 快速模型和拟合视图（`schematic_fit`）需要绑定声明标定（`magnetics.quick_calibrated`、`magnetics.fit_calibrated`）；示例绑定没有声明，因此不生成这些视图。
-- 合成尺寸仅用于软件演示，不保证起振、调谐范围、相噪、可靠性或 PVT。拓扑图省略部分细节，电气连接以电路图（Circuit graph）为准。
-- 外部工具适配器依赖用户的兼容安装。稀疏代表码不能证明全频段覆盖。程序不做物理版图、DRC/LVS 签核或提取。本次公开版本未验证真实 EDA 执行（包括工作库的 Virtuoso 核对和写入工作库的原生构建）；参数识别只用合成 CDF 数据测试过。
-
-## 未随仓库提供的内容
-
-以下内容不随本仓库提供：
-
-- 真实结构包（论文结构及其画法、查找表数据、证据和磁件配方）。仓库只带合成的 Class-B 示例包，在 `packs/schematic/class_b/`。
-- 真实 PDK 的器件绑定。`data/pdk_bindings/demo_a.json` 是虚构的，请换成你自己核实过的绑定（见 [docs/NEW_PDK.md](docs/NEW_PDK.md)）。
-- 版图链：版图生成器、版图包、分离层级、版图寄生工具。
-- 来自真实设计的知识、证据和查找表数据。
-- 可选的外部工具（Flux Studio、磁件拟合工具、Tank Scan Lab、Z11、外部电路优化器），以及你自己的 Cadence 和 Spectre 环境。
-
-需要其中某一项，或想为你的环境要一个示例，请在 [GitHub Issues](https://github.com/chloeyntu-byte/vco-design-studio/issues) 提出，维护者会在那里回复。
-
-## RF-FIELDWORK
-
-- 总站（全部工具、演示片与项目进展）：https://rf-fieldwork.com/?lang=zh
-- 本工具介绍页（含配音演示片）：https://rf-fieldwork.com/vco/?lang=zh
-- VCO 结构实验室（在浏览器里调各个结构）：https://rf-fieldwork.com/vco-lab/
-
-其他开源工具：
-
-- [Flux Studio](https://github.com/chloeyntu-byte/flux-studio)：参数化射频无源器件、EMX 扫参、多目标优化与 SNPFit 拟合
-- [Tank Scan Lab](https://github.com/chloeyntu-byte/tank-scan-lab)：LC 谐振腔扫描（f0、Rp、gm、起振裕量、损耗分摊）、电容阵列 C/Q 与谐振
-- [Layout 3D Viewer](https://github.com/chloeyntu-byte/layout-3d-viewer)：三维阅读版图、定位 pin、追踪连接
-- [VCO ISF Explorer](https://github.com/chloeyntu-byte/vco-isf-explorer)：ISF、闪烁噪声上变频与相噪贡献
-- [Crescendo](https://github.com/chloeyntu-byte/crescendo)：在 Cadence Maestro 里自动优化器件尺寸
-
-## 许可
-
-MIT，见 [LICENSE](LICENSE)。
+公开版包含六个原理图结构包和五个版图结构包。原生导出支持 Active_TOP、Passive_TOP 和连接两者的顶层。
+可使用逻辑分离生成 SKILL，或传入物理接口以采用版图连接点与 Passive 模型。详见
+[原生导出](docs/NATIVE.md)、[版图](docs/LAYOUT.md)和[交接契约](docs/INTERFACE_V1.md)。
+示例工艺仅供离线验证。真实工艺规则、模型和工具配置由用户提供。

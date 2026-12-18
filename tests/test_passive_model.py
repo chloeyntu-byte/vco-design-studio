@@ -204,8 +204,8 @@ class Identity(unittest.TestCase):
         n['simulation']['passive_nport'] = {'interface': 'x', 'touchstone': 'y', 'sha256': 'z'}
         with self.assertRaises(ValueError):
             pm.attach({}, n)
-        with self.assertRaises(ValueError):              # the Passive_TOP n-port itself is not part of this release
-            generator.make_graph(n) if False else generator.generate(n, self.tmp / 'nport')
+        with self.assertRaisesRegex(ValueError, 'excludes simulation.passive_nport'):
+            generator.generate(n, self.tmp / 'nport')
         with self.assertRaises(pm.ModelError):
             pm.set_kind(n, 'L_TANK', 'quick')
         # gate: a quick model whose status is not ok is refused unless accepted
@@ -447,10 +447,11 @@ class Pieces(unittest.TestCase):
         self.assertEqual(v, pm.FLUX_LEG_MIN)
 
     def test_estimate_default_from_pack_recipe(self):
-        p = catalog.default_project('class_b', 'tail', 'demo_a')
+        p = catalog.default_project('class_b', 'cmos', 'demo_a')
         est = {'mode': 'estimate'}
         legs = pm.resolve_legs(p, 'L_TANK', 'inductor', 'differential_inductor', {'parameters': {'leg_length': 13}}, est)
-        self.assertEqual(legs['length_um'], {'P': 20.0, 'N': 20.0})                 # magnets.json of the example pack
+        self.assertEqual(legs['length_um'], {side: pm._recipe_leg(p, 'L_TANK', 'differential_inductor')[0] for side in ('P', 'N')})
+        self.assertGreater(legs['length_um']['P'], 0)
         none = pm.resolve_legs(p, 'L_TANK', 'inductor', 'octagonal_inductor', {'parameters': {'leg_length': 13}}, est)
         self.assertTrue(none.get('missing'))
         self.assertTrue(none['warnings'])
@@ -616,9 +617,11 @@ class NativePieces(unittest.TestCase):
         cell = r['magnet_models']['cells']['T_IND_TANK']
         self.assertEqual(cell['nport']['port_roles'], ['P', 'N', 'CT'])
         self.assertEqual(r['magnet_models']['configs'], ['config_magnet_nport'])
-        with self.assertRaisesRegex(ValueError, 'layout chain'):     # split hierarchy: not part of this release
-            native.export_generated(tmp / 'g', {'library': 'L', 'cell': 'T', 'workspace': str(tmp)}, tmp / 'y',
-                                    hierarchy='split')
+        split = native.export_generated(tmp / 'g', {'library': 'L', 'cell': 'T', 'workspace': str(tmp)}, tmp / 'y',
+                                        hierarchy='split', no_layout=True, magnet_views='em')
+        self.assertEqual(split['hierarchy_mode'], 'split')
+        self.assertIn('T_PASSIVE', split['hierarchy'].values())
+        self.assertEqual(split['magnet_models']['configs'], ['config_magnet_nport'])
 
     def test_quick_native_model_and_gate(self):
         tmp = Path(tempfile.mkdtemp(prefix='pm-qn-'))

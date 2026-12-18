@@ -20,9 +20,7 @@ lookup tables, evidence or coefficient rows ship with the example.
   layout/<family>/      id <family>.layout   kind layout
 ```
 
-Packs of kind `layout` carry layout-generator data. The layout generator is not part of this release: such a pack can
-be listed, but `launch pack verify` reports it as unusable and installing one that declares a layout api fails the api
-check.
+Layout packs provide templates, variant metadata and offline selftests. Check either kind with launch pack verify and run its regression cases with launch pack selftest.
 
 A schematic pack may hold:
 

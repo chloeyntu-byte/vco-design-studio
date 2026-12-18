@@ -172,7 +172,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
 
     def test_temp_conflict_rejected_and_spec_project_ok(self):
-        code, _, _ = run_cli('project', 'class_b', '--variant', 'tail', '--output', str(self.tmp / 'ref.json'))
+        code, _, _ = run_cli('project', 'class_b', '--variant', 'tail', '--set', 'temp_c=55', '--output', str(self.tmp / 'ref.json'))
         self.assertEqual(code, 0)
         code, _, err = run_cli('flow-add', str(self.tmp / 'task'), '--project', str(self.tmp / 'ref.json'), '--reason', 'x')
         self.assertEqual(code, 2)

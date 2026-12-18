@@ -1,5 +1,5 @@
-"""Structure packs (vco_studio/packs.py, docs/PACKS.md): registry, CLI, selftest, zero packs, layout packs refused.
-Only the bundled synthetic Class-B pack and packs made in temporary folders are used."""
+"""Structure packs (vco_studio/packs.py, docs/PACKS.md): registry, CLI, selftest, zero packs, layout pack validation.
+The bundled packs and isolated pack installations are used."""
 import fixture_env  # noqa: F401 - test bindings, no user site
 import json
 import os
@@ -15,7 +15,8 @@ from unittest import mock
 from vco_studio import catalog, packs
 from vco_studio.common import ROOT
 
-FAMILIES = ['class_b']
+FAMILIES = ['hegazi', 'murphy', 'lim', 'guo', 'du', 'class_b']
+LAYOUTS = ['hegazi.layout', 'murphy.layout', 'lim.layout', 'du.layout', 'class_b.layout']
 
 
 def _tmp():
@@ -53,16 +54,16 @@ class Registry(unittest.TestCase):
         self.tmp = _tmp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def test_bundled_pack_is_the_synthetic_example(self):
+    def test_bundled_schematic_and_layout_packs(self):
         self.assertEqual([p.id for p in packs.families('schematic')], FAMILIES)
         self.assertEqual([f['id'] for f in catalog.list_studio_families()], FAMILIES)
-        self.assertEqual(packs.installed('layout'), [])
+        self.assertEqual([p.id for p in packs.installed('layout')], LAYOUTS)
         self.assertEqual(packs.errors(), [])
         p = packs.get('class_b')
         self.assertEqual(p.source, 'bundled')
-        self.assertEqual([v['id'] for v in p.variants()], ['nmos', 'tail'])
-        self.assertEqual(p.text('name'), 'Class-B (synthetic example)')
-        self.assertIn('Fictional', p.text('summary'))
+        self.assertEqual([v['id'] for v in p.variants()], ['nmos', 'tail', 'cmos'])
+        self.assertEqual(p.text('name'), 'Class-B')
+        self.assertIn('LC tank', p.text('summary'))
         res = packs.verify('class_b', selftest=False)
         self.assertEqual(res['status'], 'ok', res['errors'])
         self.assertEqual(p.manifest['license'], 'MIT')
@@ -95,7 +96,7 @@ class Registry(unittest.TestCase):
         self.addCleanup(packs.CORE_RESOURCES.pop, 'unit_test_rows', None)
         self.assertEqual([x.owner for x in packs.collect('unit_test_rows')], ['core'])
         magnets = [c.owner for c in packs.collect('magnets', 'schematic')]
-        self.assertEqual(magnets, ['class_b'])
+        self.assertEqual(magnets, ['class_b', 'hegazi'])
 
     def test_duplicates_shadow_and_are_listed(self):
         (self.tmp / 'schematic').mkdir()
@@ -153,10 +154,10 @@ class Cli(unittest.TestCase):
     def test_list_info_verify(self):
         code, out, _ = launch('pack', 'list')
         self.assertEqual(code, 0)
-        self.assertEqual([p['id'] for p in out['packs']], FAMILIES)
+        self.assertEqual({p['id'] for p in out['packs']}, set(FAMILIES + LAYOUTS))
         self.assertEqual(out['roots'][-1]['source'], 'bundled')
         code, out, _ = launch('pack', 'info', 'class_b')
-        self.assertEqual((code, out['manifest']['catalog']), (0, 'family'))
+        self.assertEqual((code, out['manifest']['catalog']), (0, 'reference_baseline'))
         code, out, _ = launch('pack', 'verify', 'class_b')
         self.assertEqual((code, out['status'], out['checks']['selftest']), (0, 'ok', 'ok'))
         code, _, err = launch('pack', 'info', 'nosuch')
@@ -176,7 +177,7 @@ class Cli(unittest.TestCase):
         self.assertEqual((code, out), (0, []))
         code, out, _ = launch('pack', 'install', str(zp), '--to', str(root), env=env)
         self.assertEqual((code, out['id']), (0, 'class_b'))
-        code, out, _ = launch('catalog', env=env)
+        code, out, _ = launch('baselines', env=env)
         self.assertEqual([f['id'] for f in out], ['class_b'])
         code, out, err = launch('pack', 'install', str(zp), '--to', str(root), env=env)
         self.assertEqual(code, 2)                              # already installed
@@ -211,7 +212,7 @@ class Cli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue((root / 'schematic' / 'newfam' / 'pack.json').is_file())
 
-    def test_layout_pack_is_not_usable_in_this_release(self):
+    def test_layout_pack_is_usable(self):
         root = self.tmp / 'root'
         lay = root / 'layout' / 'class_b'
         (lay / 'templates').mkdir(parents=True)
@@ -224,15 +225,15 @@ class Cli(unittest.TestCase):
         with PackEnv(root, bundled=True):
             self.assertIsNotNone(packs.get('class_b.layout'), packs.errors())
             res = packs.verify('class_b.layout')
-            self.assertEqual(res['status'], 'failed')
-            self.assertTrue(any('not part of this release' in e for e in res['errors']))
+            self.assertEqual(res['status'], 'ok', res['errors'])
+            self.assertTrue(res['checks']['layout'])
 
 
 class SchematicSelftest(unittest.TestCase):
     def test_bundled_selftest_passes(self):
         st = packs.schematic_selftest(packs.get('class_b'))
         self.assertEqual(st['status'], 'ok', st)
-        self.assertEqual([c['id'] for c in st['cases']], ['nmos-demo_a', 'tail-demo_a'])
+        self.assertEqual([c['id'] for c in st['cases']], ['nmos-demo_a', 'tail-demo_a', 'cmos-demo_a'])
 
     def test_mismatch_is_reported(self):
         tmp = _tmp()

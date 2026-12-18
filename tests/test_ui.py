@@ -16,14 +16,14 @@ from vco_studio.ui import StudioApp, read_json, register_definitions, runtime_ro
 
 class UIDataTests(unittest.TestCase):
     def test_real_catalog_controls_and_networks(self):
-        self.assertEqual([f['id'] for f in catalog.list_families()], ['class_b'])
-        for family in catalog.list_families():
+        self.assertEqual({f['id'] for f in catalog.list_studio_families()}, {'class_b','du','guo','hegazi','lim','murphy'})
+        for family in catalog.list_studio_families():
             for entry in family['variants']:
                 variant = catalog.get_variant(family['id'], entry['id'])
                 before = copy.deepcopy(variant)
                 controls = register_definitions(variant)
                 self.assertIn('main', controls)
-                self.assertEqual(set(controls), {'main'})
+                self.assertLessEqual(set(controls), {'main', 'aux'})
                 overview = concept_model(variant)
                 original = {item['name']: item for item in variant['graph']['instances']}
                 for item in overview['components']:
@@ -88,20 +88,22 @@ class ActualTkTests(unittest.TestCase):
             self.fail('Timed out waiting for UI condition')
 
     def test_actual_family_tabs_and_project_roundtrip(self):
-        for family in catalog.list_families():
+        for family in catalog.list_studio_families():
             self.app._choose_family(family['id'])
             for i, entry in enumerate(family['variants']):
                 self.app.variant_box.current(i)
                 self.app._choose_variant()
                 self.root.update()
                 self.assertEqual(self.app.variant_id.get(), entry['id'])
-                self.assertEqual(set(self.app.register_vars), {'main'})
+                expected = register_definitions(catalog.get_variant(family['id'], entry['id']))
+                self.assertEqual(set(self.app.register_vars), set(expected))
                 self.assertEqual(self.app.pages.select(), str(self.app.topology))   # a structure opens on its topology
                 self.root.update()
                 self.assertTrue(self.app.viewer.canvas.find_all())
                 self.assertEqual(self.app.viewer.cell_name, self.app.viewer.design['top'])
                 top = self.app.viewer.design['cells'][self.app.viewer.design['top']]
-                self.assertEqual('MB' in {i['name'] for i in top['instances']}, entry['id'] == 'tail')
+                if family['id'] == 'class_b':
+                    self.assertEqual('MB' in {i['name'] for i in top['instances']}, entry['id'] == 'tail')
                 p = self.app.collect_project()
                 p['registers']['main'] = {'bits':3,'value':2}
                 p['tools'] = {'spectre':'/explicit/solver'}
@@ -131,7 +133,7 @@ class ActualTkTests(unittest.TestCase):
     def test_page_order_guide_and_advanced_tools(self):
         app = self.app
         titles = [app.pages.tab(t, 'text') for t in app.pages.tabs()]
-        self.assertEqual(titles, ['Topology', 'Circuit graph', 'Devices and nets', 'Advanced tools (optional)'])
+        self.assertEqual(titles, ['Topology', 'Circuit graph', 'Devices and nets', 'Advanced tools (optional)', 'Design hand-off'])
         self.assertEqual(app.pages.select(), str(app.topology))
         self.assertFalse(hasattr(app, 'concept'))                       # the concept diagram is gone
         app.load_example()
