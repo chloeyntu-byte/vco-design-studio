@@ -3,7 +3,6 @@
   "family": "class_b",
   "variant": "nmos",
   "binding": "demo_a",
-  "switch_device": "nmos",
   "parameters": {
     "vdd": 1.0,
     "vdc": 0.5,
