@@ -96,7 +96,7 @@
     },
     "forced": {
       "type": "object",
-      "description": "present only when a design with an unsupported layout feature, or whose PDK misses the layout capability (launch pdk check --purpose layout), was handed over with --force",
+      "description": "present only when a design the external layout tool may not support was handed over with --force",
       "required": ["forced", "reason", "gaps"],
       "properties": {"forced": {"const": true}, "reason": {"type": "string"}, "gaps": {"type": "array"},
                      "pdk": {"type": "object", "properties": {"id": {"type": ["string", "null"]}, "missing": {"type": "array"}}}}

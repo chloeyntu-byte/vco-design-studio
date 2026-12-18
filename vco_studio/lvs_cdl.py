@@ -4,7 +4,7 @@ Single-schematic flow (docs/SCHEMATIC.md "LVS source"): the generated graph alre
 outside the magnetic cells (fabrication.py), so the CDL is the packaged hierarchy with
 - cell names as the native schematic export writes them (<TOP>, <TOP>_<SUB>),
 - PDK devices as X-calls with the binding's CDL model / terminal order / parameter names (the PDK
-  `source.added` declares them as primitives, as for the native auCdl netlist),
+  the PDK's LVS source declarations declare them as primitives, as for the native auCdl netlist),
 - every inductor cell (IND_*: ideal L, winding loss R, mutual K) as a port-only black box,
 - every graph port kept, including a port no device uses (class_b VDC): Calibre drops an unconnected source
   port when the layout has no such pin and matches it when the layout has an isolated pin (measured).
@@ -23,7 +23,11 @@ from pathlib import Path
 from .common import sha256, write_json
 from .modules import base_role
 
-PIN_TEXT_LAYERS = [('BBPIN%d' % k, 130 + k, 'metal%d' % k) for k in range(1, 10)] + [('BBPINAP', 126, 'metal10')]
+def pin_text_layers(binding):
+    """[(layer name, layer number, connect layer)] of the black-box port text layers, from the binding's
+    ``lvs.pin_text_layers`` (a list of [name, number, connect_layer]); empty when the binding does not declare them."""
+    rows = ((binding or {}).get('lvs') or {}).get('pin_text_layers') or []
+    return [(str(r[0]), int(r[1]), str(r[2])) for r in rows]
 _SUFFIX = [(1e12, 'T'), (1e9, 'G'), (1e6, 'MEG'), (1e3, 'K'), (1.0, ''), (1e-3, 'm'), (1e-6, 'u'), (1e-9, 'n'),
            (1e-12, 'p'), (1e-15, 'f'), (1e-18, 'a')]
 
@@ -73,10 +77,10 @@ def build(packaged, binding, cell='VCO_DUT'):
     overrides = sorted({g['name'] + '/' + i['name'] for g in graphs for i in g['instances'] if i.get('model_override')})
     lines += ['* LVS source netlist (CDL) written by vco_studio.lvs_cdl from the packaged graph',
               '* top %s; inductor cells are port-only black boxes (declare them with the companion LVS BOX file)' % top,
-              '* PDK devices are X-calls: include $PDK/Calibre/lvs/source.added before this file']
+              '* PDK devices are X-calls: include the PDK LVS device declarations (source netlist include) before this file']
     if any((roles.get(i.get('binding_role') or i['role'], {}).get('cdl') or {}).get('mos_primitive')
            for g in graphs for i in g['instances']):
-        lines[-1] = '* PDK X-calls require $PDK/Calibre/lvs/source.added; logic MOS use native primitives'
+        lines[-1] = '* PDK X-calls require the PDK LVS device declarations; logic MOS use native primitives'
     if overrides:
         lines.append('* simulated with program-built models, LVS uses the PDK device of the role: ' + ', '.join(overrides[:6]) + (' ...' if len(overrides) > 6 else ''))
     lines.append('')
@@ -147,25 +151,29 @@ def build(packaged, binding, cell='VCO_DUT'):
             'mos_models': {'schema': 'vco.layout.mos_models.v1', 'cell': top, 'devices': flat}}
 
 
-def svrf_fragment(result):
-    """Calibre SVRF: black boxes + pin-text port layers (M1..M9, AP), with each cell's port list."""
+def svrf_fragment(result, binding=None):
+    """Calibre SVRF: black boxes + the binding's pin-text port layers (``lvs.pin_text_layers``), with each cell's
+    port list."""
+    layers = pin_text_layers(binding)
     out = ['// LVS black boxes for the magnetic cells (written by vco_studio.lvs_cdl).',
            '// Append inside a tvf::VERBATIM { } block of a TVF LVS deck.',
            '// Ports: a black-box port is a pin-purpose text/polygon on one of the layers below, overlapped by',
            '// parent metal of the same layer (measured CORRECT; plain LVS BOX or a drawing-layer port fails).']
-    for name, num, conn in PIN_TEXT_LAYERS:
+    if not layers:
+        out.append('// No pin-text layers declared: add lvs.pin_text_layers ([name, number, connect layer] rows) to the binding.')
+    for name, num, conn in layers:
         out.append('LAYER %s %d' % (name, num))
     for box in result['black_boxes']:
         out.append('// %s ports: %s' % (box['cell'], ' '.join(box['ports'])))
         out.append('LVS BOX BLACK %s' % box['cell'])
-    for name, num, conn in PIN_TEXT_LAYERS:
+    for name, num, conn in layers:
         out.append('LVS BLACK BOX PORT %s %d %s' % (name, num, conn))
     return '\n'.join(out) + '\n'
 
 
 def decap_from(source):
-    """The layout's DECAP configuration (engine/frame.decap receipt) from a dict, a layout receipt / job JSON file /
-    ``launch layout ring`` receipt (key ``decap``), a split interface file (vco.interface.v1 ``active.decap``, api 1.12)
+    """The layout's DECAP configuration (external layout receipt) from a dict, a layout receipt / job JSON file /
+    external layout tool receipt (key ``decap``), a split interface file (vco.interface.v1 ``active.decap``, api 1.12)
     or None."""
     if source is None:
         return None
@@ -279,7 +287,7 @@ def apply_decap(packaged, binding, decap):
 def write(generated, out, cell='VCO_DUT', svrf=None, allow_ideal=False, decap=None, hierarchy=None):
     """Write <out> (CDL), <svrf> (default <out stem>.lvsbox.svrf) and <out stem>.hcells for a generated dir.
 
-    ``decap``: the layout's DECAP configuration (engine/frame.decap receipt, or a layout receipt file holding it):
+    ``decap``: the layout's DECAP configuration (an external layout receipt or a file holding it):
     the DECAP subcircuit and its instances follow the drawn columns (:func:`apply_decap`).
     ``hierarchy``: 'split' writes the Active_TOP / Passive_TOP hierarchy (hierarchy.split_packaged: <TOP> = the two
     instances, <TOP>_ACTIVE with one port per connection point, <TOP>_PASSIVE a black box, CT_<REG> ports B<k>_P/N);
@@ -338,7 +346,7 @@ def write(generated, out, cell='VCO_DUT', svrf=None, allow_ideal=False, decap=No
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(res['text'])
     svrf = Path(svrf) if svrf else out.with_suffix('.lvsbox.svrf')
-    svrf.write_text(svrf_fragment(res))
+    svrf.write_text(svrf_fragment(res, binding))
     hcells = out.with_suffix('.hcells')
     hcells.write_text(''.join('%s %s\n' % (c, c) for g, c in res['hierarchy'].items() if c != res['top']))
     names_path = out.with_suffix('.names.json')

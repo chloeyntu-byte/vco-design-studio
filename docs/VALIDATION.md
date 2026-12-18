@@ -1,4 +1,17 @@
-# Public release validation (v1.2.1)
+# Public release validation
+
+## v1.3.0
+
+- `VCO_STUDIO_PYTHON=<python-3.11> ./tools/check.sh` with a private X display and without `DISPLAY`: all tests pass
+  (optional installed-tool contracts and, without a display, the GUI tests are skipped).
+- Native checks on a licensed Virtuoso / Spectre installation with a real PDK (not shipped): class_b nmos and
+  hegazi tail exported flat and as the logical split; schematic check 0 errors; the native auCDL is connectively
+  identical to the Studio's source netlist (control bits `MAIN<k>` by the documented mapping); the TB Generator
+  request drove `MAIN<3:0>` through its register bus and wrote schematic, config and maestro of one cell.
+- Structure packs: the six schematic packs verify and pass their self-tests; the split cells, pin order, views and
+  config maps match the reference export.
+
+## v1.2.1
 
 Validation used Python 3.11.15, Tk 8.6 and NumPy on Linux (CentOS 7 / glibc 2.17), in a clean clone with its own
 HOME, TMPDIR and PATH. No Cadence tool, no Spectre run, no Virtuoso session, no Flux Studio and no magnetic fitting

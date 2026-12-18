@@ -41,7 +41,7 @@ The main notebook has four pages, in this order; a newly chosen structure opens 
 
 ## Side panel
 
-The **Design** page holds the topology variant, operating point, tuning controls, tuning-array construction and
+The **Design** page holds the topology variant, design frequency, tuning controls, tuning-array construction and
 the output target. **Tuning array units** shows the actual bound parameter names and bit-zero values for the switch,
 capacitor and bias resistor. Choose an explicit parameter or edit its unit value, or select **Auto** to restore the
 construction's sizing rules. Switch masters are selected under **Device binding**. The **Ideal passive configuration**

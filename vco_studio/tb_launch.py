@@ -122,7 +122,7 @@ def build_request(generated, output, classified, work, *, runtime=None, lock=Non
                   library_path=work['library_path'], dut=dict(lib=lib, cell=cell, view='schematic',
                   symbol_view='symbol'), maestro=dict(lib=lib, cell=cell + '_TB', view='maestro',
                   test='HB_OSCILLATOR'), ports=ports, buses=buses, supplies=supplies, controls=controls,
-                  registers=reg_rows, variables=variables, models=binding.get('model_includes', []),
+                  registers=reg_rows, variables=variables, models=_model_rows(binding),
                   temperature_c=float(parameters.get('temp_c', 27)), corners=[],
                   analysis=dict(frequency_hz=_voltage(parameters, 'frequency_guess_ghz') * 1e9,
                                 harmonics=15, offsets_hz=[10000.]))
@@ -131,6 +131,19 @@ def build_request(generated, output, classified, work, *, runtime=None, lock=Non
     if lock:
         result['lock_command'] = lock
     return result
+
+
+def _model_rows(binding):
+    """Model includes as the TB Generator reads them: {'path'} plus 'section' only when it is a non-empty string."""
+    from .site import ROOT
+    rows = []
+    for item in binding.get('model_includes', []):
+        item = {'path': item} if isinstance(item, str) else item
+        row = {'path': str(item['path']).replace('@repo', str(ROOT))}
+        if isinstance(item.get('section'), str) and item['section']:
+            row['section'] = item['section']
+        rows.append(row)
+    return rows
 
 
 def apply_native_control_ports(spec, receipt):

@@ -1,8 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "vco.layout.decap.v1",
-  "title": "DECAP configuration drawn by the layout (layout-receipt.json `decap`, engine/frame.decap)",
-  "description": "Written by vco_studio/layout/engine/frame.py decap(); read by vco_studio.lvs_cdl.decap_from (LVS source, `schematic cdl --decap-from`, api.decap_config). The layout decides the DECAP from its free space: `rows` equal units per column, one top-level instance per drawn column (`instances`), count = rows x columns. Fields are only added within v1.",
+  "title": "DECAP configuration drawn by an external layout tool (its layout receipt `decap`)",
+  "description": "Written by the external layout tool; read by vco_studio.lvs_cdl.decap_from (LVS source, `schematic cdl --decap-from`, `native export --decap-from`). The layout decides the DECAP from its free space: `rows` equal units per column, one top-level instance per drawn column (`instances`), count = rows x columns. Fields are only added within v1.",
   "type": "object",
   "required": [
     "schema",

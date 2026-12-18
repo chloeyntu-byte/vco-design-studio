@@ -348,7 +348,7 @@ def _kind(cell):
         return 'nmos' if m.group(1) == 'n' else 'pmos'
     if any(k in low for k in ('mom', 'mim', 'cap')) and 'moscap' not in low and 'var' not in low:
         return 'cap'
-    if any(k in low for k in ('res', 'rpo', 'poly')) or re.fullmatch(r'r[a-z]{2,6}', toks[0] or ''):
+    if any(k in low for k in ('res', 'poly')) or re.fullmatch(r'r[a-z]{2,6}', toks[0] or ''):
         if not any(x in low for x in ('mos', 'fet', 'cap', 'mom', 'mim', 'ind')):
             return 'res'
     return None
@@ -393,7 +393,7 @@ def guess(cells):
     gm_key = lambda c: (not _rf(c.lower()), _tier_rank(c), len(c), c)            # noqa: E731
     sw_key = lambda c: (_tier_rank(c), not _rf(c.lower()), len(c), c)            # noqa: E731
     cap_key = lambda c: (nt_rank(c), not _rf(c.lower()), len(c), c)               # noqa: E731
-    res_key = lambda c: (nt_rank(c), not any(k in c.lower() for k in ('res', 'rpo', 'poly')), len(c), c)  # noqa: E731
+    res_key = lambda c: (nt_rank(c), not any(k in c.lower() for k in ('res', 'poly')), len(c), c)  # noqa: E731
     out = {'gm': {}, 'array': {}}
     for slot in ('nmos', 'pmos'):
         c = best(slot, gm_key)

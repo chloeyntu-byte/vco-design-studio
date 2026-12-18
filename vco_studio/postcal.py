@@ -57,9 +57,20 @@ def split_ports(deck):
     return ports
 
 
+def register_bits(ports, register):
+    """{bit: deck spelling} of a control word's top-level nets: the Studio's ``MAIN_B0`` form or the native bus
+    member forms ``MAIN<0>`` / ``MAIN\\<0\\>`` (docs/NAMING.md)."""
+    reg = re.escape(register.upper())
+    out = {}
+    for pin in ports:
+        m = re.fullmatch(reg + r'_B(\d+)', pin) or re.fullmatch(reg + r'\\?<(\d+)\\?>', pin)
+        if m:
+            out[int(m[1])] = pin
+    return out
+
+
 def register_width(ports, register, optional=False):
-    prefix = register.upper() + '_B'
-    bits = sorted(int(pin[len(prefix):]) for pin in ports if re.fullmatch(prefix + r'\d+', pin))
+    bits = sorted(register_bits(ports, register))
     if bits != list(range(len(bits))) or (not bits and not optional):
         raise ValueError('Missing or noncontiguous ' + register + ' bits')
     return len(bits)
@@ -91,7 +102,8 @@ def bias_fixture(project):
         for bit in range(entry['bits']):
             name = f'V_{register}_{bit}'
             voltage = (vdd if vdd_bank is None else vdd_bank) * ((entry['value'] >> bit) & 1)
-            lines.append(f'{name} ({register.upper()}_B{bit} 0) vsource dc={voltage:.12g}')
+            net = project.get('bit_nets', {}).get(register, {}).get(bit, f'{register.upper()}_B{bit}')
+            lines.append(f'{name} ({net} 0) vsource dc={voltage:.12g}')
             saves.append(name + ':p')
     return lines, saves
 
@@ -118,10 +130,10 @@ def solve(dest, deck, fixture, timeout, kind='hb_pn'):
     (dest / 'dut.scs').write_text(deck)
     (dest / 'tb.scs').write_text('simulator lang=spectre\ninclude "dut.scs"\n' + fixture)
     solver, lock = site.spectre(), site.load().get('sim_lock_command')
-    if not solver or not lock:
-        raise ValueError('Spectre and sim_lock_command must be available in the site profile')
+    if not solver:
+        raise ValueError('Spectre must be available in the site profile')
     argv = [solver, '-64', 'tb.scs', '+mt=1', '-format', 'psfascii', '-raw', 'psf', '+log', 'spectre.log']
-    cmd = list(lock) + wrap_env(argv, site.cadence_env(), 'postcal')
+    cmd = list(lock or []) + wrap_env(argv, site.cadence_env(), 'postcal')
     outcome = run_bounded(cmd, dest, timeout, dest / 'stdout.log', solver_kind=kind)
     if outcome['exit_code'] or outcome['stop_reason']:
         raise ValueError('Spectre: ' + str(outcome['stop_reason'] or outcome['exit_code']))
@@ -339,6 +351,7 @@ def main(argv=None):
         main_code, aux, pre, guess, vdc = job
         name = f'm{main_code:02d}-a{aux:02d}'
         project = project_for(args.vdd, vdc, args.temp, main_code, aux, widths)
+        project['bit_nets'] = {reg: register_bits(ports, reg) for reg in widths if widths[reg]}
         if vdd_bank is not None:
             project['parameters']['vdd_bank'] = vdd_bank
         dest = args.output / name

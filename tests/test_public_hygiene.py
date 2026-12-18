@@ -1,14 +1,13 @@
-"""Guard the public source, pack data and documentation against process identifiers."""
+"""Guard the public source, pack data and documentation against design-rule identifiers (rule-ID shaped tokens).
+Vendor-specific names are checked by the release gate outside this repository."""
 from pathlib import Path
 import re
 import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-ALLOW = ROOT / '.layout-hygiene-allow'
+ALLOW = ROOT / '.hygiene-allow'
 RULE_ID = re.compile(r'\b[A-Z]{2,4}\.[A-Z]{1,2}\.[0-9]+\b')
-LAYERS = re.compile(r'\b(?:CTM|CBM|RPO|DNW)\b', re.IGNORECASE)
-DEVICE_PREFIX = re.compile(r'(?:\b(?:mimcap|nch_|pch_|rppoly|crtmom|rf_lvt)|_mac)', re.IGNORECASE)
 
 
 def files():
@@ -20,7 +19,7 @@ def files():
 
 
 class PublicHygiene(unittest.TestCase):
-    def test_no_process_rule_names_layers_or_device_prefixes(self):
+    def test_no_design_rule_ids(self):
         allowed = {tuple(line.split('\t', 1)) for line in ALLOW.read_text(encoding='utf-8').splitlines()
                    if line and not line.startswith('#')}
         findings = []
@@ -33,7 +32,7 @@ class PublicHygiene(unittest.TestCase):
                 continue
             relative = path.relative_to(ROOT).as_posix()
             for number, line in enumerate(source.splitlines(), start=1):
-                matches = {m.group() for pattern in (RULE_ID, LAYERS, DEVICE_PREFIX) for m in pattern.finditer(line)}
+                matches = {m.group() for pattern in (RULE_ID,) for m in pattern.finditer(line)}
                 if matches and (relative, line.strip()) not in allowed:
                     findings.append('%s:%d: %s' % (relative, number, ', '.join(sorted(matches))))
         self.assertEqual(findings, [], '\n'.join(findings))

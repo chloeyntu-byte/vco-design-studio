@@ -510,7 +510,11 @@ def prepare_isf(generated, output, *, open_ui=False, gm=None, native_binding=Non
                if key in profile}
     runtime['min_free_bytes'] = max(2 * 1024**3, runtime.get('min_free_bytes', 0))
     receipt = execute("simulator('spectre)\n" + body, export/'native', str(source_cds), dutlib, runtime=runtime)
-    receipt['connectivity'] = native._verify_readback(export, expected, graph, mapping)
+    from .schematic_bus import control_ports, drawing_graph, member_aliases
+    from .tb_launch import apply_native_control_ports
+    receipt['connectivity'] = native._verify_readback(export, expected, drawing_graph(graph), mapping)
+    # the DUT's control words are OA buses (MAIN<n:0>); the fixture spec follows its member names
+    receipt.update(control_ports=control_ports(graph), control_bit_aliases=member_aliases(graph))
     _write(export/'export-receipt.json', receipt)
     cds = output/'source-cds.lib'
     cds.write_text('INCLUDE '+json.dumps(str(source_cds))+'\nDEFINE '+dutlib+' '+json.dumps(str(dutpath))+'\n')
@@ -522,6 +526,7 @@ def prepare_isf(generated, output, *, open_ui=False, gm=None, native_binding=Non
     elif completeness in ('L-b', 'L-c'):
         spec = tbgen.from_design_lab(generated, dut=dut, workspace=output, cds_lib=cds,
                                      library_path=output/'oa'/tblib, maestro=maestro, completeness=completeness)
+        apply_native_control_ports(spec, receipt)
         spec['runtime'] = runtime
         _write(output/'tbgen-spec.json', spec)
         prepared = tbgen.materialize(spec)
@@ -535,9 +540,12 @@ def prepare_isf(generated, output, *, open_ui=False, gm=None, native_binding=Non
     api = _module('isf', 'isf_tool.api')
     overrides = dict(extensions=dict(tbgen_spec=dict(runtime=runtime)))
     if gm:overrides['gm']=dict(target_instance=gm)
+    isf_spec = tbgen.from_design_lab(generated, dut=dut, workspace=output, cds_lib=cds,
+                                     library_path=output/'oa'/tblib, maestro=maestro, completeness='L-b')
+    apply_native_control_ports(isf_spec, receipt)
     response=api.prepare_from_design_lab(str(generated),workspace=str(output),dut=dut,
             cds_lib=str(cds),library_path=str(output/'oa'/tblib),maestro=maestro,
-            tbgen_root=str(tbroot),overrides=overrides)
+            tbgen_root=str(tbroot),overrides=overrides,tbgen_spec=isf_spec)
     _write(output/'isf-prepare.json',response)
     result=dict(schema='vco.isf-handoff.v1',tool='isf',status=response['status'],prepare=response,output=str(output),completeness=completeness)
     if response['status'] == 'ready':
