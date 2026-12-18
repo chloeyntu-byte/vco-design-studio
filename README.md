@@ -73,7 +73,7 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 ./launch gui --runtime ../vco-runtime
 ```
 
-Choose **Load example**, inspect the graph and click **Generate circuit files**. This writes a new design under the selected runtime directory; it does not run a simulator. The example has fictional device names and geometry. Its placeholder include defines no working semiconductor models.
+Choose **Load example**, inspect the graph and click **Generate**. This writes a new design under the selected runtime directory; it does not run a simulator. The example has fictional device names and geometry. Its placeholder include defines no working semiconductor models.
 
 The same example from the CLI:
 
@@ -94,7 +94,7 @@ The window has a header with the global actions (**Structure packs**, **Passive 
 
 - **Side panel, Design**: topology variant, design frequency, tuning controls, tuning array units (the scaling
   parameter of each device with its real name and value), ideal passive configuration (L, Q) and the output
-  target. **Generate circuit files** is the main action; **Build in native workspace** runs the native build.
+  target. **Generate** writes circuit files and builds native cells when a work library and Virtuoso are available.
 - **Side panel, Device binding**: **Library and PDK detection** (work library, registered PDKs, device discovery) is
   folded behind one button with a one-line summary; the device rows (grouped by circuit module), model files and the
   **Device parameter mapping** table stay visible.
@@ -128,9 +128,9 @@ Real structure packs go into a directory listed in `packs_dirs` or `$VCO_PACKS_P
 The Studio finds the workspace mapping by itself: a `cds.lib`, `cds.lib.<x>` or `cds_<x>.lib` in the folder holding
 the Studio folder, in the Studio folder or in the current directory (only when none is found do you pick one). An
 INCLUDEd mapping file that is missing or that you may not read (for example a colleague's) is skipped with a note;
-only the library you choose has to be readable. When no registered binding declares the technology library, that
-library becomes the device library of a new PDK: the device rows are filled from its cells and a model file near it is
-proposed; after **Resolve terminals and CDF** the binding is saved under `~/.vco-design-studio/bindings` and locked.
+only the library you choose has to be readable. Loading the mapping registers newly discovered PDKs in the
+background. Choose a work library to recognize its PDK, load its models and lock the binding. On first use, the
+Studio reads terminal and CDF mappings in Virtuoso when available. The file picker opens if no model file is found.
 
 Devices are chosen **per circuit module**: gm core (nmos, pmos), main capacitor array (switch, capacitor, bias
 resistor), aux capacitor array (the main array's devices unless you separate it) and the inductor / transformer, which
@@ -145,17 +145,15 @@ Details: [docs/BINDINGS.md](docs/BINDINGS.md) "Devices by module".
 Without a configured native runtime profile the Studio uses the `virtuoso` (and `ocean`) your shell finds on `PATH` or
 under `$CDSHOME`; a profile is only needed for another Virtuoso or an environment script.
 
-Pick an existing library of your Virtuoso workspace as the project's **work library** (Device binding page: **Choose
-cds.lib…**, then the library from the list; or `launch worklib set`). The Studio reads which technology library it is
-attached to and locks the registered binding that declares that name in `technology` or `pdk.aliases`: the match uses
-only your own bindings, nothing is built in. Loading another PDK afterwards asks first. Native builds then create
-the new cells in that library (cells that already exist are replaced only after you confirm, or with
-`--overwrite`), and `launch native export` without `--library` uses it. When no binding matches, **New PDK:
-onboard…** starts the onboarding with the workspace preset.
+Pick an existing library as the project's **work library** (Device binding page, **Choose cds.lib…**, then the
+library from the list). Use `launch worklib bind --cds-lib F --library L` to recognize and register its PDK from the
+command line. Use `launch worklib set` to store the work library in a project JSON. PDK names match regardless of
+case, and choosing a different binding after locking asks for confirmation.
 
-The attachment is read from the library files at once; **Check with Virtuoso** confirms it with a read-only batch
-that is started only through your native runtime profile, under the site `sim_lock_command` prefix if you set one
-(then the check runs only when you press the button, because it may have to wait for a free slot).
+The attachment is read from the library files immediately and checked by a read-only Virtuoso batch in the
+background. The batch uses the site `sim_lock_command` when configured. **Generate** uses the selected work
+library for native construction, protects existing cells with a confirmation, and reports why native construction
+was skipped when necessary. `launch native export` without `--library` also uses the project's work library.
 The Flux hand-off carries the workspace, `cds.lib` and library (`TFGEN_WORKSPACE`, `TFGEN_CDS_LIB`,
 `TFGEN_LIBRARY`): Flux Studio v1.3.1 or later opens that library by itself; v1.3.0 works but does not load the library
 automatically. `examples/make_work_library.py` writes a fictional example workspace (library `MY_VCO_LIB` attached to

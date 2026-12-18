@@ -97,8 +97,9 @@ and `./launch pdk check demo_a --purpose simulate` exits 2 (`models.content`: th
    `launch generate p.json --output gen/`. A spec with `"pdk": "mypdk"` runs the spec-driven flow. A new PDK has no
    measured lookup: selection says so and lists the installed structures; coefficients fall back to their defaults.
 
-The Studio **Device binding** page does the same: pick a registered PDK and **Load** it, or **Discover devices** in a
-workspace and **Resolve terminals and CDF**, **Merge into registered binding** (shows the diff) and **Check capabilities**.
+In the Studio, choose a work library on the **Device binding** page to recognize and register its PDK.
+Use **Discover devices**, **Resolve terminals and CDF**, **Merge into registered binding** and **Check capabilities**
+to review or refine the device mapping.
 Its device rows are grouped by circuit module (gm core, main and aux capacitor array); a module whose device differs
 from the global role is stored in `module_roles` (`pdk resolve --roles` accepts the same keys, `"switch@array"`).
 
@@ -112,10 +113,11 @@ tier; the array switch prefers the lvt tier, then RF. A capacitor (`mom`, `mim`,
 suffix, RF first; a resistor prefers `3t`. The aux array starts as the main array. Each MOS row's Vt list offers the
 tiers that exist for the same cell name.
 
-A work library of the workspace (Device binding page, **Work library**; [WORK_LIBRARY.md](WORK_LIBRARY.md)) whose
-technology library no registered binding declares offers **New PDK: onboard…**, which starts this procedure with the
-workspace preset. Once the binding declares the technology library (`technology` or `pdk.aliases`), the work library
-locks it.
+Model discovery follows the technology library's real path and looks for sectioned `.scs` and `.lib` decks
+near it, including `models`, `model`, `spectre` and `hspice` directories. It prefers `tt` and uses nominal
+sections matching CDF device models when it can identify them. Legacy Studio example includes in the user registry
+are replaced when a PDK model is found. The original is kept as `<binding>.json.bak-YYYYMMDD-HHMMSS`.
+Choose a model in the file picker if discovery cannot resolve it.
 
 ### Parameter recognition
 

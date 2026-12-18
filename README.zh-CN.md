@@ -67,7 +67,7 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 ./launch gui --runtime ../vco-runtime
 ```
 
-点击 **Load example** 查看拓扑图和电路图，再点击 **Generate circuit files**。程序会在所选运行目录下创建电路文件，不启动仿真。示例中的器件名和尺寸为虚构数据；占位 include 不定义可工作的半导体模型。
+点击 **Load example** 查看拓扑图和电路图，再点击 **Generate**。程序会在所选运行目录下创建电路文件，不启动仿真。示例中的器件名和尺寸为虚构数据；占位 include 不定义可工作的半导体模型。
 
 也可使用 CLI：
 
@@ -86,8 +86,7 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 窗口由页眉（全局操作 **Structure packs**、**Passive structures…**、**Open project**、**Save project**）、结构家族按钮行、
 左侧设置面板和右侧四个页面组成，详见 [docs/UI.md](docs/UI.md)。界面文字为英文。
 
-- **左侧 Design 页**：拓扑变体、设计频率、调谐码、调谐阵列单元（每个器件变化的参数、真实参数名和当前值）、理想无源配置（L、Q）和输出目标。主操作是 **Generate circuit files**，
-  **Build in native workspace** 执行原生构建。
+- **左侧 Design 页**：拓扑变体、设计频率、调谐码、调谐阵列单元（每个器件变化的参数、真实参数名和当前值）、理想无源配置（L、Q）和输出目标。**Generate** 生成电路文件，并在已选工作库且 Virtuoso 可用时构建原生 cell。
 - **左侧 Device binding 页**：库与 PDK 识别（工作库、已注册 PDK、器件发现）收在 **Library and PDK detection** 按钮里，
   平时只显示一行摘要；按电路模块分组的器件行、模型文件和 **Device parameter mapping** 器件参数映射表直接显示。
 - **Topology**（第一页；新选的结构停在这里）：按论文画法画出的变体，标注就是原理图实例路径。**Structure notes…**
@@ -116,9 +115,8 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 
 Studio 会自己找工作区的库定义文件：在 Studio 文件夹所在的目录、Studio 文件夹本身或当前目录里找 `cds.lib`、`cds.lib.<x>`
 或 `cds_<x>.lib`，找不到才需要手动选。被 INCLUDE 的库定义文件如果不存在或没有读权限（比如同事的），会跳过并给出提示，
-只要你选的那个库能访问即可。如果没有已注册的绑定声明这个工艺库，就把这个工艺库当作新 PDK 的器件库：按它的 cell
-自动填好器件行，并给出附近找到的模型文件；点 **Resolve terminals and CDF** 后，绑定保存到 `~/.vco-design-studio/bindings`
-并锁定。
+只要你选的那个库能访问即可。加载库定义后会在后台登记新发现的工艺库。选择工作库后，Studio 自动识别并锁定 PDK，
+Virtuoso 可用时首次使用该 PDK 会读取端子和 CDF。找不到模型时会打开文件选择窗口。
 
 器件**按电路模块**选择：gm 核心（nmos、pmos）、主电容阵列（开关、电容、偏置电阻）、辅助电容阵列（默认与主阵列相同，
 勾选后可单独选）、电感 / 变压器（固定为 analogLib 的理想电感，结构在 **Passive structures…** 里选）；理想电容、理想电阻
@@ -130,15 +128,14 @@ Studio 会自己找工作区的库定义文件：在 Studio 文件夹所在的�
 没有配置 native runtime profile 时，Studio 使用你的 shell 在 `PATH` 或 `$CDSHOME` 下找到的 `virtuoso`（和 `ocean`）；
 只有要用另一套 Virtuoso 或环境脚本时才需要 profile。
 
-在 Virtuoso 工作区里选一个已有的库作为项目的**工作库**（Device binding 页：**Choose cds.lib…**，再从列表中选库；或用
-`launch worklib set`）。Studio 读出这个库挂接的工艺库，并锁定在 `technology` 或 `pdk.aliases` 中声明了这个名字的
-已注册绑定：匹配依据只来自你自己的绑定，程序不内置任何工艺名。锁定后再换别的 PDK 会先询问。之后原生构建把新 cell
-写进这个库（库里已有的同名 cell 只有在你确认或加 `--overwrite` 后才会被替换），`launch native export` 不给
-`--library` 时也写进它。没有绑定匹配时，面板出现 **New PDK: onboard…**，以该工作区进入新 PDK 接入流程。
+在 Device binding 页选择 **Choose cds.lib…** 并从列表选工作库。命令行可用
+`launch worklib bind --cds-lib F --library L` 识别并登记 PDK，用 `launch worklib set` 将工作库写入项目。
+工艺库名、器件库名和别名的匹配忽略大小写。锁定后换用其他 PDK 会先询问。
 
-挂接关系先从库文件中直接读取；**Check with Virtuoso** 再用只读批处理核对，Virtuoso 只通过你的 native runtime profile
-启动，site 中设置了 `sim_lock_command` 前缀时在它之下运行（这时选库后不会自动核对，因为可能要排队等资源，需要手动点按钮）。交给 Flux 时带上工作区、`cds.lib` 和库名（`TFGEN_WORKSPACE`、
-`TFGEN_CDS_LIB`、`TFGEN_LIBRARY`）：Flux Studio v1.3.1 及以上会自动打开这个库；v1.3.0 可以使用，但不会自动载入该库。
+Studio 立即读取库文件里的工艺挂接，并在后台用 Virtuoso 只读核对。已配置 `sim_lock_command` 时自动排队。
+**Generate** 生成电路文件，并在工作库和原生运行环境可用时写入 cell。替换已有 cell 前会先询问。
+交给 Flux 时带上工作区、`cds.lib` 和库名（`TFGEN_WORKSPACE`、`TFGEN_CDS_LIB`、`TFGEN_LIBRARY`）。
+Flux Studio v1.3.1 及以上会自动打开这个库。
 `examples/make_work_library.py` 可生成一个虚构的示例工作区（库 `MY_VCO_LIB` 挂接 `example_tech`，它是 `demo_a` 的别名），见下面的 Agent CLI。详见
 [docs/WORK_LIBRARY.md](docs/WORK_LIBRARY.md)。
 

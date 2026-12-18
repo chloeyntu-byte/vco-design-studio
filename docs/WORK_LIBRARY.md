@@ -10,8 +10,9 @@ A project can bind one **existing library of your Virtuoso workspace** as its *w
    `cell__*` sub-cells and `cell_*` cells) is refused unless you confirm in the Studio or pass `--overwrite`.
 3. **Flux hand-off.** The EM hand-off to Flux Studio names the same workspace, `cds.lib` and library.
 
-Without a work library nothing changes: native builds go to the library named on the Design page (a new library under
-the output folder unless the workspace already defines one of that name), or to `--library` on the command line.
+**Generate** writes circuit files. With a work library and a working native runtime, it builds cells in the
+same run under the site lock and asks before replacing cells. If the native build is skipped, the status bar
+gives the reason. The CLI `launch native export --library ...` can select its own target.
 
 ## Choosing the library
 
@@ -21,19 +22,21 @@ Device binding page, **Work library** panel:
 - The **Library** list shows every library of that `cds.lib` (`INCLUDE` / `SOFTINCLUDE` followed, `UNDEFINE`
   honoured, quoted paths and `$VARS` expanded): design libraries first, then PDK / technology libraries, then the
   Cadence reference libraries.
-- Picking a library reads its technology attachment at once from the library files and shows it with the matched PDK;
-  the matching registered binding is loaded and locked. A Virtuoso check then runs in the background (**Check with
-  Virtuoso** repeats it; with a site `sim_lock_command` the check runs only when you press the button).
-- Loading another binding while the lock is on asks first; if you go ahead, the lock is released and the log says so.
-- When no registered binding matches, **New PDK: onboard…** starts the onboarding of [NEW_PDK.md](NEW_PDK.md) with the
-  workspace preset.
+- Picking a library reads its technology attachment immediately. The Studio loads and locks the matched PDK.
+  Virtuoso checks the attachment in the background when available. **Re-check with Virtuoso** repeats the check.
+- Loading a mapping also starts a background scan. Libraries with `tech.db` or referenced by a design library's
+  `techLibName` are seeded from their device cells and model files. Automatic bindings are stored in
+  `~/.vco-design-studio/bindings` (or `VCO_USER_BINDINGS`), marked with pending CDF. First use reads and caches
+  CDF when Virtuoso is available. Existing bindings and user edits are preserved.
+- The work-library summary and status bar show progress and review items. A file picker opens for missing models.
+  The folded **Registered PDK** chooser can override the match after confirmation.
 
 The work library is saved with the project (`work_library`). A site default for new windows may be given in the site
 JSON as `"work_library": {"cds_lib": "/path/to/workspace/cds.lib", "library": "MYLIB"}`.
 
 ## How the PDK is matched
 
-The match uses **only your registered bindings** ([BINDINGS.md](BINDINGS.md), `launch pdk list`). For each binding the
+The match searches the PDK registry ([BINDINGS.md](BINDINGS.md), `launch pdk list`). For each binding the
 candidates are, best first:
 
 | Rank | Binding field | Example |
@@ -62,19 +65,23 @@ Two readers, both recorded in the project:
   library's `techLibName` property. Virtuoso is started only through **your native runtime profile**
   (`VCO_STUDIO_NATIVE_PROFILE` or site `native_profile`, see the README "Using with Cadence"). If the site JSON sets
   `sim_lock_command` (an argv prefix, for example `["my-lock", "run", "eda", "--"]`), the batch runs under it and its
-  timeout starts only once the lock is held. With a site lock the Studio does not start the check by itself after you
-  pick a library (the static reading stands and the log says so); press **Check with Virtuoso**. If the batch fails,
-  the static reading stays and the log says why.
+  timeout starts once the lock is held. If the batch fails, the Studio uses the static attachment and records
+  the tool error in the log.
 
 ## Command line
 
 ```sh
+./launch worklib bind --cds-lib /path/to/workspace/cds.lib --library MYLIB
 ./launch worklib libs /path/to/workspace              # libraries of its cds.lib, design libraries first
 ./launch worklib set project.json --cds-lib /path/to/workspace/cds.lib --library MYLIB
 ./launch worklib set project.json --cds-lib /path/to/workspace --library MYLIB --no-probe   # static reading only
 ./launch worklib show project.json                    # stored record, current technology library, PDK match
 ./launch native export generated/ --cell MYVCO --output native/      # --library defaults to the work library
 ```
+
+`worklib bind` recognizes the library and registers its PDK in one command. The JSON reply includes the binding
+path, the lock and any pending review. Pass `--no-probe` for static registration. If models cannot be discovered,
+set `model_includes` in the binding.
 
 `worklib set` writes the project in place (with a `.bak-<time>` copy, or `--output`) and stores
 `work_library: {cds_lib, workspace, library, library_path, tech_library, tech_source, pdk, pdk_match, locked}`; the

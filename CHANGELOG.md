@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.3.1
+
+- Choosing a work library recognizes and locks its PDK. A background scan registers technology libraries from the
+  workspace and reads terminal and CDF mappings on first use when Virtuoso is available. Use `launch worklib bind`
+  for the same workflow from the command line.
+- Work-library switches replace the model list. Legacy user bindings that captured Studio example models are repaired
+  from the PDK, with a backup. A file picker handles models that discovery could not find.
+- **Generate** writes the circuit files and builds native cells in the selected work library when the runtime is
+  available. Parallel devices in scaled capacitor units are retained in the schematic.
+
 ## v1.3.0
 
 - **Active / Passive split.** `launch native export --hierarchy split` writes TOP with Active_TOP on the left and

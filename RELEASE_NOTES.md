@@ -1,4 +1,15 @@
-# VCO Design Studio v1.3.0
+# VCO Design Studio v1.3.1
+
+Choose a work library once. The Studio recognizes its PDK and reads the terminal and CDF mappings in the
+background when Virtuoso is available. The workspace scan registers other technology libraries for later use.
+The command-line equivalent is `launch worklib bind --cds-lib F --library L`.
+
+Model discovery replaces leaked demo includes in older user bindings and keeps timestamped backups. The
+Device binding page asks for the PDK model file when discovery turns up none.
+
+**Generate** writes circuit files and builds native cells in the selected work library when Virtuoso is available.
+
+## v1.3.0
 
 - **Active / Passive split** (`--hierarchy split`, `--no-layout` without a layout): TOP = Active_TOP left,
   Passive_TOP right, per-magnet views on Passive_TOP and the no-layout pre-simulation.

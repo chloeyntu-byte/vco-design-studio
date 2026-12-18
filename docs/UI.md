@@ -2,7 +2,7 @@
 
 The entry point is `launch gui`; `--runtime` chooses an output directory separate from the program. Load the synthetic example or choose a family to inspect it. `--page topology|viewer|devices|guide|tools` selects the first page (`guide` opens the topology page with its structure notes, `tools` unfolds the advanced tools).
 
-The shared theme is vendored unchanged in `vco_studio/fieldwork_tk.py`. Main and log windows use a header, neutral global actions and product-purple focus. Generate circuit files is the primary design action; native execution is separate. The status chip reports idle, running, completion, warning or error. Background work has a progress indicator and cancellation; errors and task receipts remain in the log. Drawings use the theme Canvas palette.
+The shared theme is vendored unchanged in `vco_studio/fieldwork_tk.py`. Main and log windows use a header, neutral global actions and product-purple focus. **Generate** writes circuit files and builds into the work library when Virtuoso is available. The status chip reports idle, running, completion, warning or error. Background work has a progress indicator and cancellation; errors and task receipts remain in the log. Drawings use the theme Canvas palette.
 
 The header holds the global actions: **Open project**, **Save project**, **Structure packs** (install, remove,
 verify and list structure packs, [PACKS.md](PACKS.md)) and **Passive structures…** (choose the magnetic structure of
@@ -50,13 +50,10 @@ the displayed design frequency. See [project fields and estimate assumptions](SC
 
 The **Device binding** page, top to bottom:
 
-- **Work library** — choose a workspace `cds.lib` (file dialog) and one of its libraries (list, design libraries
-  first). The technology library it is attached to and the matched PDK are shown at once, and the matching registered
-  binding is loaded and locked; **Check with Virtuoso** re-reads the attachment through your native profile. Native
-  builds then write into this library (existing cells only after you confirm), and the Flux hand-off carries it. A
-  library whose technology no registered binding declares offers **New PDK: onboard…**. See
-  [WORK_LIBRARY.md](WORK_LIBRARY.md).
-- **Registered PDK** — pick a registered PDK and **Load** it (the synthetic `demo_a` ships).
+- **Work library** — select a workspace mapping and one of its libraries. The Studio reads the attachment
+  immediately and recognizes, registers and locks the PDK. A background Virtuoso job checks the attachment
+  and reads uncached device mappings. **Re-check with Virtuoso** repeats detection. See [WORK_LIBRARY.md](WORK_LIBRARY.md).
+- **Registered PDK** — use the chooser inside **Library and PDK detection** to override automatic selection.
 - **Devices by module** — the device library (default: the technology library) and view (default `symbol`), then one
   group per circuit module: **gm core** (nmos, pmos), **Main capacitor array** (switch, capacitor, bias resistor),
   **Aux capacitor array** (same as the main array until **separate** is ticked), **Inductor / transformer** (the ideal
