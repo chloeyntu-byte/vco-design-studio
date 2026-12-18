@@ -140,7 +140,7 @@ def _tree(top, cells):
 
 def package(family, variant, graph, binding=None):
     """Display model of a design: {'top', 'cells': {name: cell graph}, 'tree', 'reference', 'packaged', 'error'}.
-    Uses ``schematic.prepare`` (the packaged flat hierarchy the native export builds); falls back to the graph's own
+    Uses the schematic package selected by the project hierarchy and falls back to the graph's own
     subcircuits when the structure has no packaging. Never mutates the inputs."""
     graph = copy.deepcopy(graph)
     reference = not binding_complete(graph, binding)
@@ -148,7 +148,9 @@ def package(family, variant, graph, binding=None):
     error = None
     try:
         from .schematic import prepare
-        packaged = prepare(family, variant, graph=graph, binding=draw_binding)['packaged']
+        from .hierarchy import SPLIT, mode_of
+        cell = graph.get('name', 'TOP') if mode_of(graph) == SPLIT else None
+        packaged = prepare(family, variant, graph=graph, binding=draw_binding, logical_split_cell=cell)['packaged']
     except Exception as exc:  # noqa: BLE001 - no packaging (or an unsupported design): the raw graph hierarchy
         error = '%s: %s' % (type(exc).__name__, exc)
         packaged = copy.deepcopy(graph)

@@ -1,0 +1,19 @@
+{
+ "schema": "vco.pack.schematic_selftest.v1",
+ "note": "Offline generator goldens for the fictional demo binding.",
+ "cases": [
+  {
+   "id": "inverse_f-demo_a",
+   "variant": "inverse_f",
+   "binding": "demo_a",
+   "expect": {
+    "graph_hash": "2c1bca5cad316520f18f3b32d06a2a3ed2d902f3f8b806fd4d52952b6760c2df",
+    "physical_identity": "9d8b710b2d74950560fbf9666c7084bf8f25833f7ba017713f44720f6297b1cb",
+    "netlist_sha256": {
+     "circuit.scs": "10e4ceda417d46905302ec34d8d1aea8ffe21d0bd956267aa39a5a44f52908ff",
+     "tb.scs": "88df8d6427f3ceaaaf41ec717ee2959763f0332f6676a1c31b8f761a16e719e7"
+    }
+   }
+  }
+ ]
+}

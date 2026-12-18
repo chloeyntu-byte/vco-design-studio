@@ -1,0 +1,154 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "vco.interface.v1",
+  "title": "Active_TOP / Passive_TOP interface (VCO hierarchy contract v0.3; docs/INTERFACE_V1.md)",
+  "description": "One file per <TOP>. Sections active (layout-gen / RCopt), top_assembly (layout-gen), passive (Flux): each party writes only its own section and raises that section's revision. Units um, coordinates in the TOP frame. Section hash = sha256 of the canonical JSON of the section without revision / hash (coordinates on the 0.005 um grid, sort_keys, separators ',' ':').",
+  "type": "object",
+  "required": ["schema", "revision", "top", "active", "top_assembly", "passive"],
+  "properties": {
+    "schema": {"const": "vco.interface.v1"},
+    "revision": {"type": "integer", "minimum": 1},
+    "top": {
+      "type": "object",
+      "required": ["cell", "technology", "grid", "units"],
+      "properties": {
+        "library": {"type": ["string", "null"]}, "cell": {"type": "string"}, "technology": {"type": "string"},
+        "grid": {"type": "number"}, "units": {"const": "um"}, "frame": {"type": "string"}, "structure": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "active": {
+      "type": "object",
+      "required": ["owner", "revision", "hash", "cell", "instance", "bbox", "connection_points", "legs", "leg_gaps", "keepouts", "layer_rules"],
+      "properties": {
+        "owner": {"type": "string"}, "revision": {"type": "integer"}, "hash": {"type": "string"},
+        "cell": {"type": "string"}, "instance": {"const": "Active_TOP"}, "bbox": {"$ref": "#/definitions/box"},
+        "pin_mode": {"enum": ["legacy", "contact_center_1um"]},
+        "connection_points": {"type": "array", "items": {"$ref": "#/definitions/point"}},
+        "legs": {"type": "array", "items": {
+          "type": "object", "required": ["magnet", "leg", "side", "min_length_um", "min_width_um"],
+          "properties": {
+            "magnet": {"type": "string"}, "leg": {"type": "string"}, "side": {"type": "string"}, "net": {"type": "string"},
+            "min_length_um": {"type": "number"}, "min_width_um": {"type": "number"},
+            "x_span_um": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+            "direction": {"enum": ["up", "down"]}, "root_box": {"$ref": "#/definitions/box"},
+            "farthest_point_y_um": {"type": "number"},
+            "path_um": {"description": "optional (layout api 1.8): centre-line way points [[x, y], ...] in the TOP frame from the root (coil side) to the free end; 90 / 45 degree corners only; width = min_width_um; absent = straight leg",
+                        "type": "array", "items": {"$ref": "#/definitions/xy"}, "minItems": 2}
+          },
+          "additionalProperties": false}},
+        "leg_gaps": {"type": "array", "items": {
+          "type": "object", "required": ["magnet", "legs", "min_gap_um"],
+          "properties": {"magnet": {"type": "string"}, "legs": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2},
+                         "min_gap_um": {"type": "number"}, "leg_pitch_um": {"type": "number"}},
+          "additionalProperties": false}},
+        "keepouts": {"type": "array", "items": {
+          "type": "object", "required": ["layer", "bbox"],
+          "properties": {"name": {"type": "string"}, "layer": {"type": "string"}, "bbox": {"$ref": "#/definitions/box"},
+                         "kind": {"enum": ["contact", "contact_strip", "m9", "m8_declared"], "description": "layout api 1.9 (contract 15(a)): contact = Active M9 under a connection point (Passive may overlap it only inside that point), m9 = other Active M9, m8_declared = declared M8 (gm drain bus under a leg, G35); api 1.15 / 1.16 (contract 19): contact_strip = Active M9 routing that ends at one connection point, buses included -- the M9 strip of a differential array bit (CT_MAIN/IB<k>, e.g. OUTP / OUTP__B2), every M9 shape of a single-ended array (CT_AUX bit strips and bus, SN / SN__AUX) and the Active_TOP pad linking that bus to its point; only outside every coil body (a shape reaching under coil_bounds is cut at the body edge, the piece under the body keeps its kind and has name + [under <magnet>]); may reach into the leg gap; api 1.18: only when its gap to Passive M9 (own-leg window of 10 um excepted) is > 5 um (clearance_um / clearance_to), else the original kind; Flux leaves it out of the EM dependency; with net and connection_point. Example: {\"name\": \"CT_AUX/IB2 M9\", \"layer\": \"M9\", \"bbox\": [[-29.0, -284.09], [-15.44, -280.09]], \"kind\": \"contact_strip\", \"net\": \"SN\", \"connection_point\": \"SN__AUX\"}"},
+                         "points": {"type": "array", "items": {"type": "string"}, "description": "connection points on this structure"},
+                         "net": {"type": "string", "description": "api 1.15, contact_strip only: net of the strip (the connection point's net, e.g. OUTP), written by layout-gen"},
+                         "connection_point": {"type": "string", "description": "api 1.15, contact_strip only: the connection point the strip carries (e.g. OUTP__B2, SN__AUX); the strip meets that point's box with positive area or reaches it through touching contact strips of the same net, layer and point (api 1.16; self-checked; pin check contact_strip_point)"},
+                         "clearance_um": {"type": "number", "description": "api 1.18 / 1.19, contact_strip only (contract 19, Flux interface_v1.contact_strip_clearance, EM_DEP_VERSION 6): smallest edge-to-edge distance (nm grid) from the strip minus its connection-point boxes to Passive M9 (coil bodies, legs / leads as drawn, the coil terminal stub from a leg root to its coil body, rings in Flux) minus the own-leg windows (box +- CONTACT_STRIP_WINDOW_FACTOR (2) x 5 = 10 um along the leg centre line, not past its ends); a contact structure needs nothing left or strictly > CONTACT_STRIP_MIN_PASSIVE_GAP_UM (5.0); a candidate at <= 5 um is unmarked (kind contact without points / net / connection_point)"},
+                         "clearance_to": {"type": "string", "description": "api 1.18, contact_strip only: the nearest Passive M9 piece (e.g. L_TANK.L1, L_TAIL.L2 segment 2, L_TANK coil body)"},
+                         "cut_from": {"$ref": "#/definitions/box", "description": "api 1.16: the drawn M9 shape this keep-out is a piece of (cut at a coil body edge, contract 19)"}},
+          "additionalProperties": false}},
+        "layer_rules": {"type": "object", "properties": {
+          "leg_layers": {"type": "array", "items": {"type": "string"}},
+          "leg_shadow_layers": {"type": "array", "items": {"type": "string"}}}, "additionalProperties": false},
+        "hcells": {"type": "array", "items": {"type": "string"}},
+        "geometry_hash": {"type": "string"},
+        "decap": {"type": ["object", "null"], "description": "api 1.12: DECAP the layout drew (vco.layout.decap.v1, same as layout-receipt.json decap; data/schemas/vco.layout.decap.v1.schema.json); null = no DECAP. Read by lvs_cdl.decap_from / schematic cdl --decap-from"}
+      },
+      "additionalProperties": false
+    },
+    "top_assembly": {
+      "type": "object",
+      "required": ["owner", "revision", "hash", "passive_origin", "passive_orientation", "active_origin", "active_orientation",
+                   "gnd_ring", "vdd_ring", "ring_hash"],
+      "properties": {
+        "owner": {"type": "string"}, "revision": {"type": "integer"}, "hash": {"type": "string"}, "cell": {"type": "string"},
+        "passive_origin": {"$ref": "#/definitions/xy"}, "passive_orientation": {"$ref": "#/definitions/orient"},
+        "active_origin": {"$ref": "#/definitions/xy"}, "active_orientation": {"$ref": "#/definitions/orient"},
+        "gnd_ring": {"oneOf": [{"type": "null"}, {"$ref": "#/definitions/ring"}]},
+        "vdd_ring": {"oneOf": [{"type": "null"}, {"$ref": "#/definitions/ring"}]},
+        "vss_landing": {"type": "object"},
+        "connection_points": {"type": "array", "items": {"$ref": "#/definitions/point"}},
+        "outer_pins": {"type": "array", "items": {"type": "object", "required": ["name", "layer", "bbox"],
+                                                   "properties": {"name": {"type": "string"}, "layer": {"type": "string"},
+                                                                  "bbox": {"$ref": "#/definitions/box"}},
+                                                   "additionalProperties": false}},
+        "pgs_ground": {"type": "object",
+                       "description": "layout api 1.9 (contract 15(b)): PGS_GND = end of the Passive M2 axis lead at the inner edge of the ground-ring landing strip; TOP draws the rest of the lead and the stack to the AP ring ({pin_layer, pins: [box], top_route: [{layer, box}], stack: {lo, hi, box}})"},
+        "ring_hash": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "passive": {
+      "type": "object",
+      "required": ["owner", "revision", "hash", "cell", "instance", "magnets", "pins"],
+      "properties": {
+        "owner": {"type": "string"}, "revision": {"type": "integer"}, "hash": {"type": "string"}, "cell": {"type": "string"},
+        "instance": {"const": "Passive_TOP"}, "magnets": {"type": "array", "items": {
+          "type": "object", "properties": {
+            "role": {"type": ["string", "null"]},
+            "design_l_nh": {"type": "object", "additionalProperties": {"type": "number", "exclusiveMinimum": 0}},
+            "port_map": {"type": "object", "additionalProperties": {"type": "string"}}
+          }
+        }}, "pins": {"type": "array"},
+        "port_order": {"type": "array", "items": {"type": "string"}}, "ground_pins": {"type": "array", "items": {"type": "string"}},
+        "assembly_hash": {"type": ["string", "null"]}, "ring_hash": {"type": ["string", "null"]},
+        "em_spec": {"type": "object", "properties": {
+          "f_min_hz": {"type": "number", "exclusiveMinimum": 0},
+          "f0_hz": {"type": "number", "exclusiveMinimum": 0},
+          "f_max_hz": {"type": "number", "exclusiveMinimum": 0},
+          "harmonics": {"type": "integer", "minimum": 1}
+        }},
+        "declared_areas": {"type": "array"}, "em": {"type": "object"}, "source": {"type": "string"}, "reference": {}
+      },
+      "additionalProperties": true
+    },
+    "versions": {"type": "object"},
+    "layer_rules": {"type": "object", "description": "T-0647 b2a, outside every hashed section: the PDK layer data the layout was drawn with (layers.layer_rules_block): pdk, roles_file + roles_sha256 (data/layout_rules/<pdk>.roles.json, the Flux contract file), uses (Flux-facing functional uses -> layer names), leg_keepout_below, em_dep_keepout_margin_um, drc_overrides", "required": ["pdk", "roles_file", "uses"]}
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "xy": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+    "box": {"type": "array", "items": {"$ref": "#/definitions/xy"}, "minItems": 2, "maxItems": 2},
+    "orient": {"enum": ["R0", "R90", "R180", "R270", "MX", "MY", "MXR90", "MYR90"]},
+    "point": {
+      "type": "object",
+      "required": ["name", "net", "top_net", "layer", "at", "bbox", "magnet", "leg", "side", "order", "kind"],
+      "properties": {
+        "name": {"type": "string"}, "net": {"type": "string"}, "top_net": {"type": "string"}, "layer": {"type": "string"},
+        "at": {"$ref": "#/definitions/xy"}, "bbox": {"$ref": "#/definitions/box"},
+        "rects": {"type": "array", "items": {"$ref": "#/definitions/box"}},
+        "contact_rects": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/box"}},
+        "magnet": {"type": ["string", "array"]}, "leg": {"type": ["string", "null"]}, "side": {"type": ["string", "null"]},
+        "order": {"type": ["integer", "null"]}, "kind": {"enum": ["contact", "output", "feed", "pgs"]},
+        "device": {"type": ["string", "array", "null"]}, "pin_length_um": {"type": ["number", "null"]},
+        "min_leg_width_um": {"type": ["number", "null"]},
+        "outer_port": {"type": "string", "description": "G40: the <TOP> port (OUTP / OUTN) wired to this connection point"},
+        "optional": {"type": "boolean", "description": "G40: optional pin (the coil-end <net>__OUT)"}
+      },
+      "additionalProperties": false
+    },
+    "ring": {
+      "type": "object",
+      "required": ["layer", "width", "outer", "net"],
+      "properties": {
+        "layer": {"type": "string"}, "layers": {"type": "array", "items": {"type": "string"}}, "width": {"type": "number"},
+        "outer": {"$ref": "#/definitions/box"}, "inner": {"$ref": "#/definitions/box"},
+        "sides": {"type": "object"}, "net": {"type": "string"}, "pin": {"type": "string"}, "structure": {"type": "string"},
+        "coil_gap_um": {"type": ["number", "null"]}, "rule": {"type": "string"}, "em": {"type": "string"},
+        "segments": {"type": "array", "items": {"$ref": "#/definitions/box"},
+                     "description": "layout api 1.9 (contract 15(c)): the drawn rectangles of the ring after the openings where Passive M9 legs / leads cross it (EM uses these)"},
+        "openings": {"type": "array", "items": {"type": "object"},
+                     "description": "layout api 1.9: one per crossing {side, crossing (Passive M9 box, net), cut (removed box), width_um}"},
+        "connectivity": {"type": "object",
+                         "description": "layout api 1.9: {connected: bool, pieces: n, via: how the pieces meet (ring itself / Active VDD net)}"}
+      },
+      "additionalProperties": false
+    }
+  }
+}

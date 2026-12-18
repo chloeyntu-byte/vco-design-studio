@@ -1,0 +1,209 @@
+{
+ "schema": "vco.layout.pack_selftest.v1",
+ "note": "Offline demo tests expand the layout template and verify physical inputs and logical split hierarchies. Physical Flux geometry requires a user tool profile.",
+ "cases": [
+  {
+   "id": "tail-flat",
+   "variant": "tail",
+   "hierarchy": "flat",
+   "expect": {
+    "template_sha": "2df8682edd8b5ffcde274c7fb62fbe808779734fca8fd7252094bf78115ffaad",
+    "expanded_template_sha": "2df8682edd8b5ffcde274c7fb62fbe808779734fca8fd7252094bf78115ffaad",
+    "physical_cells_sha": "61bf3d399055d696f952bf450cdd33e973aac509c8aa8b6fffebe4104050c1b6"
+   },
+   "pdk": "demo_a"
+  },
+  {
+   "id": "top-flat",
+   "variant": "top",
+   "hierarchy": "flat",
+   "expect": {
+    "template_sha": "07cbcafaa76e63a665e6c1b05f301cc65a9b4ee8e6c1628218058295d7d50914",
+    "expanded_template_sha": "07cbcafaa76e63a665e6c1b05f301cc65a9b4ee8e6c1628218058295d7d50914",
+    "physical_cells_sha": "4dc94406d1d6a0a37216a522eb089187aa726d2eadf74cb7e668779c4b916a64"
+   },
+   "pdk": "demo_a"
+  },
+  {
+   "id": "voltage-flat",
+   "variant": "voltage",
+   "hierarchy": "flat",
+   "expect": {
+    "template_sha": "1ccabb83fa184a82e2236ebf338c85df6921de6d75d3c1499270a92c8645cb8e",
+    "expanded_template_sha": "1ccabb83fa184a82e2236ebf338c85df6921de6d75d3c1499270a92c8645cb8e",
+    "physical_cells_sha": "2e829b071b829edece7bf605d87744e5c35fbea661d7d9206882aeeafaa14370"
+   },
+   "pdk": "demo_a"
+  },
+  {
+   "id": "r13fix-split-legacy",
+   "variant": "tail",
+   "template": "templates/tail_flux_tlA2_r13fix.json",
+   "hierarchy": "split",
+   "pin_mode": "legacy",
+   "project_args": {
+    "naming": "v2"
+   },
+   "project_overrides": {
+    "bank_style": "scaled",
+    "capacitor": "mom"
+   },
+   "expect": {
+    "template_sha": "4a457c22600743b9c76b8156018093629dcb506344f142b33988c40a994d6894",
+    "expanded_template_sha": "4a457c22600743b9c76b8156018093629dcb506344f142b33988c40a994d6894",
+    "physical_cells_sha": "dfbaae0c99098bb046099b45112083ca04c720e906085da2d1364add75923201",
+    "logical_hierarchy": {
+     "INV": "VCO_DUT_INV",
+     "CTB0_MAIN": "VCO_DUT_CTB0_MAIN",
+     "INV_X2": "VCO_DUT_INV_X2",
+     "CTB1_MAIN": "VCO_DUT_CTB1_MAIN",
+     "INV_X4": "VCO_DUT_INV_X4",
+     "CTB2_MAIN": "VCO_DUT_CTB2_MAIN",
+     "INV_X8": "VCO_DUT_INV_X8",
+     "CTB3_MAIN": "VCO_DUT_CTB3_MAIN",
+     "CT_MAIN": "VCO_DUT_CT_MAIN",
+     "GM": "VCO_DUT_GM",
+     "BIAS": "VCO_DUT_BIAS",
+     "CTB0_AUX": "VCO_DUT_CTB0_AUX",
+     "CTB1_AUX": "VCO_DUT_CTB1_AUX",
+     "CTB2_AUX": "VCO_DUT_CTB2_AUX",
+     "CTB3_AUX": "VCO_DUT_CTB3_AUX",
+     "CT_AUX": "VCO_DUT_CT_AUX",
+     "ACTIVE": "VCO_DUT_ACTIVE",
+     "IND_TANK": "VCO_DUT_IND_TANK",
+     "IND_TAIL": "VCO_DUT_IND_TAIL",
+     "PASSIVE": "VCO_DUT_PASSIVE",
+     "VCO_R3_Hegazi_tail": "VCO_DUT"
+    }
+   },
+   "pdk": "demo_a"
+  },
+  {
+   "id": "r13fix-split-contact_center_1um",
+   "variant": "tail",
+   "template": "templates/tail_flux_tlA2_r13fix.json",
+   "hierarchy": "split",
+   "pin_mode": "contact_center_1um",
+   "project_args": {
+    "naming": "v2"
+   },
+   "project_overrides": {
+    "bank_style": "scaled",
+    "capacitor": "mom"
+   },
+   "expect": {
+    "template_sha": "4a457c22600743b9c76b8156018093629dcb506344f142b33988c40a994d6894",
+    "expanded_template_sha": "4a457c22600743b9c76b8156018093629dcb506344f142b33988c40a994d6894",
+    "physical_cells_sha": "dfbaae0c99098bb046099b45112083ca04c720e906085da2d1364add75923201",
+    "logical_hierarchy": {
+     "INV": "VCO_DUT_INV",
+     "CTB0_MAIN": "VCO_DUT_CTB0_MAIN",
+     "INV_X2": "VCO_DUT_INV_X2",
+     "CTB1_MAIN": "VCO_DUT_CTB1_MAIN",
+     "INV_X4": "VCO_DUT_INV_X4",
+     "CTB2_MAIN": "VCO_DUT_CTB2_MAIN",
+     "INV_X8": "VCO_DUT_INV_X8",
+     "CTB3_MAIN": "VCO_DUT_CTB3_MAIN",
+     "CT_MAIN": "VCO_DUT_CT_MAIN",
+     "GM": "VCO_DUT_GM",
+     "BIAS": "VCO_DUT_BIAS",
+     "CTB0_AUX": "VCO_DUT_CTB0_AUX",
+     "CTB1_AUX": "VCO_DUT_CTB1_AUX",
+     "CTB2_AUX": "VCO_DUT_CTB2_AUX",
+     "CTB3_AUX": "VCO_DUT_CTB3_AUX",
+     "CT_AUX": "VCO_DUT_CT_AUX",
+     "ACTIVE": "VCO_DUT_ACTIVE",
+     "IND_TANK": "VCO_DUT_IND_TANK",
+     "IND_TAIL": "VCO_DUT_IND_TAIL",
+     "PASSIVE": "VCO_DUT_PASSIVE",
+     "VCO_R3_Hegazi_tail": "VCO_DUT"
+    }
+   },
+   "pdk": "demo_a"
+  },
+  {
+   "id": "tail-split-legacy",
+   "variant": "tail",
+   "hierarchy": "split",
+   "pin_mode": "legacy",
+   "project_args": {
+    "naming": "v2"
+   },
+   "project_overrides": {
+    "bank_style": "scaled",
+    "capacitor": "mom"
+   },
+   "expect": {
+    "template_sha": "2df8682edd8b5ffcde274c7fb62fbe808779734fca8fd7252094bf78115ffaad",
+    "expanded_template_sha": "2df8682edd8b5ffcde274c7fb62fbe808779734fca8fd7252094bf78115ffaad",
+    "physical_cells_sha": "dfbaae0c99098bb046099b45112083ca04c720e906085da2d1364add75923201",
+    "logical_hierarchy": {
+     "INV": "VCO_DUT_INV",
+     "CTB0_MAIN": "VCO_DUT_CTB0_MAIN",
+     "INV_X2": "VCO_DUT_INV_X2",
+     "CTB1_MAIN": "VCO_DUT_CTB1_MAIN",
+     "INV_X4": "VCO_DUT_INV_X4",
+     "CTB2_MAIN": "VCO_DUT_CTB2_MAIN",
+     "INV_X8": "VCO_DUT_INV_X8",
+     "CTB3_MAIN": "VCO_DUT_CTB3_MAIN",
+     "CT_MAIN": "VCO_DUT_CT_MAIN",
+     "GM": "VCO_DUT_GM",
+     "BIAS": "VCO_DUT_BIAS",
+     "CTB0_AUX": "VCO_DUT_CTB0_AUX",
+     "CTB1_AUX": "VCO_DUT_CTB1_AUX",
+     "CTB2_AUX": "VCO_DUT_CTB2_AUX",
+     "CTB3_AUX": "VCO_DUT_CTB3_AUX",
+     "CT_AUX": "VCO_DUT_CT_AUX",
+     "ACTIVE": "VCO_DUT_ACTIVE",
+     "IND_TANK": "VCO_DUT_IND_TANK",
+     "IND_TAIL": "VCO_DUT_IND_TAIL",
+     "PASSIVE": "VCO_DUT_PASSIVE",
+     "VCO_R3_Hegazi_tail": "VCO_DUT"
+    }
+   },
+   "pdk": "demo_a"
+  },
+  {
+   "id": "tail-split-contact_center_1um",
+   "variant": "tail",
+   "hierarchy": "split",
+   "pin_mode": "contact_center_1um",
+   "project_args": {
+    "naming": "v2"
+   },
+   "project_overrides": {
+    "bank_style": "scaled",
+    "capacitor": "mom"
+   },
+   "expect": {
+    "template_sha": "2df8682edd8b5ffcde274c7fb62fbe808779734fca8fd7252094bf78115ffaad",
+    "expanded_template_sha": "2df8682edd8b5ffcde274c7fb62fbe808779734fca8fd7252094bf78115ffaad",
+    "physical_cells_sha": "dfbaae0c99098bb046099b45112083ca04c720e906085da2d1364add75923201",
+    "logical_hierarchy": {
+     "INV": "VCO_DUT_INV",
+     "CTB0_MAIN": "VCO_DUT_CTB0_MAIN",
+     "INV_X2": "VCO_DUT_INV_X2",
+     "CTB1_MAIN": "VCO_DUT_CTB1_MAIN",
+     "INV_X4": "VCO_DUT_INV_X4",
+     "CTB2_MAIN": "VCO_DUT_CTB2_MAIN",
+     "INV_X8": "VCO_DUT_INV_X8",
+     "CTB3_MAIN": "VCO_DUT_CTB3_MAIN",
+     "CT_MAIN": "VCO_DUT_CT_MAIN",
+     "GM": "VCO_DUT_GM",
+     "BIAS": "VCO_DUT_BIAS",
+     "CTB0_AUX": "VCO_DUT_CTB0_AUX",
+     "CTB1_AUX": "VCO_DUT_CTB1_AUX",
+     "CTB2_AUX": "VCO_DUT_CTB2_AUX",
+     "CTB3_AUX": "VCO_DUT_CTB3_AUX",
+     "CT_AUX": "VCO_DUT_CT_AUX",
+     "ACTIVE": "VCO_DUT_ACTIVE",
+     "IND_TANK": "VCO_DUT_IND_TANK",
+     "IND_TAIL": "VCO_DUT_IND_TAIL",
+     "PASSIVE": "VCO_DUT_PASSIVE",
+     "VCO_R3_Hegazi_tail": "VCO_DUT"
+    }
+   },
+   "pdk": "demo_a"
+  }
+ ]
+}

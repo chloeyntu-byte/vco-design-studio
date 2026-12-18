@@ -19,7 +19,7 @@ from tkinter import ttk
 from . import fieldwork_tk as fw
 
 KIND_LABELS = {'ideal': 'Ideal (graph)', 'quick': 'Quick model (realized geometry)', 'em': 'EM (nport)', 'em_fit': 'EM fit'}
-LEG_LABELS = {'lead': 'Lead only', 'estimate': 'Estimate'}
+LEG_LABELS = {'lead': 'Lead only', 'estimate': 'Estimate', 'plan': 'Layout plan'}
 USER_LEGS = 'user values'      # passive_model.resolve_legs source of the user's own leg lengths
 
 
@@ -72,7 +72,7 @@ class ModelGroup:
         ttk.Label(row, text='Leg length').pack(side='left')
         legs = rec.get('legs') or {}
         self.leg_mode = tk.StringVar(value=LEG_LABELS.get(legs.get('mode', 'lead'), LEG_LABELS['estimate']))
-        cb = ttk.Combobox(row, textvariable=self.leg_mode, values=list(LEG_LABELS.values()), state='readonly', width=8)
+        cb = ttk.Combobox(row, textvariable=self.leg_mode, values=list(LEG_LABELS.values()), state='readonly', width=12)
         cb.pack(side='left', padx=4)
         self.leg_vars = {}
         for r in pm.MAIN_LEGS[self.cls]:

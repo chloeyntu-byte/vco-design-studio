@@ -218,7 +218,16 @@
           3e-05
         ]
       },
-      "geometry_policy": "target_seed"
+      "geometry_policy": "target_seed",
+      "resistance_model": {
+        "sheet_ohm": 10.0,
+        "grid_m": 1e-07,
+        "squares": [
+          0.1,
+          30
+        ],
+        "note": "Fictional generic resistor fit for offline generation."
+      }
     },
     "ind": {
       "library": "analogLib",
@@ -241,5 +250,9 @@
       }
     }
   },
-  "qualification": "Fictional example only. No semiconductor models, technology rules or performance evidence supplied."
+  "qualification": "Fictional example only. No semiconductor models, technology rules or performance evidence supplied.",
+  "layout": {
+    "roles": "@repo/examples/layout_roles.json",
+    "offline_example": true
+  }
 }

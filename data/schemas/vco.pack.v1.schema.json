@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "vco.pack.v1",
   "title": "Structure pack manifest (pack.json)",
-  "description": "One structure family = one schematic pack (id <family>) and optionally one layout pack (id <family>.layout; layout packs need the layout generator, not part of this release). docs/PACKS.md. Paths in provides are relative to the pack folder.",
+  "description": "One structure family = one schematic pack (id <family>) and optionally one layout pack (id <family>.layout). docs/PACKS.md. Paths in provides are relative to the pack folder.",
   "type": "object",
   "required": [
     "schema",
@@ -106,21 +106,21 @@
       "properties": {
         "split": {
           "type": "boolean",
-          "description": "false: the family has no split floorplan (used by the layout chain, not part of this release)"
+          "description": "false: the family has no split floorplan"
         },
         "frozen_pilot_bank_order": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "variants whose bank contact order is frozen for a Passive_TOP n-port (layout chain, not part of this release)"
+          "description": "variants whose bank contact order is frozen for a Passive_TOP n-port"
         },
         "passive_nport_tuned_c0": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "variants whose top-level C0 may be retuned with a Passive_TOP n-port attached (layout chain, not part of this release)"
+          "description": "variants whose top-level C0 may be retuned with a Passive_TOP n-port attached"
         },
         "passive_nport_tuned_caps": {
           "type": "object",
@@ -147,7 +147,7 @@
               "type": "string"
             }
           },
-          "description": "variant -> bank styles whose flat magnetic export is resolved through the layout generator (not part of this release)"
+          "description": "variant -> bank styles whose flat magnetic export is resolved through the layout generator"
         },
         "expected_magnets": {
           "type": "array",

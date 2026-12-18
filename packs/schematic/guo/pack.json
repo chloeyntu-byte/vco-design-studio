@@ -1,0 +1,69 @@
+{
+  "schema": "vco.pack.v1",
+  "id": "guo",
+  "kind": "schematic",
+  "family": "guo",
+  "name": {
+    "en": "Guo"
+  },
+  "summary": {
+    "en": "Wideband oscillator with a harmonic return network."
+  },
+  "version": "1.0.0",
+  "order": 40,
+  "api": {
+    "ds": ">=1.2.4"
+  },
+  "requires": [],
+  "license": "MIT",
+  "catalog": "family",
+  "ui": {
+    "independent_aux": false
+  },
+  "legacy_paths": {
+    "data/topologies/guo/": "topologies/",
+    "data/schematic/guo/": "schematic/",
+    "docs/knowledge/structures/guo.md": "knowledge/structure.md",
+    "data/evidence/autosize-digest-guoratio-20261113.jsonl": "evidence/autosize-digest-guoratio-20261113.jsonl",
+    "data/evidence/guo-ratio-screen-20261113.jsonl": "evidence/guo-ratio-screen-20261113.jsonl"
+  },
+  "guidance": {
+    "variant": "wideband",
+    "mechanism": "Fixed wideband return tests harmonic behavior without per-code auxiliary tuning.",
+    "fallback": {
+      "rank": 1,
+      "when": "no_aux"
+    }
+  },
+  "flags": {
+    "split": false
+  },
+  "provides": {
+    "variants": [
+      {
+        "id": "wideband",
+        "name": {
+          "en": "fixed wideband head"
+        },
+        "topology": "topologies/wideband.json",
+        "schematic": "schematic/wideband.json",
+        "ui": "schematic/wideband.ui.json"
+      }
+    ],
+    "knowledge": {
+      "structure": "knowledge/structure.md"
+    },
+    "concept": "concept.json",
+    "selftest": "selftest.json"
+  },
+  "files_sha256": {
+    "LICENSE": "fccf4ecc7c5e1493404489b7badf7919611b45bfaf6c3678b5de53a54400550a",
+    "README.md": "224ae455596d469ecb21810aa05d9113f6c6ba388e20f6a1ed9490dfa88de8b4",
+    "concept.json": "feef799cd565d990e994a34761c3b520ae3f08168ce9f6aa07bc39bb16b61a04",
+    "knowledge/structure.md": "f28735f380f2e8ef7c2778a7f6669f55d4862c191016220d2aa135eed542eb0d",
+    "schematic/wideband.json": "d536a40761168ed82b4b2bdb0bdb07e99727a518b6a8d5efd97fc6ec85c5280c",
+    "schematic/wideband.ui.json": "b773bbe51c7131e0f03560f480d06369883b866e2fe38a8076f7e31991779661",
+    "selftest.json": "49a231f1ad096356ca3e0623d236a4eed0a33a4273f48a04117057ab0f93aae7",
+    "topologies/wideband.json": "1a2ca7fa9e75fa8bfa245c3d5b239e8d351f7581f180fe73af94f5243f70a39b"
+  }
+}

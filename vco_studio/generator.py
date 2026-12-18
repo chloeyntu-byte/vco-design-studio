@@ -68,7 +68,15 @@ def resolve_project(project):
     binding=base['binding']
     if isinstance(binding,str):
         from .catalog import resolve_binding_ref
-        binding = read_json(resolve_binding_ref(binding))
+        location = Path(resolve_binding_ref(binding))
+        binding = read_json(location)
+        if isinstance(binding.get('layout'), dict):
+            binding['layout'] = dict(binding['layout'])
+            for key in ('rules', 'roles', 'overrides', 'flux_technology'):
+                value = binding['layout'].get(key)
+                if isinstance(value, str):
+                    path = Path(value)
+                    binding['layout'][key] = str(resolve_path(value) if value.startswith('@') else location.parent / path)
     base['binding']=bank_device.resolve(base, refresh_binding(expand_model_paths(binding)))
     if 'simulation' in base:
         base['simulation'] = copy.deepcopy(base['simulation'])
@@ -796,13 +804,14 @@ def make_graph(project):
     if naming.version(p) == 'v2':
         g['naming'] = 'v2'
         g['aliases'] = naming.rename_graph(g, p['family'], p['variant'])
-    # Active_TOP / Passive_TOP hierarchy: recorded only for split, so flat designs keep their graph_hash
+    # Active_TOP / Passive_TOP hierarchy (NAMING.md 12.1): recorded only for split, so flat designs keep their graph_hash
     hv = p.get('hierarchy', 'flat')
     if hv not in ('flat', 'split'):
         raise ValueError('hierarchy must be flat or split, got %r' % (hv,))
     if hv == 'split':
-        raise ValueError('hierarchy split (Active_TOP / Passive_TOP) belongs to the layout chain, which is not part of '
-                         'this release')
+        if naming.version(p) != 'v2':
+            raise ValueError('hierarchy split needs naming v2')
+        g['hierarchy'] = 'split'
     # switched tail-resistor array of a self-biased core (tailres.py; absent option = the old circuit and graph_hash)
     from . import tailres
     tailres.apply(g,p,par,naming.bit_name)
@@ -1003,15 +1012,19 @@ def generate(project,output_dir):
         if not Path(path).is_file():raise FileNotFoundError('Model file in binding does not exist: '+path)
         includes.append('include "'+path+'"'+(' section='+item['section'] if item.get('section') else ''))
     if not includes:raise ValueError('No explicit model includes in binding')
-    if project.get('simulation', {}).get('passive_nport') is not None:
-        raise ValueError('simulation.passive_nport (a frozen Passive_TOP n-port from the layout chain) is not part of this '
-                         'release; use the per-magnet models of simulation.passive_model (docs/PASSIVE.md)')
+    passive = project.get('simulation', {}).get('passive_nport')
     simulated_graph, passive_identity = graph, None
+    if passive is not None:
+        if project.get('simulation', {}).get('passive_model'):
+            from .passive_model import attach as validate_models
+            validate_models(graph, project)
+        from .nport_presim import attach
+        simulated_graph, passive_identity = attach(graph, passive)
     # per-magnet electrical models (docs/PASSIVE.md "Electrical model"); every magnet ideal = exactly as before
     from .passive_model import attach as attach_models
     simulated_graph, model_identity = attach_models(simulated_graph, project)
     circuit=emit_circuit(simulated_graph,binding);tb=emit_tb(graph,project)
-    if model_identity and any(m['kind'] == 'em' for m in model_identity['magnets'].values()):
+    if passive_identity or (model_identity and any(m['kind'] == 'em' for m in model_identity['magnets'].values())):
         tb = tb.replace('opts options ', 'opts options nportirfiledir="." '
                         'nportbbsfittedfiledir="." nportcompressfiledir="." ', 1)
     model_files={path:sha256(path) for path in sorted({str(Path(x['path']).resolve()) for x in binding['model_includes']})}

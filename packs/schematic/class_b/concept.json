@@ -1,82 +1,142 @@
 {
- "_notes": "Synthetic concept overview for drawing.ConceptViewer: node positions (canvas units 1020 x 765), MOS (x, y, orientation 1 = NMOS), description. Nets in v1 names.",
- "nmos": {
-  "nodes": {
-   "VDD": [
-    500,
-    90
-   ],
-   "OUTP": [
-    270,
-    430
-   ],
-   "OUTN": [
-    730,
-    430
-   ],
-   "VSS": [
-    500,
-    710
-   ]
+  "_notes": "Concept overview of drawing.ConceptViewer per variant: node positions (canvas units, 1020 x 765), MOS (x, y, orientation 1 = NMOS / -1 = PMOS), the description text; pair_offsets: branch offset base for a node pair (either order, + 65 per repeat); name_offsets: fixed offset of named branches. Nets in v1 names (translated for v2 projects).",
+  "nmos": {
+    "nodes": {
+      "VDD": [
+        500,
+        90
+      ],
+      "OUTP": [
+        270,
+        430
+      ],
+      "OUTN": [
+        730,
+        430
+      ],
+      "VSS": [
+        500,
+        710
+      ]
+    },
+    "mos": {
+      "MN1": [
+        270,
+        540,
+        1
+      ],
+      "MN2": [
+        730,
+        540,
+        1
+      ]
+    },
+    "notes": "A cross-coupled core drives the main tuning bank."
   },
-  "mos": {
-   "MN1": [
-    270,
-    540,
-    1
-   ],
-   "MN2": [
-    730,
-    540,
-    1
-   ]
+  "tail": {
+    "nodes": {
+      "VDD": [
+        500,
+        90
+      ],
+      "OUTP": [
+        270,
+        430
+      ],
+      "OUTN": [
+        730,
+        430
+      ],
+      "VSS": [
+        500,
+        710
+      ],
+      "S": [
+        500,
+        595
+      ],
+      "VDC": [
+        235,
+        645
+      ]
+    },
+    "mos": {
+      "MN1": [
+        270,
+        540,
+        1
+      ],
+      "MN2": [
+        730,
+        540,
+        1
+      ],
+      "MB": [
+        500,
+        650,
+        1
+      ]
+    },
+    "notes": "A cross-coupled core drives the main tuning bank."
   },
-  "notes": "Cross-coupled Class-B core with the main tuning array."
- },
- "tail": {
-  "nodes": {
-   "VDD": [
-    500,
-    90
-   ],
-   "OUTP": [
-    270,
-    430
-   ],
-   "OUTN": [
-    730,
-    430
-   ],
-   "VSS": [
-    500,
-    710
-   ],
-   "S": [
-    500,
-    595
-   ],
-   "VDC": [
-    235,
-    645
-   ]
-  },
-  "mos": {
-   "MN1": [
-    270,
-    540,
-    1
-   ],
-   "MN2": [
-    730,
-    540,
-    1
-   ],
-   "MB": [
-    500,
-    650,
-    1
-   ]
-  },
-  "notes": "Cross-coupled Class-B core, tail-current bias and the main tuning array."
- }
+  "cmos": {
+    "nodes": {
+      "VDD": [
+        500,
+        90
+      ],
+      "OUTP": [
+        270,
+        430
+      ],
+      "OUTN": [
+        730,
+        430
+      ],
+      "VSS": [
+        500,
+        710
+      ],
+      "MID": [
+        500,
+        275
+      ],
+      "SP": [
+        500,
+        195
+      ],
+      "VDC": [
+        240,
+        125
+      ]
+    },
+    "mos": {
+      "MN1": [
+        270,
+        540,
+        1
+      ],
+      "MN2": [
+        730,
+        540,
+        1
+      ],
+      "MP1": [
+        270,
+        270,
+        -1
+      ],
+      "MP2": [
+        730,
+        270,
+        -1
+      ],
+      "MBP": [
+        500,
+        140,
+        -1
+      ]
+    },
+    "notes": "A cross-coupled core drives the main tuning bank."
+  }
 }

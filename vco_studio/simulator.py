@@ -86,7 +86,8 @@ def run(generated_dir,output_dir=None,timeout_s=180,solver=None,env_script=None,
     moved=_closure_changed(manifest.get('model_closure'),project.get('binding'))
     if moved:raise ValueError('PDK model include changed after generation: '+', '.join(moved))
     if manifest.get('passive_nport'):
-        raise ValueError('passive_nport designs (a frozen Passive_TOP n-port) are not part of this release')
+        from .nport_presim import check_files
+        check_files(manifest['passive_nport'])
     if manifest.get('passive_model'):
         from .passive_model import check_files as check_model_files
         check_model_files(manifest['passive_model'])

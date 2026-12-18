@@ -1,0 +1,263 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "vco.layout.params_tree.v1",
+  "title": "Parameter tree of one design (api.Session.params)",
+  "description": "Response of params(): the registry v2 parameters (schema vco.layout.params.v2, registry_schema) grouped by block with the value this design resolves to. status error: the overrides were refused (error.category infeasible).",
+  "type": "object",
+  "required": [
+    "schema",
+    "kind",
+    "status"
+  ],
+  "properties": {
+    "derived_design": {
+      "type": ["object", "null"],
+      "description": "api 1.6: the request carried design.* overrides and ran on a derived design: {source, generated, graph_hash, changes, actual {capacitor_unit, bank_caps [{path, bit, nv, nh, m, c_fF}], switches}}"
+    },
+    "schema": {
+      "const": "vco.layout.params_tree.v1"
+    },
+    "kind": {
+      "const": "tree"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "error"
+      ]
+    },
+    "api": {
+      "type": "string"
+    },
+    "registry_schema": {
+      "type": "string"
+    },
+    "error": {
+      "$ref": "#/definitions/error"
+    },
+    "top": {
+      "type": "string"
+    },
+    "family": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "plugin": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hash": {
+      "type": "string",
+      "description": "registry snapshot hash"
+    },
+    "count": {
+      "type": "integer"
+    },
+    "non_default": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "elapsed_s": {
+      "type": "number"
+    },
+    "modules": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "params"
+        ],
+        "properties": {
+          "instances": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "doc": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/definitions/row"
+            }
+          }
+        }
+      }
+    },
+    "probe": {
+      "type": "object",
+      "description": "params(probe=True), api 1.4: builds, method"
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "error": {
+      "type": "object",
+      "required": [
+        "category",
+        "message"
+      ],
+      "properties": {
+        "category": {
+          "enum": [
+            "infeasible",
+            "build_failed",
+            "lvs_incorrect",
+            "tool_error",
+            "invalid_request"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "object"
+        },
+        "stage": {
+          "type": "string"
+        }
+      }
+    },
+    "row": {
+      "type": "object",
+      "required": [
+        "value",
+        "source"
+      ],
+      "properties": {
+        "value": {},
+        "source": {
+          "enum": [
+            "default",
+            "template",
+            "--set",
+            "auto"
+          ]
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "range": {
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "constraint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cat": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tunable": {
+          "type": "boolean"
+        },
+        "sens": {
+          "type": "object",
+          "properties": {
+            "R": {
+              "type": "string"
+            },
+            "C": {
+              "type": "string"
+            }
+          }
+        },
+        "v1": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "doc": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "used": {
+          "type": "boolean"
+        },
+        "auto": {},
+        "alias": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effective": {
+          "type": [
+            "boolean",
+            "null",
+            "string"
+          ],
+          "enum": [true, false, null, "conditional"],
+          "description": "params(probe=True), api 1.4: true = another in-range value changes the drawn layout; false = not read, or every probed value draws the same layout; null = not probed; conditional (api 1.6.1) = no change on this design, a change on a design that meets requires (probe_under)"
+        },
+        "requires": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "api 1.6.1, conditional parameter domain: the parameter acts on the drawing only when every entry holds: {path: \"<op> <value>\"}, op one of <=, <, >=, >, ==, != (a design.* path is a design override, any other path a registry parameter; string values unquoted), e.g. {\"design.switch_unit.nf_max\": \"<= 31\", \"sca.*.switch_arrange\": \"== grid\"}"
+        },
+        "requires_met": {
+          "type": "boolean",
+          "description": "api 1.6.1: this request (design + overrides) satisfies requires"
+        },
+        "requires_example": {
+          "type": "object",
+          "description": "api 1.6.1: overrides that satisfy requires (merged into the request); the effective probe runs on them when requires_met is false"
+        },
+        "requires_note": {
+          "type": "string",
+          "description": "api 1.6.1: requires in words"
+        },
+        "probe_under": {
+          "type": "object",
+          "description": "api 1.6.1: the requires_example the effective probe ran under (effective conditional / false)"
+        },
+        "probe": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "probed values: {value, changed} or {value, error}"
+        },
+        "value_snapped": {
+          "description": "api 1.5.1: the value the generators draw (params.SNAP_RULE); value = as requested"
+        },
+        "step": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "api 1.5.1: legal step (um parameters: 2 x grid = 0.01 um on target PDK; integers 1; null = not snapped)"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VCO Studio project",
+  "type": "object",
+  "required": ["schema", "family"],
+  "properties": {
+    "schema": {"const": "vco.project.v1"},
+    "family": {"type": "string"},
+    "variant": {"type": "string"},
+    "naming": {
+      "enum": ["v1", "v2"],
+      "default": "v1",
+      "description": "Missing in historical projects and interpreted as v1. New projects explicitly select v2."
+    },
+    "hierarchy": {
+      "enum": ["flat", "split"],
+      "default": "flat",
+      "description": "Historical projects omit this. New naming-v2 pilot projects explicitly select split."
+    },
+    "switch_device": {
+      "enum": ["binding device", null],
+      "description": "target PDK foundry LVT macro for the bank MSW. Missing or null keeps the historical binding."
+    },
+    "binding": {"type": ["string", "object"]},
+    "parameters": {"type": "object"},
+    "registers": {"type": ["object", "array"]},
+    "simulation": {
+      "type": "object",
+      "properties": {
+        "passive_model": {
+          "type": "object",
+          "description": "Per-magnet electrical model of the pre-simulation (docs/PASSIVE.md \"Electrical model\"): vco.passive_model.v1 {schema, base, magnets: {magnet: {kind: ideal|quick|em|em_fit, legs, quick, handoff, em, fit}}}. Written by launch passive model / handoff / import-snp / fit. A non-ideal magnet enters physical_identity (passive_model_sha256); every magnet ideal = as before. Exclusive with passive_nport.",
+          "properties": {
+            "schema": {"const": "vco.passive_model.v1"},
+            "base": {"type": "string"},
+            "magnets": {"type": "object", "additionalProperties": {"type": "object", "properties": {"kind": {"enum": ["ideal", "quick", "em", "em_fit"]}}}}
+          }
+        }
+      }
+    },
+    "magnetics": {
+      "type": "object",
+      "description": "Optional magnetic structure selection (docs/PASSIVE.md): {magnet instance: {class, structure, mode, params, legs, pgs, ring}}. Class is fixed by the graph; only user-set values are stored. Not part of graph_hash / physical_identity; recorded as passive_selection.",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "class": {"enum": ["inductor", "transformer"]},
+          "structure": {"type": "string"},
+          "mode": {"enum": ["footprint", "exact"]},
+          "params": {"type": "object"},
+          "legs": {"type": "object"},
+          "pgs": {"type": "object"},
+          "ring": {"type": "object"}
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

@@ -1,0 +1,767 @@
+{
+  "schema": "vco.layout_template.v2",
+  "engine": "v2",
+  "family": "lim",
+  "variant": "inverse_f",
+  "_status": "R2 short-leg prototype. Select this template explicitly.",
+  "transformer": {
+    "cell": "IND_XFMR",
+    "instance": "L_XFMR",
+    "model": "coplanar_transformer",
+    "winding_style": "symmetric_interwoven",
+    "leg_placement": "same_side_nested",
+    "inner_diameter": 124.0,
+    "primary_width": 6,
+    "secondary_width": 6,
+    "primary_turns": 1,
+    "secondary_turns": 2,
+    "spacing": 3,
+    "coupling_gap": 3,
+    "leg_length": 5,
+    "terminal_gap": 36,
+    "primary_center_tap": true,
+    "secondary_center_tap": true,
+    "tap_lead": "none",
+    "pgs_width": 1,
+    "pgs_spacing": 3,
+    "ports": {
+      "P1": "DP",
+      "P2": "DN",
+      "PCT": "PCT",
+      "S1": "OUTN",
+      "S2": "OUTP",
+      "SCT": "SCT"
+    },
+    "primary_terminal_gap": 16.6
+  },
+  "polarity": "Flux same_side_nested 1:2 (08c5e91): legs at the bottom, P1 / S1 on the right in Flux coordinates (MY here: left). Filament Neumann on Flux metrics.arm_centerlines (terminal -> TAP, D 124): P1.S1 +109, P1.S2 -88, P2.S1 -88, P2.S2 +109, P1.P2 +17, S1.S2 -133 pH. Graph (arms terminal -> MID): KDAGA(DP, OUTP) < 0, KDAGB(DP, OUTN) > 0, KDBGA(DN, OUTP) > 0, KDBGB(DN, OUTN) < 0, KGAGB < 0 -> P1 = DP, P2 = DN (drain, 1 turn, inner pair), S1 = OUTN, S2 = OUTP (gate, 2 turns, outer pair), docs/NAMING section 3.1; KDADB (< 0 in the graph) is ~0 on one turn. Left to right: OUTN | DP | DN | OUTP. PCT = SCT = MID (tie on the axis).",
+  "sizing": "graph: drain 2 x 52 pH halves (k -0.515) -> 157 pH, gate 2 x 130 pH -> 394 pH, k(D, G) 0.48. User choice (2026-11-24): nested 1:2, D ~110, L not matched yet. The per-bit CT_AUX (replicate_mcap) needs a 42 um drain gap; Flux 1:2 allows <= 36.45 at D 110, 41.42 at D 122, so D 124 (w 6). EMX: docs/LAYOUT.md \"X1\".",
+  "same_side": {
+    "windings": {
+      "P": [
+        "diff:CT_AUX",
+        "C0",
+        "C0_R",
+        "GM_P",
+        "GM_N"
+      ],
+      "S": [
+        "CT_MAIN"
+      ]
+    }
+  },
+  "checks": "plan_same_side",
+  "params": {
+    "gm": {
+      "GM_P": {
+        "gate_strap_layers": [
+          "M8",
+          "M7"
+        ],
+        "_doc": "gate band to the far gate leg (under the other drain leg): M8"
+      },
+      "GM_N": {
+        "gate_strap_layers": [
+          "M8",
+          "M7"
+        ],
+        "_doc": "gate band to the far gate leg (under the other drain leg): M8"
+      }
+    },
+    "route": {
+      "SRC": {
+        "core_strap_h": 9,
+        "_doc": "PMOS source sheet to the VDD ring sides (~130 um each way): 9 um keeps VDD R_dc < 1 ohm"
+      }
+    },
+    "assembly": {
+      "block_gap": 1.75
+    },
+    "sca": {
+      "CT_AUX": {
+        "plus_bar_width": 2.8
+      }
+    }
+  },
+  "split": {
+    "blocks": {
+      "ARR_MAIN": {
+        "opts": {
+          "cross_legs": "=[(legsI.xi, legsI.xo)]"
+        }
+      }
+    }
+  },
+  "blocks": {
+    "L_XFMR": {
+      "gen": "magnetic",
+      "kind": "transformer",
+      "cell": "IND_XFMR",
+      "request": "transformer",
+      "inst": "L_XFMR",
+      "opts": {
+        "request": {
+          "primary_terminal_gap": "=plan.gap_P"
+        }
+      }
+    },
+    "CAPS": {
+      "gen": "fixed_cap",
+      "inst": "CAPS",
+      "opts": {
+        "devices": [
+          "C0",
+          "C0_R"
+        ],
+        "xi": "=legsI.xi",
+        "xo": "=legsI.xo",
+        "vss_x": "=snap(-(legsO.xo + 4.0))",
+        "left_net": "DP"
+      }
+    },
+    "ARR_AUX": {
+      "gen": "sca",
+      "inst": "CT_AUX",
+      "opts": {
+        "ended": "diff",
+        "leg_gap": "=legsI.gap",
+        "leg_w": "=legsI.w",
+        "cross_legs": "=[(legsO.xi, legsO.xo)]"
+      }
+    },
+    "ARR_MAIN": {
+      "gen": "sca",
+      "inst": "CT_MAIN",
+      "opts": {
+        "leg_gap": "=legsO.gap",
+        "leg_w": "=legsO.w"
+      }
+    },
+    "GM_P": {
+      "gen": "gm_single",
+      "inst": "GM_P",
+      "opts": {
+        "d_leg": "=(legsI.P.x1, legsI.P.x2)",
+        "g_leg": "=(legsO.N.x1, legsO.N.x2)",
+        "leg_pads": "band"
+      }
+    },
+    "GM_N": {
+      "gen": "gm_single",
+      "inst": "GM_N",
+      "opts": {
+        "d_leg": "=(legsI.N.x1, legsI.N.x2)",
+        "g_leg": "=(legsO.P.x1, legsO.P.x2)",
+        "leg_pads": "band"
+      }
+    }
+  },
+  "anchors": {
+    "legsI": {
+      "of": "L_XFMR",
+      "ports": [
+        "DP",
+        "DN"
+      ],
+      "width": "lead"
+    },
+    "legsO": {
+      "of": "L_XFMR",
+      "ports": [
+        "OUTN",
+        "OUTP"
+      ],
+      "width": "lead"
+    },
+    "source_n": {
+      "after": "GM_N",
+      "values": {
+        "bus": "=XF('GM_N', -GM_N.dims.width / 2, GM_N.dims.y_bus - 1.0, GM_N.dims.width / 2, GM_N.dims.y_bus + 0.1)"
+      }
+    },
+    "source_n_route": {
+      "after": [
+        "GM_N",
+        "CAPS",
+        "ARR_AUX",
+        "ARR_MAIN"
+      ],
+      "values": {
+        "clear_down": "=(CAPS.frame.y1 >= source_n.bus.y2 + 1.5 or CAPS.frame.x2 <= source_n.bus.x1 - 1.5 or CAPS.frame.x1 >= source_n.bus.x2 + 1.5) and (ARR_AUX.frame.y1 >= source_n.bus.y2 + 1.5 or ARR_AUX.frame.x2 <= source_n.bus.x1 - 1.5 or ARR_AUX.frame.x1 >= source_n.bus.x2 + 1.5) and (ARR_MAIN.frame.y1 >= source_n.bus.y2 + 1.5 or ARR_MAIN.frame.x2 <= source_n.bus.x1 - 1.5 or ARR_MAIN.frame.x1 >= source_n.bus.x2 + 1.5)"
+      }
+    }
+  },
+  "place": [
+    {
+      "name": "transformer (legs down; MY puts P1 / S1 left)",
+      "block": "L_XFMR",
+      "at": "origin",
+      "orient": "MY"
+    },
+    {
+      "name": "PMOS core at the coil end",
+      "block": "GM_P",
+      "at": [
+        0,
+        0
+      ],
+      "orient": "MX",
+      "top": "=min(legsI.lead_bot, legsO.lead_bot) - P('assembly.top_gap')"
+    },
+    {
+      "name": "NMOS core below the PMOS core",
+      "block": "GM_N",
+      "at": [
+        0,
+        0
+      ],
+      "below": "GM_P",
+      "gap": [
+        "assembly.block_gap",
+        1
+      ]
+    },
+    {
+      "name": "Fixed caps below both cores",
+      "block": "CAPS",
+      "between": [
+        "legsI.P",
+        "legsI.N"
+      ],
+      "below": "GM_N",
+      "gap": [
+        "assembly.block_gap",
+        1
+      ]
+    },
+    {
+      "name": "Auxiliary bank on the primary tracks",
+      "block": "ARR_AUX",
+      "between": [
+        "legsI.P",
+        "legsI.N"
+      ],
+      "below": "CAPS",
+      "gap": [
+        "assembly.block_gap",
+        -1
+      ],
+      "clear": [
+        {
+          "ref": "CAPS",
+          "box": "frame",
+          "rule": "mim_flavour",
+          "gap": "=P('assembly.block_gap') - 1.0 + P('assembly.mim_flavour_gap')"
+        }
+      ]
+    },
+    {
+      "name": "Main bank on the secondary tracks",
+      "block": "ARR_MAIN",
+      "orient": "MY",
+      "between": [
+        "legsO.P",
+        "legsO.N"
+      ],
+      "top": "=ARR_AUX.frame.y1 + 2.75"
+    }
+  ],
+  "connect": {
+    "DP": {
+      "class": "tank",
+      "max_r": 0.5,
+      "links": [
+        {
+          "name": "leg",
+          "style": "strap",
+          "layers": [
+            "M9"
+          ],
+          "leg": true,
+          "track": "=(legsI.P.x1, -1e5, legsI.P.x2, 1e5)",
+          "terminals": [
+            "L_XFMR.port.DP",
+            "ARR_AUX.port.P",
+            "GM_P.port.DP"
+          ]
+        }
+      ]
+    },
+    "DN": {
+      "class": "tank",
+      "max_r": 0.5,
+      "links": [
+        {
+          "name": "leg",
+          "style": "strap",
+          "layers": [
+            "M9"
+          ],
+          "leg": true,
+          "track": "=(legsI.N.x1, -1e5, legsI.N.x2, 1e5)",
+          "terminals": [
+            "L_XFMR.port.DN",
+            "ARR_AUX.port.N",
+            "GM_N.port.DN"
+          ]
+        }
+      ]
+    },
+    "OUTN": {
+      "class": "tank",
+      "max_r": 0.5,
+      "links": [
+        {
+          "name": "leg",
+          "style": "strap",
+          "layers": [
+            "M9"
+          ],
+          "leg": true,
+          "track": "=(legsO.P.x1, -1e5, legsO.P.x2, 1e5)",
+          "terminals": [
+            "L_XFMR.port.OUTN",
+            "ARR_MAIN.port.N",
+            "GM_N.port.OUTN"
+          ]
+        }
+      ],
+      "pins": [
+        {
+          "wire": "leg",
+          "at": "bottom",
+          "size": 2,
+          "layer": "M9"
+        }
+      ]
+    },
+    "OUTP": {
+      "mirror": "OUTN",
+      "class": "tank",
+      "max_r": 0.5,
+      "pins": [
+        {
+          "wire": "leg",
+          "at": "bottom",
+          "size": 2,
+          "layer": "M9"
+        }
+      ]
+    },
+    "VSS": {
+      "class": "ground",
+      "links": [
+        {
+          "name": "c0_bulk",
+          "doc": "C0 poly-shield tie (no current): M7 from the M6 line's end to the left landing strip",
+          "from": {
+            "ref": "box",
+            "layer": "M7",
+            "draw": true,
+            "box": [
+              "=snap(-(legsO.xo + 4.0)) - 0.3",
+              "=CAPS.y - 2.0",
+              "=snap(-(legsO.xo + 4.0)) + 0.3",
+              "=CAPS.y - 1.0"
+            ]
+          },
+          "to": "ring.left",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M7"
+          ],
+          "land": {
+            "width": 6.5
+          },
+          "max_r": 1000
+        },
+        {
+          "name": "aux_rail",
+          "doc": "control-zone supply rail (inverters, bias resistors: uA): no series-R budget",
+          "from": {
+            "ref": "box",
+            "layer": "M7",
+            "draw": true,
+            "box": [
+              "=ARR_AUX.port.VSS.x1",
+              "=ARR_AUX.frame.y1 - 1.2",
+              "=ARR_AUX.port.VSS.x2",
+              "=ARR_AUX.frame.y1 + 0.3"
+            ]
+          },
+          "to": "ring.left",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M6"
+          ],
+          "width": 1,
+          "align": "low",
+          "land": {
+            "width": 6.5
+          },
+          "max_r": 1000,
+          "_doc": "M6 under the zone's VDD rail (M7)"
+        },
+        {
+          "name": "main_rail",
+          "doc": "control-zone supply rail (inverters, bias resistors: uA): no series-R budget",
+          "from": {
+            "ref": "box",
+            "layer": "M7",
+            "draw": true,
+            "box": [
+              "=ARR_MAIN.port.VSS.x1",
+              "=ARR_MAIN.frame.y2 - 0.3",
+              "=ARR_MAIN.port.VSS.x2",
+              "=ARR_MAIN.frame.y2 + 1.2"
+            ]
+          },
+          "to": "ring.right",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M6"
+          ],
+          "width": 1,
+          "align": "high",
+          "land": {
+            "width": 6.5
+          },
+          "max_r": 1000,
+          "_doc": "M6 under the zone's VDD rail (M7)"
+        },
+        {
+          "name": "core_bus",
+          "style": "stack",
+          "from": {
+            "ref": "box",
+            "layer": "M6",
+            "box": [
+              "=source_n.bus.x1",
+              "=source_n.bus.y1",
+              "=source_n.bus.x2",
+              "=source_n.bus.y2"
+            ]
+          },
+          "to": {
+            "ref": "box",
+            "layer": "M8",
+            "box": [
+              "=source_n.bus.x1",
+              "=source_n.bus.y1",
+              "=source_n.bus.x2",
+              "=source_n.bus.y2"
+            ]
+          }
+        },
+        {
+          "name": "core",
+          "doc": "Use the side VSS landing when the array or fixed caps occupy the direct path below the source.",
+          "from": {
+            "ref": "box",
+            "layer": "M8",
+            "box": [
+              "=source_n.bus.x1",
+              "=source_n.bus.y2 - 6.0",
+              "=source_n.bus.x2",
+              "=source_n.bus.y2"
+            ]
+          },
+          "to": "ring.left",
+          "style": "strap",
+          "layers": [
+            "M8"
+          ],
+          "land": {
+            "width": 0
+          },
+          "axis": "x",
+          "when": "=not source_n_route.clear_down"
+        },
+        {
+          "name": "core_bottom",
+          "doc": "Use the bottom VSS landing when the placed array and fixed caps leave the direct path clear.",
+          "from": {
+            "ref": "box",
+            "layer": "M8",
+            "box": [
+              "=source_n.bus.x1",
+              "=source_n.bus.y1",
+              "=source_n.bus.x2",
+              "=source_n.bus.y2"
+            ]
+          },
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M8"
+          ],
+          "land": {
+            "width": 0
+          },
+          "axis": "y",
+          "when": "=source_n_route.clear_down"
+        }
+      ],
+      "pins": [
+        {
+          "box": [
+            -10,
+            "=ring.y1",
+            10,
+            "=ring.y1 + ring.w"
+          ],
+          "layer": "AP"
+        }
+      ]
+    },
+    "VDD": {
+      "class": "power",
+      "links": [
+        {
+          "name": "aux_rail",
+          "doc": "control-zone supply rail (inverters, bias resistors: uA): no series-R budget",
+          "from": {
+            "ref": "box",
+            "layer": "M7",
+            "draw": true,
+            "box": [
+              "=ARR_AUX.port.VDD.x1",
+              "=ARR_AUX.frame.y2 - 0.3",
+              "=ARR_AUX.port.VDD.x2",
+              "=ARR_AUX.frame.y2 + 1.2"
+            ]
+          },
+          "to": "VDD.ring_left",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M7"
+          ],
+          "max_r": 1000
+        },
+        {
+          "name": "main_rail",
+          "doc": "control-zone supply rail (inverters, bias resistors: uA): no series-R budget",
+          "from": {
+            "ref": "box",
+            "layer": "M7",
+            "draw": true,
+            "box": [
+              "=ARR_MAIN.port.VDD.x1",
+              "=ARR_MAIN.frame.y1 - 1.2",
+              "=ARR_MAIN.port.VDD.x2",
+              "=ARR_MAIN.frame.y1 + 0.3"
+            ]
+          },
+          "to": "VDD.ring_right",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M7"
+          ],
+          "width": 0.9,
+          "align": "low",
+          "max_r": 1000
+        },
+        {
+          "name": "core_bus",
+          "style": "stack",
+          "from": {
+            "ref": "box",
+            "layer": "M6",
+            "box": [
+              "=XF('GM_P', -GM_P.dims.width / 2, GM_P.dims.y_bus - 1.0, GM_P.dims.width / 2, GM_P.dims.y_bus + 0.1).x1",
+              "=XF('GM_P', -GM_P.dims.width / 2, GM_P.dims.y_bus - 1.0, GM_P.dims.width / 2, GM_P.dims.y_bus + 0.1).y1",
+              "=XF('GM_P', -GM_P.dims.width / 2, GM_P.dims.y_bus - 1.0, GM_P.dims.width / 2, GM_P.dims.y_bus + 0.1).x2",
+              "=XF('GM_P', -GM_P.dims.width / 2, GM_P.dims.y_bus - 1.0, GM_P.dims.width / 2, GM_P.dims.y_bus + 0.1).y2"
+            ]
+          },
+          "to": {
+            "ref": "box",
+            "layer": "M8",
+            "box": [
+              "=XF('GM_P', -GM_P.dims.width / 2, GM_P.dims.y_bus - 1.0, GM_P.dims.width / 2, GM_P.dims.y_bus + 0.1).x1",
+              "=XF('GM_P', -GM_P.dims.width / 2, GM_P.dims.y_bus - 1.0, GM_P.dims.width / 2, GM_P.dims.y_bus + 0.1).y1",
+              "=XF('GM_P', -GM_P.dims.width / 2, GM_P.dims.y_bus - 1.0, GM_P.dims.width / 2, GM_P.dims.y_bus + 0.1).x2",
+              "=XF('GM_P', -GM_P.dims.width / 2, GM_P.dims.y_bus - 1.0, GM_P.dims.width / 2, GM_P.dims.y_bus + 0.1).y2"
+            ]
+          }
+        },
+        {
+          "name": "core",
+          "doc": "PMOS core source -> VDD ring left side (M8 sheet above the bus: GM_P is MX)",
+          "from": {
+            "ref": "box",
+            "layer": "M8",
+            "box": [
+              "=XF('GM_P', -GM_P.dims.width / 2, GM_P.dims.y_bus - 1.0, GM_P.dims.width / 2, GM_P.dims.y_bus + 0.1).x1",
+              "=XF('GM_P', -GM_P.dims.width / 2, GM_P.dims.y_bus - 1.0, GM_P.dims.width / 2, GM_P.dims.y_bus + 0.1).y1",
+              "=XF('GM_P', -GM_P.dims.width / 2, GM_P.dims.y_bus - 1.0, GM_P.dims.width / 2, GM_P.dims.y_bus + 0.1).x2",
+              "=XF('GM_P', -GM_P.dims.width / 2, GM_P.dims.y_bus - 1.0, GM_P.dims.width / 2, GM_P.dims.y_bus + 0.1).y1 + 1.1 + P('route.SRC.core_strap_h')"
+            ]
+          },
+          "to": "VDD.ring_left",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M8"
+          ]
+        },
+        {
+          "name": "core_R",
+          "doc": "PMOS core source -> VDD ring right side",
+          "from": {
+            "ref": "box",
+            "layer": "M8",
+            "box": [
+              "=XF('GM_P', -GM_P.dims.width / 2, GM_P.dims.y_bus - 1.0, GM_P.dims.width / 2, GM_P.dims.y_bus + 0.1).x1",
+              "=XF('GM_P', -GM_P.dims.width / 2, GM_P.dims.y_bus - 1.0, GM_P.dims.width / 2, GM_P.dims.y_bus + 0.1).y1",
+              "=XF('GM_P', -GM_P.dims.width / 2, GM_P.dims.y_bus - 1.0, GM_P.dims.width / 2, GM_P.dims.y_bus + 0.1).x2",
+              "=XF('GM_P', -GM_P.dims.width / 2, GM_P.dims.y_bus - 1.0, GM_P.dims.width / 2, GM_P.dims.y_bus + 0.1).y1 + 1.1 + P('route.SRC.core_strap_h')"
+            ]
+          },
+          "to": "VDD.ring_right",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M8"
+          ]
+        }
+      ],
+      "pins": [
+        {
+          "box": [
+            -4,
+            "=ring.y1",
+            4,
+            "=ring.y1 + ring.vdd_w"
+          ],
+          "layer": "M9",
+          "_doc": "VDD ring bottom at the axis: the PMOS core (the VDD load) is at the bottom"
+        }
+      ]
+    },
+    "BITS": {
+      "class": "ctrl",
+      "doc": "bit buses: M4 down from each bank's control zone, M3 to the pins outside the ring",
+      "links": [
+        {
+          "name": "bits_ARR_AUX",
+          "for_each": "port:ARR_AUX:B\\d+",
+          "style": "channel",
+          "hv": [
+            "M3",
+            "M4"
+          ],
+          "width": 0.3,
+          "exit": "down",
+          "from": "ARR_AUX.port.{port}",
+          "to": {
+            "ref": "box",
+            "layer": "M3",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=ARR_AUX.frame.y1 - 2.0 - P('assembly.pin_pitch') * {k} - 0.15",
+              "=ring.x1 - 1.0",
+              "=ARR_AUX.frame.y1 - 2.0 - P('assembly.pin_pitch') * {k} + 0.15"
+            ]
+          },
+          "pin": {
+            "layer": "M3",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=ARR_AUX.frame.y1 - 2.0 - P('assembly.pin_pitch') * {k} - 0.15",
+              "=ring.x1 - 1.0",
+              "=ARR_AUX.frame.y1 - 2.0 - P('assembly.pin_pitch') * {k} + 0.15"
+            ]
+          }
+        },
+        {
+          "name": "bits_ARR_MAIN",
+          "for_each": "port:ARR_MAIN:B\\d+",
+          "style": "channel",
+          "hv": [
+            "M3",
+            "M4"
+          ],
+          "width": 0.3,
+          "exit": "down",
+          "from": "ARR_MAIN.port.{port}",
+          "to": {
+            "ref": "box",
+            "layer": "M3",
+            "box": [
+              "=ring.x2 + 1.0",
+              "=ARR_MAIN.frame.y1 - 2.0 - P('assembly.pin_pitch') * {k} - 0.15",
+              "=ring.x2 + 2.0",
+              "=ARR_MAIN.frame.y1 - 2.0 - P('assembly.pin_pitch') * {k} + 0.15"
+            ]
+          },
+          "pin": {
+            "layer": "M3",
+            "box": [
+              "=ring.x2 + 1.0",
+              "=ARR_MAIN.frame.y1 - 2.0 - P('assembly.pin_pitch') * {k} - 0.15",
+              "=ring.x2 + 2.0",
+              "=ARR_MAIN.frame.y1 - 2.0 - P('assembly.pin_pitch') * {k} + 0.15"
+            ]
+          }
+        }
+      ]
+    },
+    "VDC": {
+      "class": "bias",
+      "when": "=T.get('_vdc_unused', True)",
+      "pins": [
+        {
+          "layer": "M4",
+          "box": [
+            "=ring.x1 - 2.0",
+            "=ARR_AUX.frame.y2 + 1.8",
+            "=ring.x1 - 1.0",
+            "=ARR_AUX.frame.y2 + 2.2"
+          ]
+        }
+      ]
+    }
+  },
+  "symmetry": {
+    "axis": "x=0",
+    "pairs": [
+      [
+        "OUTN",
+        "OUTP"
+      ]
+    ]
+  },
+  "frame": {
+    "ring": {
+      "box": [
+        "=snap(content.x1 - P('assembly.ring_margin') - P('assembly.ring_width') - 35.0)",
+        "=snap(content.y1 - P('assembly.ring_margin') - P('assembly.ring_width'))",
+        "=snap(content.x2 + P('assembly.ring_margin') + P('assembly.ring_width') + 35.0)",
+        "=snap(content.y2 + P('assembly.ring_margin') + P('assembly.ring_width'))"
+      ]
+    },
+    "shield": {
+      "of": "L_XFMR",
+      "kind": "xfmr",
+      "strap_gap": 14
+    },
+    "decap_target_pf": 10
+  },
+  "hooks": [
+    {
+      "hook": "xfmr.tap_link",
+      "of": "L_XFMR",
+      "kind": "tie"
+    }
+  ],
+  "notes": [
+    "Opt-in template derived from the X1b A3 floorplan.",
+    "Each switched bit retains a dedicated Active-to-Passive RF landing."
+  ]
+}

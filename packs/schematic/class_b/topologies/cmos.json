@@ -1,0 +1,933 @@
+{
+  "id": "cmos",
+  "family": "class_b",
+  "name": "CMOS",
+  "description": "Conventional complementary (CMOS) Class-B reference, current-limited by a PMOS head source: VDD -> MBP (gate VDC) -> PMOS cross-coupled pair (common source SP) -> OUTP/OUTN; NMOS cross-coupled pair to VSS. One plain differential inductor with a floating centre tap, main bank and fixed 50 fF; no transformer, no aux bank, no engineered second-harmonic return.",
+  "features": [
+    "Conventional complementary (CMOS) Class-B reference, current-limited by a PMOS head source: VDD -> MBP (gate VDC) -> PMOS cross-coupled pair (common source SP) -> OUTP/OUTN; NMOS cross-coupled pair to VSS. One plain differential inductor with a floating centre tap, main bank and fixed 50 fF; no transformer, no aux bank, no engineered second-harmonic return.",
+    "Explicit independent half-coil L+series/parallel loss (no mutual coupling); the centre tap MID is an internal floating node; Q must be evaluated at each actual fundamental resonance, not constrained at 2f."
+  ],
+  "connections": [
+    "Conventional complementary (CMOS) Class-B reference, current-limited by a PMOS head source: VDD -> MBP (gate VDC) -> PMOS cross-coupled pair (common source SP) -> OUTP/OUTN; NMOS cross-coupled pair to VSS. One plain differential inductor with a floating centre tap, main bank and fixed 50 fF; no transformer, no aux bank, no engineered second-harmonic return.",
+    "Explicit independent half-coil L+series/parallel loss (no mutual coupling); the centre tap MID is an internal floating node; Q must be evaluated at each actual fundamental resonance, not constrained at 2f."
+  ],
+  "calibration": "Main register only; head-source bias VDC is a physical parameter (per-code bias table), not an auxiliary LUT",
+  "defaults": {
+    "parameters": {
+      "vdd": 1.0,
+      "vdc": 0.6,
+      "temp_c": 27,
+      "frequency_guess_ghz": 10,
+      "L_scale": 1,
+      "core_width_scale": 1,
+      "bank_cap_scale": 1,
+      "aux_cap_scale": 1,
+      "loss_scale": 1,
+      "k_scale": 1
+    },
+    "registers": {
+      "main": {
+        "bits": 4,
+        "value": 8
+      }
+    },
+    "simulation": {
+      "harmonics": 15,
+      "tstab_ns": 60,
+      "initial_conditions": {}
+    }
+  },
+  "graph": {
+    "name": "VCO_ClassB_CMOS",
+    "ports": [
+      {
+        "name": "OUTN",
+        "direction": "inputOutput"
+      },
+      {
+        "name": "OUTP",
+        "direction": "inputOutput"
+      },
+      {
+        "name": "main_B3",
+        "direction": "inputOutput"
+      },
+      {
+        "name": "main_B2",
+        "direction": "inputOutput"
+      },
+      {
+        "name": "main_B1",
+        "direction": "inputOutput"
+      },
+      {
+        "name": "main_B0",
+        "direction": "inputOutput"
+      },
+      {
+        "name": "VDC",
+        "direction": "inputOutput"
+      },
+      {
+        "name": "VDD",
+        "direction": "inputOutput"
+      },
+      {
+        "name": "VSS",
+        "direction": "inputOutput"
+      }
+    ],
+    "parameters": {},
+    "instances": [
+      {
+        "name": "RSLDA",
+        "role": "res",
+        "nodes": {
+          "p": "OUTP",
+          "n": "zLDA"
+        },
+        "parameters": {
+          "r": 0.8555935093452
+        },
+        "source_model": "resistor",
+        "position": [
+          0.0,
+          0.0
+        ],
+        "ideal": true
+      },
+      {
+        "name": "LDA",
+        "role": "ind",
+        "nodes": {
+          "p": "zLDA",
+          "n": "MID"
+        },
+        "parameters": {
+          "l": 5.738674457916e-10
+        },
+        "source_model": "inductor",
+        "position": [
+          4.0,
+          0.0
+        ],
+        "ideal": true
+      },
+      {
+        "name": "RPLDA",
+        "role": "res",
+        "nodes": {
+          "p": "OUTP",
+          "n": "MID"
+        },
+        "parameters": {
+          "r": 2978.321006034
+        },
+        "source_model": "resistor",
+        "position": [
+          8.0,
+          0.0
+        ],
+        "ideal": true
+      },
+      {
+        "name": "RSLDB",
+        "role": "res",
+        "nodes": {
+          "p": "OUTN",
+          "n": "zLDB"
+        },
+        "parameters": {
+          "r": 0.8555935093452
+        },
+        "source_model": "resistor",
+        "position": [
+          12.0,
+          0.0
+        ],
+        "ideal": true
+      },
+      {
+        "name": "LDB",
+        "role": "ind",
+        "nodes": {
+          "p": "zLDB",
+          "n": "MID"
+        },
+        "parameters": {
+          "l": 5.738674457916e-10
+        },
+        "source_model": "inductor",
+        "position": [
+          16.0,
+          0.0
+        ],
+        "ideal": true
+      },
+      {
+        "name": "RPLDB",
+        "role": "res",
+        "nodes": {
+          "p": "OUTN",
+          "n": "MID"
+        },
+        "parameters": {
+          "r": 2978.321006034
+        },
+        "source_model": "resistor",
+        "position": [
+          20.0,
+          0.0
+        ],
+        "ideal": true
+      },
+      {
+        "name": "ICT",
+        "role": "subckt",
+        "nodes": {
+          "N": "OUTN",
+          "P": "OUTP",
+          "B3": "main_B3",
+          "B2": "main_B2",
+          "B1": "main_B1",
+          "B0": "main_B0",
+          "VDD": "VDD",
+          "VSS": "VSS"
+        },
+        "parameters": {},
+        "source_model": "CT_R3_main",
+        "position": [
+          4.0,
+          4.0
+        ],
+        "master": "CT_R3_main"
+      },
+      {
+        "name": "C0",
+        "role": "cap",
+        "nodes": {
+          "p": "OUTP",
+          "n": "OUTN"
+        },
+        "parameters": {
+          "c": 5e-14
+        },
+        "source_model": "capacitor",
+        "position": [
+          8.0,
+          4.0
+        ],
+        "ideal": true
+      },
+      {
+        "name": "MN1",
+        "role": "nmos",
+        "nodes": {
+          "d": "OUTP",
+          "g": "OUTN",
+          "s": "VSS",
+          "b": "VSS"
+        },
+        "parameters": {
+          "w": 2e-06,
+          "l": 6e-08,
+          "nf": 8.0,
+          "m": 1.0,
+          "sigma": 1.0,
+          "mismatchflag": 0.0
+        },
+        "source_model": "nmos",
+        "position": [
+          12.0,
+          4.0
+        ]
+      },
+      {
+        "name": "MN2",
+        "role": "nmos",
+        "nodes": {
+          "d": "OUTN",
+          "g": "OUTP",
+          "s": "VSS",
+          "b": "VSS"
+        },
+        "parameters": {
+          "w": 2e-06,
+          "l": 6e-08,
+          "nf": 8.0,
+          "m": 1.0,
+          "sigma": 1.0,
+          "mismatchflag": 0.0
+        },
+        "source_model": "nmos",
+        "position": [
+          16.0,
+          4.0
+        ]
+      },
+      {
+        "name": "MP1",
+        "role": "pmos",
+        "nodes": {
+          "d": "OUTP",
+          "g": "OUTN",
+          "s": "SP",
+          "b": "VDD"
+        },
+        "parameters": {
+          "w": 2e-06,
+          "l": 6e-08,
+          "nf": 16.0,
+          "m": 1.0,
+          "sigma": 1.0,
+          "mismatchflag": 0.0
+        },
+        "source_model": "pmos",
+        "position": [
+          0.0,
+          8.0
+        ]
+      },
+      {
+        "name": "MP2",
+        "role": "pmos",
+        "nodes": {
+          "d": "OUTN",
+          "g": "OUTP",
+          "s": "SP",
+          "b": "VDD"
+        },
+        "parameters": {
+          "w": 2e-06,
+          "l": 6e-08,
+          "nf": 16.0,
+          "m": 1.0,
+          "sigma": 1.0,
+          "mismatchflag": 0.0
+        },
+        "source_model": "pmos",
+        "position": [
+          4.0,
+          8.0
+        ]
+      },
+      {
+        "name": "MBP",
+        "role": "pmos",
+        "nodes": {
+          "d": "SP",
+          "g": "VDC",
+          "s": "VDD",
+          "b": "VDD"
+        },
+        "parameters": {
+          "w": 2e-06,
+          "l": 2.4e-07,
+          "nf": 32.0,
+          "m": 4.0,
+          "sigma": 1.0,
+          "mismatchflag": 0.0
+        },
+        "source_model": "pmos",
+        "position": [
+          8.0,
+          8.0
+        ]
+      }
+    ],
+    "schema": "vco.graph.v1",
+    "family": "class_b",
+    "variant": "cmos",
+    "subcircuits": [
+      {
+        "name": "inv",
+        "ports": [
+          {
+            "name": "IN",
+            "direction": "inputOutput"
+          },
+          {
+            "name": "OUT",
+            "direction": "inputOutput"
+          },
+          {
+            "name": "VDD",
+            "direction": "inputOutput"
+          },
+          {
+            "name": "VSS",
+            "direction": "inputOutput"
+          }
+        ],
+        "parameters": {},
+        "instances": [
+          {
+            "name": "M0",
+            "role": "pmos",
+            "nodes": {
+              "d": "OUT",
+              "g": "IN",
+              "s": "VDD",
+              "b": "VDD"
+            },
+            "parameters": {
+              "l": 6.000000000000001e-08,
+              "w": 1.5e-06,
+              "nf": 1.0,
+              "sigma": 1.0,
+              "m": 1.0,
+              "mismatchflag": 0.0
+            },
+            "source_model": "pmos",
+            "position": [
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "name": "M1",
+            "role": "nmos",
+            "nodes": {
+              "d": "OUT",
+              "g": "IN",
+              "s": "VSS",
+              "b": "VSS"
+            },
+            "parameters": {
+              "l": 6.000000000000001e-08,
+              "w": 1.5e-06,
+              "nf": 1.0,
+              "sigma": 1.0,
+              "m": 1.0,
+              "mismatchflag": 0.0
+            },
+            "source_model": "nmos",
+            "position": [
+              4.0,
+              0.0
+            ]
+          }
+        ]
+      },
+      {
+        "name": "CT_R3U_main",
+        "ports": [
+          {
+            "name": "N",
+            "direction": "inputOutput"
+          },
+          {
+            "name": "P",
+            "direction": "inputOutput"
+          },
+          {
+            "name": "SW",
+            "direction": "inputOutput"
+          },
+          {
+            "name": "VDD",
+            "direction": "inputOutput"
+          },
+          {
+            "name": "VSS",
+            "direction": "inputOutput"
+          }
+        ],
+        "parameters": {},
+        "instances": [
+          {
+            "name": "M0",
+            "role": "nmos",
+            "nodes": {
+              "d": "net1",
+              "g": "net06",
+              "s": "net2",
+              "b": "VSS"
+            },
+            "parameters": {
+              "l": 6.000000000000001e-08,
+              "w": 2.6e-06,
+              "nf": 4.0,
+              "sigma": 1.0,
+              "m": 1.0,
+              "mismatchflag": 0.0
+            },
+            "source_model": "nmos",
+            "position": [
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "name": "R1",
+            "role": "res",
+            "nodes": {
+              "p": "SW",
+              "n": "net1"
+            },
+            "parameters": {
+              "l": 1.457e-05,
+              "w": 1e-06,
+              "m": 1.0,
+              "mf": 1,
+              "mismatchflag": 0.0
+            },
+            "source_model": "res",
+            "position": [
+              4.0,
+              0.0
+            ]
+          },
+          {
+            "name": "R0",
+            "role": "res",
+            "nodes": {
+              "p": "SW",
+              "n": "net2"
+            },
+            "parameters": {
+              "l": 1.457e-05,
+              "w": 1e-06,
+              "m": 1.0,
+              "mf": 1,
+              "mismatchflag": 0.0
+            },
+            "source_model": "res",
+            "position": [
+              8.0,
+              0.0
+            ]
+          },
+          {
+            "name": "I0",
+            "role": "subckt",
+            "nodes": {
+              "IN": "SW",
+              "OUT": "net06",
+              "VDD": "VDD",
+              "VSS": "VSS"
+            },
+            "parameters": {},
+            "source_model": "inv",
+            "position": [
+              12.0,
+              0.0
+            ],
+            "master": "inv"
+          },
+          {
+            "name": "C3",
+            "role": "cap",
+            "nodes": {
+              "p": "N",
+              "n": "net1",
+              "b": "VSS"
+            },
+            "parameters": {
+              "l": 4.149182185883909e-06,
+              "w": 4.149182185883909e-06,
+              "layer": 7.0,
+              "m": 1.0,
+              "mimflag": 1.0,
+              "mismatchflag": 0.0
+            },
+            "source_model": "cap",
+            "position": [
+              16.0,
+              0.0
+            ]
+          },
+          {
+            "name": "C2",
+            "role": "cap",
+            "nodes": {
+              "p": "P",
+              "n": "net2",
+              "b": "VSS"
+            },
+            "parameters": {
+              "l": 4.149182185883909e-06,
+              "w": 4.149182185883909e-06,
+              "layer": 7.0,
+              "m": 1.0,
+              "mimflag": 1.0,
+              "mismatchflag": 0.0
+            },
+            "source_model": "cap",
+            "position": [
+              20.0,
+              0.0
+            ]
+          }
+        ]
+      },
+      {
+        "name": "CT_R3_main",
+        "ports": [
+          {
+            "name": "N",
+            "direction": "inputOutput"
+          },
+          {
+            "name": "P",
+            "direction": "inputOutput"
+          },
+          {
+            "name": "B3",
+            "direction": "inputOutput"
+          },
+          {
+            "name": "B2",
+            "direction": "inputOutput"
+          },
+          {
+            "name": "B1",
+            "direction": "inputOutput"
+          },
+          {
+            "name": "B0",
+            "direction": "inputOutput"
+          },
+          {
+            "name": "VDD",
+            "direction": "inputOutput"
+          },
+          {
+            "name": "VSS",
+            "direction": "inputOutput"
+          }
+        ],
+        "parameters": {},
+        "instances": [
+          {
+            "name": "I0_0",
+            "role": "subckt",
+            "nodes": {
+              "N": "N",
+              "P": "P",
+              "SW": "B0",
+              "VDD": "VDD",
+              "VSS": "VSS"
+            },
+            "parameters": {},
+            "source_model": "CT_R3U_main",
+            "position": [
+              0.0,
+              0.0
+            ],
+            "master": "CT_R3U_main"
+          },
+          {
+            "name": "I1_0",
+            "role": "subckt",
+            "nodes": {
+              "N": "N",
+              "P": "P",
+              "SW": "B1",
+              "VDD": "VDD",
+              "VSS": "VSS"
+            },
+            "parameters": {},
+            "source_model": "CT_R3U_main",
+            "position": [
+              4.0,
+              0.0
+            ],
+            "master": "CT_R3U_main"
+          },
+          {
+            "name": "I1_1",
+            "role": "subckt",
+            "nodes": {
+              "N": "N",
+              "P": "P",
+              "SW": "B1",
+              "VDD": "VDD",
+              "VSS": "VSS"
+            },
+            "parameters": {},
+            "source_model": "CT_R3U_main",
+            "position": [
+              8.0,
+              0.0
+            ],
+            "master": "CT_R3U_main"
+          },
+          {
+            "name": "I2_0",
+            "role": "subckt",
+            "nodes": {
+              "N": "N",
+              "P": "P",
+              "SW": "B2",
+              "VDD": "VDD",
+              "VSS": "VSS"
+            },
+            "parameters": {},
+            "source_model": "CT_R3U_main",
+            "position": [
+              12.0,
+              0.0
+            ],
+            "master": "CT_R3U_main"
+          },
+          {
+            "name": "I2_1",
+            "role": "subckt",
+            "nodes": {
+              "N": "N",
+              "P": "P",
+              "SW": "B2",
+              "VDD": "VDD",
+              "VSS": "VSS"
+            },
+            "parameters": {},
+            "source_model": "CT_R3U_main",
+            "position": [
+              16.0,
+              0.0
+            ],
+            "master": "CT_R3U_main"
+          },
+          {
+            "name": "I2_2",
+            "role": "subckt",
+            "nodes": {
+              "N": "N",
+              "P": "P",
+              "SW": "B2",
+              "VDD": "VDD",
+              "VSS": "VSS"
+            },
+            "parameters": {},
+            "source_model": "CT_R3U_main",
+            "position": [
+              20.0,
+              0.0
+            ],
+            "master": "CT_R3U_main"
+          },
+          {
+            "name": "I2_3",
+            "role": "subckt",
+            "nodes": {
+              "N": "N",
+              "P": "P",
+              "SW": "B2",
+              "VDD": "VDD",
+              "VSS": "VSS"
+            },
+            "parameters": {},
+            "source_model": "CT_R3U_main",
+            "position": [
+              0.0,
+              4.0
+            ],
+            "master": "CT_R3U_main"
+          },
+          {
+            "name": "I3_0",
+            "role": "subckt",
+            "nodes": {
+              "N": "N",
+              "P": "P",
+              "SW": "B3",
+              "VDD": "VDD",
+              "VSS": "VSS"
+            },
+            "parameters": {},
+            "source_model": "CT_R3U_main",
+            "position": [
+              4.0,
+              4.0
+            ],
+            "master": "CT_R3U_main"
+          },
+          {
+            "name": "I3_1",
+            "role": "subckt",
+            "nodes": {
+              "N": "N",
+              "P": "P",
+              "SW": "B3",
+              "VDD": "VDD",
+              "VSS": "VSS"
+            },
+            "parameters": {},
+            "source_model": "CT_R3U_main",
+            "position": [
+              8.0,
+              4.0
+            ],
+            "master": "CT_R3U_main"
+          },
+          {
+            "name": "I3_2",
+            "role": "subckt",
+            "nodes": {
+              "N": "N",
+              "P": "P",
+              "SW": "B3",
+              "VDD": "VDD",
+              "VSS": "VSS"
+            },
+            "parameters": {},
+            "source_model": "CT_R3U_main",
+            "position": [
+              12.0,
+              4.0
+            ],
+            "master": "CT_R3U_main"
+          },
+          {
+            "name": "I3_3",
+            "role": "subckt",
+            "nodes": {
+              "N": "N",
+              "P": "P",
+              "SW": "B3",
+              "VDD": "VDD",
+              "VSS": "VSS"
+            },
+            "parameters": {},
+            "source_model": "CT_R3U_main",
+            "position": [
+              16.0,
+              4.0
+            ],
+            "master": "CT_R3U_main"
+          },
+          {
+            "name": "I3_4",
+            "role": "subckt",
+            "nodes": {
+              "N": "N",
+              "P": "P",
+              "SW": "B3",
+              "VDD": "VDD",
+              "VSS": "VSS"
+            },
+            "parameters": {},
+            "source_model": "CT_R3U_main",
+            "position": [
+              20.0,
+              4.0
+            ],
+            "master": "CT_R3U_main"
+          },
+          {
+            "name": "I3_5",
+            "role": "subckt",
+            "nodes": {
+              "N": "N",
+              "P": "P",
+              "SW": "B3",
+              "VDD": "VDD",
+              "VSS": "VSS"
+            },
+            "parameters": {},
+            "source_model": "CT_R3U_main",
+            "position": [
+              0.0,
+              8.0
+            ],
+            "master": "CT_R3U_main"
+          },
+          {
+            "name": "I3_6",
+            "role": "subckt",
+            "nodes": {
+              "N": "N",
+              "P": "P",
+              "SW": "B3",
+              "VDD": "VDD",
+              "VSS": "VSS"
+            },
+            "parameters": {},
+            "source_model": "CT_R3U_main",
+            "position": [
+              4.0,
+              8.0
+            ],
+            "master": "CT_R3U_main"
+          },
+          {
+            "name": "I3_7",
+            "role": "subckt",
+            "nodes": {
+              "N": "N",
+              "P": "P",
+              "SW": "B3",
+              "VDD": "VDD",
+              "VSS": "VSS"
+            },
+            "parameters": {},
+            "source_model": "CT_R3U_main",
+            "position": [
+              8.0,
+              8.0
+            ],
+            "master": "CT_R3U_main"
+          }
+        ]
+      }
+    ],
+    "registers": [
+      {
+        "name": "main",
+        "bits": 4,
+        "role": "main_tuning",
+        "default": 8,
+        "controllable": true,
+        "active_level": "low",
+        "pins_msb_first": [
+          "main_B3",
+          "main_B2",
+          "main_B1",
+          "main_B0"
+        ]
+      }
+    ],
+    "provenance": {
+      "implementation": "complementary Class-B reference derived from class_b/nmos (tank, loss and main bank) and the murphy/cmos core (MP/MN cross-coupled pairs, DOI 10.1109/JSSC.2016.2642207)",
+      "removed": [
+        "transformer windings LPA/LPB/LNA/LNB and their couplings",
+        "second UP/UN tank and CFP",
+        "aux banks ICMUP/ICMUN/ICMOUTP/ICMOUTN",
+        "ICTP"
+      ],
+      "added": [
+        "MBP: PMOS head current source (VDD -> SP, gate VDC), long channel like class_b/tail MB"
+      ],
+      "connection": "MBP.d=SP; MP1.s=MP2.s=SP; MP/MN drains on OUTP/OUTN; MN1.s=MN2.s=VSS; LDA/LDB meet at the floating MID",
+      "qualification": "unverified until target-PDK measurements"
+    },
+    "notes": [
+      "Conventional complementary (CMOS) Class-B reference, current-limited by a PMOS head source: VDD -> MBP (gate VDC) -> PMOS cross-coupled pair (common source SP) -> OUTP/OUTN; NMOS cross-coupled pair to VSS. One plain differential inductor with a floating centre tap, main bank and fixed 50 fF; no transformer, no aux bank, no engineered second-harmonic return.",
+      "Explicit independent half-coil L+series/parallel loss (no mutual coupling); the centre tap MID is an internal floating node; Q must be evaluated at each actual fundamental resonance, not constrained at 2f."
+    ]
+  },
+  "qualification": "Seed topology. Verify implementation, operating point and performance with the target binding.",
+  "design_recipe": {
+    "power_knob": {
+      "param": "vdc",
+      "sign": -1
+    },
+    "cm_modes": [
+      {
+        "name": "cm",
+        "nodes": {
+          "OUTP": 0.5,
+          "OUTN": 0.5
+        },
+        "ref": null
+      }
+    ],
+    "two_f": {
+      "step": "none",
+      "note": "reference baseline without a 2f network"
+    },
+    "output_dc": "half_vdd",
+    "gain_knobs": []
+  }
+}

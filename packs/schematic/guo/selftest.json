@@ -1,0 +1,19 @@
+{
+ "schema": "vco.pack.schematic_selftest.v1",
+ "note": "Offline generator goldens for the fictional demo binding.",
+ "cases": [
+  {
+   "id": "wideband-demo_a",
+   "variant": "wideband",
+   "binding": "demo_a",
+   "expect": {
+    "graph_hash": "4f8c61d584c00d1b0ac44b25de606a25844732fb3517dd4736dfd422b53ae0f1",
+    "physical_identity": "36ab4ff18116712a2aca6efafff644d7d98dbdfcb409fcc01b35ad74f5469940",
+    "netlist_sha256": {
+     "circuit.scs": "bc79f7a43acbc26781c51f63dcdae19bc3d19159761d55956299b90415a0bc0d",
+     "tb.scs": "39566e271c73e76cfff8a5754134435d2adc12aefd77a4b50ca0dcdfea8b55ba"
+    }
+   }
+  }
+ ]
+}

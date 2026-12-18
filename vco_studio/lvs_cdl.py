@@ -306,8 +306,19 @@ def write(generated, out, cell='VCO_DUT', svrf=None, allow_ideal=False, decap=No
         res['problems'].append('graph has no applied fabrication rules (%s): geometry not on the PDK grid' % fab.get('status', 'missing'))
     if res['problems'] and not allow_ideal:
         raise ValueError('not an LVS source: ' + '; '.join(res['problems'][:8]))
-    from .hierarchy import FLAT, mode_of
-    mode_of(graph, hierarchy)
+    from .layout import hier
+    split = None
+    if hier.mode_of(graph, hierarchy) == hier.SPLIT:
+        if names['naming'] != 'v2':
+            raise ValueError('hierarchy split needs naming v2 (NAMING.md 12.1)')
+        roles, shielded = {}, None
+        if (decap or {}).get('schema') == hier.SCHEMA:
+            magnets = (decap.get('passive') or {}).get('magnets') or []
+            roles = {m['name']: m.get('role') for m in magnets}
+            shielded = hier.interface_shielded(decap)     # magnetic port revision 2: PGS_GND only when shielded
+        from .split_schematic import partition
+        pk, split = partition(prep['packaged'], cell, roles, shielded)
+        res = dict(build(pk, binding, cell), problems=res['problems'])
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(res['text'])
@@ -325,7 +336,7 @@ def write(generated, out, cell='VCO_DUT', svrf=None, allow_ideal=False, decap=No
             'hierarchy': res['hierarchy'], 'problems': res['problems'],
             'graph_hash': json.loads((generated / 'manifest.json').read_text()).get('graph_hash') if (generated / 'manifest.json').is_file() else None,
             'unused_ports': unused_ports(graph), 'decap': dec_applied,
-            'hierarchy_mode': FLAT, 'split': None}
+            'hierarchy_mode': hier.SPLIT if split else hier.FLAT, 'split': split}
 
 
 def unused_ports(graph):

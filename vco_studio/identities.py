@@ -58,7 +58,7 @@ def portable_view(binding):
         return binding
     # module_roles (modules.py) is not identity by itself: the devices it realizes enter as their derived roles
     # ('<role>@<module>') in roles, so a module entry that changes nothing changes no identity
-    out = {k: v for k, v in binding.items() if k not in _HOST_FIELDS and k != 'module_roles'}
+    out = {k: v for k, v in binding.items() if k not in _HOST_FIELDS and k not in ('module_roles', 'layout')}
     out['model_includes'] = [{'model': model_ref(i.get('path'), i), 'section': i.get('section')}
                              for i in binding.get('model_includes') or []]
     if isinstance(binding.get('roles'), dict):

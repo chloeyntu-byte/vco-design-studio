@@ -83,9 +83,11 @@ def magnets(family, variant, naming='v2'):
 
 # ------------------------------------------------------------------------------------------------ stock structure
 def _template_section(family, variant, name):
-    """The magnet section of a layout template. Layout packs belong to the layout chain, which is not part of this
-    release: there is no template section, the pack recipe or the Flux class default gives the stock structure."""
-    return None
+    """Find the magnetic section of an installed layout template."""
+    from .layout import floorplan, ringfit
+    tpl = floorplan.load_template(family, variant)
+    path = ringfit._section_of(tpl, {'name': name})
+    return ringfit._get(tpl, path) if path else None
 
 
 def _pilot_sources():
@@ -713,8 +715,9 @@ def _pdk(project):
 
 
 def layout_chain(pdk):
-    """Does the PDK have a layout-chain path? The layout chain is not part of this release: always False."""
-    return False
+    """Whether the registered binding enables physical layout generation."""
+    from .layout.ctx import generator_ready, load_rules_file
+    return generator_ready(pdk) and not load_rules_file(pdk).get('offline_example', False)
 
 
 def check(family, variant, sel, lib, pdk=None):
@@ -892,6 +895,132 @@ def switch_specs(project, lib=None):
                 spec[grp] = dict(e[grp])
         specs[name] = spec
     return specs
+
+
+def not_in_reference(project, lib):
+    """['L_TANK: structure x', ...] of selected structures / layouts that the pinned layout Flux lacks (compat)."""
+    out = []
+    if lib is None or not getattr(lib, 'compat', None):
+        return out
+    for name, e in overrides(project, lib).items():
+        if lib.in_reference(e['structure']) is False:
+            out.append('%s: structure %s' % (name, e['structure']))
+        lay = (e.get('legs') or {}).get('layout')
+        if lay and lib.in_reference(e['structure'], lay) is False:
+            out.append('%s: leg layout %s' % (name, lay))
+    return out
+
+
+def shield_mismatch(wanted, iface):
+    """['L_TAIL.pgs_enabled=False（版图画成 True）', ...]: shield switches ({magnet: {flux name: value}}) the layout
+    interface does not draw (an absent switch is on). Native export refuses them (explicit switches are required)."""
+    drawn = {m['name']: (m.get('design') or {}).get('parameters') or {}
+             for m in (iface.get('passive') or {}).get('magnets') or []}
+    return ['%s.%s=%s (layout draws %s)' % (n, k, v, drawn.get(n, {}).get(k, True))
+            for n, want in wanted.items() for k, v in want.items() if bool(drawn.get(n, {}).get(k, True)) != bool(v)]
+
+
+_SIZE_FIT = {'footprint': ('inner_diameter', 'leg_length'), 'mean_diameter': ('inner_diameter', 'leg_length'),
+             'exact': ()}
+_DEFAULT_SHARED = {'pgs': {'enabled': 'pgs_enabled', 'connect_ring': 'pgs_connect_ring'},
+                   'ring': {'enabled': 'ring_enabled'}}
+
+
+def _same_value(a, b):
+    if isinstance(a, bool) or isinstance(b, bool):
+        return bool(a) == bool(b)
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return abs(float(a) - float(b)) <= 1e-6 * max(1.0, abs(float(a)), abs(float(b)))
+    try:
+        return abs(float(a) - float(b)) <= 1e-6 * max(1.0, abs(float(a)))
+    except (TypeError, ValueError):
+        return a == b
+
+
+def interface_mismatch(project, specs, iface, shared=None):
+    """['L_TANK.pgs_enabled=False（接口画成 True）', ...]: what a supplied layout interface draws differently from the
+    project's selection (same requirements as a generated interface) -- structure,
+    shield switches (an absent switch is on), the centre taps the topology connects and the parameters the user set
+    (``params`` / leg fields; the size-fit outputs of footprint / mean_diameter excepted)."""
+    shared = shared or _DEFAULT_SHARED
+    drawn = {m['name']: m for m in (iface.get('passive') or {}).get('magnets') or []}
+    out = []
+    for name, spec in sorted(specs.items()):
+        m = drawn.get(name)
+        if m is None:
+            out.append('%s: absent from interface' % name)
+            continue
+        model = m.get('structure') or (m.get('design') or {}).get('model')
+        params = (m.get('design') or {}).get('parameters') or {}
+        if model != spec['structure']:
+            out.append('%s structure: selected %s / interface %s' % (name, spec['structure'], model))
+            continue
+        want = {shared[grp][k]: v for grp in ('pgs', 'ring') for k, v in (spec.get(grp) or {}).items()
+                if k in ('enabled', 'connect_ring') and k in shared.get(grp, {})}
+        out += shield_mismatch({name: want}, iface)
+        pol = tap_policy(project['family'], project['variant'], name)
+        for port, r in pol.items():
+            sw = TAP_SWITCH[port]
+            # a tap net other devices use must be drawn as the topology says; a floating centre (class_b cmos TAP)
+            # is not checked: the layout template and the pack recipe differ there (layout-side request 5)
+            if r.get('connected') and sw in params and bool(params[sw]) != bool(r['on']):
+                out.append('%s.%s=%s (topology requires %s)' % (name, sw, params[sw], r['on']))
+        skip = set(_SIZE_FIT.get(spec.get('mode', 'footprint'), ()))
+        for k, v in sorted((spec.get('overrides') or {}).items()):
+            if k in skip or k in TAP_SWITCH.values() or v is None:
+                continue
+            if k not in params:
+                out.append('%s.%s=%s (parameter missing from interface)' % (name, k, v))
+            elif not _same_value(v, params[k]):
+                out.append('%s.%s=%s (interface draws %s)' % (name, k, v, params[k]))
+    return out
+
+
+def native_switch_specs(specs, reg):
+    """Switch specs for a pinned Flux that takes PGS / ring overrides and a preferred layout (registry classes carry
+    ``ground``): ``pgs`` / ``ring`` become Flux-name overrides, ``layout_pref`` becomes ``layout`` and its ``set``
+    values leave the overrides (Flux checks them against the layout itself)."""
+    shared = reg.get('shared') or {}
+    out = {}
+    for name, spec in specs.items():
+        spec = dict(spec)
+        ov = dict(spec.get('overrides') or {})
+        for grp in ('pgs', 'ring'):
+            for short, v in (spec.pop(grp, None) or {}).items():
+                ov[(shared.get(grp) or {}).get(short, '%s_%s' % (grp, short))] = v
+        lay = spec.pop('layout_pref', None)
+        if lay:
+            spec['layout'] = lay
+            row = next((x for st in reg.get('structures') or [] if st.get('id') == spec['structure']
+                        for x in st.get('port_layouts') or [] if x.get('id') == lay), None)
+            for k in ((row or {}).get('set') or {}):
+                ov.pop(k, None)
+        if ov:
+            spec['overrides'] = ov
+        else:
+            spec.pop('overrides', None)
+        out[name] = spec
+    return out
+
+
+def apply_shared(iface, specs, shared):
+    """Write the PGS / ring values of ``specs`` into the magnets of a reference interface (Flux design parameters;
+    the switch keeps them) and drop them from the specs. Returns the patched copy."""
+    doc = copy.deepcopy(iface)
+    for m in (doc.get('passive') or {}).get('magnets') or []:
+        spec = specs.get(m.get('name'))
+        if not spec:
+            continue
+        params = (m.get('design') or {}).get('parameters')
+        for grp in ('pgs', 'ring'):
+            vals = spec.pop(grp, None) or {}
+            for short, v in vals.items():
+                flux = shared[grp][short]
+                if params is not None:
+                    params[flux] = v
+                if isinstance(m.get(grp), dict):
+                    m[grp][short] = v
+    return doc
 
 
 def tap_short(policy):

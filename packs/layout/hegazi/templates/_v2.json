@@ -1,0 +1,515 @@
+{
+  "_doc": "template v2 sections shared by hegazi tail / top / voltage (engine v2): tank coil + legs, CT_MAIN / FIXED_CAPS / GM between the legs, tail coil left of the left leg (leads in, S lead under the pair source bus, CT_AUX on S in the leg column), shared control-strip rail column",
+  "checks": "plan_aux",
+  "blocks": {
+    "L_TANK": {
+      "gen": "magnetic",
+      "kind": "inductor",
+      "cell": "IND_TANK",
+      "request": "inductor",
+      "inst": "L_TANK"
+    },
+    "CT_MAIN": {
+      "gen": "sca",
+      "opts": {
+        "leg_gap": "=legs.gap",
+        "leg_w": "=legs.w",
+        "strip_x": "shared:CT_MAIN,CT_AUX"
+      }
+    },
+    "FIXED_CAPS": {
+      "gen": "fixed_cap",
+      "inst": "FIXED_CAPS",
+      "opts": {
+        "devices": "fixed",
+        "xi": "=legs.xi",
+        "xo": "=legs.xo",
+        "vss_x": "=CT_MAIN.port.VSS.cx"
+      }
+    },
+    "GM": {
+      "gen": "gm",
+      "opts": {
+        "leg_gap": "=legs.gap",
+        "leg_w": "=legs.w",
+        "style": "=T.gm_style"
+      }
+    },
+    "LT": {
+      "gen": "magnetic",
+      "kind": "tail",
+      "cell": "IND_TAIL",
+      "request": "tail",
+      "inst": "L_TAIL"
+    },
+    "CT_AUX": {
+      "gen": "sca",
+      "when": "sub:CT_AUX",
+      "opts": {
+        "leg_gap": "=legs.gap",
+        "leg_w": "=legs.w",
+        "strip_x": "shared:CT_MAIN,CT_AUX"
+      }
+    }
+  },
+  "anchors": {
+    "legs": {
+      "of": "L_TANK",
+      "ports": [
+        "P",
+        "N"
+      ],
+      "width": "lead"
+    }
+  },
+  "place": [
+    {
+      "name": "coil",
+      "block": "L_TANK",
+      "at": "origin"
+    },
+    {
+      "name": "bank",
+      "block": "CT_MAIN",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "below": "legs.lead_bot",
+      "gap": "assembly.top_gap"
+    },
+    {
+      "name": "fixed caps",
+      "block": "FIXED_CAPS",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "below": "CT_MAIN",
+      "gap": "assembly.block_gap",
+      "clear": [
+        {
+          "ref": "CT_MAIN",
+          "box": "frame",
+          "rule": "mim_flavour",
+          "gap": "=P('assembly.mim_flavour_gap') - const.sca_mim_inset"
+        }
+      ]
+    },
+    {
+      "name": "pair",
+      "block": "GM",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "below": "FIXED_CAPS",
+      "gap": [
+        "assembly.block_gap",
+        -1.0
+      ]
+    },
+    {
+      "name": "aux bank on S",
+      "block": "CT_AUX",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "top": "=(min(GM.y + GM.dims.y_dp_bot - P('tail.lead_gap'), GM.y + GM.dims.y_bot - 2.0) - P('tail.coil_width')) - P('assembly.block_gap')",
+      "_doc": "round 2 (user item 7): the single-ended array right under the S bar (pair source), above the tail coil"
+    },
+    {
+      "name": "tail coil",
+      "block": "LT",
+      "align_x": [
+        "port.P",
+        "=-(legs.xi + legs.xo) / 2"
+      ],
+      "top": "=CT_AUX.frame.y1 - P('tail.aux_bar_gap') - P('tail.aux_bar_width') - P('tail.lead_gap')",
+      "_doc": "round 2 (user item 7): multi-turn tail coil right below CT_AUX, leads up (direction up = Flux native turned 180 deg): the P (S) lead straight up the left-leg column into CT_AUX's P spine (S)"
+    }
+  ],
+  "frame": {
+    "ring": {
+      "box": [
+        "=snap(min(content.x1, CT_MAIN.x + CT_MAIN.dims.x_left - 6.0) - P('assembly.ring_margin') - P('assembly.ring_width'))",
+        "=snap(min(content.y1, U('GM').y1 - P('assembly.block_gap')) - P('assembly.ring_margin') - P('assembly.ring_width'))",
+        "=snap(content.x2 + P('assembly.ring_margin') + P('assembly.ring_right_extra') + P('assembly.ring_width'))",
+        "=snap(max(L_TANK.dims.body_extent, content.y2) + P('assembly.ring_margin') + P('assembly.ring_width'))"
+      ]
+    },
+    "shield": {
+      "of": "L_TANK",
+      "kind": "tank"
+    }
+  },
+  "symmetry": {
+    "axis": "x=0",
+    "pairs": [
+      [
+        "OUTP",
+        "OUTN"
+      ]
+    ]
+  },
+  "connect": {
+    "OUTP": {
+      "class": "tank",
+      "max_r": 0.5,
+      "links": [
+        {
+          "name": "leg",
+          "style": "strap",
+          "track": "legs.P",
+          "layers": [
+            "M9"
+          ],
+          "leg": true,
+          "terminals": [
+            "L_TANK.port.P",
+            "CT_MAIN.port.P",
+            "GM.port.OUTP"
+          ]
+        }
+      ],
+      "pins": [
+        {
+          "wire": "leg",
+          "at": "bottom",
+          "size": 2.0,
+          "layer": "M9"
+        }
+      ]
+    },
+    "OUTN": {
+      "mirror": "OUTP",
+      "class": "tank",
+      "max_r": 0.5,
+      "pins": [
+        {
+          "wire": "leg",
+          "at": "bottom",
+          "size": 2.0,
+          "layer": "M9"
+        }
+      ]
+    },
+    "S": {
+      "class": "dc",
+      "max_r": 2.0,
+      "doc": "tail current: S bar (M9, tail.coil_width) right under the pair source bus, M5 sheet up to the bus, M5..M9 stack over the bar; CT_AUX P (left-leg column spine) up into it, the tail coil P lead straight up into the spine",
+      "trunks": {
+        "bar": {
+          "box": [
+            "=min(-(GM.dims.width / 2), -legs.xo)",
+            "=(min(GM.y + GM.dims.y_dp_bot - P('tail.lead_gap'), GM.y + GM.dims.y_bot - 2.0) - P('tail.coil_width'))",
+            "=(GM.dims.width / 2)",
+            "=min(GM.y + GM.dims.y_dp_bot - P('tail.lead_gap'), GM.y + GM.dims.y_bot - 2.0)"
+          ],
+          "from": [
+            0,
+            0
+          ],
+          "to": [
+            1,
+            0
+          ],
+          "layers": [
+            "M9"
+          ]
+        }
+      },
+      "links": [
+        {
+          "name": "lead",
+          "from": "LT.port.P",
+          "to": {
+            "ref": "CT_AUX.port.P",
+            "edge": "bottom"
+          },
+          "style": "strap",
+          "axis": "y",
+          "layers": [
+            "M9"
+          ],
+          "track": "=(LT.port.P.x1, -1e5, LT.port.P.x2, 1e5)",
+          "doc": "tail coil P lead straight up into the bottom of CT_AUX's P spine (M9, left-leg column)"
+        },
+        {
+          "name": "sheet",
+          "from": {
+            "ref": "GM.port.S",
+            "span_to": [
+              "=-(GM.dims.width / 2)",
+              "=(GM.dims.width / 2)"
+            ]
+          },
+          "to": {
+            "ref": "box",
+            "layer": "M5",
+            "box": [
+              "=-(GM.dims.width / 2)",
+              "=(min(GM.y + GM.dims.y_dp_bot - P('tail.lead_gap'), GM.y + GM.dims.y_bot - 2.0) - P('tail.coil_width'))",
+              "=(GM.dims.width / 2)",
+              "=min(GM.y + GM.dims.y_dp_bot - P('tail.lead_gap'), GM.y + GM.dims.y_bot - 2.0)"
+            ]
+          },
+          "style": "strap",
+          "axis": "y",
+          "layers": [
+            "M5"
+          ]
+        },
+        {
+          "name": "lead_stack",
+          "from": {
+            "ref": "box",
+            "layer": "M9",
+            "box": [
+              "=-(GM.dims.width / 2)",
+              "=(min(GM.y + GM.dims.y_dp_bot - P('tail.lead_gap'), GM.y + GM.dims.y_bot - 2.0) - P('tail.coil_width'))",
+              "=(GM.dims.width / 2)",
+              "=min(GM.y + GM.dims.y_dp_bot - P('tail.lead_gap'), GM.y + GM.dims.y_bot - 2.0)"
+            ]
+          },
+          "to": {
+            "ref": "box",
+            "layer": "M5",
+            "box": [
+              "=-(GM.dims.width / 2)",
+              "=(min(GM.y + GM.dims.y_dp_bot - P('tail.lead_gap'), GM.y + GM.dims.y_bot - 2.0) - P('tail.coil_width'))",
+              "=(GM.dims.width / 2)",
+              "=min(GM.y + GM.dims.y_dp_bot - P('tail.lead_gap'), GM.y + GM.dims.y_bot - 2.0)"
+            ]
+          },
+          "style": "stack"
+        },
+        {
+          "name": "aux_spine",
+          "when": "sub:CT_AUX",
+          "terminals": [
+            {
+              "ref": "CT_AUX.port.P",
+              "into": 1.0
+            },
+            "S.bar"
+          ],
+          "style": "strap",
+          "track": "legs.P",
+          "layers": [
+            "M9"
+          ]
+        }
+      ]
+    },
+    "VSS": {
+      "class": "ground",
+      "max_r": 2.0,
+      "links": [
+        {
+          "name": "rail",
+          "max_r": 1000.0,
+          "from": "CT_MAIN.port.VSS",
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M7"
+          ],
+          "land": {
+            "width": "route.VSS.landing_width"
+          }
+        },
+        {
+          "name": "bulk",
+          "max_r": 1000.0,
+          "when": "=GM.dims.bulk == 'VSS'",
+          "from": {
+            "ref": "GM.port.VSS",
+            "span_to": [
+              "=GM.x - GM.dims.width / 2",
+              "=GM.x + GM.dims.width / 2"
+            ],
+            "into": 0.5
+          },
+          "to": "VSS.rail",
+          "style": "strap",
+          "layers": [
+            "M6"
+          ]
+        },
+        {
+          "name": "aux_n",
+          "when": "sub:CT_AUX",
+          "doc": "CT_AUX N rail (switch sources, M7) widened, VIA7 column, M8 strap straight down to the ring",
+          "from": {
+            "ref": "CT_AUX.port.return_bus"
+          },
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M8"
+          ],
+          "width": 1.4,
+          "land": {
+            "width": 6.0
+          },
+          "via_inset": 0.3
+        },
+        {
+          "name": "aux_jog",
+          "when": "sub:CT_AUX",
+          "max_r": 1000.0,
+          "doc": "CT_AUX N rail -> VSS rail 2 um below the bank (M7)",
+          "from": {
+            "ref": "box",
+            "layer": "M7",
+            "draw": true,
+            "box": [
+              "=CT_AUX.port.N.x1",
+              "=CT_AUX.y - 2.0",
+              "=CT_AUX.port.N.x2",
+              "=CT_AUX.y + 0.3"
+            ]
+          },
+          "to": {
+            "ref": "box",
+            "layer": "M7",
+            "box": [
+              "=CT_AUX.port.VSS.x1",
+              "=CT_AUX.y - 2.0",
+              "=CT_AUX.port.VSS.x2",
+              "=CT_AUX.y - 1.6"
+            ]
+          },
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M7"
+          ]
+        }
+      ],
+      "pins": [
+        {
+          "box": [
+            -10.0,
+            "=ring.y1",
+            10.0,
+            "=ring.y1 + ring.w"
+          ],
+          "layer": "AP"
+        }
+      ]
+    },
+    "VDD": {
+      "class": "power",
+      "max_r": 2.0,
+      "links": [
+        {
+          "name": "ct",
+          "when": "=L_TANK.net.get('CT') == 'VDD'",
+          "from": "L_TANK.port.CT",
+          "to": "VDD.ring_top",
+          "style": "strap",
+          "layers": [
+            "M7",
+            "M8"
+          ],
+          "_round2": "tap lead to the VDD ring: M7 + M8 (round 2 ring is 30 um off the coil)"
+        },
+        {
+          "name": "rail",
+          "max_r": 1000.0,
+          "from": {
+            "ref": "CT_MAIN.port.VDD",
+            "draw": true,
+            "box": [
+              "=CT_MAIN.port.VDD.x1",
+              "=CT_MAIN.frame.y2 - 0.3",
+              "=CT_MAIN.port.VDD.x2",
+              "=CT_MAIN.frame.y2 + 0.6"
+            ]
+          },
+          "to": "VDD.ring_left",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M7"
+          ]
+        },
+        {
+          "name": "aux_rail",
+          "when": "sub:CT_AUX",
+          "max_r": 1000.0,
+          "terminals": [
+            {
+              "ref": "CT_AUX.port.VDD",
+              "edge": "top"
+            },
+            "CT_MAIN.port.VDD"
+          ],
+          "style": "strap",
+          "layers": [
+            "M7"
+          ],
+          "doc": "CT_AUX VDD rail continues up into CT_MAIN's"
+        }
+      ],
+      "pins": [
+        {
+          "box": [
+            -4.0,
+            "=ring.y2 - ring.vdd_w",
+            4.0,
+            "=ring.y2"
+          ],
+          "layer": "M9"
+        }
+      ]
+    },
+    "MAIN_BITS": {
+      "class": "ctrl",
+      "doc": "main bits tapped in CT_MAIN's top row (M4 bus -> M3 line left to the pins), away from the tail coil",
+      "links": [
+        {
+          "name": "bit",
+          "for_each": "port:CT_MAIN:B\\d+",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M3"
+          ],
+          "from": {
+            "ref": "CT_MAIN.port.{port}",
+            "draw": true,
+            "box": [
+              "=CT_MAIN.port.{port}.x1",
+              "=CT_MAIN.y + (CT_MAIN.frame.h - CT_MAIN.dims.H_top + CT_MAIN.dims.y_in_top) + 0.85 + 0.8 * {k}",
+              "=CT_MAIN.port.{port}.x2",
+              "=CT_MAIN.y + (CT_MAIN.frame.h - CT_MAIN.dims.H_top + CT_MAIN.dims.y_in_top) + 1.15 + 0.8 * {k}"
+            ]
+          },
+          "to": {
+            "ref": "box",
+            "layer": "M3",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=CT_MAIN.y + (CT_MAIN.frame.h - CT_MAIN.dims.H_top + CT_MAIN.dims.y_in_top) + 0.85 + 0.8 * {k}",
+              "=ring.x1 - 1.0",
+              "=CT_MAIN.y + (CT_MAIN.frame.h - CT_MAIN.dims.H_top + CT_MAIN.dims.y_in_top) + 1.15 + 0.8 * {k}"
+            ]
+          },
+          "pin": {
+            "layer": "M3",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=CT_MAIN.y + (CT_MAIN.frame.h - CT_MAIN.dims.H_top + CT_MAIN.dims.y_in_top) + 0.85 + 0.8 * {k}",
+              "=ring.x1 - 1.0",
+              "=CT_MAIN.y + (CT_MAIN.frame.h - CT_MAIN.dims.H_top + CT_MAIN.dims.y_in_top) + 1.15 + 0.8 * {k}"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -2125,13 +2125,19 @@ def prepare(family, variant, project=None, spec=None, binding=None, geometry=Non
         binding = generic_binding()
     spec = spec if spec is not None else load_spec(family, variant, graph)
     packaged, full = package_variant(graph, spec)
-    if split_interface is not None or logical_split_cell is not None:
-        raise ValueError('The Active_TOP / Passive_TOP split belongs to the layout chain, which is not part of this release')
+    selection = None
+    connected_taps = set()
+    if split_interface is not None:
+        from . import split_schematic
+        magnetic_requests, selection = split_schematic.magnetic_requests(split_interface, packaged)
+        connected_taps = {point['magnet'] for section in ('active', 'top_assembly')
+                          for point in split_interface[section]['connection_points'] if point['side'] == 'CT'}
+        split_interface = dict(split_interface, versions=dict(split_interface.get('versions', {}), flux_selection=selection))
     for sub in packaged['subcircuits']:
         if sub['name'] in (magnetic_requests or {}):
             request = magnetic_requests[sub['name']]
             inst = next(i for i in packaged['instances'] if i.get('master') == sub['name'])
-            hidden_tap = False
+            hidden_tap = split_interface is not None and 'CT' in inst['nodes'] and inst['name'] not in connected_taps
             if hidden_tap:
                 # The ideal half windings still share their original internal node.
                 sub['ports'] = [p for p in sub['ports'] if p['name'] != 'CT']
@@ -2140,7 +2146,8 @@ def prepare(family, variant, project=None, spec=None, binding=None, geometry=Non
                 for winding in sub['instances']:
                     winding['nodes'] = {term: 'TAP' if node == 'CT' else node for term, node in winding['nodes'].items()}
             _flux_inductor(sub, request, hidden_tap=hidden_tap)
-    # magnetic port revision 2: a shielded magnet's GND pin on the chip ground
+    # magnetic port revision 2: a shielded magnet's GND pin on the chip ground (flat); a split moves it onto
+    # Passive_TOP's PGS_GND (layout.hier.split_packaged, which also decides whether PGS_GND exists)
     attach_ground(packaged, 'VSS')
     eq = equivalence_variant(graph, packaged, full)
     decap_applied = None
@@ -2148,11 +2155,32 @@ def prepare(family, variant, project=None, spec=None, binding=None, geometry=Non
         from .lvs_cdl import apply_decap
         decap_applied = apply_decap(packaged, binding, decap)
     split = None
+    if split_interface is not None or logical_split_cell is not None:
+        from . import split_schematic
+        # Compare with the flat graph after applying the same intentional DECAP
+        # override; still require the original packaging proof above.
+        flat = packaged
+        packaged, split = split_schematic.package(flat, split_interface, cell=logical_split_cell)
+        split_schematic.attach_passive_ground(packaged, split, from_interface=split_interface is not None)
+        split_layout_spec = split_schematic.schematic_spec(packaged, full, split)
+        split_eq = equivalence(flat, packaged, {})
+        eq = dict(eq, split=split_eq, equivalent=eq['equivalent'] and split_eq['equivalent'])
+        full = split_layout_spec
     layout = build_layout(packaged, full, binding, geometry)
     conn = check_layout(layout)
     from .names_table import build_names
     names = build_names(graph, packaged, full, binding, family, variant)
-    names['hierarchy'] = 'flat'
+    names['hierarchy'] = 'split' if split else 'flat'
+    if split:
+        names['interface_pins'] = split['pins']
+        names['measurement_points'] = split['measurement_points']
+        names['flux_selection'] = selection
+        if 'tail_contact_aliases' in split:
+            names['tail_contact_aliases'] = split['tail_contact_aliases']
+        names['path_aliases'] = [{'split': row['packaged'], 'flat': row['packaged'].split('/', 1)[1]}
+                                 for row in names['instances'] if '/' in row['packaged']
+                                 and row['packaged'].split('/', 1)[0] in ('Active_TOP', 'Passive_TOP')
+                                 and not row['packaged'].split('/', 1)[1].startswith('SHORT_')]
     return {'graph': graph, 'packaged': packaged, 'names': names, 'spec': full, 'layout': layout, 'binding': binding,
             'split': split, 'interface': split_interface, 'magnet_ports': magnet_ports(packaged),
             'equivalence': eq, 'decap_override': decap_applied, 'connectivity': conn, 'ok': eq['equivalent'] and conn['ok']}

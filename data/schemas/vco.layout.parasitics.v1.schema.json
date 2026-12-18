@@ -1,0 +1,254 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "vco.layout.parasitics.v1",
+  "title": "Per-net parasitics of a job (api.Session.parasitics)",
+  "description": "From the xRC (-xcell) DSPF via rcannot summary; terminal names are generator instance paths (GM_N/MN1.D, CT_MAIN/U0_0/CP.PLUS, PORT:OUTP). C_by_block: tank nets, rcannot hotspot C regions summed per block.",
+  "type": "object",
+  "required": [
+    "schema",
+    "status"
+  ],
+  "properties": {
+    "schema": {
+      "const": "vco.layout.parasitics.v1"
+    },
+    "api": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "error"
+      ]
+    },
+    "error": {
+      "$ref": "#/definitions/error"
+    },
+    "key": {
+      "type": "string"
+    },
+    "job_dir": {
+      "type": "string"
+    },
+    "params_hash": {
+      "type": "string"
+    },
+    "extraction": {
+      "type": "object"
+    },
+    "limits": {
+      "type": "object"
+    },
+    "nets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "net",
+          "role",
+          "C_total_fF"
+        ],
+        "properties": {
+          "net": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "tank",
+              "dc",
+              "other"
+            ]
+          },
+          "C_total_fF": {
+            "type": "number"
+          },
+          "C_gnd_fF": {
+            "type": "number"
+          },
+          "C_cc_fF": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "R_access_ohm": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "R_access_max_ohm": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "R_dc_ohm": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "R_dc_pair": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "R_dc_max_rcannot_ohm": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "R_gate_vs_rest_ohm": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "gate_terminals": {
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "by_block": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "block": {
+                  "type": "string"
+                },
+                "terminals": {
+                  "type": "integer"
+                },
+                "R_access_max_ohm": {
+                  "type": "number"
+                },
+                "worst_terminal": {
+                  "type": "string"
+                },
+                "params": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "param": {
+                        "type": "string"
+                      },
+                      "direction": {
+                        "type": "string"
+                      },
+                      "value": {},
+                      "why": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "rcheck": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "R_dc_groups": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "DC nets: current-path groups {a, b, why} of R_dc_ohm (path R a > b, the annotation r-path; api 1.4)"
+          },
+          "R_dc_pairmax_ohm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "DC nets: largest R between two high-current terminals (the R_dc_ohm of api <= 1.3; parallel m copies included)"
+          }
+        }
+      }
+    },
+    "C_by_block": {
+      "type": "object"
+    },
+    "violations": {
+      "type": "array"
+    },
+    "name_map_size": {
+      "type": "integer"
+    },
+    "cached": {
+      "type": "boolean"
+    }
+  },
+  "definitions": {
+    "error": {
+      "type": "object",
+      "required": [
+        "category",
+        "message"
+      ],
+      "properties": {
+        "category": {
+          "enum": [
+            "infeasible",
+            "build_failed",
+            "lvs_incorrect",
+            "tool_error",
+            "invalid_request"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "object"
+        },
+        "stage": {
+          "type": "string"
+        }
+      }
+    },
+    "design": {
+      "type": "object",
+      "properties": {
+        "generated": {
+          "type": "string"
+        },
+        "family": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "variant": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "graph_hash": {
+          "type": "string"
+        },
+        "cell": {
+          "type": "string"
+        },
+        "pdk": {
+          "type": "string"
+        },
+        "template": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

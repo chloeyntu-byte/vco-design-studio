@@ -1,0 +1,239 @@
+{
+  "schema": "vco.pack.v1",
+  "id": "murphy.layout",
+  "kind": "layout",
+  "family": "murphy",
+  "name": {
+    "en": "Murphy layout"
+  },
+  "summary": {
+    "en": "Coupled tank with separate primary and secondary tuning."
+  },
+  "version": "1.0.0",
+  "order": 20,
+  "api": {
+    "ds": ">=1.2.4",
+    "layout": ">=1.29.0"
+  },
+  "requires": [
+    {
+      "id": "murphy",
+      "version": ">=1.0.0"
+    }
+  ],
+  "license": "MIT",
+  "legacy_paths": {
+    "data/layout/murphy/": "templates/"
+  },
+  "provides": {
+    "variants": [
+      {
+        "id": "nmos",
+        "name": {
+          "en": "NMOS"
+        },
+        "template": "templates/nmos.json",
+        "engine": "v2",
+        "mechanisms": [
+          "floorplan_aux",
+          "aux_bank",
+          "inductor",
+          "engine.v2",
+          "gm",
+          "sca",
+          "bitbank",
+          "logic_switch",
+          "passive_class",
+          "passive_switch",
+          "leg_geometry",
+          "split"
+        ],
+        "modules_api": false
+      },
+      {
+        "id": "cmos",
+        "name": {
+          "en": "CMOS"
+        },
+        "template": "templates/cmos.json",
+        "engine": "v2",
+        "mechanisms": [
+          "xfmr",
+          "engine.v2",
+          "gm",
+          "sca",
+          "bitbank",
+          "logic_switch",
+          "passive_class",
+          "passive_switch",
+          "leg_geometry",
+          "split"
+        ],
+        "modules_api": false
+      },
+      {
+        "id": "cmos_r2_planar",
+        "name": {
+          "en": "round-2 short-leg prototype (planar)"
+        },
+        "base_variant": "cmos",
+        "template": "templates/cmos_r2_planar.json",
+        "engine": "v2",
+        "mechanisms": [
+          "xfmr",
+          "engine.v2",
+          "gm",
+          "sca",
+          "bitbank",
+          "logic_switch",
+          "passive_class",
+          "passive_switch",
+          "leg_geometry",
+          "split"
+        ],
+        "modules_api": false
+      },
+      {
+        "id": "cmos_r3",
+        "name": {
+          "en": "round-3 native split (inner parallel M9 rails)"
+        },
+        "base_variant": "cmos",
+        "template": "templates/cmos_r3.json",
+        "engine": "v2",
+        "mechanisms": [
+          "xfmr",
+          "engine.v2",
+          "gm",
+          "sca",
+          "bitbank",
+          "logic_switch",
+          "passive_class",
+          "passive_switch",
+          "leg_geometry",
+          "split",
+          "murphy_inner_rails"
+        ],
+        "modules_api": false
+      },
+      {
+        "id": "cmos_r5a",
+        "name": {
+          "en": "round-5 W5a coil loss control (not for designs)"
+        },
+        "base_variant": "cmos",
+        "template": "templates/cmos_r5a.json",
+        "engine": "v2",
+        "mechanisms": [
+          "xfmr",
+          "engine.v2",
+          "gm",
+          "sca",
+          "bitbank",
+          "logic_switch",
+          "passive_class",
+          "passive_switch",
+          "leg_geometry",
+          "split",
+          "murphy_inner_rails"
+        ],
+        "modules_api": false
+      },
+      {
+        "id": "cmos_r5f",
+        "name": {
+          "en": "round-5 retune F1 (gm 3.8 um fingers)"
+        },
+        "base_variant": "cmos",
+        "template": "templates/cmos_r5f.json",
+        "engine": "v2",
+        "mechanisms": [
+          "xfmr",
+          "engine.v2",
+          "gm",
+          "sca",
+          "bitbank",
+          "logic_switch",
+          "passive_class",
+          "passive_switch",
+          "leg_geometry",
+          "split",
+          "murphy_inner_rails",
+          "gm.gate_strap_width",
+          "frame.decap_grow"
+        ],
+        "modules_api": false
+      }
+    ],
+    "templates": "templates/*.json",
+    "template_chains": {
+      "cmos_r5f": [
+        "cmos_r2_planar",
+        "cmos_r3",
+        "cmos_r5f"
+      ],
+      "cmos_r5a": [
+        "cmos_r2_planar",
+        "cmos_r5a"
+      ],
+      "cmos_r3": [
+        "cmos_r2_planar",
+        "cmos_r3"
+      ]
+    },
+    "template_generators": "generators/*.json",
+    "mechanisms": [
+      "floorplan_aux",
+      "aux_bank",
+      "inductor",
+      "engine.v2",
+      "gm",
+      "sca",
+      "bitbank",
+      "logic_switch",
+      "passive_class",
+      "passive_switch",
+      "leg_geometry",
+      "split",
+      "xfmr",
+      "murphy_inner_rails",
+      "gm.gate_strap_width",
+      "frame.decap_grow"
+    ],
+    "hooks_used": [
+      "xfmr.tap_link"
+    ],
+    "params": {
+      "defaults": "templates/*.json",
+      "define": {},
+      "_note": "parameter values only (template params sections); definitions are core params.REGISTRY"
+    },
+    "net_vocab": {
+      "_note": "no single-family additions: the transformer vocabulary (XSIDE_, CT_AUX / CTU_AUX, lvs_cdl reserved PCT / SCT / P1 / P2 / S1 / S2) is shared by murphy, lim, du and guo and stays in core"
+    },
+    "rule_overrides": {},
+    "split": {
+      "supported": true,
+      "pin_modes": [
+        "legacy",
+        "contact_center_1um"
+      ]
+    },
+    "docs": "docs/layout.md",
+    "skills": "docs/layout.md",
+    "selftest": "selftest.json"
+  },
+  "files_sha256": {
+    "LICENSE": "fccf4ecc7c5e1493404489b7badf7919611b45bfaf6c3678b5de53a54400550a",
+    "README.md": "f194132d3debac9afd862da207156b5a5353243b91db7a8e21b75f633fb3653f",
+    "docs/layout.md": "78e4040da6d5673e0fd4d8111a0691999a78cd0362acb85523b80f1d220b4545",
+    "generators/xfmr_templates.json": "771c4c89a1508511fc009dbc0fde23c8e86ad4098298a195a7fe5338441aa6b7",
+    "selftest.json": "fff2df830b866bfd5a77a1331c93668de6facb5de0d6868302326151c67af59b",
+    "templates/cmos.json": "49de04432233d9698bd49b2916de6605f516750cf4408ac41c3617967bae54c0",
+    "templates/cmos_r2_planar.json": "778bbed609b4526bd235c55b7428c995853d24c2a1dc68b86cfbde2d2ee38704",
+    "templates/cmos_r3.json": "b6bfa320c7f24164bdd87250b0b459847846eee93e9f44a3e1c64b73071ff4f3",
+    "templates/cmos_r5a.json": "364aa704c1c1ca51c2463b6605f8c542cecbe3cba8285e931d4e4387c94f15f3",
+    "templates/cmos_r5f.json": "1e7a20ee3c83c2806b53e987ee55bc7101932fa8a1efe237222125f296388484",
+    "templates/nmos.json": "18f5cf019422ec3d694b015288e2ca6adaf1aa04e8f39195089ba89a069478d5"
+  }
+}

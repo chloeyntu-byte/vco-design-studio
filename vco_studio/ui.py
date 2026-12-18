@@ -100,7 +100,7 @@ def ui_flag(family, key, default):
 
 
 class StudioApp:
-    def __init__(self, root, workspace=None, project=None, runtime=None, page=None):
+    def __init__(self, root, workspace=None, project=None, runtime=None, page=None, profile=None):
         from . import catalog
         self.root = root
         self.runtime = runtime_root(workspace, runtime)
@@ -122,7 +122,8 @@ class StudioApp:
         self.current_variant = {}
         self.extra_project = {}
         self.families = catalog.list_studio_families()
-        self.family_id = self.families[0]['id'] if self.families else None
+        self.family_id = next((family['id'] for family in self.families if family['id'] == 'class_b'),
+                              self.families[0]['id'] if self.families else None)
         self.workspace = tk.StringVar(value=str(Path(workspace).resolve()) if workspace else '')
         self.target_library = tk.StringVar()
         self.default_target_cell = 'vco_design'
@@ -152,9 +153,12 @@ class StudioApp:
                     self._error(error)
             else:
                 self.load_project(project)
+        if profile:
+            from .handoff import apply_profile
+            apply_profile(self, profile)
         if page:
             pages = {'topology': self.topology, 'viewer': self.viewer, 'devices': self.devices,
-                     'guide': self.topology, 'tools': self.tools_page}
+                     'guide': self.topology, 'tools': self.tools_page, 'handoff': self.handoff_page}
             if page in pages:
                 self.pages.select(pages[page])
                 if page == 'tools':
@@ -337,9 +341,15 @@ class StudioApp:
         self.devices = DeviceTable(self.pages, open_graph=self._open_in_graph)
         self.pages.add(self.devices, text='Devices and nets')
         self.pages.add(ui_advanced.build(self, self.pages), text='Advanced tools (optional)')
+        from .ui_handoff import HandoffPanel
+        self.handoff_page = ttk.Frame(self.pages, padding=16)
+        self.pages.add(self.handoff_page, text='Design hand-off')
+        self.handoff_panel = HandoffPanel(self, self.handoff_page)
+        self.pages.bind('<<NotebookTabChanged>>', lambda _event: self.handoff_panel.refresh(), add=True)
         self._circuit_pending = None
         self._circuit_delay = 0
         self.hierarchy.trace_add('write', lambda *a: self._schedule_circuit())
+        self.hierarchy.trace_add('write', lambda *a: self._changed())
         self.binding_status.trace_add('write', lambda *a: self._schedule_circuit())
         foot = ttk.Frame(frame)
         foot.grid(row=4, column=0, sticky='ew', pady=(8, 4))
@@ -752,6 +762,7 @@ class StudioApp:
             if not 1 <= bits <= 12 or not 0 <= value < 2**bits:
                 raise ValueError(bank + ' requires 1–12 bits and a code within range')
             project['registers'][bank] = {'bits': bits, 'value': value}
+        project['hierarchy'] = self.hierarchy.get()
         self._collect_array_options(project)
         if self.bank_style.get() != BANK_STYLE_PER_REGISTER:
             project['bank_style'] = self.bank_style.get()
@@ -925,8 +936,9 @@ class StudioApp:
             return None
 
     def _update_hierarchy(self, default=False):
-        """This release exports the packaged (flat) hierarchy only."""
-        self.hierarchy.set('flat')
+        """Reset hierarchy on a structure change. Keep imported project settings."""
+        if default or self.hierarchy.get() not in ('flat', 'split'):
+            self.hierarchy.set('flat')
 
     def _update_switch_devices(self, default=False):
         from . import bank_device
@@ -1163,7 +1175,7 @@ class StudioApp:
             if wl_target:
                 log('Writing into work library %s (%s)%s' % (target['library'], target['workspace'],
                                                              ', replacing cells of the same names' if target.get('overwrite') else ''))
-            log('Building in native workspace (packaged hierarchy, paper-style top level)' if execute_native else 'Exporting native build scripts')
+            log('Building in native workspace' if execute_native else 'Exporting native build scripts')
             receipt = native.export_generated(output, target, output / 'native', execute=execute_native,
                                               cancel_event=cancel)
             return {'output': str(output), 'manifest': manifest, 'native': receipt, 'revision': revision}
@@ -1172,6 +1184,7 @@ class StudioApp:
     def _generated(self, result):
         self.generated_dir = Path(result['output'])
         self.generated_revision = result['revision']
+        self.handoff_panel.refresh()
         if (self.generated_dir / 'graph.json').exists():
             self._show_circuit(self.generated_dir)
         self._set_text(self.artifacts, json.dumps(result, ensure_ascii=False, indent=2))
@@ -1419,7 +1432,7 @@ class StudioApp:
         self.root.destroy()
 
 
-def main(workspace=None, project=None, runtime=None, page=None):
+def main(workspace=None, project=None, runtime=None, page=None, profile=None):
     root = tk.Tk()
-    StudioApp(root, workspace=workspace, project=project, runtime=runtime, page=page)
+    StudioApp(root, workspace=workspace, project=project, runtime=runtime, page=page, profile=profile)
     root.mainloop()

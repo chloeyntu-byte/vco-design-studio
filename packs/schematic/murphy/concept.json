@@ -1,0 +1,114 @@
+{
+  "_notes": "Concept overview of drawing.ConceptViewer per variant: node positions (canvas units, 1020 x 765), MOS (x, y, orientation 1 = NMOS / -1 = PMOS), the description text; pair_offsets: branch offset base for a node pair (either order, + 65 per repeat); name_offsets: fixed offset of named branches. Nets in v1 names (translated for v2 projects).",
+  "nmos": {
+    "nodes": {
+      "VDD": [
+        500,
+        120
+      ],
+      "OUTP": [
+        270,
+        260
+      ],
+      "OUTN": [
+        730,
+        260
+      ],
+      "S": [
+        500,
+        500
+      ],
+      "BIAS": [
+        380,
+        610
+      ],
+      "VSS": [
+        500,
+        650
+      ],
+      "VDC": [
+        130,
+        615
+      ]
+    },
+    "mos": {
+      "MN1": [
+        270,
+        430,
+        1
+      ],
+      "MN2": [
+        730,
+        430,
+        1
+      ],
+      "MB": [
+        380,
+        665,
+        1
+      ]
+    },
+    "notes": "The coupled network carries the differential fundamental and common-mode second harmonic. The auxiliary banks share a code.",
+    "pair_offsets": {
+      "OUTP,OUTN": 45
+    }
+  },
+  "cmos": {
+    "nodes": {
+      "VDD": [
+        500,
+        70
+      ],
+      "UP": [
+        260,
+        250
+      ],
+      "UN": [
+        740,
+        250
+      ],
+      "MID": [
+        500,
+        400
+      ],
+      "OUTP": [
+        260,
+        550
+      ],
+      "OUTN": [
+        740,
+        550
+      ],
+      "VSS": [
+        500,
+        725
+      ]
+    },
+    "mos": {
+      "MP1": [
+        260,
+        160,
+        -1
+      ],
+      "MP2": [
+        740,
+        160,
+        -1
+      ],
+      "MN1": [
+        260,
+        640,
+        1
+      ],
+      "MN2": [
+        740,
+        640,
+        1
+      ]
+    },
+    "notes": "The coupled network carries the differential fundamental and common-mode second harmonic. The auxiliary banks share a code.",
+    "pair_offsets": {
+      "OUTP,OUTN": 45
+    }
+  }
+}

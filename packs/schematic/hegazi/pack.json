@@ -1,0 +1,115 @@
+{
+  "schema": "vco.pack.v1",
+  "id": "hegazi",
+  "kind": "schematic",
+  "family": "hegazi",
+  "name": {
+    "en": "Hegazi"
+  },
+  "summary": {
+    "en": "Harmonic filtering at the common source node."
+  },
+  "version": "1.0.0",
+  "order": 10,
+  "api": {
+    "ds": ">=1.2.4"
+  },
+  "requires": [],
+  "license": "MIT",
+  "catalog": "family",
+  "legacy_paths": {
+    "data/topologies/hegazi/": "topologies/",
+    "data/reference_baselines/dm_gm_cancel_hegazi_tail_sw08/": "baselines/dm_gm_cancel_hegazi_tail_sw08/",
+    "data/schematic/hegazi/": "schematic/",
+    "docs/knowledge/structures/hegazi.md": "knowledge/structure.md"
+  },
+  "guidance": {
+    "variant": "tail",
+    "mechanism": "Tail harmonic filtering tests current-source noise transfer and harmonic-return impedance.",
+    "fallback": {
+      "rank": 2,
+      "when": "aux"
+    }
+  },
+  "flags": {
+    "passive_nport_tuned_c0": [
+      "tail"
+    ],
+    "frozen_pilot_bank_order": [
+      "tail"
+    ]
+  },
+  "native": {
+    "magnetic_styles": {
+      "tail": [
+        "scaled"
+      ]
+    },
+    "expected_magnets": [
+      "IND_TANK",
+      "IND_TAIL"
+    ]
+  },
+  "provides": {
+    "variants": [
+      {
+        "id": "tail",
+        "name": {
+          "en": "tail bias"
+        },
+        "topology": "topologies/tail.json",
+        "schematic": "schematic/tail.json",
+        "ui": "schematic/tail.ui.json"
+      },
+      {
+        "id": "top",
+        "name": {
+          "en": "top bias"
+        },
+        "topology": "topologies/top.json",
+        "schematic": "schematic/top.json",
+        "ui": "schematic/top.ui.json"
+      },
+      {
+        "id": "voltage",
+        "name": {
+          "en": "voltage bias"
+        },
+        "topology": "topologies/voltage.json",
+        "schematic": "schematic/voltage.json",
+        "ui": "schematic/voltage.ui.json"
+      }
+    ],
+    "knowledge": {
+      "structure": "knowledge/structure.md"
+    },
+    "baselines": [
+      {
+        "id": "dm_gm_cancel_hegazi_tail_sw08",
+        "path": "baselines/dm_gm_cancel_hegazi_tail_sw08"
+      }
+    ],
+    "concept": "concept.json",
+    "magnets": "magnets.json",
+    "selftest": "selftest.json"
+  },
+  "files_sha256": {
+    "LICENSE": "fccf4ecc7c5e1493404489b7badf7919611b45bfaf6c3678b5de53a54400550a",
+    "README.md": "4ae50e16d369414c559fc16846f3c97f65e8e7307c2c9cf57985c4270909b9de",
+    "baselines/dm_gm_cancel_hegazi_tail_sw08/README.md": "ada9f756254900c7fc5368d5fcb071ba1b31e8fbb5dcf341577ba3355bc1f80a",
+    "baselines/dm_gm_cancel_hegazi_tail_sw08/gm_cancel.json": "9d3f2647482794c7924761660c0983e78c66cce7ca13e18140fa205027e23f13",
+    "concept.json": "41f78cb9cd9278175eba65eb4363c4cf7573d962483d685b8859b6813301bd23",
+    "knowledge/structure.md": "a991b00799b631accf9bc9e36d83f25fc31624962adb752eadbb55d36788d0ff",
+    "magnets.json": "8d2d3e0ba514fbb84511046fa721ef21070a96bb61ca0bae9f9fbb8efbfe71ed",
+    "schematic/tail.json": "ebea40bf5fec8b14ea865724f2aca8be85cfc925b497a6147381d465276736cf",
+    "schematic/tail.ui.json": "d55db96885538c4ae5c38817d268e26effa63985d5c46a410762fdbe76bf6e5c",
+    "schematic/top.json": "c1da3503363e2d723457ae0b660487ddac6b409ec51b8660bca9a85ff80e9814",
+    "schematic/top.ui.json": "b631ff85963a2b902aaa2fbd0b180186cfccc0ced778fcf8bc511d26bf6bbcf0",
+    "schematic/voltage.json": "26d3999b5d9d0236cbca4c4be3e84b5ded3cdb648d6d97d2536aca48d6e4cb4a",
+    "schematic/voltage.ui.json": "041d52290a588cb50009b48768f87616e9e5a66e687ae6b3274a183889074f4a",
+    "selftest.json": "c14b0c3cccd6c2bc6908070c8bfde8e4a350a4990e472d75fa492c49f54ad773",
+    "topologies/tail.json": "bd3b0f4932d4b03dbb0d802a7710bdf6a669dcff5ab7b4673b835d87ffef7319",
+    "topologies/top.json": "08f0186fcf3dc0c5e542d6e81cfe7e9eace2d1927d5bff39168bd1382fd6cab5",
+    "topologies/voltage.json": "2bf4fc31cc87f5f24348b7ff0877d5f6ca02089456c01a447c0272a8c4ba3db9"
+  }
+}

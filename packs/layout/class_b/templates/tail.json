@@ -1,0 +1,319 @@
+{
+  "schema": "vco.layout_template.v2",
+  "engine": "v2",
+  "extends": "pack:class_b.layout/templates/_v2.json",
+  "family": "class_b",
+  "variant": "tail",
+  "inductor": {
+    "cell": "IND_TANK",
+    "instance": "L_TANK",
+    "model": "differential_inductor",
+    "inner_diameter": 170.0,
+    "width": 9.0,
+    "turns": 1,
+    "spacing": 8.0,
+    "leg_length": 5.0,
+    "terminal_gap": "auto",
+    "leg_width": "auto",
+    "center_tap": true,
+    "pgs_width": 1.0,
+    "pgs_spacing": 3.0,
+    "ports": {
+      "L1": "P",
+      "L2": "N",
+      "CTAP": "CT"
+    }
+  },
+  "stack": [
+    "CT_MAIN",
+    "FIXED_CAPS",
+    "GM"
+  ],
+  "sources": {
+    "MB": "below"
+  },
+  "gm_style": "AB",
+  "block_gap": 2.0,
+  "top_gap": 1.0,
+  "ring": {
+    "width": 20.0,
+    "margin": 8.0
+  },
+  "notes": [
+    "inductor on top, legs straight down (no flare); MSB row right under the PGS cut, bits abutting; control strip (INV + RBP/RBN + bit buses) outside the left leg; DECAP column >= 20 um right of the right leg; AP ground ring = VSS",
+    "tail source MB below the cross pair, gate = VDC from the left edge"
+  ],
+  "blocks": {
+    "GM": {
+      "gen": "gm",
+      "opts": {
+        "leg_gap": "=legs.gap",
+        "leg_w": "=legs.w",
+        "style": "=T.gm_style"
+      }
+    },
+    "MB": {
+      "gen": "source_row",
+      "inst": "MB"
+    }
+  },
+  "place": [
+    {
+      "name": "coil",
+      "block": "L_TANK",
+      "at": "origin"
+    },
+    {
+      "name": "bank",
+      "block": "CT_MAIN",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "below": "legs.lead_bot",
+      "gap": "assembly.top_gap"
+    },
+    {
+      "name": "fixed caps",
+      "block": "FIXED_CAPS",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "below": "CT_MAIN",
+      "gap": "assembly.block_gap",
+      "clear": [
+        {
+          "ref": "CT_MAIN",
+          "box": "frame",
+          "rule": "mim_flavour",
+          "gap": "=P('assembly.mim_flavour_gap') - const.sca_mim_inset"
+        }
+      ]
+    },
+    {
+      "name": "pair",
+      "block": "GM",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "below": "FIXED_CAPS",
+      "gap": [
+        "assembly.block_gap",
+        -1.0
+      ]
+    },
+    {
+      "name": "tail source",
+      "block": "MB",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "centre": "frame",
+      "below": "GM",
+      "gap": [
+        "assembly.block_gap",
+        "assembly.row_below_gap"
+      ]
+    }
+  ],
+  "connect": {
+    "OUTP": {
+      "links": [
+        {
+          "name": "leg",
+          "style": "strap",
+          "track": "legs.P",
+          "layers": [
+            "M9"
+          ],
+          "leg": true,
+          "terminals": [
+            "L_TANK.port.P",
+            "CT_MAIN.port.P",
+            "GM.port.OUTP"
+          ]
+        }
+      ]
+    },
+    "VSS": {
+      "links": [
+        {
+          "name": "rail",
+          "from": "CT_MAIN.port.VSS",
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M7"
+          ],
+          "land": {
+            "width": "route.VSS.landing_width"
+          },
+          "max_r": 1000.0,
+          "doc": "control-strip supply rail (inverters, bias resistors: uA): no series-R budget"
+        },
+        {
+          "name": "bulk",
+          "when": "=GM.dims.bulk == 'VSS'",
+          "from": {
+            "ref": "GM.port.VSS",
+            "span_to": [
+              "=GM.x - GM.dims.width / 2",
+              "=GM.x + GM.dims.width / 2"
+            ],
+            "into": 0.5
+          },
+          "to": "VSS.rail",
+          "style": "strap",
+          "layers": [
+            "M6"
+          ],
+          "max_r": 1000.0,
+          "doc": "pair bulk (no current)"
+        },
+        {
+          "name": "row_s",
+          "from": "MB.port.S",
+          "to": "VSS.rail",
+          "style": "strap",
+          "layers": [
+            "M6"
+          ],
+          "max_r": 1000.0,
+          "doc": "tail source S bus -> control-strip VSS rail (the tail current returns through the ties)"
+        },
+        {
+          "name": "ties",
+          "when": "=GM.dims.src == 'VSS'",
+          "from": {
+            "ref": "GM.port.VSS",
+            "span_to": [
+              "=GM.x - GM.dims.width / 2",
+              "=GM.x + GM.dims.width / 2"
+            ],
+            "into": "=P('gm.bus_width') / 2 - 0.5"
+          },
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M6",
+            "M7",
+            "M8"
+          ],
+          "columns": {
+            "max": "route.VSS.tie_max_width",
+            "gap": "route.VSS.tie_gap"
+          },
+          "land": {
+            "width": 0.0
+          },
+          "lower_stop": 1.0
+        },
+        {
+          "name": "row_ties",
+          "from": {
+            "ref": "MB.port.S",
+            "into": "=P('src_row.bus_width', 'MB') / 2"
+          },
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M6",
+            "M7",
+            "M8"
+          ],
+          "columns": {
+            "max": "route.VSS.tie_max_width",
+            "gap": "route.VSS.tie_gap"
+          },
+          "land": {
+            "width": 0.0
+          },
+          "lower_stop": 1.0
+        }
+      ]
+    },
+    "VDD": {
+      "links": [
+        {
+          "name": "ct",
+          "when": "=L_TANK.net.get('CT') == 'VDD'",
+          "from": "L_TANK.port.CT",
+          "to": "VDD.ring_top",
+          "style": "strap",
+          "layers": [
+            "M7",
+            "M8"
+          ],
+          "_round2": "tap lead to the VDD ring: M7 + M8 (round 2 ring is 30 um off the coil)"
+        },
+        {
+          "name": "rail",
+          "from": {
+            "ref": "CT_MAIN.port.VDD",
+            "draw": true,
+            "box": [
+              "=CT_MAIN.port.VDD.x1",
+              "=CT_MAIN.frame.y2 - 0.3",
+              "=CT_MAIN.port.VDD.x2",
+              "=CT_MAIN.frame.y2 + 0.6"
+            ]
+          },
+          "to": "VDD.ring_left",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M7"
+          ],
+          "max_r": 1000.0,
+          "doc": "control-strip supply rail (inverters, bias resistors: uA): no series-R budget"
+        }
+      ]
+    },
+    "VDC": {
+      "class": "bias",
+      "links": [
+        {
+          "name": "gate",
+          "from": {
+            "ref": "MB.port.G",
+            "into": 0.4
+          },
+          "to": {
+            "ref": "box",
+            "layer": "M4",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=MB.port.G.cy - 0.2",
+              "=ring.x1 - 1.0",
+              "=MB.port.G.cy + 0.2"
+            ]
+          },
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M4"
+          ],
+          "pin": {
+            "layer": "M4",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=MB.port.G.cy - 0.2",
+              "=ring.x1 - 1.0",
+              "=MB.port.G.cy + 0.2"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "hooks": [
+    {
+      "hook": "src_row.tail_link",
+      "gm": "GM",
+      "row": "MB"
+    }
+  ]
+}

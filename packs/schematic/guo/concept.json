@@ -1,0 +1,56 @@
+{
+  "_notes": "Concept overview of drawing.ConceptViewer per variant: node positions (canvas units, 1020 x 765), MOS (x, y, orientation 1 = NMOS / -1 = PMOS), the description text; pair_offsets: branch offset base for a node pair (either order, + 65 per repeat); name_offsets: fixed offset of named branches. Nets in v1 names (translated for v2 projects).",
+  "wideband": {
+    "nodes": {
+      "VDD": [
+        750,
+        65
+      ],
+      "AUX": [
+        350,
+        65
+      ],
+      "HEAD": [
+        500,
+        195
+      ],
+      "DP": [
+        260,
+        340
+      ],
+      "DN": [
+        740,
+        340
+      ],
+      "VDC": [
+        500,
+        455
+      ],
+      "OUTP": [
+        260,
+        485
+      ],
+      "OUTN": [
+        740,
+        485
+      ],
+      "VSS": [
+        500,
+        720
+      ]
+    },
+    "mos": {
+      "MN1": [
+        260,
+        620,
+        1
+      ],
+      "MN2": [
+        740,
+        620,
+        1
+      ]
+    },
+    "notes": "Two coupled branches form the fixed head resonator. AUX names an internal node."
+  }
+}

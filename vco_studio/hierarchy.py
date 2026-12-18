@@ -1,24 +1,17 @@
-"""Hierarchy modes of a generated design and the magnetic ground-pin rule (docs/SCHEMATIC.md, docs/PASSIVE.md).
-
-This release exports the packaged hierarchy (``flat``: one top cell with the reusable sub-cells of docs/SCHEMATIC.md).
-The Active_TOP / Passive_TOP split is part of the layout chain and is not included; asking for it is an error.
-"""
+"""Hierarchy selection and shared magnetic ground rules."""
 import hashlib
 import json
 
 FLAT, SPLIT = 'flat', 'split'
-HIERARCHIES = (FLAT,)
+HIERARCHIES = (FLAT, SPLIT)
 GROUND_PORT = 'GND'          # magnetic port revision 2: a shielded magnet cell's ground terminal
 PGS_PIN = 'PGS_GND'
 
 
 def mode_of(graph=None, override=None):
-    """'flat': an explicit override wins, else the design's ``hierarchy`` (graph.json), else flat. A split design
-    (made by a layout-chain installation) is refused with a clear message."""
+    """'flat' | 'split': an explicit override (CLI --hierarchy / options design.hierarchy) wins, else the design's
+    ``hierarchy`` (graph.json; written only for split), else flat."""
     v = override or (graph or {}).get('hierarchy') or FLAT
-    if v == SPLIT:
-        raise ValueError('hierarchy split (Active_TOP / Passive_TOP) belongs to the layout chain, which is not part of '
-                         'this release; use the packaged (flat) hierarchy')
     if v not in HIERARCHIES:
         raise ValueError('hierarchy must be one of %s, got %r' % (' | '.join(HIERARCHIES), v))
     return v

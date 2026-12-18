@@ -1,0 +1,45 @@
+{
+ "schema": "vco.pack.schematic_selftest.v1",
+ "note": "Offline generator goldens for the fictional demo binding.",
+ "cases": [
+  {
+   "id": "tail-demo_a",
+   "variant": "tail",
+   "binding": "demo_a",
+   "expect": {
+    "graph_hash": "7201b044604520681fbc444f03cf85e147d77581f8a457e840bcc0e1179a0354",
+    "physical_identity": "eb8f0f47e7c4a14562c12480f410b45bc246ac1edaa25e160877736fc983894d",
+    "netlist_sha256": {
+     "circuit.scs": "bc8b0ee429c3f665f2abb1aae7079db0e43c8dbd1492ddfd789e835cea8458da",
+     "tb.scs": "6b3add7fe6c3826670666dcd079a4e4e5c60f3cdd9fc0edbd829d877537b8069"
+    }
+   }
+  },
+  {
+   "id": "top-demo_a",
+   "variant": "top",
+   "binding": "demo_a",
+   "expect": {
+    "graph_hash": "acda0698a4d88f03cd4f6c7e03ddb92febfa3fdcb4aa4ec5556b68abdb69f335",
+    "physical_identity": "e9e8e83b3ba6a2c1bb2b28c798761154d7841797cd004be7bf78a5566f5925d0",
+    "netlist_sha256": {
+     "circuit.scs": "7869dcff86b59d9400df927f738a2ff1422960e04ece61d8f57fb0a3b2a8a95e",
+     "tb.scs": "65306c3ff93b78cddae9ee278024b75a3704ad4f86537535bcdd756e74d31398"
+    }
+   }
+  },
+  {
+   "id": "voltage-demo_a",
+   "variant": "voltage",
+   "binding": "demo_a",
+   "expect": {
+    "graph_hash": "c51cfe9a4decd3722f4c83b65db6be0e92daf6f9cc9d319ddcf5b5faeb918bbb",
+    "physical_identity": "9b6810b1ebbd4f3a20d52a1a8e60e9c9dd8b51a4326ff38f6760b73942ca9c7d",
+    "netlist_sha256": {
+     "circuit.scs": "43bc5ff95e6af33bde38c81ae997469044530ded56bd2f8d9ad42ee5ccdeb08d",
+     "tb.scs": "5413e82c0819cb47366796d370fe3759f7714663088f9903ea883139eff90695"
+    }
+   }
+  }
+ ]
+}

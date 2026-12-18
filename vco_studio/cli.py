@@ -103,7 +103,7 @@ def build_parser():
     c.add_argument('--real-bank', action='store_true')
     c.add_argument('--output', required=True)
 
-    c = cmd('native', 'native Virtuoso schematic export: launch native export|workspace ... (docs/SCHEMATIC.md)')
+    c = cmd('native', 'native Virtuoso schematic export: launch native export|workspace|netlist-post ... (docs/NATIVE.md)')
     c.add_argument('argv', nargs='*', help='arguments of python -m vco_studio.native')
     c = cmd('project-edit', 'edit an existing project: parameters/registers (--set), instance overrides (--override), simulation settings (--simulation)')
     c.add_argument('project')
@@ -199,7 +199,8 @@ def build_parser():
     c.add_argument('--workspace')
     c.add_argument('--project')
     c.add_argument('--runtime')
-    c.add_argument('--page', choices=['topology', 'viewer', 'devices', 'guide', 'tools'],
+    c.add_argument('--profile', help='Open the generated design in a vco.run.profile.v1 hand-off')
+    c.add_argument('--page', choices=['topology', 'viewer', 'devices', 'guide', 'tools', 'handoff'],
                    help='page to show first (guide: the topology page with its structure notes open; tools: the '
                    'advanced tools unfolded)')
     from . import cli_ext
@@ -386,7 +387,8 @@ def dispatch(args):
         return list_reference_baselines(), EXIT_OK
     if c == 'describe':
         if not args.family:
-            raise ValueError('describe needs a family (launch catalog lists them)')
+            from .handoff import describe as tool_describe
+            return tool_describe(), EXIT_OK
         from .catalog import get_variant
         out = get_variant(args.family, args.variant or getattr(args, 'variant_positional', None))
         out.pop('graph', None)
@@ -519,9 +521,12 @@ def dispatch(args):
                     'families': len(list_families())})
         return out, EXIT_OK
     if c == 'gui':
+        if args.profile:
+            from .handoff import read_profile
+            read_profile(args.profile)
         from .ui import main as gui
         return {'status': 'closed', 'exit': gui(workspace=args.workspace, project=args.project, runtime=args.runtime,
-                                                page=args.page)}, EXIT_OK
+                                                page=args.page, profile=args.profile)}, EXIT_OK
     from . import cli_ext
     return cli_ext.dispatch(args)
 
@@ -558,6 +563,9 @@ def main(argv=None):
     parser = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
     tail = None
+    if argv[:1] == ['postcal']:
+        from . import postcal
+        return postcal.main(argv[1:]) or EXIT_OK
     if argv[:1] == ['native']:
         # `launch native export|workspace ...`: the native Virtuoso schematic export (docs/SCHEMATIC.md),
         # the same as `python -m vco_studio.native ...`

@@ -1,0 +1,118 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "vco.run.profile.v1",
+  "title": "Run profile of the tool contract v1 (DS / Layout RCopt / console)",
+  "description": "One file that lets a tool start configured on one design (CONTRACT §1). Paths are absolute; layout.template is a logical pack:<family>.layout/... reference when a layout pack provides it, else a legacy repo path (layout.template_source = legacy_path). Fields are only added, never removed; readers ignore unknown fields (e.g. console.*). Paths never enter any hash.",
+  "type": "object",
+  "required": ["schema", "created_by", "created", "structure", "design", "layout", "emx", "run", "tools", "contract"],
+  "properties": {
+    "schema": {"const": "vco.run.profile.v1"},
+    "created_by": {"enum": ["ds", "lrcopt", "console", "user"]},
+    "created": {"type": "string"},
+    "structure": {
+      "type": "object",
+      "required": ["family", "variant", "packs"],
+      "properties": {
+        "family": {"type": "string"},
+        "variant": {"type": "string"},
+        "base_variant": {"type": "string", "description": "schematic variant of a layout-only variant (e.g. du autotracking_opposite)"},
+        "packs": {"type": "array", "items": {
+          "type": "object", "required": ["id", "kind", "version"],
+          "properties": {
+            "id": {"type": "string"}, "kind": {"enum": ["schematic", "layout"]}, "version": {"type": "string"},
+            "files_sha256": {"type": ["string", "null"]}, "root": {"type": "string"}, "source": {"type": "string"}
+          }
+        }}
+      }
+    },
+    "design": {
+      "type": "object",
+      "required": ["generated_dir"],
+      "properties": {"generated_dir": {"type": "string"}, "graph_hash": {"type": ["string", "null"]},
+                     "pdk": {"type": ["string", "null"], "description": "PDK registry id of the design (vco_studio/pdkreg.py)"}}
+    },
+    "layout": {
+      "type": "object",
+      "required": ["interface", "template", "cell", "hierarchy"],
+      "properties": {
+        "interface": {"type": ["string", "null"]},
+        "template": {"type": ["string", "null"]},
+        "template_source": {"enum": ["pack", "legacy_path", null]},
+        "template_path": {"type": ["string", "null"]},
+        "options": {"type": ["string", "null"]},
+        "cell": {"type": "string"},
+        "hierarchy": {"enum": ["split", "flat"]},
+        "drc": {"type": "boolean"}
+      }
+    },
+    "passive": {
+      "type": "object",
+      "properties": {"reuse": {"type": ["string", "null"], "description": "delivery JSON, flux_emx/receipt.json or a run directory"},
+                     "tune": {"type": ["object", "null"]},
+                     "emx": {"type": "string", "enum": ["solve", "none"],
+                             "description": "solve (default when absent): Flux EMX; none: Flux draws Passive_TOP only, no EMX (em_status not_solved, never a trusted Passive)"},
+                     "selection": {"type": ["object", "null"], "description": "DS magnetic structure selection (vco.passive_selection.v1: magnets, digest, stock, switched, flux provenance; docs/PASSIVE.md)"},
+                     "switch": {"type": ["object", "null"], "description": "--passive-switch document of the non-stock magnets {magnet: {structure, mode, overrides, legs, pgs, ring}}; pgs / ring are applied by layout-gen"}}
+    },
+    "emx": {
+      "type": "object",
+      "required": ["f_max_hz", "f_max_source"],
+      "properties": {
+        "f_max_hz": {"type": ["number", "null"], "minimum": 0},
+        "f_max_source": {"enum": ["spec", "lut", "console", "probe", null]},
+        "f_max_file": {"type": ["string", "null"]},
+        "f_min_hz": {"type": ["number", "null"], "minimum": 0},
+        "f0_hz": {"type": ["number", "null"], "minimum": 0},
+        "options": {"type": ["string", "null"]}
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": ["root"],
+      "properties": {"root": {"type": "string"}, "name": {"type": "string"},
+                     "root_rel": {"type": "string", "description": "run root relative to the profile directory (used by RCopt when the profile and its run root were moved together)"}}
+    },
+    "tools": {
+      "type": "object",
+      "properties": {
+        "ds": {"$ref": "#/definitions/repo"}, "layout_gen": {"$ref": "#/definitions/repo"},
+        "flux": {"$ref": "#/definitions/repo"}, "fmp": {"$ref": "#/definitions/repo"},
+        "rcannot": {"$ref": "#/definitions/repo"}, "lrcopt": {"$ref": "#/definitions/repo"},
+        "python": {"type": "string"}, "site": {"type": "string"}
+      }
+    },
+    "freeze": {
+      "type": "object",
+      "description": "freeze qualification and verification verdict of the design's task (records only; never blocks)",
+      "properties": {
+        "qualification": {"type": ["string", "null"]}, "provisional": {"type": ["boolean", "null"]},
+        "file": {"type": ["string", "null"]}, "candidate": {"type": ["string", "null"]},
+        "verification": {"type": ["object", "null"]}, "warnings": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "forced": {
+      "type": "object",
+      "description": "present only when a design with an unsupported layout feature, or whose PDK misses the layout capability (launch pdk check --purpose layout), was handed over with --force",
+      "required": ["forced", "reason", "gaps"],
+      "properties": {"forced": {"const": true}, "reason": {"type": "string"}, "gaps": {"type": "array"},
+                     "pdk": {"type": "object", "properties": {"id": {"type": ["string", "null"]}, "missing": {"type": "array"}}}}
+    },
+    "contract": {
+      "type": "object",
+      "required": ["tool"],
+      "properties": {"hierarchy": {"type": "string"}, "tool": {"const": "v1"}}
+    }
+  },
+  "definitions": {
+    "repo": {
+      "type": "object",
+      "required": ["root"],
+      "properties": {
+        "root": {"type": "string"}, "commit": {"type": ["string", "null"]}, "dirty": {"type": "boolean"},
+        "pinned": {"type": "boolean"}, "pinned_revision": {"type": ["string", "null"]}, "pinned_by": {"type": ["string", "null"]},
+        "quick_pack": {"type": ["string", "null"]}, "script": {"type": "string"}, "bin": {"type": "string"},
+        "python": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

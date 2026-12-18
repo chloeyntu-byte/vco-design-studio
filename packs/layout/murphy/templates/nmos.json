@@ -1,0 +1,1078 @@
+{
+  "schema": "vco.layout_template.v2",
+  "engine": "v2",
+  "family": "murphy",
+  "variant": "nmos",
+  "floorplan": "aux",
+  "leg_gap_grow": true,
+  "inductor": {
+    "cell": "IND_TANK",
+    "instance": "L_TANK",
+    "model": "differential_inductor",
+    "inner_diameter": 170.0,
+    "width": 9.0,
+    "turns": 1,
+    "spacing": 8.0,
+    "leg_length": 5.0,
+    "terminal_gap": 40.0,
+    "center_tap": true,
+    "pgs_width": 1.0,
+    "pgs_spacing": 3.0,
+    "ports": {
+      "L1": "P",
+      "L2": "N",
+      "CTAP": "CT"
+    }
+  },
+  "stack": [
+    "CT_MAIN",
+    "FIXED_CAPS",
+    "GM",
+    "AUX_LEGS"
+  ],
+  "gm_style": "AB",
+  "block_gap": 2.0,
+  "top_gap": 1.0,
+  "ring": {
+    "width": 20.0,
+    "margin": 8.0
+  },
+  "notes": [
+    "tank inductor on top, legs straight down; CT_DM (CT_MAIN) between the legs, the single-ended aux banks CT_CMP / CT_CMN outside the legs at the same height (round 2, user item 8); FIXED_CAPS and GM below; DECAP from the frame",
+    "aux banks: canonical single-ended bank moved left by its leg_shift (AUX_L), mirrored for AUX_R; their M9 contact bars cross the main control zone onto the leg",
+    "bits: every bank's M4 buses drop below the bank row and run left on M3 to the pins left of the ring (MOM bodies: no low-metal line crosses a bank)",
+    "VDC unused -> isolated pin",
+    "legacy designs (replicate aux bank, no per-bit cells): the round-1 stack (aux banks below the pair between the legs), place entries / links with when !cell:CTB0_AUX"
+  ],
+  "checks": "plan_aux",
+  "blocks": {
+    "L_TANK": {
+      "gen": "magnetic",
+      "kind": "inductor",
+      "cell": "IND_TANK",
+      "request": "inductor",
+      "inst": "L_TANK"
+    },
+    "CT_MAIN": {
+      "gen": "sca",
+      "opts": {
+        "leg_gap": "=legs.gap",
+        "leg_w": "=legs.w",
+        "strip_x": {
+          "when": "!cell:CTB0_AUX",
+          "value": "shared:CT_MAIN,AUX_L"
+        }
+      }
+    },
+    "FIXED_CAPS": {
+      "gen": "fixed_cap",
+      "inst": "FIXED_CAPS",
+      "opts": {
+        "devices": "fixed",
+        "xi": "=legs.xi",
+        "xo": "=legs.xo",
+        "vss_x": "=CT_MAIN.port.VSS.cx"
+      }
+    },
+    "GM": {
+      "gen": "gm",
+      "opts": {
+        "leg_gap": "=legs.gap",
+        "leg_w": "=legs.w",
+        "style": "=T.gm_style"
+      }
+    },
+    "AUX_L": {
+      "gen": "sca",
+      "inst": "CT_AUX",
+      "instance": "sub:CT_AUX:P=OUTP",
+      "opts": {
+        "leg_gap": "=legs.gap",
+        "leg_w": "=legs.w",
+        "leg_shift": {
+          "when": "cell:CTB0_AUX",
+          "value": "=snap(-EST('CT_MAIN', 'x_left') + 1.25)"
+        },
+        "strip_x": {
+          "when": "!cell:CTB0_AUX",
+          "value": "shared:CT_MAIN,AUX_L"
+        },
+        "bar_wide_end": {
+          "when": [
+            "cell:CTB0_AUX",
+            "cell:CTB0_MAIN"
+          ],
+          "value": "=min(EST('CT_MAIN', 'core_left') - 3.0, -legs.xo - 2.0) if T.get('separate_bank_contacts') else EST('CT_MAIN', 'core_left') - 3.0"
+        }
+      }
+    },
+    "AUX_R": {
+      "gen": "sca",
+      "inst": "CT_AUX",
+      "instance": "sub:CT_AUX:P=OUTN",
+      "opts": {
+        "leg_gap": "=legs.gap",
+        "leg_w": "=legs.w",
+        "leg_shift": {
+          "when": "cell:CTB0_AUX",
+          "value": "=snap(-EST('CT_MAIN', 'x_left') + 1.25)"
+        },
+        "strip_x": {
+          "when": "!cell:CTB0_AUX",
+          "value": "shared:CT_MAIN,AUX_L"
+        },
+        "bar_wide_end": {
+          "when": [
+            "cell:CTB0_AUX",
+            "cell:CTB0_MAIN"
+          ],
+          "value": "=min(EST('CT_MAIN', 'core_left') - 3.0, -legs.xo - 2.0) if T.get('separate_bank_contacts') else EST('CT_MAIN', 'core_left') - 3.0"
+        }
+      }
+    }
+  },
+  "anchors": {
+    "legs": {
+      "of": "L_TANK",
+      "ports": [
+        "P",
+        "N"
+      ],
+      "width": "lead"
+    }
+  },
+  "place": [
+    {
+      "name": "coil",
+      "block": "L_TANK",
+      "at": "origin"
+    },
+    {
+      "name": "bank",
+      "block": "CT_MAIN",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "below": "legs.lead_bot",
+      "gap": "assembly.top_gap"
+    },
+    {
+      "name": "aux bank OUTP (outside the left leg, beside the main bank)",
+      "block": "AUX_L",
+      "at": [
+        "=-EST('AUX_L', 'shift')",
+        "=STAGGER('AUX_L', 'CT_MAIN', CT_MAIN.y + min(0.0, CT_MAIN.dims.height - EST('AUX_L', 'height')))"
+      ],
+      "_doc": "round 2 (user item 8): the single-ended aux banks share the leg span of the main bank: main between the legs, aux outside (contact bars over the main control zone onto the leg); bottoms aligned (tops when the aux bank is taller)",
+      "when": "cell:CTB0_AUX"
+    },
+    {
+      "name": "aux bank OUTN",
+      "block": "AUX_R",
+      "mirror": {
+        "of": "AUX_L",
+        "axis": "x=0"
+      },
+      "when": "cell:CTB0_AUX"
+    },
+    {
+      "name": "fixed caps",
+      "block": "FIXED_CAPS",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "below": "=U('CT_MAIN', 'AUX_L')",
+      "gap": "=1.0 + 0.8 * (len(CT_MAIN.dims.xbus) + len(AUX_L.dims.xbus)) + P('assembly.block_gap')",
+      "when": "cell:CTB0_AUX"
+    },
+    {
+      "name": "pair",
+      "block": "GM",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "below": "FIXED_CAPS",
+      "gap": [
+        "assembly.block_gap",
+        -1.0
+      ],
+      "when": "cell:CTB0_AUX"
+    },
+    {
+      "name": "fixed caps (replicate aux bank)",
+      "block": "FIXED_CAPS",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "below": "CT_MAIN",
+      "gap": "assembly.block_gap",
+      "clear": [
+        {
+          "ref": "CT_MAIN",
+          "box": "frame",
+          "rule": "mim_flavour",
+          "gap": "=P('assembly.mim_flavour_gap') - const.sca_mim_inset"
+        }
+      ],
+      "when": "!cell:CTB0_AUX"
+    },
+    {
+      "name": "pair (replicate aux bank)",
+      "block": "GM",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "below": "FIXED_CAPS",
+      "gap": [
+        "assembly.block_gap",
+        -1.0
+      ],
+      "when": "!cell:CTB0_AUX"
+    },
+    {
+      "name": "aux bank OUTP (replicate aux bank)",
+      "block": "AUX_L",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "below": "GM",
+      "gap": [
+        "assembly.block_gap",
+        1.0
+      ],
+      "_doc": "Murphy 2f return: single-ended bank on each leg below the pair (CT_CMP on the left leg R0)",
+      "when": "!cell:CTB0_AUX"
+    },
+    {
+      "name": "aux bank OUTN (replicate aux bank)",
+      "block": "AUX_R",
+      "mirror": {
+        "of": "AUX_L",
+        "axis": "x=0"
+      },
+      "when": "!cell:CTB0_AUX"
+    }
+  ],
+  "frame": {
+    "ring": {
+      "box": [
+        "=snap(min(content.x1, CT_MAIN.x + CT_MAIN.dims.x_left - 6.0) - P('assembly.ring_margin') - P('assembly.ring_width'))",
+        "=snap(min(content.y1, U('AUX_L').y1 - P('assembly.block_gap')) - P('assembly.ring_margin') - P('assembly.ring_width'))",
+        "=snap(content.x2 + P('assembly.ring_margin') + P('assembly.ring_right_extra') + P('assembly.ring_width'))",
+        "=snap(max(L_TANK.dims.body_extent, content.y2) + P('assembly.ring_margin') + P('assembly.ring_width'))"
+      ]
+    },
+    "shield": {
+      "of": "L_TANK",
+      "kind": "tank"
+    }
+  },
+  "symmetry": {
+    "axis": "x=0",
+    "pairs": [
+      [
+        "OUTP",
+        "OUTN"
+      ]
+    ]
+  },
+  "connect": {
+    "OUTP": {
+      "class": "tank",
+      "max_r": 0.5,
+      "links": [
+        {
+          "name": "leg",
+          "style": "strap",
+          "track": "legs.P",
+          "layers": [
+            "M9"
+          ],
+          "leg": true,
+          "terminals": [
+            "L_TANK.port.P",
+            "CT_MAIN.port.P",
+            "GM.port.OUTP",
+            "AUX_L.port.P"
+          ]
+        }
+      ],
+      "pins": [
+        {
+          "wire": "leg",
+          "at": "bottom",
+          "size": 2.0,
+          "layer": "M9"
+        }
+      ]
+    },
+    "OUTN": {
+      "mirror": "OUTP",
+      "class": "tank",
+      "max_r": 0.5,
+      "pins": [
+        {
+          "wire": "leg",
+          "at": "bottom",
+          "size": 2.0,
+          "layer": "M9"
+        }
+      ]
+    },
+    "VSS": {
+      "class": "ground",
+      "max_r": 2.0,
+      "pins": [
+        {
+          "box": [
+            -10.0,
+            "=ring.y1",
+            10.0,
+            "=ring.y1 + ring.w"
+          ],
+          "layer": "AP"
+        }
+      ],
+      "links": [
+        {
+          "name": "rail",
+          "max_r": 1000.0,
+          "from": "CT_MAIN.port.VSS",
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M7"
+          ],
+          "land": {
+            "width": "route.VSS.landing_width"
+          }
+        },
+        {
+          "name": "bulk",
+          "max_r": 1000.0,
+          "when": "=GM.dims.bulk == 'VSS'",
+          "from": {
+            "ref": "GM.port.VSS",
+            "span_to": [
+              "=GM.x - GM.dims.width / 2",
+              "=GM.x + GM.dims.width / 2"
+            ],
+            "into": 0.5
+          },
+          "to": "VSS.rail",
+          "style": "strap",
+          "layers": [
+            "M6"
+          ]
+        },
+        {
+          "name": "col_L",
+          "doc": "pair source bus (VSS) -> ring: M8 column over the aux switches (their N rails are VSS, no other M8 there), at most 12 um wide (M8.W.2: per-bit aux bank at a grown leg gap)",
+          "from": {
+            "ref": "box",
+            "layer": "M8",
+            "box": [
+              "=max(AUX_L.x + AUX_L.dims.ox_m - 1.48 + 1.55, max(AUX_L.x + AUX_L.dims.x_right, -0.75) - 12.0)",
+              "=GM.y + GM.dims.y_bus - 1.0",
+              "=max(AUX_L.x + AUX_L.dims.x_right, -0.75)",
+              "=GM.y + GM.dims.y_bus + 1.0"
+            ]
+          },
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M8"
+          ],
+          "land": {
+            "width": "=max(AUX_L.x + AUX_L.dims.x_right, -0.75) - (max(AUX_L.x + AUX_L.dims.ox_m - 1.48 + 1.55, max(AUX_L.x + AUX_L.dims.x_right, -0.75) - 12.0)) - 0.5",
+            "narrow": true
+          },
+          "when": "!cell:CTB0_AUX"
+        },
+        {
+          "name": "col_L_join",
+          "doc": "M6..M8 plates where the column covers the bus",
+          "style": "stack",
+          "from": {
+            "ref": "box",
+            "layer": "M6",
+            "box": [
+              "=max(max(AUX_L.x + AUX_L.dims.ox_m - 1.48 + 1.55, max(AUX_L.x + AUX_L.dims.x_right, -0.75) - 12.0), GM.x - GM.dims.width / 2)",
+              "=GM.y + GM.dims.y_bus - 1.0",
+              "=min(max(AUX_L.x + AUX_L.dims.x_right, -0.75), GM.x + GM.dims.width / 2)",
+              "=GM.y + GM.dims.y_bus + 1.0"
+            ]
+          },
+          "to": {
+            "ref": "box",
+            "layer": "M8",
+            "box": [
+              "=max(max(AUX_L.x + AUX_L.dims.ox_m - 1.48 + 1.55, max(AUX_L.x + AUX_L.dims.x_right, -0.75) - 12.0), GM.x - GM.dims.width / 2)",
+              "=GM.y + GM.dims.y_bus - 1.0",
+              "=min(max(AUX_L.x + AUX_L.dims.x_right, -0.75), GM.x + GM.dims.width / 2)",
+              "=GM.y + GM.dims.y_bus + 1.0"
+            ]
+          },
+          "when": "!cell:CTB0_AUX"
+        },
+        {
+          "name": "col_R",
+          "from": {
+            "ref": "box",
+            "layer": "M8",
+            "box": [
+              "=-(max(AUX_L.x + AUX_L.dims.x_right, -0.75))",
+              "=GM.y + GM.dims.y_bus - 1.0",
+              "=-(max(AUX_L.x + AUX_L.dims.ox_m - 1.48 + 1.55, max(AUX_L.x + AUX_L.dims.x_right, -0.75) - 12.0))",
+              "=GM.y + GM.dims.y_bus + 1.0"
+            ]
+          },
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M8"
+          ],
+          "land": {
+            "width": "=max(AUX_L.x + AUX_L.dims.x_right, -0.75) - (max(AUX_L.x + AUX_L.dims.ox_m - 1.48 + 1.55, max(AUX_L.x + AUX_L.dims.x_right, -0.75) - 12.0)) - 0.5",
+            "narrow": true
+          },
+          "when": "!cell:CTB0_AUX"
+        },
+        {
+          "name": "col_R_join",
+          "style": "stack",
+          "from": {
+            "ref": "box",
+            "layer": "M6",
+            "box": [
+              "=max(-(max(AUX_L.x + AUX_L.dims.x_right, -0.75)), GM.x - GM.dims.width / 2)",
+              "=GM.y + GM.dims.y_bus - 1.0",
+              "=min(-(max(AUX_L.x + AUX_L.dims.ox_m - 1.48 + 1.55, max(AUX_L.x + AUX_L.dims.x_right, -0.75) - 12.0)), GM.x + GM.dims.width / 2)",
+              "=GM.y + GM.dims.y_bus + 1.0"
+            ]
+          },
+          "to": {
+            "ref": "box",
+            "layer": "M8",
+            "box": [
+              "=max(-(max(AUX_L.x + AUX_L.dims.x_right, -0.75)), GM.x - GM.dims.width / 2)",
+              "=GM.y + GM.dims.y_bus - 1.0",
+              "=min(-(max(AUX_L.x + AUX_L.dims.ox_m - 1.48 + 1.55, max(AUX_L.x + AUX_L.dims.x_right, -0.75) - 12.0)), GM.x + GM.dims.width / 2)",
+              "=GM.y + GM.dims.y_bus + 1.0"
+            ]
+          },
+          "when": "!cell:CTB0_AUX"
+        },
+        {
+          "name": "n_AUX_L",
+          "doc": "AUX_L M8 return bus to the ring (inside the VSS column: lands with it)",
+          "from": {
+            "ref": "AUX_L.port.return_bus"
+          },
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M8"
+          ],
+          "width": 1.4,
+          "land": {
+            "width": 0.0
+          },
+          "via_inset": 0.3,
+          "when": "!cell:CTB0_AUX"
+        },
+        {
+          "name": "n_AUX_R",
+          "doc": "AUX_R M8 return bus to the ring (inside the VSS column: lands with it)",
+          "from": {
+            "ref": "AUX_R.port.return_bus"
+          },
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M8"
+          ],
+          "width": 1.4,
+          "land": {
+            "width": 0.0
+          },
+          "via_inset": 0.3,
+          "when": "!cell:CTB0_AUX"
+        },
+        {
+          "name": "jog_AUX_L",
+          "max_r": 1000.0,
+          "doc": "AUX_L N rail -> its VSS rail 2 um below the bank (M7)",
+          "from": {
+            "ref": "box",
+            "layer": "M7",
+            "draw": true,
+            "box": [
+              "=AUX_L.port.N.x1",
+              "=AUX_L.y - 2.0",
+              "=AUX_L.port.N.x2",
+              "=AUX_L.y + 0.3"
+            ]
+          },
+          "to": {
+            "ref": "box",
+            "layer": "M7",
+            "box": [
+              "=min(AUX_L.port.VSS.x1, AUX_L.port.N.x1)",
+              "=AUX_L.y - 2.0",
+              "=max(AUX_L.port.VSS.x2, AUX_L.port.N.x2)",
+              "=AUX_L.y - 1.6"
+            ]
+          },
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M7"
+          ]
+        },
+        {
+          "name": "jog_AUX_R",
+          "max_r": 1000.0,
+          "doc": "AUX_R N rail -> its VSS rail 2 um below the bank (M7)",
+          "from": {
+            "ref": "box",
+            "layer": "M7",
+            "draw": true,
+            "box": [
+              "=AUX_R.port.N.x1",
+              "=AUX_R.y - 2.0",
+              "=AUX_R.port.N.x2",
+              "=AUX_R.y + 0.3"
+            ]
+          },
+          "to": {
+            "ref": "box",
+            "layer": "M7",
+            "box": [
+              "=min(AUX_R.port.VSS.x1, AUX_R.port.N.x1)",
+              "=AUX_R.y - 2.0",
+              "=max(AUX_R.port.VSS.x2, AUX_R.port.N.x2)",
+              "=AUX_R.y - 1.6"
+            ]
+          },
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M7"
+          ]
+        },
+        {
+          "name": "aux_r_rail",
+          "max_r": 1000.0,
+          "doc": "right aux bank: own VSS rail down to the ring",
+          "from": "AUX_R.port.VSS",
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M7"
+          ],
+          "land": {
+            "width": "route.VSS.landing_width"
+          }
+        },
+        {
+          "name": "n_AUX_L",
+          "doc": "AUX_L M8 return bus to the ring (round 2: own landing in the strip)",
+          "from": {
+            "ref": "AUX_L.port.return_bus"
+          },
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M8"
+          ],
+          "width": 1.4,
+          "land": {
+            "width": "route.VSS.landing_width"
+          },
+          "via_inset": 0.3,
+          "when": "cell:CTB0_AUX"
+        },
+        {
+          "name": "n_AUX_R",
+          "doc": "AUX_R M8 return bus to the ring (round 2: own landing in the strip)",
+          "from": {
+            "ref": "AUX_R.port.return_bus"
+          },
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M8"
+          ],
+          "width": 1.4,
+          "land": {
+            "width": "route.VSS.landing_width"
+          },
+          "via_inset": 0.3,
+          "when": "cell:CTB0_AUX"
+        },
+        {
+          "name": "gm_join",
+          "doc": "pair source bus M6 -> M8 plate",
+          "style": "stack",
+          "from": {
+            "ref": "box",
+            "layer": "M6",
+            "box": [
+              "=GM.x - min(5.0, GM.dims.width / 2)",
+              "=GM.y + GM.dims.y_bus - 1.0",
+              "=GM.x + min(5.0, GM.dims.width / 2)",
+              "=GM.y + GM.dims.y_bus + 1.0"
+            ]
+          },
+          "to": {
+            "ref": "box",
+            "layer": "M8",
+            "box": [
+              "=GM.x - min(5.0, GM.dims.width / 2)",
+              "=GM.y + GM.dims.y_bus - 1.0",
+              "=GM.x + min(5.0, GM.dims.width / 2)",
+              "=GM.y + GM.dims.y_bus + 1.0"
+            ]
+          },
+          "when": "cell:CTB0_AUX"
+        },
+        {
+          "name": "gm_src",
+          "doc": "pair source bus straight down to the ring (round 2: nothing below the pair)",
+          "from": {
+            "ref": "box",
+            "layer": "M8",
+            "box": [
+              "=GM.x - min(5.0, GM.dims.width / 2)",
+              "=GM.y + GM.dims.y_bus - 1.0",
+              "=GM.x + min(5.0, GM.dims.width / 2)",
+              "=GM.y + GM.dims.y_bus + 1.0"
+            ]
+          },
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M8"
+          ],
+          "land": {
+            "width": 0.0
+          },
+          "when": "cell:CTB0_AUX"
+        },
+        {
+          "name": "aux_l_rail",
+          "max_r": 1000.0,
+          "doc": "left aux bank: own VSS rail down to the ring",
+          "from": "AUX_L.port.VSS",
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M7"
+          ],
+          "land": {
+            "width": "route.VSS.landing_width"
+          },
+          "when": "cell:CTB0_AUX"
+        }
+      ]
+    },
+    "VDD": {
+      "class": "power",
+      "max_r": 2.0,
+      "pins": [
+        {
+          "box": [
+            -4.0,
+            "=ring.y2 - ring.vdd_w",
+            4.0,
+            "=ring.y2"
+          ],
+          "layer": "M9"
+        }
+      ],
+      "links": [
+        {
+          "name": "ct",
+          "when": "=L_TANK.net.get('CT') == 'VDD'",
+          "from": "L_TANK.port.CT",
+          "to": "VDD.ring_top",
+          "style": "strap",
+          "layers": [
+            "M7",
+            "M8"
+          ],
+          "_round2": "tap lead to the VDD ring: M7 + M8 (round 2 ring is 30 um off the coil)"
+        },
+        {
+          "name": "rail",
+          "max_r": 1000.0,
+          "from": {
+            "ref": "CT_MAIN.port.VDD",
+            "draw": true,
+            "box": [
+              "=CT_MAIN.port.VDD.x1",
+              "=CT_MAIN.frame.y2 - 0.3",
+              "=CT_MAIN.port.VDD.x2",
+              "=CT_MAIN.frame.y2 + 0.6"
+            ]
+          },
+          "to": "VDD.ring_left",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M7"
+          ],
+          "when": "!cell:CTB0_AUX"
+        },
+        {
+          "name": "aux_rail",
+          "max_r": 1000.0,
+          "terminals": [
+            {
+              "ref": "AUX_L.port.VDD",
+              "edge": "top"
+            },
+            "CT_MAIN.port.VDD"
+          ],
+          "style": "strap",
+          "layers": [
+            "M7"
+          ],
+          "doc": "CT_AUX VDD rail continues up into CT_MAIN's",
+          "when": "!cell:CTB0_AUX"
+        },
+        {
+          "name": "aux_r_vdd",
+          "max_r": 1000.0,
+          "doc": "right aux bank VDD rail fed at its bottom from the right trunk (0.2 um: M7.S.2 next to its VSS rail)",
+          "from": {
+            "ref": "box",
+            "layer": "M7",
+            "draw": true,
+            "box": [
+              "=AUX_R.port.VDD.x1",
+              "=AUX_R.y - 0.5",
+              "=AUX_R.port.VDD.x2",
+              "=AUX_R.y + 0.3"
+            ]
+          },
+          "to": "VDD.ring_right",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M7"
+          ],
+          "width": 0.2,
+          "align": "low"
+        },
+        {
+          "name": "rail",
+          "max_r": 1000.0,
+          "doc": "main VDD rail up above both bank tops, then left over the aux bank to the VDD ring",
+          "from": {
+            "ref": "CT_MAIN.port.VDD",
+            "draw": true,
+            "box": [
+              "=CT_MAIN.port.VDD.x1",
+              "=CT_MAIN.frame.y2 - 0.3",
+              "=CT_MAIN.port.VDD.x2",
+              "=max(CT_MAIN.frame.y2, AUX_L.frame.y2) + 1.2"
+            ]
+          },
+          "to": "VDD.ring_left",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M7"
+          ],
+          "width": 0.6,
+          "align": "high",
+          "when": "cell:CTB0_AUX"
+        },
+        {
+          "name": "aux_l_vdd",
+          "max_r": 1000.0,
+          "doc": "left aux bank VDD rail fed at its bottom from the right trunk (0.2 um: M7.S.2 next to its VSS rail)",
+          "from": {
+            "ref": "box",
+            "layer": "M7",
+            "draw": true,
+            "box": [
+              "=AUX_L.port.VDD.x1",
+              "=AUX_L.y - 0.5",
+              "=AUX_L.port.VDD.x2",
+              "=AUX_L.y + 0.3"
+            ]
+          },
+          "to": "VDD.ring_left",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M7"
+          ],
+          "width": 0.2,
+          "align": "low",
+          "when": "cell:CTB0_AUX"
+        }
+      ]
+    },
+    "MAIN_BITS": {
+      "class": "ctrl",
+      "doc": "main bits tapped in CT_MAIN's top row (M4 bus -> M3 line left to the pins), away from the tail coil",
+      "links": [
+        {
+          "name": "bit",
+          "for_each": "port:CT_MAIN:B\\d+",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M3"
+          ],
+          "from": {
+            "ref": "CT_MAIN.port.{port}",
+            "draw": true,
+            "box": [
+              "=CT_MAIN.port.{port}.x1",
+              "=CT_MAIN.y + (CT_MAIN.frame.h - CT_MAIN.dims.H_top + CT_MAIN.dims.y_in_top) + 0.85 + 0.8 * {k}",
+              "=CT_MAIN.port.{port}.x2",
+              "=CT_MAIN.y + (CT_MAIN.frame.h - CT_MAIN.dims.H_top + CT_MAIN.dims.y_in_top) + 1.15 + 0.8 * {k}"
+            ]
+          },
+          "to": {
+            "ref": "box",
+            "layer": "M3",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=CT_MAIN.y + (CT_MAIN.frame.h - CT_MAIN.dims.H_top + CT_MAIN.dims.y_in_top) + 0.85 + 0.8 * {k}",
+              "=ring.x1 - 1.0",
+              "=CT_MAIN.y + (CT_MAIN.frame.h - CT_MAIN.dims.H_top + CT_MAIN.dims.y_in_top) + 1.15 + 0.8 * {k}"
+            ]
+          },
+          "pin": {
+            "layer": "M3",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=CT_MAIN.y + (CT_MAIN.frame.h - CT_MAIN.dims.H_top + CT_MAIN.dims.y_in_top) + 0.85 + 0.8 * {k}",
+              "=ring.x1 - 1.0",
+              "=CT_MAIN.y + (CT_MAIN.frame.h - CT_MAIN.dims.H_top + CT_MAIN.dims.y_in_top) + 1.15 + 0.8 * {k}"
+            ]
+          }
+        }
+      ],
+      "when": "!cell:CTB0_AUX"
+    },
+    "MAIN_BITS_R2": {
+      "class": "ctrl",
+      "doc": "main bits: M4 buses down below the bank row, one M3 line per bit left to the pin (no low metal over the MOM banks)",
+      "links": [
+        {
+          "name": "bit",
+          "for_each": "port:CT_MAIN:B\\d+",
+          "style": "channel",
+          "hv": [
+            "M3",
+            "M4"
+          ],
+          "width": 0.3,
+          "exit": "down",
+          "from": "CT_MAIN.port.{port}",
+          "to": {
+            "ref": "box",
+            "layer": "M3",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=min(CT_MAIN.y, AUX_L.y) - 1.0 - 0.8 * {k} - 0.15",
+              "=ring.x1 - 1.0",
+              "=min(CT_MAIN.y, AUX_L.y) - 1.0 - 0.8 * {k} + 0.15"
+            ]
+          },
+          "pin": {
+            "layer": "M3",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=min(CT_MAIN.y, AUX_L.y) - 1.0 - 0.8 * {k} - 0.15",
+              "=ring.x1 - 1.0",
+              "=min(CT_MAIN.y, AUX_L.y) - 1.0 - 0.8 * {k} + 0.15"
+            ]
+          },
+          "avoid": []
+        }
+      ],
+      "when": "cell:CTB0_AUX"
+    },
+    "AUX_BITS": {
+      "class": "ctrl",
+      "doc": "aux bits: both banks' M4 buses down below the banks, joined on one M3 line per bit to the pin",
+      "links": [
+        {
+          "name": "bitL",
+          "for_each": "port:AUX_L:B\\d+",
+          "style": "channel",
+          "hv": [
+            "M3",
+            "M4"
+          ],
+          "width": 0.3,
+          "exit": "down",
+          "from": "AUX_L.port.{port}",
+          "to": {
+            "ref": "box",
+            "layer": "M3",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=AUX_L.y - 3.0 - 0.8 * {k} - 0.15",
+              "=ring.x1 - 1.0",
+              "=AUX_L.y - 3.0 - 0.8 * {k} + 0.15"
+            ]
+          },
+          "pin": {
+            "layer": "M3",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=AUX_L.y - 3.0 - 0.8 * {k} - 0.15",
+              "=ring.x1 - 1.0",
+              "=AUX_L.y - 3.0 - 0.8 * {k} + 0.15"
+            ]
+          },
+          "avoid": [],
+          "when": "!cell:CTB0_AUX"
+        },
+        {
+          "name": "bitR",
+          "for_each": "port:AUX_R:B\\d+",
+          "style": "channel",
+          "hv": [
+            "M3",
+            "M4"
+          ],
+          "width": 0.3,
+          "exit": "down",
+          "from": "AUX_R.port.{port}",
+          "to": {
+            "ref": "box",
+            "layer": "M3",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=AUX_L.y - 3.0 - 0.8 * {k} - 0.15",
+              "=AUX_L.port.{port}.x2",
+              "=AUX_L.y - 3.0 - 0.8 * {k} + 0.15"
+            ]
+          },
+          "avoid": [],
+          "when": "!cell:CTB0_AUX"
+        },
+        {
+          "name": "bitL",
+          "for_each": "port:AUX_L:B\\d+",
+          "style": "channel",
+          "hv": [
+            "M3",
+            "M4"
+          ],
+          "width": 0.3,
+          "exit": "down",
+          "from": "AUX_L.port.{port}",
+          "to": {
+            "ref": "box",
+            "layer": "M3",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=min(CT_MAIN.y, AUX_L.y) - 1.0 - 0.8 * (len(CT_MAIN.dims.xbus) + {k}) - 0.15",
+              "=ring.x1 - 1.0",
+              "=min(CT_MAIN.y, AUX_L.y) - 1.0 - 0.8 * (len(CT_MAIN.dims.xbus) + {k}) + 0.15"
+            ]
+          },
+          "pin": {
+            "layer": "M3",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=min(CT_MAIN.y, AUX_L.y) - 1.0 - 0.8 * (len(CT_MAIN.dims.xbus) + {k}) - 0.15",
+              "=ring.x1 - 1.0",
+              "=min(CT_MAIN.y, AUX_L.y) - 1.0 - 0.8 * (len(CT_MAIN.dims.xbus) + {k}) + 0.15"
+            ]
+          },
+          "avoid": [],
+          "when": "cell:CTB0_AUX"
+        },
+        {
+          "name": "bitR",
+          "for_each": "port:AUX_R:B\\d+",
+          "style": "channel",
+          "hv": [
+            "M3",
+            "M4"
+          ],
+          "width": 0.3,
+          "exit": "down",
+          "from": "AUX_R.port.{port}",
+          "to": {
+            "ref": "box",
+            "layer": "M3",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=min(CT_MAIN.y, AUX_L.y) - 1.0 - 0.8 * (len(CT_MAIN.dims.xbus) + {k}) - 0.15",
+              "=AUX_L.port.{port}.x2",
+              "=min(CT_MAIN.y, AUX_L.y) - 1.0 - 0.8 * (len(CT_MAIN.dims.xbus) + {k}) + 0.15"
+            ]
+          },
+          "avoid": [],
+          "when": "cell:CTB0_AUX"
+        }
+      ]
+    },
+    "VDC": {
+      "class": "bias",
+      "doc": "unused graph port: isolated pin",
+      "pins": [
+        {
+          "box": [
+            "=ring.x1 - 2.0",
+            "=CT_MAIN.y + (CT_MAIN.frame.h - CT_MAIN.dims.H_top + CT_MAIN.dims.y_in_top) + 1.0 - 1.5 - 0.2",
+            "=ring.x1 - 1.0",
+            "=CT_MAIN.y + (CT_MAIN.frame.h - CT_MAIN.dims.H_top + CT_MAIN.dims.y_in_top) + 1.0 - 1.5 + 0.2"
+          ],
+          "layer": "M4"
+        }
+      ],
+      "when": "!cell:CTB0_AUX"
+    },
+    "VDC_R2": {
+      "class": "bias",
+      "doc": "unused graph port: isolated pin",
+      "pins": [
+        {
+          "box": [
+            "=ring.x1 - 2.0",
+            "=min(CT_MAIN.y, AUX_L.y) - 1.0 - 0.8 * (len(CT_MAIN.dims.xbus) + len(AUX_L.dims.xbus)) - 0.2",
+            "=ring.x1 - 1.0",
+            "=min(CT_MAIN.y, AUX_L.y) - 1.0 - 0.8 * (len(CT_MAIN.dims.xbus) + len(AUX_L.dims.xbus)) + 0.2"
+          ],
+          "layer": "M4"
+        }
+      ],
+      "when": "cell:CTB0_AUX",
+      "net": "VDC"
+    }
+  },
+  "params": {
+    "sca": {
+      "CT_MAIN": {
+        "cap_columns": 4
+      },
+      "CT_AUX": {
+        "cap_columns": 4
+      },
+      "_doc": "round 2 (user item 8): main and aux banks side by side in one row: 4 columns each"
+    }
+  },
+  "split": {
+    "separate_bank_contacts": true
+  }
+}

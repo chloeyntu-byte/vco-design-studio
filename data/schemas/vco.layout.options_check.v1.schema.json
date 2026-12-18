@@ -1,0 +1,84 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "vco.layout.options_check.v1",
+  "title": "launch layout options --check / api.check_options",
+  "description": "status ok = the file validates and every parameter is known and inside its range; invalid = errors (schema, unknown keys, family mismatch) or violations (range / constraint).",
+  "type": "object",
+  "required": [
+    "schema",
+    "status",
+    "errors"
+  ],
+  "properties": {
+    "schema": {
+      "const": "vco.layout.options_check.v1"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "invalid"
+      ]
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "file": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "canonical": {
+      "type": "object"
+    },
+    "effective": {
+      "type": "object"
+    },
+    "params": {
+      "type": "object",
+      "description": "key -> {value, from (section of the file or --set)}"
+    },
+    "violations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "where": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "template": {
+      "type": "string"
+    },
+    "family": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "variant": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "design_changes": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,488 @@
+{
+  "figure": "lim2018_fig9a.png",
+  "size": [
+    1000,
+    760
+  ],
+  "glyphs": [
+    {
+      "g": "vdd",
+      "at": [
+        500,
+        110
+      ],
+      "net": "VDD"
+    },
+    {
+      "g": "pmos",
+      "ref": "GM_P/MP",
+      "at": [
+        500,
+        200
+      ],
+      "label": "GM_P/MP"
+    },
+    {
+      "g": "nmos",
+      "ref": "GM_N/MN",
+      "at": [
+        500,
+        540
+      ],
+      "label": "GM_N/MN"
+    },
+    {
+      "g": "coil",
+      "ref": "L_XFMR/LGA",
+      "at": [
+        340,
+        310
+      ],
+      "bump": "left",
+      "dot": "a",
+      "label": "L_XFMR/LGA",
+      "label_at": [
+        14,
+        0
+      ],
+      "anchor": "w"
+    },
+    {
+      "g": "coil",
+      "ref": "L_XFMR/LGB",
+      "at": [
+        340,
+        450
+      ],
+      "rot": 180,
+      "bump": "right",
+      "label": "L_XFMR/LGB",
+      "label_at": [
+        14,
+        0
+      ],
+      "anchor": "w"
+    },
+    {
+      "g": "coil",
+      "ref": "L_XFMR/LDA",
+      "at": [
+        660,
+        310
+      ],
+      "bump": "right",
+      "label": "L_XFMR/LDA",
+      "label_at": [
+        -14,
+        0
+      ],
+      "anchor": "e"
+    },
+    {
+      "g": "coil",
+      "ref": "L_XFMR/LDB",
+      "at": [
+        660,
+        450
+      ],
+      "rot": 180,
+      "bump": "left",
+      "dot": "a",
+      "label": "L_XFMR/LDB",
+      "label_at": [
+        -14,
+        0
+      ],
+      "anchor": "e"
+    },
+    {
+      "g": "kbar",
+      "at": [
+        500,
+        320
+      ],
+      "length": 100,
+      "text": "k_m"
+    },
+    {
+      "g": "array",
+      "ref": "CT_MAIN",
+      "at": [
+        200,
+        380
+      ],
+      "label": "CT_MAIN · main (C_S)",
+      "label_at": [
+        28,
+        0
+      ],
+      "anchor": "w"
+    },
+    {
+      "g": "array",
+      "ref": "CT_AUX",
+      "at": [
+        760,
+        380
+      ],
+      "label": "CT_AUX · aux (C_P)",
+      "label_at": [
+        28,
+        0
+      ],
+      "anchor": "w"
+    },
+    {
+      "g": "cap",
+      "ref": "C0",
+      "at": [
+        940,
+        380
+      ],
+      "label": "C0",
+      "label_at": [
+        18,
+        0
+      ],
+      "anchor": "w"
+    },
+    {
+      "g": "gnd",
+      "at": [
+        500,
+        600
+      ],
+      "net": "VSS"
+    },
+    {
+      "g": "pin",
+      "at": [
+        120,
+        200
+      ],
+      "net": "OUTP",
+      "left": true
+    },
+    {
+      "g": "pin",
+      "at": [
+        120,
+        540
+      ],
+      "net": "OUTN",
+      "left": true
+    }
+  ],
+  "wires": [
+    {
+      "net": "VDD",
+      "pts": [
+        [
+          500,
+          110
+        ],
+        [
+          500,
+          170
+        ]
+      ]
+    },
+    {
+      "net": "OUTP",
+      "pts": [
+        [
+          470,
+          200
+        ],
+        [
+          340,
+          200
+        ],
+        [
+          340,
+          270
+        ]
+      ]
+    },
+    {
+      "net": "OUTP",
+      "pts": [
+        [
+          340,
+          200
+        ],
+        [
+          120,
+          200
+        ]
+      ]
+    },
+    {
+      "net": "OUTP",
+      "pts": [
+        [
+          200,
+          200
+        ],
+        [
+          200,
+          360
+        ]
+      ]
+    },
+    {
+      "net": "OUTN",
+      "pts": [
+        [
+          340,
+          490
+        ],
+        [
+          340,
+          540
+        ],
+        [
+          470,
+          540
+        ]
+      ]
+    },
+    {
+      "net": "OUTN",
+      "pts": [
+        [
+          340,
+          540
+        ],
+        [
+          120,
+          540
+        ]
+      ]
+    },
+    {
+      "net": "OUTN",
+      "pts": [
+        [
+          200,
+          540
+        ],
+        [
+          200,
+          400
+        ]
+      ]
+    },
+    {
+      "net": "MID",
+      "pts": [
+        [
+          340,
+          350
+        ],
+        [
+          340,
+          380
+        ]
+      ]
+    },
+    {
+      "net": "MID",
+      "pts": [
+        [
+          340,
+          410
+        ],
+        [
+          340,
+          380
+        ]
+      ]
+    },
+    {
+      "net": "MID",
+      "pts": [
+        [
+          340,
+          380
+        ],
+        [
+          660,
+          380
+        ]
+      ]
+    },
+    {
+      "net": "MID",
+      "pts": [
+        [
+          660,
+          350
+        ],
+        [
+          660,
+          380
+        ]
+      ]
+    },
+    {
+      "net": "MID",
+      "pts": [
+        [
+          660,
+          410
+        ],
+        [
+          660,
+          380
+        ]
+      ]
+    },
+    {
+      "net": "DP",
+      "pts": [
+        [
+          500,
+          230
+        ],
+        [
+          660,
+          230
+        ],
+        [
+          660,
+          270
+        ]
+      ]
+    },
+    {
+      "net": "DP",
+      "pts": [
+        [
+          660,
+          230
+        ],
+        [
+          940,
+          230
+        ],
+        [
+          940,
+          360
+        ]
+      ]
+    },
+    {
+      "net": "DP",
+      "pts": [
+        [
+          760,
+          230
+        ],
+        [
+          760,
+          360
+        ]
+      ]
+    },
+    {
+      "net": "DN",
+      "pts": [
+        [
+          500,
+          510
+        ],
+        [
+          660,
+          510
+        ],
+        [
+          660,
+          490
+        ]
+      ]
+    },
+    {
+      "net": "DN",
+      "pts": [
+        [
+          660,
+          510
+        ],
+        [
+          940,
+          510
+        ],
+        [
+          940,
+          400
+        ]
+      ]
+    },
+    {
+      "net": "DN",
+      "pts": [
+        [
+          760,
+          510
+        ],
+        [
+          760,
+          400
+        ]
+      ]
+    },
+    {
+      "net": "VSS",
+      "pts": [
+        [
+          500,
+          570
+        ],
+        [
+          500,
+          600
+        ]
+      ]
+    }
+  ],
+  "labels": [
+    {
+      "net": "MID",
+      "xy": [
+        420,
+        380
+      ]
+    },
+    {
+      "net": "DP",
+      "xy": [
+        560,
+        230
+      ]
+    },
+    {
+      "net": "DN",
+      "xy": [
+        560,
+        510
+      ]
+    }
+  ],
+  "texts": [
+    {
+      "xy": [
+        30,
+        30
+      ],
+      "text": "Lim inverse-F. The gate and drain windings share floating node MID. CT_MAIN tunes the gate tank and CT_AUX tunes the drain tank."
+    },
+    {
+      "xy": [
+        30,
+        50
+      ],
+      "text": "Labels identify schematic instances. Bulk connections and control wires are omitted from this view."
+    }
+  ]
+}

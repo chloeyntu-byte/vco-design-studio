@@ -1,0 +1,32 @@
+{
+ "schema": "vco.pack.schematic_selftest.v1",
+ "note": "Offline generator goldens for the fictional demo binding.",
+ "cases": [
+  {
+   "id": "nmos-demo_a",
+   "variant": "nmos",
+   "binding": "demo_a",
+   "expect": {
+    "graph_hash": "44d73cddf45c9630eb300808b7550771804cb7e87f84103f4f3a9780f282d332",
+    "physical_identity": "9452d34b655a619ce6423382e2539c226457b8863752e05cdd2253dc7d86a03c",
+    "netlist_sha256": {
+     "circuit.scs": "879914198398b03bacfae4da241db9af2deb645ca2cd3551b6334c7d31691976",
+     "tb.scs": "63498b6d0f3cb678c78e9b3457d4de220cc0b328fa8ee5a14d4035eaa5cc6263"
+    }
+   }
+  },
+  {
+   "id": "cmos-demo_a",
+   "variant": "cmos",
+   "binding": "demo_a",
+   "expect": {
+    "graph_hash": "feaa325ecb0417419cc108b29b6a505bad3ec9cd0f5f86facc2bf0b43ccea88d",
+    "physical_identity": "ce09920fd3be353e09b7f1274a65322efb981b67df8696d81b8b23807b996b69",
+    "netlist_sha256": {
+     "circuit.scs": "57689be3c3bb147c53e7640fb50d81e79ce4cfb0f78ec77aab6b38663fc35dd7",
+     "tb.scs": "8409a25db63acc18e1d99028e0b75d13d52e5e1c8e57a597feac6bd6eddf27c7"
+    }
+   }
+  }
+ ]
+}

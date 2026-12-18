@@ -1,0 +1,252 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "vco.layout.annotate.v1",
+  "title": "Lumped post-layout R / C in the design netlist (api.Session.annotate)",
+  "description": "status ok: lumped post-layout R / C of the extraction applied to the generated netlist (files.netlist). backend 'rcannot' (API 1.2.0 default): rcannot values (tank nets star R + C, DC nets --r-path + C, every other net C) renamed to circuit.scs and applied by rcannot annotate-netlist (rules, cloned_subckts, rcannot_calls); backend 'legacy': rcannot values gate / r-term + the API netlist writer (rcannot_argv). warnings carry every rcannot warning and unmapped name. status error: invalid_request (no extraction, unknown backend) or tool_error (rcannot / netlist).",
+  "type": "object",
+  "required": [
+    "schema",
+    "status"
+  ],
+  "properties": {
+    "schema": {
+      "const": "vco.layout.annotate.v1"
+    },
+    "api": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "error"
+      ]
+    },
+    "error": {
+      "$ref": "#/definitions/error"
+    },
+    "key": {
+      "type": "string"
+    },
+    "job_dir": {
+      "type": "string"
+    },
+    "generation": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "backend": {
+      "enum": [
+        "rcannot",
+        "legacy"
+      ]
+    },
+    "nets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "missing_nets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "mode": {
+      "type": "string"
+    },
+    "tank_r_rule": {
+      "type": "string"
+    },
+    "dc_groups": {
+      "type": "object"
+    },
+    "rules": {
+      "type": "object",
+      "description": "net rules: tank {nets, r_rule, mode}, dc {net: {a, b, why}} (R path from group a to group b, in series at a), c_only (count of C-only nets), notes, ground",
+      "properties": {
+        "tank": {
+          "type": "object"
+        },
+        "dc": {
+          "type": "object"
+        },
+        "c_only": {
+          "type": "integer"
+        },
+        "notes": {
+          "type": "object"
+        },
+        "ground": {
+          "type": "string"
+        }
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "net",
+          "value"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "C",
+              "CC",
+              "R"
+            ]
+          },
+          "net": {
+            "type": "string"
+          },
+          "other": {
+            "type": "string"
+          },
+          "value": {
+            "type": "number"
+          },
+          "note": {
+            "type": "string"
+          },
+          "terminals": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "terminals_named": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "terminals_source": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "rcannot (LVS source) terminal names of an R item; terminals are the circuit.scs names"
+          },
+          "net_source": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "applied": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "cloned_subckts": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "subckt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "files": {
+      "type": "object",
+      "properties": {
+        "values": {
+          "type": "string"
+        },
+        "netlist": {
+          "type": "string"
+        },
+        "annot": {
+          "type": "string"
+        },
+        "report": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "values_lvs": {
+          "type": "string",
+          "description": "values.tsv items with LVS source names (api 1.4)"
+        },
+        "verify": {
+          "type": "string"
+        }
+      }
+    },
+    "rcannot_argv": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "rcannot_calls": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "verify": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "rcannot verify-netlist of circuit_pex.scs against values.tsv (api 1.4): ok (null = not run), n_items, matched, missing, extra_rca (counts), file"
+    },
+    "rcannot": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "rc-annot revision (layout profile rcannot.revision), commit (git HEAD of its root), match (api 1.4)"
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "error": {
+      "type": "object",
+      "required": [
+        "category",
+        "message"
+      ],
+      "properties": {
+        "category": {
+          "enum": [
+            "infeasible",
+            "build_failed",
+            "lvs_incorrect",
+            "tool_error",
+            "invalid_request"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "object"
+        },
+        "stage": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

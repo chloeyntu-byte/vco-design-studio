@@ -1,0 +1,424 @@
+{
+  "schema": "vco.layout_template.v2",
+  "engine": "v2",
+  "extends": "pack:class_b.layout/templates/_v2.json",
+  "family": "class_b",
+  "variant": "cmos",
+  "inductor": {
+    "cell": "IND_TANK",
+    "instance": "L_TANK",
+    "model": "differential_inductor",
+    "inner_diameter": 170.0,
+    "width": 9.0,
+    "turns": 1,
+    "spacing": 8.0,
+    "leg_length": 5.0,
+    "terminal_gap": "auto",
+    "leg_width": "auto",
+    "center_tap": true,
+    "pgs_width": 1.0,
+    "pgs_spacing": 3.0,
+    "ports": {
+      "L1": "P",
+      "L2": "N",
+      "CTAP": "CT"
+    }
+  },
+  "stack": [
+    "CT_MAIN",
+    "FIXED_CAPS",
+    "GM_P",
+    "GM_N"
+  ],
+  "sources": {
+    "MBP": "GM_P"
+  },
+  "gm_style": "AB",
+  "params": {
+    "_doc": "cmos SP (MBP.D <-> GM_P sources, head current) under 1 ohm: MBP D/S buses 4 um, one M2 drain riser per 1 um of D bar (1.317 -> 0.916 ohm with route.SP.sheet_stripe 12; parasitic-fix 2026-11-24)",
+    "source_row": {
+      "MBP": {
+        "bus_width": 4.0,
+        "drain_riser_pitch": 1.0
+      }
+    }
+  },
+  "block_gap": 2.0,
+  "top_gap": 1.0,
+  "ring": {
+    "width": 20.0,
+    "margin": 8.0
+  },
+  "notes": [
+    "inductor on top, legs straight down (no flare); MSB row right under the PGS cut, bits abutting; control strip (INV + RBP/RBN + bit buses) outside the left leg; AP ground ring = VSS",
+    "round 2 (user item 6): bank first, then fixed caps, PMOS pair, NMOS pair, all between the legs; the PMOS head source MBP split in two rows (copies 0..m/2 left, the rest right) in the free space beside the legs on the PMOS-pair source-bus height; VDC: left pin -> left row gate bus, channel to the right row; the floating centre tap MID is a stub on the black-box CT port"
+  ],
+  "blocks": {
+    "GM_P": {
+      "gen": "gm",
+      "opts": {
+        "leg_gap": "=legs.gap",
+        "leg_w": "=legs.w",
+        "style": "=T.gm_style"
+      }
+    },
+    "GM_N": {
+      "gen": "gm",
+      "opts": {
+        "leg_gap": "=legs.gap",
+        "leg_w": "=legs.w",
+        "style": "=T.gm_style"
+      }
+    },
+    "MBP_L": {
+      "gen": "source_row",
+      "inst": "MBP",
+      "opts": {
+        "copies": "left"
+      }
+    },
+    "MBP_R": {
+      "gen": "source_row",
+      "inst": "MBP",
+      "opts": {
+        "copies": "right"
+      }
+    }
+  },
+  "place": [
+    {
+      "name": "coil",
+      "block": "L_TANK",
+      "at": "origin"
+    },
+    {
+      "name": "bank",
+      "block": "CT_MAIN",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "below": "legs.lead_bot",
+      "gap": "assembly.top_gap"
+    },
+    {
+      "name": "fixed caps",
+      "block": "FIXED_CAPS",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "below": "CT_MAIN",
+      "gap": "assembly.block_gap",
+      "clear": [
+        {
+          "ref": "CT_MAIN",
+          "box": "frame",
+          "rule": "mim_flavour",
+          "gap": "=P('assembly.mim_flavour_gap') - const.sca_mim_inset"
+        }
+      ]
+    },
+    {
+      "name": "pmos pair",
+      "block": "GM_P",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "below": "FIXED_CAPS",
+      "gap": [
+        "assembly.block_gap",
+        -1.0
+      ]
+    },
+    {
+      "name": "nmos pair",
+      "block": "GM_N",
+      "between": [
+        "legs.P",
+        "legs.N"
+      ],
+      "below": "GM_P",
+      "gap": "assembly.block_gap"
+    },
+    {
+      "name": "head source right",
+      "block": "MBP_R",
+      "side": "right_of:legs.N",
+      "gap": "assembly.side_row_offset",
+      "align_y": [
+        "port.D",
+        "=GM_P.y + GM_P.dims.y_bus"
+      ]
+    },
+    {
+      "name": "head source left",
+      "block": "MBP_L",
+      "side": "left_of:legs.P",
+      "gap": "assembly.side_row_offset",
+      "align_y": [
+        "port.D",
+        "=GM_P.y + GM_P.dims.y_bus"
+      ],
+      "_doc": "user item 6: the head source in the free space beside the legs, not between the bank and the coil"
+    }
+  ],
+  "connect": {
+    "OUTP": {
+      "links": [
+        {
+          "name": "leg",
+          "style": "strap",
+          "track": "legs.P",
+          "layers": [
+            "M9"
+          ],
+          "leg": true,
+          "terminals": [
+            "L_TANK.port.P",
+            "GM_P.port.OUTP",
+            "CT_MAIN.port.P",
+            "GM_N.port.OUTP"
+          ]
+        }
+      ]
+    },
+    "VSS": {
+      "links": [
+        {
+          "name": "rail",
+          "from": "CT_MAIN.port.VSS",
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M7"
+          ],
+          "land": {
+            "width": "route.VSS.landing_width"
+          },
+          "max_r": 1000.0,
+          "doc": "control-strip supply rail (inverters, bias resistors: uA): no series-R budget"
+        },
+        {
+          "name": "bulk",
+          "when": "=GM_N.dims.bulk == 'VSS'",
+          "from": {
+            "ref": "GM_N.port.VSS",
+            "span_to": [
+              "=GM_N.x - GM_N.dims.width / 2",
+              "=GM_N.x + GM_N.dims.width / 2"
+            ],
+            "into": 0.5
+          },
+          "to": "VSS.rail",
+          "style": "strap",
+          "layers": [
+            "M6"
+          ],
+          "max_r": 1000.0,
+          "doc": "pair bulk (no current)"
+        },
+        {
+          "name": "ties",
+          "when": "=GM_N.dims.src == 'VSS'",
+          "from": {
+            "ref": "GM_N.port.VSS",
+            "span_to": [
+              "=GM_N.x - GM_N.dims.width / 2",
+              "=GM_N.x + GM_N.dims.width / 2"
+            ],
+            "into": "=P('gm.bus_width') / 2 - 0.5"
+          },
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M6",
+            "M7",
+            "M8"
+          ],
+          "columns": {
+            "max": "route.VSS.tie_max_width",
+            "gap": "route.VSS.tie_gap"
+          },
+          "land": {
+            "width": 0.0
+          },
+          "lower_stop": 1.0
+        }
+      ]
+    },
+    "VDD": {
+      "links": [
+        {
+          "name": "ct",
+          "when": "=L_TANK.net.get('CT') == 'VDD'",
+          "from": "L_TANK.port.CT",
+          "to": "VDD.ring_top",
+          "style": "strap",
+          "layers": [
+            "M7",
+            "M8"
+          ],
+          "_round2": "tap lead to the VDD ring: M7 + M8 (round 2 ring is 30 um off the coil)"
+        },
+        {
+          "name": "rail",
+          "max_r": 1000.0,
+          "from": {
+            "ref": "CT_MAIN.port.VDD",
+            "draw": true,
+            "box": [
+              "=CT_MAIN.port.VDD.x1",
+              "=CT_MAIN.frame.y2 - 0.3",
+              "=CT_MAIN.port.VDD.x2",
+              "=CT_MAIN.frame.y2 + 0.6"
+            ]
+          },
+          "to": "VDD.ring_left",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M7"
+          ]
+        },
+        {
+          "name": "head_r",
+          "from": "MBP_R.port.S",
+          "to": "VDD.ring_right",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M7",
+            "M8"
+          ],
+          "plates": [
+            "=MBP_R.port.S.x1",
+            "=ring.x2 - ring.w - 1.0"
+          ]
+        },
+        {
+          "name": "head_l",
+          "from": {
+            "ref": "box",
+            "layer": "M6",
+            "box": [
+              "=MBP_L.port.S.x2 - 6.0",
+              "=MBP_L.port.S.y1",
+              "=MBP_L.port.S.x2",
+              "=MBP_L.port.S.y2"
+            ]
+          },
+          "to": "VDD.ring_left",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M8"
+          ],
+          "plates": [
+            "=ring.x1 + ring.w + 1.0",
+            "=MBP_L.port.S.x2"
+          ],
+          "_doc": "M8 only, joined at the row end next to the leg (the bank control-strip VSS rail, M7, runs down on the left; the row S bus is an M6 sheet)"
+        }
+      ]
+    },
+    "VDC": {
+      "class": "bias",
+      "links": [
+        {
+          "name": "gate",
+          "from": {
+            "ref": "MBP_L.port.G",
+            "into": 0.4
+          },
+          "to": {
+            "ref": "box",
+            "layer": "M4",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=MBP_L.port.G.cy - 0.2",
+              "=ring.x1 - 1.0",
+              "=MBP_L.port.G.cy + 0.2"
+            ]
+          },
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M4"
+          ],
+          "pin": {
+            "layer": "M4",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=MBP_L.port.G.cy - 0.2",
+              "=ring.x1 - 1.0",
+              "=MBP_L.port.G.cy + 0.2"
+            ]
+          }
+        },
+        {
+          "name": "gate_r",
+          "style": "channel",
+          "hv": [
+            "M4",
+            "M3"
+          ],
+          "width": 0.3,
+          "from": {
+            "ref": "MBP_R.port.G",
+            "into": 0.4
+          },
+          "to": {
+            "ref": "MBP_L.port.G",
+            "into": 0.4
+          },
+          "doc": "right row gate bus -> left row gate bus: down the gap between the PMOS pair and the row, across the gap between the two pairs, up on the other side (M3 / M4) ; horizontals on M4 (the stubs join the M4 gate buses without a via), 0.3 um (one VIA3 per bend: VIA3.R.2)",
+          "waypoints": [
+            [
+              "=(U('GM_P').x2 + U('MBP_R').x1) / 2",
+              "=MBP_R.port.G.cy"
+            ],
+            [
+              "=(U('GM_P').x2 + U('MBP_R').x1) / 2",
+              "=(U('GM_P').y1 + U('GM_N').y2) / 2"
+            ],
+            [
+              "=(U('GM_P').x1 + U('MBP_L').x2) / 2",
+              "=(U('GM_P').y1 + U('GM_N').y2) / 2"
+            ],
+            [
+              "=(U('GM_P').x1 + U('MBP_L').x2) / 2",
+              "=MBP_L.port.G.cy"
+            ]
+          ]
+        }
+      ]
+    }
+  },
+  "hooks": [
+    {
+      "hook": "src_row.head_link",
+      "gm": "GM_P",
+      "row": "MBP_R",
+      "stage": "before_route"
+    },
+    {
+      "hook": "src_row.head_link",
+      "gm": "GM_P",
+      "row": "MBP_L",
+      "stage": "before_route"
+    }
+  ],
+  "split": {
+    "_doc": "api 1.20 (B regression, layout validation / r13-fix): hierarchy-split builds of this structure draw the direct bottom-plate route with multi-copy bits fed in parallel (sca.bottom_route / bottom_bus); flat builds keep the round-2 drawing",
+    "params": {
+      "sca": {
+        "CT_MAIN": {
+          "bottom_route": "direct",
+          "bottom_bus": "m8"
+        }
+      }
+    }
+  }
+}

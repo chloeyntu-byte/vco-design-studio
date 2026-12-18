@@ -1,0 +1,166 @@
+{
+  "_notes": "Concept overview of drawing.ConceptViewer per variant: node positions (canvas units, 1020 x 765), MOS (x, y, orientation 1 = NMOS / -1 = PMOS), the description text; pair_offsets: branch offset base for a node pair (either order, + 65 per repeat); name_offsets: fixed offset of named branches. Nets in v1 names (translated for v2 projects).",
+  "tail": {
+    "nodes": {
+      "VDD": [
+        500,
+        120
+      ],
+      "OUTP": [
+        270,
+        260
+      ],
+      "OUTN": [
+        730,
+        260
+      ],
+      "S": [
+        500,
+        500
+      ],
+      "BIAS": [
+        380,
+        610
+      ],
+      "VSS": [
+        500,
+        710
+      ],
+      "VDC": [
+        130,
+        615
+      ]
+    },
+    "mos": {
+      "MN1": [
+        270,
+        430,
+        1
+      ],
+      "MN2": [
+        730,
+        430,
+        1
+      ],
+      "MB": [
+        380,
+        665,
+        1
+      ]
+    },
+    "notes": "The source node has an explicit 2f return. The main and auxiliary codes are independent.",
+    "pair_offsets": {
+      "OUTP,OUTN": 45
+    }
+  },
+  "top": {
+    "nodes": {
+      "TOP": [
+        500,
+        120
+      ],
+      "OUTP": [
+        270,
+        260
+      ],
+      "OUTN": [
+        730,
+        260
+      ],
+      "S": [
+        500,
+        500
+      ],
+      "BIAS": [
+        380,
+        610
+      ],
+      "VSS": [
+        500,
+        710
+      ],
+      "VDC": [
+        700,
+        70
+      ],
+      "VDD": [
+        500,
+        35
+      ]
+    },
+    "mos": {
+      "MN1": [
+        270,
+        430,
+        1
+      ],
+      "MN2": [
+        730,
+        430,
+        1
+      ],
+      "MB": [
+        500,
+        75,
+        -1
+      ]
+    },
+    "notes": "The source node has an explicit 2f return. The main and auxiliary codes are independent.",
+    "pair_offsets": {
+      "OUTP,OUTN": 45
+    }
+  },
+  "voltage": {
+    "nodes": {
+      "VDD": [
+        500,
+        120
+      ],
+      "OUTP": [
+        270,
+        260
+      ],
+      "OUTN": [
+        730,
+        260
+      ],
+      "S": [
+        500,
+        500
+      ],
+      "BIAS": [
+        380,
+        610
+      ],
+      "VSS": [
+        500,
+        710
+      ],
+      "VDC": [
+        130,
+        615
+      ]
+    },
+    "mos": {
+      "MN1": [
+        270,
+        430,
+        1
+      ],
+      "MN2": [
+        730,
+        430,
+        1
+      ],
+      "MB": [
+        380,
+        665,
+        1
+      ]
+    },
+    "notes": "The source node has an explicit 2f return. The main and auxiliary codes are independent.",
+    "pair_offsets": {
+      "OUTP,OUTN": 45
+    }
+  }
+}

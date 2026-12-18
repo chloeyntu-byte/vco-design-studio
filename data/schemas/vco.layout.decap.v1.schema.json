@@ -1,0 +1,162 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "vco.layout.decap.v1",
+  "title": "DECAP configuration drawn by the layout (layout-receipt.json `decap`, engine/frame.decap)",
+  "description": "Written by vco_studio/layout/engine/frame.py decap(); read by vco_studio.lvs_cdl.decap_from (LVS source, `schematic cdl --decap-from`, api.decap_config). The layout decides the DECAP from its free space: `rows` equal units per column, one top-level instance per drawn column (`instances`), count = rows x columns. Fields are only added within v1.",
+  "type": "object",
+  "required": [
+    "schema",
+    "cell",
+    "rows",
+    "count",
+    "unit",
+    "nodes",
+    "instances"
+  ],
+  "properties": {
+    "schema": {
+      "const": "vco.layout.decap.v1"
+    },
+    "cell": {
+      "type": "string",
+      "description": "layout cell of one column (VCO_DUT_DECAP)"
+    },
+    "rows": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "units per column (devices C0..C<rows-1> of the DECAP subcircuit)"
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "rows x columns; 0 = no DECAP"
+    },
+    "columns": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "unit": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "mom",
+                "mim"
+              ]
+            },
+            "nv": {
+              "type": "integer"
+            },
+            "nh": {
+              "type": "integer"
+            },
+            "w": {
+              "type": "number",
+              "description": "um"
+            },
+            "s": {
+              "type": "number",
+              "description": "um"
+            },
+            "stm": {
+              "type": "integer"
+            },
+            "spm": {
+              "type": "integer"
+            },
+            "lt": {
+              "type": "number",
+              "description": "um"
+            },
+            "wt": {
+              "type": "number",
+              "description": "um"
+            },
+            "mimflag": {
+              "type": "number"
+            }
+          }
+        }
+      ]
+    },
+    "span_um": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      }
+    },
+    "nodes": {
+      "type": "object",
+      "properties": {
+        "PLUS": {
+          "type": "string"
+        },
+        "MINUS": {
+          "type": "string"
+        },
+        "BULK": {
+          "type": "string"
+        }
+      }
+    },
+    "instances": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "side": {
+            "type": "string"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    "source": {
+      "type": "string"
+    },
+    "bars": {
+      "type": "object"
+    },
+    "status": {
+      "type": "string",
+      "description": "placed | no_space"
+    },
+    "total_area_um2": {
+      "type": "number"
+    },
+    "target_f": {
+      "type": "number"
+    },
+    "c_total_f": {
+      "type": "number"
+    },
+    "target_met": {
+      "type": "boolean"
+    },
+    "reserved_area_um2": {
+      "type": "number"
+    },
+    "target_shortfall_reason": {
+      "type": "string"
+    }
+  }
+}

@@ -17,7 +17,7 @@ Identity: ``graph_hash`` and ``binding_hash`` never change. ``physical_identity`
 its conditions when a magnet is not ideal (circuit.scs changes too). Without the field, or with every magnet
 ideal, generation and hashes are byte-identical to before. A model record carries the per-magnet selection digest,
 the realized design digest and the legs: a changed selection or legs makes it stale (shown as a 'stale' warning).
-Mutually exclusive with ``simulation.passive_nport`` (a whole-Passive EM model, not part of this release).
+Mutually exclusive with ``simulation.passive_nport`` (a whole-Passive EM model).
 
 The realized design (:func:`realized_design`) is the one geometry used by the quick model, the hand-off package,
 the import check and the native views: selection -> Flux ``switch_structure`` without an interface (size mode
@@ -38,7 +38,7 @@ from .common import ROOT, read_json, sha256
 SCHEMA = 'vco.passive_model.v1'
 KINDS = ('ideal', 'quick', 'em', 'em_fit')
 KIND_BLOCK = {'quick': 'quick', 'em': 'em', 'em_fit': 'fit'}
-LEG_MODES = ('lead', 'estimate')
+LEG_MODES = ('lead', 'estimate', 'plan')
 DIR = 'passive-models'
 STUB_UM = 5.0            # the quick coil model's ports sit at Flux's 5-um stubs (fmp quick legs)
 FLUX_LEG_MIN = 5.0       # Flux leg_length range starts at 5 um
@@ -377,7 +377,7 @@ def interface_legs(iface, name):
 
 
 def parse_legs(text):
-    """``--legs`` CLI value -> {mode, length_um?}: lead | estimate | estimate:130 | estimate:P=130,N=120."""
+    """``--legs`` CLI value -> {mode, length_um?}: lead | plan | estimate | estimate:130 | estimate:P=130,N=120."""
     if text is None:
         return None
     mode, _, rest = str(text).partition(':')
@@ -398,7 +398,7 @@ def resolve_legs(project, name, cls, structure, design, request=None, generated=
     """{mode, length_um: {main role: um}, source, warnings}: the total leg length from the coil edge to the leg end
     (one port at the leg end) per main leg. Modes: ``lead`` (only the Flux lead ``leg_length``), ``estimate`` (the
     user's values, else the pack recipe of the same structure, else a given interface; 0 with a warning when none),
-    ``plan`` (the layout plan of the legs: needs the layout chain, which is not part of this release; falls back to
+    ``plan`` (the layout plan of the legs; falls back to
     estimate with a warning)."""
     req = dict(request or {})
     mode = req.get('mode') or 'lead'           # default: the magnet's own Flux lead (docs/PASSIVE.md "Legs")
@@ -409,8 +409,30 @@ def resolve_legs(project, name, cls, structure, design, request=None, generated=
     if mode == 'lead':
         return {'mode': mode, 'length_um': {r: lead for r in roles}, 'source': 'Flux lead leg_length', 'warnings': []}
     if mode == 'plan':
-        # the layout plan of the legs belongs to the layout chain, which is not part of this release
-        warnings.append('leg plan needs the layout chain (not part of this release): using the estimate')
+        got = None
+        if magnets_of(project)[name]['role'] not in ('tank', 'transformer'):
+            warnings.append('The layout plan reports only main magnet legs. Using an estimate for %s.' % name)
+        else:
+            try:
+                got = plan_legs(project, generated)
+            except Exception as exc:  # noqa: BLE001 - reported, falls back to estimate
+                warnings.append('Layout plan unavailable (%s). Using an estimate.' % exc)
+        if got:
+            # layout-gen draws the Flux lead of its template (inductor.leg_length, 5 um) and its legs below it
+            from .passive_select import _template_section
+            try:
+                sec = _template_section(project['family'], project['variant'], name) or {}
+            except Exception:  # noqa: BLE001
+                sec = {}
+            if isinstance(sec.get('leg_length'), (int, float)):
+                lead = float(sec['leg_length'])
+            by = got.get('length_by_winding_um') or {}
+            vals = {}
+            for r in roles:
+                w = 'primary' if r.startswith('P') and cls == 'transformer' else 'secondary' if cls == 'transformer' else None
+                vals[r] = lead + float(by.get(w, got['length_um']) if w else got['length_um'])
+            return {'mode': 'plan', 'length_um': vals, 'source': 'Layout plan legs plus Flux template lead %g µm' % lead,
+                    'warnings': warnings}
         mode = 'estimate'
     if given:
         vals = {r: float(given.get(r, given.get('*', 0.0))) for r in roles}
@@ -429,6 +451,39 @@ def resolve_legs(project, name, cls, structure, design, request=None, generated=
     warnings.append('no leg length of the same structure is known: 0 µm beyond the Flux lead is used; enter an estimate')
     return {'mode': 'estimate', 'length_um': {r: 0.0 for r in roles}, 'source': 'none (0)', 'warnings': warnings,
             'missing': True}
+
+
+
+def plan_legs(project, generated=None):
+    """``legs`` of ``launch layout api plan`` (pure Python layout-gen plan, no drawing) of the project's design."""
+    import shutil
+    import tempfile
+    from .layout import api
+    tmp = Path(tempfile.mkdtemp(prefix='pm-plan-'))
+    try:
+        if generated is None:
+            from .generator import generate
+            generate(copy.deepcopy(project), tmp / 'gen')
+            generated = tmp / 'gen'
+        from .layout import ctx
+        rules = ctx.load_rules(ctx.design_pdk(generated), generated=generated)
+        if rules.get('offline_example'):
+            from argparse import Namespace
+            from .layout.cli import footprint_plan
+            out = footprint_plan(Namespace(out=tmp / 'footprint', generated=generated, template=None, set=[],
+                                          cell='VCO_DUT', profile=None))
+            lengths = out.get('leg_length_um') or {}
+            if out.get('status') == 'ok' and 'legs' in lengths:
+                return {'length_um': lengths['legs']}
+            raise ModelError('No main leg length in the footprint plan')
+        s = api.session(str(generated), workdir=str(tmp / 'layout-api'))
+        r = s.plan({})
+        if r.get('status') != 'ok':
+            raise ModelError('plan status %s' % r.get('status'))
+        return r.get('legs') or None
+    finally:
+        if tmp is not None:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _leg_value(legs, cls):
@@ -1194,7 +1249,8 @@ def cli_register(ps):
     x.add_argument('kind', choices=('status',) + KINDS)
     x.add_argument('project')
     x.add_argument('--magnet', action='append', help='magnet (repeatable; quick default: every magnet)')
-    x.add_argument('--legs', help='lead | estimate[:L | :P=..,N=..] (quick)')
+    x.add_argument('--legs', help='lead | estimate[:L | :P=..,N=..] | plan (quick)')
+    x.add_argument('--generated', help='Generated design used by the layout leg plan')
     x.add_argument('--interface', help='vco.interface.v1 whose leg lengths are the estimate')
     x.add_argument('--accept', action='store_true', help='quick: enable a quick model with status fit_gate_failed / '
                    'out_of_domain / proxy; em / em_fit: confirm an EM whose geometry differs from the selection or is '
@@ -1259,7 +1315,7 @@ def cli_dispatch(args):
             code = 0
             legs = parse_legs(args.legs)
             for name in names:
-                blk = compute_quick(project, path, name, lib, legs, None, args.accept, iface)
+                blk = compute_quick(project, path, name, lib, legs, args.generated, args.accept, iface)
                 rec = field(project)['magnets'][name]
                 if args.accept and blk.get('status') not in ('ok',) + QUICK_ACCEPTABLE:
                     # --accept only confirms a gate / domain / proxy status; an unsupported technology or structure

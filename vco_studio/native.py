@@ -440,13 +440,25 @@ def main(argv=None):
     parser=argparse.ArgumentParser(prog='launch native', description='Private OA export and standalone Virtuoso entry')
     commands=parser.add_subparsers(dest='command',required=True)
     c=commands.add_parser('export');c.add_argument('generated');c.add_argument('--library',help='target library (default: the project work library, launch worklib set)');c.add_argument('--cell',required=True);c.add_argument('--workspace');c.add_argument('--output',required=True);c.add_argument('--profile');c.add_argument('--execute',action='store_true')
-    c.add_argument('--hierarchy', choices=('flat',), help='Override generated design packaging (flat = the packaged hierarchy)')
-    c.add_argument('--magnet-views', choices=('nport', 'fit', 'quick', 'both', 'all'),
+    c.add_argument('--decap-from', '--layout-receipt', dest='decap_from',
+                   help='Layout receipt for the DECAP and Flux geometry, or a standalone DECAP receipt')
+    c.add_argument('--hierarchy', choices=('flat', 'split'), help='Override generated design packaging')
+    c.add_argument('--interface', help='Layout-gen interface.json for split export')
+    c.add_argument('--flux-interface', help='Flux interface to cross-check the delivered Active section')
+    c.add_argument('--snp', help='Passive_TOP Touchstone file (may be omitted)')
+    c.add_argument('--segmented-fit', help='Optional fmp segmented-leg model.json')
+    c.add_argument('--magnet-views', choices=('ideal', 'nport', 'em', 'fit', 'em_fit', 'quick', 'both', 'all'),
                    help='per-magnet schematic_nport / schematic_fit / schematic_quick + config_magnet_nport / '
                         'config_magnet_fit / config_magnet_quick from the project simulation.passive_model (both = nport '
-                        '+ fit, all = the three; docs/PASSIVE.md)')
+                        '+ fit, all = the three; docs/PASSIVE.md); flat or logical split, no interface')
+    c.add_argument('--no-layout', action='store_true', help='split: logical split without physical layout')
     c.add_argument('--overwrite', action='store_true', help='export into an existing library of the workspace: replace '
                    'cells of the same names (default: refuse them)')
+    c=commands.add_parser('netlist-post')
+    c.add_argument('receipt')
+    c.add_argument('--interface', required=True, help='Interface with Active extraction and Passive nport identities')
+    c.add_argument('--output', required=True)
+    c.add_argument('--dry-run', action='store_true', help='Validate the frozen interface, views and models offline')
     c=commands.add_parser('workspace');c.add_argument('receipt');c.add_argument('--output');c.add_argument('--workspace');c.add_argument('--library-path');c.add_argument('--profile')
     args=parser.parse_args(argv)
     if args.command=='export':
@@ -466,8 +478,15 @@ def main(argv=None):
             parser.error('no workspace: give --workspace (or set site pdk_workspaces.<pdk>)')
         if args.profile:target['profile']=args.profile
         if args.overwrite:target['overwrite']=True
-        result=export_generated(generated,target,args.output,args.execute,hierarchy=args.hierarchy,
-                                magnet_views=args.magnet_views)
+        result=export_generated(generated,target,args.output,args.execute,decap_from=args.decap_from,
+                                hierarchy=args.hierarchy, interface=args.interface, snp=args.snp,
+                                segmented_fit=args.segmented_fit, flux_interface=args.flux_interface,
+                                magnet_views=args.magnet_views, no_layout=args.no_layout)
+    elif args.command == 'netlist-post':
+        try:
+            result = netlist_post(args.receipt, args.interface, args.output, dry_run=args.dry_run)
+        except ValueError as exc:
+            parser.error(str(exc))
     else:
         result=prepare_workspace(args.receipt,args.profile,args.output,args.workspace,args.library_path)
     print(json.dumps(result,indent=2,ensure_ascii=False))
@@ -554,7 +573,7 @@ def _flux_cdf(lib, cell, graph):
     return body + 'unless(cdfSaveCDF(cdf) error("CDF save failed %s"))\n' % cell
 
 
-def _config_script(lib, top, configs, cell_bindings=None):
+def _config_script(lib, top, configs, split=False, ideal_fit_cells=(), cell_bindings=None):
     body = ''
     for config, selected in configs.items():
         views = ' '.join((selected, 'spectre', 'cmos_sch', 'schematic', 'veriloga'))
@@ -562,7 +581,15 @@ def _config_script(lib, top, configs, cell_bindings=None):
                  'hdbSetTopCellViewName(cfg %s %s "schematic")\n'
                  'hdbSetDefaultViewListString(cfg %s)\nhdbSetDefaultStopListString(cfg %s)\n') % (
             sq(lib), sq(top), sq(config), config, sq(lib), sq(top), sq(views), sq(' '.join(STOP_VIEWS)))
-        bindings = list((cell_bindings or {}).get(config, ()))
+        if split:
+            bindings = [(top + '_PASSIVE', selected)]
+            if selected == 'schematic_fit':
+                bindings.extend((cell, 'schematic_ideal') for cell in ideal_fit_cells)
+            if config == 'config_post':
+                bindings.append((top + '_ACTIVE', 'av_extracted'))
+        else:
+            bindings = []
+        bindings.extend((cell_bindings or {}).get(config, ()))
         if bindings:
             for cell, view in bindings:
                 body += ("hdbSetObjBindRule(cfg list(list(%s %s nil nil)) "
@@ -598,8 +625,97 @@ def _spectre_string(value):
     return json.dumps(str(value), ensure_ascii=False)
 
 
-# Wide-grid Flux Touchstone read with Spectre's own data (no BroadbandSPICE fit, which can distort Q).
+# Contract §16: wide-grid Flux Touchstone read with Spectre's own data (no BroadbandSPICE fit, which drops Q 4-20 %).
 NPORT_READ = (('interp', 'linear'), ('causality', 'fmax'), ('thermalnoise', 'yes'))
+# a native export before thermalnoise was written (frozen hz-v5b / cb-v4b, netlist-post of their OA) still verifies:
+# interp / causality are required, thermalnoise (Spectre's default yes) when present must be yes
+NPORT_READ_REQUIRED = (('interp', 'linear'), ('causality', 'fmax'))
+
+
+def _nport_view(lib, cell, split, snp, *, view='schematic_nport', kept_ports=None, extra_pins=()):
+    """An arbitrary-size Spectre primitive with two terminals per ordered port."""
+    from .schematic import symbol_box
+    model = cell + ('_SNP' if kept_ports is None else '_SNP_OPEN')
+    pins = split['nport_order']
+    order = pins if kept_ports is None else kept_ports
+    from .split_schematic import nport_term_order
+    terms = nport_term_order(order)
+    # ansSpectreCompPrim emits the file property literally. Store a Spectre string token.
+    file_value = _spectre_string(_spectre_string(snp))
+    sym = symbol_box(model, {n: ('L' if n in order else 'R', i // 2) for i, n in enumerate(terms)}, w=2.0)
+    body = _symbol_body(lib, model, sym, [{'name': n} for n in terms])
+    body += _copy_view(lib, model, 'symbol', 'spectre')
+    body += ('cdf=cdfCreateBaseCellCDF(ddGetObj(%s %s))\n'
+             'cdfCreateParam(cdf ?name "file" ?prompt "Touchstone file" ?type "string" ?defValue %s)\n'
+             + ''.join('cdfCreateParam(cdf ?name "%s" ?prompt "%s" ?type "string" ?defValue "%s")\n' % (k, k, v)
+                       for k, v in NPORT_READ) +
+             "cdf->simInfo=list(nil 'spectre list(nil 'netlistProcedure 'ansSpectreCompPrim "
+             "'componentName \"nport\" 'termOrder list(%s) 'instParameters '(file %s)))\n"
+             'unless(cdfSaveCDF(cdf) error("Cannot save nport CDF"))\n') % (
+                sq(lib), sq(model), file_value, ' '.join(sq(n) for n in terms),
+                ' '.join(k for k, _ in NPORT_READ))
+    body += ('cv=dbOpenCellViewByType(%s %s %s "schematic" "w")\n'
+             'm=dbOpenCellViewByType(%s %s "symbol" "" "r")\n'
+             'i=dbCreateInst(cv m "EM" list(0 0) "R0")\n'
+             'unless(i error("Cannot place the Passive nport"))\n'
+             'dbReplaceProp(i "file" "string" %s)\n') % (
+                sq(lib), sq(cell), sq(view), sq(lib), sq(model), file_value)
+    body += ''.join('dbReplaceProp(i "%s" "string" "%s")\n' % (k, v) for k, v in NPORT_READ)
+    for name, xy in sym['pins'].items():
+        net = name if name in order else (split['nport_reference'] or 'gnd!')
+        end = (xy[0] + (-0.375 if name in order else 0.375), xy[1])
+        body += ('w=car(schCreateWire(cv "draw" "full" list(%s %s) 0.0625 0.0625 0.0))\n'
+                 'schCreateWireLabel(cv w %s %s "lowerLeft" "R0" "stick" 0.0625 nil)\n') % (
+                    _pt(xy), _pt(end), _pt(end), sq(net))
+    body += _view_pins(pins + ([split['nport_reference']] if split['nport_reference'] else []) + list(extra_pins))
+    return body + 'schCheck(cv)\nunless(dbSave(cv) error("Cannot save nport view"))\ndbClose(cv)\n'
+
+
+def _active_scopes(folder, target, packaged, mapping, native_cdl):
+    """Emit complete, independently usable native CDL for each Active scope."""
+    from .common import write_json
+    active = next(g for g in packaged['subcircuits'] if g['name'] == 'ACTIVE')
+    defs = {g['name']: g for g in packaged['subcircuits']}
+    cdl = Path(native_cdl).read_text()
+    blocks = {m[1]: m[0] for m in re.finditer(r'^\.SUBCKT\s+(\S+)[^\n]*\n.*?^\.ENDS[^\n]*\n',
+                                             cdl, re.M | re.I | re.S)}
+    scopes = folder / 'active-cdl'
+    scopes.mkdir()
+    def closure(g):
+        yield g['name']
+        for i in g['instances']:
+            if i['role'] == 'subckt':
+                yield from closure(defs[i['master']])
+    modules = []
+    for name in dict.fromkeys(closure(active)):
+        cell = mapping[name]
+        path = scopes / (cell + '.cdl')
+        path.write_text(''.join(blocks[mapping[k]] + '\n' for k in reversed(list(dict.fromkeys(closure(defs[name]))))))
+        modules.append({'cell': cell, 'scope': 'active_top' if name == 'ACTIVE' else 'module',
+                        'cdl': str(path)})
+    index = folder / 'active-cells.json'
+    write_json(index, {'lib': target['library'], 'top': mapping['ACTIVE'], 'modules': modules,
+                       'hcells': sorted(m['cell'] for m in modules), 'cdl': modules[0]['cdl'],
+                       'sim_subckt': mapping['ACTIVE']})
+    return str(index)
+
+
+def _segmented_fit_script(fmp, lib, cell, split, model_path, cds_lib):
+    if not fmp or not Path(fmp).is_file():
+        raise ValueError('Segmented fit requires site tools.fmp with segleg-cell support')
+    model = json.loads(Path(model_path).read_text())
+    order = split['nport_order']
+    ref = split['nport_reference']
+    if model['terminals'] != order + ['SUB'] or not ref:
+        raise ValueError('Segmented model terminals differ from the ordered Passive interface and reference')
+    cmd = [str(fmp), 'segleg-cell', '--library', lib, '--cell', cell, '--model', model_path,
+           '--view', 'schematic_fit', '--term', ref + '=SUB', '--cds-lib', str(cds_lib),
+           '--dry-run', '--no-netlist-check']
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False,
+                          env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+    if proc.returncode:
+        raise RuntimeError('fmp segleg-cell failed: ' + proc.stderr.strip())
+    return json.loads(proc.stdout)['skill_text']
 
 
 def _fit_template_script(fmp, lib, cell, flux, cds_lib):
@@ -649,49 +765,6 @@ def _fit_template_script(fmp, lib, cell, flux, cds_lib):
     body += ('dbReplaceProp(cv "fmpGeneratedFor" "string" %s)\n'
              'schCheck(cv)\nunless(dbSave(cv) error("Cannot save fit wrapper"))\ndbClose(cv)\n') % sq(cell)
     return body
-
-
-def _nport_term_order(order):
-    """Two terminals per ordered port: the signal and its reference (REF_<k>)."""
-    return [term for index, signal in enumerate(order, 1) for term in (signal, 'REF_%d' % index)]
-
-
-def _nport_view(lib, cell, split, snp, *, view='schematic_nport', kept_ports=None, extra_pins=()):
-    """An arbitrary-size Spectre primitive with two terminals per ordered port."""
-    from .schematic import symbol_box
-    model = cell + ('_SNP' if kept_ports is None else '_SNP_OPEN')
-    pins = split['nport_order']
-    order = pins if kept_ports is None else kept_ports
-    terms = _nport_term_order(order)
-    # ansSpectreCompPrim emits the file property literally. Store a Spectre string token.
-    file_value = _spectre_string(_spectre_string(snp))
-    sym = symbol_box(model, {n: ('L' if n in order else 'R', i // 2) for i, n in enumerate(terms)}, w=2.0)
-    body = _symbol_body(lib, model, sym, [{'name': n} for n in terms])
-    body += _copy_view(lib, model, 'symbol', 'spectre')
-    body += ('cdf=cdfCreateBaseCellCDF(ddGetObj(%s %s))\n'
-             'cdfCreateParam(cdf ?name "file" ?prompt "Touchstone file" ?type "string" ?defValue %s)\n'
-             + ''.join('cdfCreateParam(cdf ?name "%s" ?prompt "%s" ?type "string" ?defValue "%s")\n' % (k, k, v)
-                       for k, v in NPORT_READ) +
-             "cdf->simInfo=list(nil 'spectre list(nil 'netlistProcedure 'ansSpectreCompPrim "
-             "'componentName \"nport\" 'termOrder list(%s) 'instParameters '(file %s)))\n"
-             'unless(cdfSaveCDF(cdf) error("Cannot save nport CDF"))\n') % (
-                sq(lib), sq(model), file_value, ' '.join(sq(n) for n in terms),
-                ' '.join(k for k, _ in NPORT_READ))
-    body += ('cv=dbOpenCellViewByType(%s %s %s "schematic" "w")\n'
-             'm=dbOpenCellViewByType(%s %s "symbol" "" "r")\n'
-             'i=dbCreateInst(cv m "EM" list(0 0) "R0")\n'
-             'unless(i error("Cannot place the Passive nport"))\n'
-             'dbReplaceProp(i "file" "string" %s)\n') % (
-                sq(lib), sq(cell), sq(view), sq(lib), sq(model), file_value)
-    body += ''.join('dbReplaceProp(i "%s" "string" "%s")\n' % (k, v) for k, v in NPORT_READ)
-    for name, xy in sym['pins'].items():
-        net = name if name in order else (split['nport_reference'] or 'gnd!')
-        end = (xy[0] + (-0.375 if name in order else 0.375), xy[1])
-        body += ('w=car(schCreateWire(cv "draw" "full" list(%s %s) 0.0625 0.0625 0.0))\n'
-                 'schCreateWireLabel(cv w %s %s "lowerLeft" "R0" "stick" 0.0625 nil)\n') % (
-                    _pt(xy), _pt(end), _pt(end), sq(net))
-    body += _view_pins(pins + ([split['nport_reference']] if split['nport_reference'] else []) + list(extra_pins))
-    return body + 'schCheck(cv)\nunless(dbSave(cv) error("Cannot save nport view"))\ndbClose(cv)\n'
 
 
 def _magnet_nport_script(lib, cell, model, cell_ports):
@@ -1064,7 +1137,7 @@ def relayout_with_geometry(prep, geometry):
     return dict(prep, layout=layout, connectivity=conn, geometry_source='probed')
 
 
-def _export_aucdl(folder, workspace, binding, packaged, names, target, profile, cancel_event):
+def _export_aucdl(folder, workspace, binding, packaged, names, target, profile, cancel_event, split=False):
     """Run Cadence's auCdl netlister against the private library and verify the contract."""
     from .common import sha256
     from .lvs_cdl import build, compare, verify_names
@@ -1072,6 +1145,9 @@ def _export_aucdl(folder, workspace, binding, packaged, names, target, profile, 
     import os
     import shutil
 
+    if split:
+        packaged = copy.deepcopy(packaged)
+        next(g for g in packaged['subcircuits'] if g.get('kind') == 'passive_top')['instances'] = []
     source = build(packaged, binding, target['cell'])
     if source['problems']:
         raise ValueError('Cannot verify native auCdl: ' + '; '.join(source['problems']))
@@ -1081,6 +1157,8 @@ def _export_aucdl(folder, workspace, binding, packaged, names, target, profile, 
     expected.write_text(source['text'])
     netlist = folder / 'native.cdl'
     view_list, stop_list = "'" + '("auCdl" "schematic")', "'" + '("auCdl")'
+    if split:
+        view_list = "'(\"auCdl\" \"schematic_lvs\" \"schematic\")"
     options = {'simLibName': sq(target['library']), 'simCellName': sq(target['cell']), 'simViewName': '"schematic"',
                'simSimulator': '"auCdl"', 'simRunDir': sq(folder), 'hnlNetlistFileName': sq(netlist.name),
                'simNotIncremental': "'t", 'simNetlistHier': "'t", 'displayPININFO': "'t",
@@ -1101,7 +1179,13 @@ def _export_aucdl(folder, workspace, binding, packaged, names, target, profile, 
         raise RuntimeError('Native auCdl netlisting failed: ' + str(folder / 'stdout.log'))
     boxes = [b['cell'] for b in source['black_boxes']]
     connectivity = compare(expected, netlist, boxes)
-    net_names = verify_names(netlist.read_text(), names)
+    if split:
+        suffixes = {c[len(target['cell']) + 1:] for c in source['hierarchy'].values()} | {''}
+        wanted_paths = {i['packaged'] for i in names['instances'] if i.get('cell') in suffixes} | {''}
+        names = dict(names, cells=[c for c in names['cells'] if c['suffix'] in suffixes],
+                     instances=[i for i in names['instances'] if i['packaged'] in wanted_paths],
+                     nets=[n for n in names['nets'] if n['path'] in wanted_paths])
+    net_names = verify_names(netlist.read_text(), names, black_boxes=boxes if split else ())
     return {'path': str(netlist), 'sha256': sha256(netlist), 'devices': connectivity, 'names': net_names}
 
 def _require_no_errors(markers):
@@ -1218,6 +1302,62 @@ def _nport_instance(text, cell):
     return matches[0]
 
 
+def _verify_nport(path, cell, split, snp, *, view='schematic_nport', kept_ports=None):
+    text = _require_views(path, view, [cell]).replace('\\\n', ' ')
+    nodes, params = _nport_instance(text, cell)
+    pins = split['nport_order']
+    kept = pins if kept_ports is None else kept_ports
+    order = [n for name in kept for n in (name, split['nport_reference'] or '0')]
+    file_param = r'(?:^|\s)file\s*=\s*' + re.escape(_spectre_string(snp)) + r'(?=\s|$)'
+    if nodes.split() != order or not re.search(file_param, params):
+        raise RuntimeError('Native nport changed the quoted Touchstone path or ordered signal/reference terminals')
+    for key, value in NPORT_READ:
+        present = re.search(r'(?:^|\s)%s\s*=' % key, params)
+        if (key, value) not in NPORT_READ_REQUIRED and not present:
+            continue
+        if not re.search(r'(?:^|\s)%s\s*=\s*%s(?=\s|$)' % (key, value), params):
+            raise RuntimeError('Native nport must read the Touchstone with %s=%s (contract §16; no BroadbandSPICE fit)'
+                               % (key, value))
+    return {'path': str(path), 'touchstone': snp, 'ports': len(kept),
+            'port_order': kept, 'selected_view': view, 'read': dict(NPORT_READ)}
+
+
+def _accept_nport(path, cell, split, reduction, cancel_event=None):
+    """Run a short SP analysis with the native nport and 50-ohm terminations."""
+    from . import site
+    from .common import sha256
+    from .runner import run_bounded, wrap_env
+
+    if sha256(reduction['touchstone']) != reduction['reduced_sha256']:
+        raise ValueError('Solver Touchstone SHA-256 changed before native SP verification')
+    result = _verify_nport(path, cell, split, reduction['touchstone'],
+                           view=_nport_sim_view(reduction), kept_ports=reduction['kept_ports'])
+    text = Path(path).read_text().replace('\\\n', ' ')
+    _, model = _nport_instance(text, cell)
+    folder = Path(path).parent / 'nport-sp'
+    folder.mkdir()
+    nodes = ['P%d' % (i + 1) for i in range(result['ports'])]
+    terms = ' '.join(n + ' 0' for n in nodes)
+    deck = ['simulator lang=spectre', 'global 0',
+            'EM (%s) %s' % (terms, model),
+            'Z1 (%s 0) port r=50 num=1' % nodes[0]]
+    deck.extend('RL_%s (%s 0) resistor r=50' % (n, n) for n in nodes[1:])
+    deck.extend(['opts options save=selected', 'save ' + nodes[0],
+                 'probeSP sp ports=[Z1] start=9.9G stop=10G lin=2'])
+    (folder / 'input.scs').write_text('\n'.join(deck) + '\n')
+    solver = site.spectre()
+    if not solver:
+        raise FileNotFoundError('Spectre is required for native nport SP acceptance')
+    command = [str(solver), '-64', 'input.scs', '+mt=1', '-format', 'psfascii',
+               '-raw', 'psf', '+log', 'spectre.log']
+    outcome = run_bounded(wrap_env(command, site.cadence_env(), 'native-nport-sp'), folder, 120,
+                          folder / 'stdout.log', cancel_event=cancel_event)
+    if outcome['exit_code'] or not (folder / 'psf' / 'probeSP.sp').is_file():
+        raise RuntimeError('Native nport Spectre SP acceptance failed: ' + str(folder / 'spectre.log'))
+    result['spectre_sp'] = {'log': str(folder / 'spectre.log'), 'exit_code': outcome['exit_code']}
+    return result
+
+
 def _config_model_overrides(packaged, binding, mapping):
     """Identify graph model overrides by native cell or the Calibre Active device path."""
     graphs = {g['name']: g for g in _graphs(packaged)}
@@ -1328,6 +1468,35 @@ def _netlist_attempt(netfolder, design, packaged, binding, target, libpath, prof
     return listing, main_netlist
 
 
+def _stage_touchstone(post, folder):
+    """Spectre treats literal backslashes as separators even in a quoted filename."""
+    from .common import sha256
+
+    source = post.get('snp')
+    if not source or '\\' not in source:
+        return post
+    if '\\' in str(folder):
+        raise ValueError('Use a native output directory without backslashes to stage this Touchstone')
+    staged = Path(tempfile.mkdtemp(prefix='touchstone-', dir=folder)) / ('response' + Path(source).suffix)
+    shutil.copyfile(source, staged)
+    if sha256(staged) != post['touchstone_identity']['sha256']:
+        raise ValueError('Passive Touchstone SHA-256 changed while staging the release')
+    return dict(post, snp=str(staged), snp_source=source)
+
+
+def _nport_sim_view(reduction):
+    return 'schematic_nport_sim' if reduction and reduction['eliminated_ports'] else 'schematic_nport'
+
+
+def _freeze_passive(post, packaged):
+    from .nport_presim import freeze_open_model
+    from .split_schematic import passive_open_ports
+
+    identity = post['touchstone_identity']
+    reduction = freeze_open_model(post['snp'], identity, passive_open_ports(packaged, identity))
+    return dict(post, reduction=reduction, passive_view=_nport_sim_view(reduction))
+
+
 def export_layout(prep, target, output_dir, execute=False, cancel_event=None):
     """Export in a private OA library, retaining previous generations and their logs."""
     from .common import write_json
@@ -1344,6 +1513,11 @@ def export_layout(prep, target, output_dir, execute=False, cancel_event=None):
                 raise FileExistsError('Output directory belongs to a different native library/cell')
         if root_request.exists() or (output / 'geometry-worker').exists():
             folder = Path(tempfile.mkdtemp(prefix='native-export-', dir=output))
+        if prep.get('post'):
+            post = _stage_touchstone(prep['post'], folder)
+            if post['snp']:
+                post = _freeze_passive(post, prep['packaged'])
+            prep = dict(prep, post=post)
         receipt = _export_layout(prep, target, folder, execute, cancel_event)
         if folder != output:
             write_json(root_request, json.loads((folder / 'native-request.json').read_text()))
@@ -1401,6 +1575,22 @@ def _export_layout(prep, target, folder, execute, cancel_event):
     if prep.get('decap_override') is not None:
         receipt['decap_override'] = prep['decap_override']
         receipt['equivalence_basis'] = 'original graph before layout DECAP override'
+    if prep.get('split'):
+        receipt['hierarchy_mode'] = 'split'
+        receipt['switch_device'] = prep.get('switch_device')
+        receipt['registers'] = prep.get('registers', {})
+        receipt['vdd_bank'] = prep['graph'].get('parameters', {}).get('vdd_bank')
+        receipt['post'] = prep['post']
+        receipt['measurement_points'] = prep['split']['measurement_points']
+        receipt['model_includes'] = binding.get('model_includes', [])
+        receipt['config_model_overrides'] = _config_model_overrides(packaged, binding, mapping)
+        if prep.get('interface'):
+            receipt['interface'] = str(folder / 'interface.json')
+            write_json(folder / 'interface.json', prep['interface'])
+        else:
+            receipt['limitations'].append('Schematic-only split; no physical interface available for LVS or extraction.')
+        receipt['configs'] = {**CONFIGS, 'config_nport': _nport_sim_view(prep['post'].get('reduction')),
+                              'config_post': prep['post']['passive_view']}
     if flux_cells:
         receipt['flux_inductors'] = flux_cells
         receipt['magnetic_geometry_source'] = prep['magnetic_geometry_source']
@@ -1411,16 +1601,16 @@ def _export_layout(prep, target, folder, execute, cancel_event):
         # docs/PASSIVE.md: the magnetic structure selection, its own digest (not in any identity)
         receipt['passive_selection'] = prep['passive_selection']
         if prep['passive_selection'].get('applied') == 'not_applied':
-            receipt['limitations'].append('Passive structure selection recorded only: the magnet cells keep the '
-                                          'template / ideal magnets; the structure switch is a layout step '
-                                          '(per-magnet model views: --magnet-views).')
+            receipt['limitations'].append('Passive structure selection recorded only (flat or logical split): the '
+                                          'magnet cells keep the template / ideal magnets; the structure switch is a '
+                                          'layout step (per-magnet model views: --magnet-views).')
     magnet_models = prep.get('magnet_models')
     magnet_cells = {}
     if magnet_models:
         graphs_by_name = {g['name']: g for g in _graphs(packaged)}
         for cell, row in magnet_models['cells'].items():
             if cell not in graphs_by_name or cell not in mapping:
-                raise ValueError('magnet cell %s is not in the packaged hierarchy' % cell)
+                raise ValueError('No magnet cell %s in the packaged design' % cell)
             magnet_cells[mapping[cell]] = dict(row, ports=[q['name'] for q in graphs_by_name[cell]['ports']])
         receipt['magnet_models'] = {
             'cells': {c: dict(r) for c, r in magnet_cells.items()},
@@ -1431,6 +1621,8 @@ def _export_layout(prep, target, folder, execute, cancel_event):
                     'between magnets. Not a post-layout result.'}
         if magnet_models.get('skipped'):
             receipt['magnet_models']['skipped'] = magnet_models['skipped']
+    if prep.get('no_layout'):
+        receipt['logical_split'] = 'requested (--no-layout)'
     (folder / 'native-request.json').write_text(json.dumps(receipt, indent=2))
     (folder / 'build.il').write_text(body)
     (folder / 'expected-connectivity.json').write_text(json.dumps(expected, indent=2))
@@ -1446,12 +1638,12 @@ def _export_layout(prep, target, folder, execute, cancel_event):
         markers = [row for row in rows if row.startswith('MARKER\t')]
         receipt['check_markers'] = markers
         _require_no_errors(markers)
-        if flux_cells or magnet_cells:
+        if flux_cells or prep.get('split') or magnet_cells:
             readback = {cell: {} for cell in flux_cells}
             for row in rows:
                 if row.startswith('CDF\t'):
                     _, cell, key, value = row.split('\t', 3)
-                    readback.setdefault(cell, {})[key] = value
+                    readback[cell][key] = value
             for cell, flux in flux_cells.items():
                 expected_cdf = {p['name']: str(p['default']) for p in flux['cdf']}
                 if readback[cell] != expected_cdf:
@@ -1463,24 +1655,53 @@ def _export_layout(prep, target, folder, execute, cancel_event):
             fmp = target.get('fmp') or site.tool_path('fmp')
             from .pdkreg import fit_calibration
             calibrated, why = fit_calibration(binding)
-            if not calibrated:
-                # the magnetic fit is calibrated per technology: on an uncalibrated PDK no schematic_fit / config_fit
-                # is built rather than one that looks valid (docs/NEW_PDK.md)
+            if not calibrated and not prep.get('segmented_fit'):
+                # the fmp magnetic fit is calibrated per technology (Flux / fmp: demo_a only): on another PDK no
+                # schematic_fit / config_fit is built rather than one that looks valid (docs/NEW_PDK.md)
                 fmp = None
                 receipt['schematic_fit'] = {'status': 'skipped', 'reason': why}
-                receipt['limitations'].append('schematic_fit and config_fit omitted: ' + why + '; config_ideal is built')
+                receipt['limitations'].append('schematic_fit and config_fit omitted: ' + why + '; config_ideal and '
+                                              'config_nport are built')
             configs = {'config_ideal': CONFIGS['config_ideal']}
             model_body = ''
             # a magnet cell with a per-magnet fit gets the real model as its schematic_fit (no template)
             fit_cells = {c for c, r in magnet_cells.items() if 'fit' in r}
             template_cells = {c: f for c, f in flux_cells.items() if c not in fit_cells}
-            if template_cells and fmp and Path(fmp).is_file():
+            if fmp and Path(fmp).is_file() and not prep.get('segmented_fit'):
                 for cell, flux in template_cells.items():
                     model_body += _fit_template_script(fmp, target['library'], cell, flux, worker / 'cds.lib')
                 model_body += _fit_audit_script(target['library'], template_cells, folder / 'fit-markers.tsv')
                 configs['config_fit'] = CONFIGS['config_fit']
-            elif template_cells and calibrated:
-                receipt['limitations'].append('schematic_fit and config_fit omitted: site tools.fmp is unavailable.')
+            else:
+                if not prep.get('split') and calibrated:
+                    receipt['limitations'].append('schematic_fit and config_fit omitted: site tools.fmp is unavailable.')
+            split = prep.get('split')
+            fit = calibrated or bool(prep.get('segmented_fit'))
+            ideal_fit_cells = tuple(flux_cells) if split and fit and not prep.get('segmented_fit') else ()
+            if split:
+                if fit:
+                    configs['config_fit'] = CONFIGS['config_fit']
+                passive = mapping['PASSIVE']
+                if not fit:
+                    pass
+                elif prep.get('segmented_fit'):
+                    model_body += _segmented_fit_script(fmp, target['library'], passive, split,
+                                                        prep['segmented_fit'], worker / 'cds.lib')
+                else:
+                    model_body += _copy_view(target['library'], passive, 'schematic_ideal', 'schematic_fit')
+                    receipt['limitations'].append('Passive fit uses lumped magnetic models and ideal leg ties. '
+                                                  'Supply a compatible segmented fit to model individual legs.')
+                model_body += _nport_view(target['library'], passive, split, prep['post']['snp'])
+                reduction = prep['post'].get('reduction')
+                selected = _nport_sim_view(reduction)
+                if selected == 'schematic_nport_sim':
+                    model_body += _nport_view(target['library'], passive, split, reduction['touchstone'],
+                                              view=selected, kept_ports=reduction['kept_ports'])
+                post_view = prep['post']['passive_view']
+                if not fit and post_view == 'schematic_fit':
+                    post_view = 'schematic_ideal'      # no fit view on an uncalibrated PDK (receipt schematic_fit)
+                    receipt['schematic_fit']['config_post'] = post_view
+                configs.update(config_nport=selected, config_post=post_view)
             cell_bindings = {}
             if magnet_cells:
                 from .passive_model import fmp_tool
@@ -1492,7 +1713,8 @@ def _export_layout(prep, target, folder, execute, cancel_event):
                     if not cells:
                         continue
                     for cell, row in cells.items():
-                        # the fitting tool's own writer when the installed version has it, else the writers below
+                        # fmp's own writer when the fmp in use has it (gnd! reference, open pins, quick-cell),
+                        # else the DS writers below
                         text, writer = _fmp_magnet_view(ftool, which, target['library'], cell, row[which], row['ports'],
                                                         worker / 'cds.lib', row['class'])
                         if text is not None:
@@ -1500,7 +1722,7 @@ def _export_layout(prep, target, folder, execute, cancel_event):
                             writers.setdefault(cell, {})[which] = writer
                             continue
                         writers.setdefault(cell, {})[which] = writer or ('ds nport primitive' if which == 'nport' else
-                                                                         'ds wrapper + segleg-cell helper')
+                                                                         'ds wrapper + fmp segleg-cell helper')
                         if which == 'nport':
                             model_body += _magnet_nport_script(target['library'], cell, row['nport'], row['ports'])
                         else:
@@ -1509,48 +1731,73 @@ def _export_layout(prep, target, folder, execute, cancel_event):
                             model_body += _magnet_fit_script(mfmp, target['library'], cell, row[which], row['ports'],
                                                              worker / 'cds.lib', view='schematic_' + which,
                                                              suffix='_FIT' if which == 'fit' else '_QM')
-                    # every other cell stays ideal: only the magnet cells are rebound
+                    # Passive_TOP (split) and every other cell stay ideal: only the magnet cells are rebound
                     configs['config_magnet_' + which] = 'schematic_ideal'
                     cell_bindings['config_magnet_' + which] = [(c, 'schematic_' + which) for c in cells]
             receipt['config_build'] = run_skill(
                 workspace, model_body + _config_script(target['library'], target['cell'], configs,
+                                                        split=bool(split), ideal_fit_cells=ideal_fit_cells,
                                                         cell_bindings=cell_bindings),
                 worker, profile, cancel_event=cancel_event, timeout=900)
             receipt['configs'] = dict(configs)
-            if 'config_fit' in configs:
+            if template_cells and fmp and Path(fmp).is_file() and not prep.get('segmented_fit'):
                 fit_markers = (folder / 'fit-markers.tsv').read_text().splitlines()
                 receipt['check_markers'].extend(fit_markers)
                 _require_no_errors(fit_markers)
         else:
             configs = {'schematic': 'schematic'}
         for design, selected in configs.items():
+            if design == 'config_post' or (design == 'config_nport' and not Path(prep['post']['snp']).is_file()):
+                continue
             netfolder = folder / ('netlist-worker' if design in ('schematic', 'config_ideal') else design + '-netlist-worker')
-            listing, main_netlist = _netlist_layout(netfolder, design, packaged, binding, target, libpath, profile,
-                                                    cancel_event, ())
+            listing, main_netlist = _netlist_layout(
+                netfolder, design, packaged, binding, target, libpath, profile, cancel_event,
+                receipt.get('config_model_overrides', {}).get('schematic', ()))
             if design == 'config_fit':
                 receipt['fit_netlisting'] = listing
-                receipt['fit_verification'] = _verify_fit(main_netlist, selected, template_cells)
+                if prep.get('segmented_fit'):
+                    receipt['fit_verification'] = {'path': str(main_netlist), 'segmented_model': prep['segmented_fit']}
+                elif ideal_fit_cells:
+                    _require_views(main_netlist, 'schematic_ideal', ideal_fit_cells)
+                    receipt['fit_verification'] = {'path': str(main_netlist), 'magnetic_view': 'schematic_ideal'}
+                elif fmp and Path(fmp).is_file():
+                    receipt['fit_verification'] = _verify_fit(main_netlist, selected, template_cells)
+                else:
+                    receipt['fit_verification'] = {'path': str(main_netlist)}
+                if prep.get('split'):
+                    _require_views(main_netlist, selected, [mapping['PASSIVE']])
             elif design.startswith('config_magnet_'):
                 which = design.rsplit('_', 1)[1]
+                if prep.get('split'):
+                    _require_views(main_netlist, 'schematic_ideal', [mapping['PASSIVE']])
                 checks = {}
                 for cell, row in magnet_cells.items():
                     if which in row:
                         checks[cell] = _magnet_check(main_netlist, design, cell, row[which], row['ports'],
                                                      magnet_models['freqs'], cancel_event)
                 receipt.setdefault('magnet_verification', {})[design] = {'netlisting': listing, 'cells': checks}
+            elif design == 'config_nport':
+                receipt['nport_netlisting'] = listing
+                receipt['nport_verification'] = _accept_nport(main_netlist, mapping['PASSIVE'], prep['split'],
+                                                             prep['post']['reduction'], cancel_event)
             else:
+                if prep.get('split'):
+                    _require_views(main_netlist, selected, [mapping['PASSIVE']])
                 if flux_cells:
                     _require_views(main_netlist, selected, flux_cells)
                 receipt['netlisting'] = listing
-                receipt['netlist_verification'] = verify_netlist(main_netlist, packaged, binding, mapping, names)
+                receipt['netlist_verification'] = verify_netlist(main_netlist, packaged, binding, mapping, names,
+                                                                 model_overrides=bool(prep.get('split')))
         if names['naming'] == 'v2' and any(r.get('cdl') for r in binding['roles'].values()):
             source_mapping = Path(receipt['netlisting']['folder']) / 'cds.lib'
             aucdl = _export_aucdl(folder / 'aucdl-worker', source_mapping, binding, packaged, names,
-                                  target, profile, cancel_event)
+                                  target, profile, cancel_event, split=bool(prep.get('split')))
             receipt['aucdl_verification'] = aucdl
             if not (aucdl['devices']['equal'] and aucdl['names']['equal']):
                 differences = aucdl['devices']['differences'] + aucdl['names']['differences']
                 raise RuntimeError('Native auCdl differs: ' + '; '.join(differences[:6]))
+            if prep.get('split'):
+                receipt['active_cells'] = _active_scopes(folder, target, packaged, mapping, aucdl['path'])
         elif names['naming'] == 'v2':
             receipt['aucdl_verification'] = {'status': 'unavailable', 'reason': 'PDK binding has no CDL mappings'}
         receipt['status'] = 'verified'
@@ -1565,8 +1812,108 @@ def _export_layout(prep, target, folder, execute, cancel_event):
     return receipt
 
 
+def netlist_post(receipt_file, interface_file, output, *, dry_run=False):
+    from .common import read_json
+    from .identities import graph_hashes
+    from .nport_presim import freeze_open_model
+    from .split_schematic import passive_open_ports, post_status, validate_active_identity, verify_frozen_touchstone
+
+    receipt_file, interface_file = Path(receipt_file).resolve(), Path(interface_file).resolve()
+    receipt = read_json(receipt_file)
+    if receipt.get('status') != 'verified' or receipt.get('hierarchy_mode') != 'split':
+        raise ValueError('config_post needs a verified split native export')
+    if not receipt.get('interface'):
+        raise ValueError('config_post needs a physical interface; this export is schematic-only')
+    interface = read_json(interface_file)
+    validate_active_identity(interface)
+    frozen_interface = Path(receipt['interface'])
+    old = read_json(frozen_interface)
+    post = receipt['post']
+    if post['snp']:
+        verify_frozen_touchstone(interface, post['snp'], post.get('touchstone_identity'))
+    if (interface['top'] != old['top']
+            or interface['active']['hash'] != old['active']['hash']
+            or interface['top_assembly']['hash'] != old['top_assembly']['hash']
+            or interface['passive']['port_order'] != old['passive']['port_order']):
+        raise ValueError('config_post interface geometry or ports changed. Regenerate native views.')
+    reduction = None
+    if post['snp'] and not post.get('reduction'):
+        raise ValueError('config_post has no frozen Passive reduction receipt. Regenerate native views.')
+    packaged = read_json(frozen_interface.with_name('packaged-graph.json'))
+    if receipt['packaged_graph_hash'] not in graph_hashes(packaged):
+        raise ValueError('config_post packaged graph differs from the frozen release')
+    if post['snp']:
+        identity = post['touchstone_identity']
+        opened = passive_open_ports(packaged, identity)
+        reduction = freeze_open_model(post['snp'], identity, opened, frozen=post['reduction'])
+    target = receipt['target']
+    libpath = Path(target['library_path'])
+    active = libpath / receipt['hierarchy']['ACTIVE'] / 'av_extracted'
+    attached = post_status(interface, interface_file.parent, snp=post['snp'] or None,
+                           av_extracted=(active / 'master.tag').is_file())
+    if attached['status'] == 'blocked':
+        raise ValueError(attached['reason'])
+    selected = _nport_sim_view(reduction) if reduction else attached['passive_view']
+    if selected != receipt['configs']['config_post']:
+        raise ValueError('config_post Passive view changed. Regenerate native views for this Touchstone file.')
+    if dry_run:
+        return {'status': 'ready', 'view': selected, 'output': str(Path(output).resolve()),
+                'active': str(active), 'reduction': reduction}
+    binding = {'model_includes': receipt.get('model_includes', [])}
+    listing, path = _netlist_layout(Path(output).resolve(), 'config_post', packaged, binding,
+                                    target, libpath, receipt['profile'], None,
+                                    receipt.get('config_model_overrides', {}).get('av_extracted', ()))
+    _require_views(path, 'av_extracted', [receipt['hierarchy']['ACTIVE']])
+    result = {'status': 'verified', 'path': str(path), 'worker': listing}
+    if reduction:
+        split = {'nport_order': identity['port_order'],
+                 'nport_reference': identity['ring']['nport_reference']}
+        result['reduction'] = reduction
+        result['nport_verification'] = _accept_nport(path, receipt['hierarchy']['PASSIVE'], split, reduction)
+    else:
+        _require_views(path, selected, [receipt['hierarchy']['PASSIVE']])
+        magnetic_view = receipt.get('fit_verification', {}).get('magnetic_view')
+        if selected == 'schematic_fit' and magnetic_view:
+            _require_views(path, magnetic_view, receipt['flux_inductors'])
+    return result
+
+
+def _selection_applied(selection, specs, interface, project=None):
+    """How the selection reached the schematic: 'switched' (layout-gen switch on the default template), 'interface'
+    (a supplied interface already draws every selected structure), 'stock' (nothing to switch), 'not_applied'
+    (logical split / no layout path: ideal magnetic cells, selection recorded only). A supplied interface that draws
+    another structure than the selection is refused."""
+    if not specs:
+        return 'stock'
+    if selection.get('switch'):
+        return 'switched'
+    if interface is None:
+        return 'not_applied'
+    drawn = {m['name']: m.get('structure') or (m.get('design') or {}).get('model')
+             for m in (interface.get('passive') or {}).get('magnets') or []}
+    wrong = {k: (v['structure'], drawn.get(k)) for k, v in specs.items() if drawn.get(k) != v['structure']}
+    if wrong:
+        raise ValueError('The layout interface does not draw the selected magnet structures: %s'
+                         % ', '.join('%s selected %s / interface %s' % (k, a, b) for k, (a, b) in sorted(wrong.items())))
+    if project is not None:
+        # layout validation: the same structure is not enough -- shield switches, topology taps and the user's parameters must
+        # be what the supplied interface draws (the rebuild path checks the same after its switch)
+        from . import passive_select
+        bad = passive_select.interface_mismatch(project, specs, interface)
+        if bad:
+            raise ValueError('The layout interface differs from the magnetic selection: ' + '; '.join(bad))
+    return 'interface'
+
+
+def _magnetic_requests(report):
+    requests = {'IND_TANK': report['inductor']['flux']}
+    requests.update({'IND_TAIL': row['flux'] for row in report.get('tail', []) if row['instance'] == 'L_TAIL'})
+    return requests
+
+
 def _passive_selection(project):
-    """(record, switch specs) of the project's magnetics selection (docs/PASSIVE.md); (None, {}) without a selection."""
+    """(record, switch specs, pinned-Flux shared map getter) of the project's magnetics selection (docs/PASSIVE.md);
+    (None, {}) without a selection."""
     if not project.get('magnetics'):
         return None, {}
     from . import fluxlink, passive_select
@@ -1579,16 +1926,73 @@ def _passive_selection(project):
         return None, {}
     if lib is None:
         rec['flux'] = None
-    return rec, passive_select.switch_specs(project, lib)
+    specs = passive_select.switch_specs(project, lib)
+    if lib is not None and specs:
+        # compat (Flux >= ds-ui-api 397cde6): a structure / layout the pinned layout Flux does not have can only be
+        # refused where the layout switch draws it (_require_reference); every other export records the selection
+        missing = passive_select.not_in_reference(project, lib)
+        if missing:
+            rec['not_in_reference'] = {'reference': (lib.compat or {}).get('reference'), 'items': missing}
+    return rec, specs
 
 
-def export_generated(generated, target, output_dir, execute=False, cancel_event=None, flat=False, hierarchy=None,
-                     magnet_views=None):
-    """Export a generated design directory. Uses the packaged hierarchy (schematic.py) when the family/variant has a
-    packaging spec, else the legacy flat tile export. The magnetic structure selection is recorded in the receipt;
-    the magnet cells keep their ideal models (the structure switch of a drawn magnet is a layout step).
-    ``magnet_views`` adds the per-magnet model views of ``simulation.passive_model`` (docs/PASSIVE.md)."""
-    from .hierarchy import mode_of
+def _require_reference(selection):
+    """The layout switch (physical demo_a split) draws the selection with the Flux the layout chain pins: a structure /
+    layout that Flux does not have is refused there."""
+    miss = (selection or {}).get('not_in_reference')
+    if miss:
+        raise ValueError('The configured Flux revision %s lacks selected magnet structures or leg layouts: %s' % (
+            miss['reference'], '; '.join(miss['items'])))
+
+
+def _switched_interface(generated, cell, specs, cache):
+    """(ctx report, interface, switch receipt): the magnets of ``specs`` switched by layout-gen's structure switch
+    (contract §27.5, pinned Flux) on a split build, then the split rebuilt on the switched interface (as ``launch layout
+    plan --passive-structure``), PGS / ring values written into the reference magnets first."""
+    from . import passive_select
+    from .layout import hier, passive_class, passive_switch, ringfit
+    from .layout.cli import flux_cache
+    from .layout.tools import load_profile
+    prof = load_profile(None)
+    fcache = flux_cache(prof, cache)
+    ref = passive_switch.reference_interface(generated, cell, cache_dir=cache)
+    reg = passive_class.registry(prof, fcache) or {}
+    specs = {k: dict(v) for k, v in specs.items()}
+    shared = reg.get('shared') or {
+        'pgs': {'enabled': 'pgs_enabled', 'extent': 'pgs_extent', 'width': 'pgs_width', 'spine_width': 'pgs_spine_width',
+                'spacing': 'pgs_spacing', 'shape': 'pgs_shape', 'connect_ring': 'pgs_connect_ring'},
+        'ring': {'enabled': 'ring_enabled', 'extent': 'ring_extent', 'width': 'ring_width', 'shape': 'ring_shape',
+                 'ground_route_width': 'ground_route_width'}}
+    # layout validation: the shield switches the selection asks for must be what the layout draws (checked after the rebuild)
+    wanted = {name: {shared[grp][k]: v for grp in ('pgs', 'ring') for k, v in (spec.get(grp) or {}).items()
+                     if k in ('enabled', 'connect_ring') and k in shared.get(grp, {})}
+              for name, spec in specs.items()}
+    if any((c or {}).get('ground') for c in (reg.get('classes') or {}).values()):
+        # the pinned Flux takes PGS / ring overrides and a preferred layout (ds-ui-api 397cde6, contract §27.5 GND)
+        specs = passive_select.native_switch_specs(specs, reg)
+    ref = passive_select.apply_shared(ref, specs, shared)
+    doc, rec = passive_switch.prepare(generated, cell, specs, interface=ref, cache_dir=cache)
+    override, points, dfi = ringfit.interface_inputs(generated, doc, None)
+    ctx, _top, _ring = ringfit.build_on_interface(generated, cell, cache_dir=cache, override=override, points=points,
+                                                  record=dfi, pin_mode=hier.interface_pin_mode(doc))
+    iface = hier.interface(ctx.split, ctx)
+    hier.carry_class_memory(iface, doc)        # alternatives / origin_structure: the switch memory (§27.12)
+    lost = passive_select.shield_mismatch(wanted, iface)
+    if lost:
+        raise ValueError('The layout did not draw the selected shield switches: ' + '; '.join(lost))
+    passive_switch.check_requests(rec, iface)
+    if not rec['check']['ok']:
+        raise ValueError('Layout checks failed after switching the magnet structure: %s' % json.dumps(rec['check'], ensure_ascii=False)[:600])
+    return ctx, iface, rec
+
+
+def export_generated(generated, target, output_dir, execute=False, cancel_event=None, flat=False, decap_from=None,
+                     hierarchy=None, interface=None, snp=None, segmented_fit=None, flux_interface=None,
+                     magnet_views=None, no_layout=False):
+    """Export a generated design directory. Uses the packaged hierarchy (schematic.py) when the
+    family/variant has a packaging spec, else the legacy flat tile export."""
+    from .identities import graph_hashes
+    from .lvs_cdl import decap_from as read_decap
     from .schematic import prepare
     generated = Path(generated)
     graph = json.loads((generated / 'graph.json').read_text())
@@ -1597,34 +2001,165 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
     require_faithful_export(graph, binding)
     project = json.loads((generated / 'project.json').read_text())
     fam, var = project.get('family'), project.get('variant')
-    mode_of(graph, hierarchy)
-    # Program-built models have no PDK master: the native schematic uses the PDK device of the role instead.
+    from . import split_schematic
+    from .hierarchy import mode_of
+    from .layout.ctx import generator_ready, design_pdk
+    mode = mode_of(graph, hierarchy)
+    # Program-built models have no PDK master. Split config decks restore them
+    # during netlisting. Other exports retain their existing model advisory.
     over = sorted({'%s/%s -> %s' % (g['name'], i['name'], i['model_override'])
                    for g in _graphs(graph) for i in g['instances'] if i.get('model_override')})
-    if over:
+    if over and (flat or mode != 'split'):
         Path(output_dir).mkdir(parents=True, exist_ok=True)
         (Path(output_dir) / 'MODEL_OVERRIDES.txt').write_text(
             'Simulated with program-built models that have no PDK master; the native schematic uses the PDK device of '
             'the role instead (re-simulate natively before sign-off):\n' + '\n'.join(over) + '\n')
     selection, switch_specs = _passive_selection(project)
+    # a flat schematic keeps the template / ideal magnet cells: the structure switch only matters to the layout
+    # (docs/PASSIVE.md "Native export"); the selection is recorded (applied: not_applied)
+    if mode == 'split' and not flat and not split_schematic.supports_split(graph):
+        raise ValueError('Split schematic needs a naming-v2 graph with supported magnetic roles')
+    if (interface is not None or snp or segmented_fit or flux_interface is not None) and (flat or mode != 'split'):
+        raise ValueError('Interface, Touchstone and segmented fit require split schematic export')
+    if no_layout and (flat or mode != 'split' or any(x is not None for x in
+                                                    (interface, snp, segmented_fit, flux_interface))):
+        raise ValueError('--no-layout chooses the logical split: hierarchy split without interface / Passive snp / fit')
     magnet_models = None
-    if magnet_views:
+    if magnet_views and magnet_views != 'ideal':
+        # per-magnet views (docs/PASSIVE.md "Electrical model"): need no interface; the Passive-level --snp /
+        # --segmented-fit still do
         from .passive_model import native_models
-        magnet_models = native_models(project, magnet_views)
+        magnet_models = native_models(project, {'em': 'nport', 'em_fit': 'fit'}.get(magnet_views, magnet_views))
     if flat or not (fam and var):
         if magnet_models:
-            raise ValueError('Per-magnet model views need the packaged hierarchy (not the legacy flat tile export)')
+            raise ValueError('Per-magnet views require a packaged hierarchy')
+        if decap_from is not None:
+            raise ValueError('A layout DECAP receipt requires hierarchical native export')
         res = export(graph, binding, target, output_dir, execute, cancel_event)
     else:
-        prep = prepare(fam, var, graph=graph, binding=binding, magnetic_requests={}, decap=None)
-        prep['magnetic_geometry_source'] = 'Ideal magnetic graph'
+        source = json.loads(Path(decap_from).read_text()) if isinstance(decap_from, (str, Path)) else decap_from
+        report = (source.get('report') or source) if source else {}
+        design = report.get('design') or {}
+        if design and (
+            (design.get('family'), design.get('variant')) != (fam, var)
+            or (design.get('graph_hash') is not None and design['graph_hash'] not in graph_hashes(graph, binding))
+        ):
+            raise ValueError('Layout receipt belongs to a different generated design')
+        decap = read_decap(source)
+        if mode == 'split' and not no_layout:
+            if interface is None and (source or {}).get('schema') == 'vco.interface.v1':
+                interface = decap_from
+            if interface is None and isinstance(decap_from, (str, Path)):
+                candidate = Path(decap_from).with_name('interface.json')
+                if candidate.is_file():
+                    interface = candidate
+            if interface is None and (generated / 'interface.json').is_file():
+                interface = generated / 'interface.json'
+        interface_dir = None
+        if isinstance(interface, (str, Path)):
+            path = Path(interface).resolve()
+            interface = json.loads(path.read_text())
+            interface_dir = path.parent
+        if interface is not None:
+            if mode != 'split':
+                raise ValueError('The schematic interface requires hierarchy split')
+            split_schematic.validate_interface(interface, graph, target['cell'], binding=binding)
+        # logical split (ideal magnetics in Passive_TOP, no layout interface): designs layout-gen does not resolve
+        # (tail-R array, separate VDDB) and every PDK without a layout-gen path (only demo_a has one, see below)
+        logical_split = mode == 'split' and interface is None and (
+            no_layout or graph.get('tail_r') or any(p['name'] == 'VDDB' for p in graph['ports'])
+            or not generator_ready(design_pdk(generated), generated=generated)
+            or (graph.get('fabrication') or {}).get('status') != 'applied')
+        requests = {}
+        geometry_source = 'Ideal magnetic graph'
+        fab = graph.get('fabrication', {})
+        # bank styles whose flat magnetic export is resolved through layout-gen (structure pack native.magnetic_styles:
+        # class_b cmos scaled / replicate_mcap, hegazi tail scaled)
+        from . import packs as _packs
+        styles = set((_packs.setting(fam, 'native', 'magnetic_styles', {}) or {}).get(var) or ()) or None
+        if (not logical_split and (styles or mode == 'split') and generator_ready(design_pdk(generated), generated=generated)
+                and fab.get('status') == 'applied'
+                and (mode == 'split' or (fab.get('capacitor', {}).get('array') == 'mom'
+                                         and all(b['style'] in styles for b in graph.get('bank_style', {}).values())))):
+            needs_layout = interface is None if mode == 'split' else 'inductor' not in report
+            layout_pack_missing = False
+            if needs_layout:
+                from .layout.cli import build
+                output = Path(output_dir).resolve()
+                output.mkdir(parents=True, exist_ok=True)
+                try:
+                    with tempfile.TemporaryDirectory(prefix='.flux-', dir=output) as cache:
+                        if switch_specs and mode == 'split':
+                            _require_reference(selection)
+                            ctx, interface, switch_receipt = _switched_interface(generated, target['cell'],
+                                                                                switch_specs, cache)
+                            selection['switch'] = {k: switch_receipt.get(k) for k in
+                                                   ('flux_revision', 'magnets', 'active_requests', 'check', 'status')}
+                        else:
+                            ctx, _ = build(generated, target['cell'], cache_dir=cache, hierarchy=mode)
+                        report = ctx.report
+                        if mode == 'split':
+                            interface = interface if (switch_specs and mode == 'split') else hier.interface(ctx.split, ctx)
+                            split_schematic.validate_interface(interface, graph, target['cell'], binding=binding)
+                except _packs.PackNotInstalled as missing:
+                    if (missing.family != fam or missing.kind != 'layout' or decap_from is not None
+                            or snp or segmented_fit or flux_interface is not None):
+                        raise
+                    # A schematic ZIP can ship on its own. Use the ideal graph
+                    # when no physical interface or post-layout model was requested.
+                    layout_pack_missing = True
+                    logical_split = mode == 'split'
+                    geometry_source = 'Ideal magnetic graph (layout pack unavailable)'
+                else:
+                    geometry_source = 'default layout template resolved by layout-gen'
+            if mode != 'split' and not layout_pack_missing:
+                requests = _magnetic_requests(report)
+                expected = set(_packs.setting(fam, 'native', 'expected_magnets', ['IND_TANK']))
+                if requests.keys() != expected:
+                    raise ValueError('Layout receipt is missing magnetic cells: ' + ', '.join(sorted(expected - requests.keys())))
+        if mode == 'split' and interface is None and (not logical_split or snp or segmented_fit or flux_interface is not None):
+            raise ValueError('This split export requires a layout-gen interface')
+        if interface:
+            if flux_interface is not None:
+                from .common import read_json
+                flux = read_json(flux_interface) if isinstance(flux_interface, (str, Path)) else flux_interface
+                split_schematic.validate_active_identity(interface, flux)
+            delivered_decap = read_decap(interface)
+            if decap is not None and decap != delivered_decap:
+                raise ValueError('Layout DECAP receipt differs from interface.active.decap')
+            decap = delivered_decap
+        prep = prepare(fam, var, graph=graph, binding=binding, magnetic_requests=requests, decap=decap,
+                       split_interface=interface, logical_split_cell=target['cell'] if logical_split else None)
+        if prep['split']:
+            from . import bank_device
+            switch = bank_device.selection(project)
+            if switch is None:
+                # Old generated projects store the effective choice in device
+                # bindings rather than the project field.
+                devices = [i for g in _graphs(graph) for i in g['instances'] if i['name'] == 'MSW']
+                switch = (bank_device.MODEL if any(i.get('binding_role') == bank_device.ROLE for i in devices)
+                          else bank_device.LEGACY if any(i.get('model_override') for i in devices) else bank_device.RF)
+            prep['switch_device'] = switch
+            prep['registers'] = project.get('registers', {})
+            geometry_source = ('Passive geometry and leg constraints from the layout interface' if interface
+                               else 'Ideal magnetic graph and logical split contacts')
+            prep['post'] = (split_schematic.post_status(interface, interface_dir, snp) if interface else
+                            {'status': 'blocked', 'reason': 'No physical layout interface.',
+                             'passive_view': 'schematic_fit', 'snp': ''})
+            if prep['post']['snp']:
+                prep['post']['touchstone_identity'] = split_schematic.touchstone_identity(interface, prep['post']['snp'])
+            if segmented_fit:
+                prep['segmented_fit'] = str(Path(segmented_fit).resolve())
+        prep['magnetic_geometry_source'] = geometry_source
         if magnet_models:
             prep['magnet_models'] = magnet_models
+        if no_layout:
+            prep['no_layout'] = True
         if selection is not None:
-            selection['applied'] = 'not_applied' if switch_specs else 'stock'
+            selection['applied'] = _selection_applied(selection, switch_specs, interface, project)
             prep['passive_selection'] = selection
         res = export_layout(prep, target, output_dir, execute, cancel_event)
-    if over and isinstance(res, dict):
+    if over and isinstance(res, dict) and res.get('hierarchy_mode') != 'split':
         res.setdefault('warnings', []).append('%d instance(s) simulated with program-built models; native schematic uses '
                                               'the PDK device (MODEL_OVERRIDES.txt)' % len(over))
     return res

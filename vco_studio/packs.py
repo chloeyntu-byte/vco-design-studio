@@ -714,8 +714,8 @@ def _api_ok(manifest):
 
 
 def _layout_api():
-    """Layout packs need the layout generator, which is not part of this release: no layout api version."""
-    return '0'
+    from .layout.api import API_VERSION
+    return API_VERSION
 
 
 def verify(id, selftest=True):
@@ -753,9 +753,17 @@ def verify(id, selftest=True):
         elif p.provides.get('selftest'):
             checks['selftest'] = 'skipped'
     if p.kind == 'layout':
-        # layout packs hold layout-generator data; the generator is not part of this release
-        checks['layout'] = 'unavailable'
-        errs.append('layout pack %s: the layout generator is not part of this release' % p.id)
+        from .layout import packreg
+        lerr = packreg.check(p)
+        checks['layout'] = not lerr
+        errs += lerr
+        if selftest and p.provides.get('selftest'):
+            st = packreg.selftest(p)
+            checks['selftest'] = st['status']
+            out['selftest'] = st
+            errs += ['selftest case %s differs' % c for c in st.get('failed') or []]
+        elif p.provides.get('selftest'):
+            checks['selftest'] = 'skipped'
     return dict({'schema': 'vco.pack.verify.v1', 'id': p.id, 'status': 'ok' if not errs else 'failed', 'checks': checks,
                  'errors': errs, 'pack': p.summary_row()}, **out)
 
@@ -847,8 +855,10 @@ def write_selftest(id):
     if p is None:
         raise PackNotInstalled(*id.partition('.')[::2])
     if p.kind == 'layout':
-        raise ValueError('layout pack %s: the layout generator is not part of this release' % id)
-    schematic_selftest(p, write=True)
+        from .layout import packreg
+        packreg.selftest(p, write=True)
+    else:
+        schematic_selftest(p, write=True)
     return write_manifest(id)
 
 
@@ -1064,6 +1074,8 @@ def cli_register(sub):
                    'projects; layout: plans)')
     x.add_argument('--write-selftest', action='store_true', help='record the selftest values first, then refresh '
                    'files_sha256 (maintainers, after a reviewed structure / template / generator change)')
+    x = ps.add_parser('selftest', help='Run the declared pack selftest')
+    x.add_argument('id')
     x = ps.add_parser('install', help='install a pack folder or zip into a pack root')
     x.add_argument('source')
     x.add_argument('--to', help='pack root (default: first $VCO_PACKS_PATH / site packs_dirs root, else bundled)')
@@ -1097,6 +1109,16 @@ def cli_dispatch(args):
         elif args.write_manifest:
             write_manifest(args.id)
         out = verify(args.id, selftest=not getattr(args, 'no_selftest', False))
+        return out, (0 if out['status'] == 'ok' else 1)
+    if c == 'selftest':
+        pack = get(args.id)
+        if pack is None:
+            raise ValueError('No installed pack named %s' % args.id)
+        if pack.kind == 'layout':
+            from .layout import packreg
+            out = packreg.selftest(pack)
+        else:
+            out = schematic_selftest(pack)
         return out, (0 if out['status'] == 'ok' else 1)
     if c == 'install':
         return install(args.source, args.to, trust_code=args.trust_code, force=args.force), 0

@@ -1,17 +1,17 @@
 {
  "schema": "vco.pack.schematic_selftest.v1",
- "note": "launch pack verify class_b: default project of each case (catalog.default_project(family, variant, binding)), generator only (no simulation); graph_hash, physical_identity and sha256 of circuit.scs / tb.scs. Record with `launch pack verify class_b --write-selftest` only after a reviewed structure / generator change.",
+ "note": "Offline generator goldens for the fictional demo binding.",
  "cases": [
   {
    "id": "nmos-demo_a",
    "variant": "nmos",
    "binding": "demo_a",
    "expect": {
-    "graph_hash": "0a3c9a1b7431db241380ea24d862df25a1bcc416e93d2deb1c8a30c0e38a21ae",
-    "physical_identity": "29ef2e1572bbce8776c34f01a9e39623d203a4506fedcf7fdcbcd88c421bb802",
+    "graph_hash": "28147dad5840fee4dbfc2257ff9175672c8fc9b914b0eff9d95e6fdee75c886f",
+    "physical_identity": "0e1a23050423163a3aa5f4116059a8a7c98ee8024edbd819c9fdbf971294a108",
     "netlist_sha256": {
-     "circuit.scs": "e73bd9468ff6cce99c0f136be7962c09e781fc458adf3c5ee67d8b853fea2620",
-     "tb.scs": "e66caeb1a393412c18c364dd9c27b18f717a106f711ecf40a48fdba848fe3034"
+     "circuit.scs": "f96b8f3c15421491723798820bf68b377b9927e6a3e8734e665dc3bc6f2b1a94",
+     "tb.scs": "ab30ce9bf260207fea7e9755497c61719e88e9a2dc0ae330cb6f0531aa340a42"
     }
    }
   },
@@ -20,11 +20,24 @@
    "variant": "tail",
    "binding": "demo_a",
    "expect": {
-    "graph_hash": "6590472c67c441b5e686057441adebb7873a8e2077c1e7170a1614e0c5aba709",
-    "physical_identity": "ce2481d5679fd6364e89cd9f5c45c6a8ea603fc01add47d900a996e042f3addb",
+    "graph_hash": "65b49d2e539e9b128e1773035b9aa5f92deb1626b206ff3420355d9a2b9a8623",
+    "physical_identity": "791dcb40387f2c75d4d17dd022b832439d901ee0b5c4d65ed67832272c08b41f",
     "netlist_sha256": {
-     "circuit.scs": "dd34034fcde67b973894496ba32ae81414c1fdfccf65d7d1b9cf1684b3d5b3c9",
-     "tb.scs": "a1d83c7bc33b34e49313aba2b980bebd239b0b65355020d62af5daf5ba5bdbec"
+     "circuit.scs": "72d106839d48aed0a40b8ffeb3f3ff5462944509fbcde48af6d162c7be502f4b",
+     "tb.scs": "64716763d3f821e0c3bea4ea17f671de44135bc1f69490b34bdb4c1a80a13cf7"
+    }
+   }
+  },
+  {
+   "id": "cmos-demo_a",
+   "variant": "cmos",
+   "binding": "demo_a",
+   "expect": {
+    "graph_hash": "407ad00d0575d003f30045a6675137202d69dd62c444268c9b0447baedd0e8dc",
+    "physical_identity": "7678c9c25bd437d608c099292dd5cfff8168426396ec6cb3c5ee50d8d02ee699",
+    "netlist_sha256": {
+     "circuit.scs": "cac2d397f1e2e13303cc297a3f0cb74db55cebefe08a2415f8802df8e4f79e5c",
+     "tb.scs": "d1f8e548b07e2da98db191caa66a6308e5a288c10ea866ad4d11178ff030556e"
     }
    }
   }

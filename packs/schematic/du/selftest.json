@@ -1,0 +1,19 @@
+{
+ "schema": "vco.pack.schematic_selftest.v1",
+ "note": "Offline generator goldens for the fictional demo binding.",
+ "cases": [
+  {
+   "id": "autotracking-demo_a",
+   "variant": "autotracking",
+   "binding": "demo_a",
+   "expect": {
+    "graph_hash": "5b323e646b741a1628eb1e2f81b6962f9123e7866cafa14b608d72b6c6fef84c",
+    "physical_identity": "f1d47faaa276982b8bf1c5bb82e19ca570c15be3904a548f59666aa3853dfd44",
+    "netlist_sha256": {
+     "circuit.scs": "6cba2a6d7e54a68824b495cfa247c660b5785fad1a1525c2c2f6a1df9924d15b",
+     "tb.scs": "9292b4e7bd9f49b81737c4bead18262a9e4cc26632accfa4ee4b050c5d34f2c1"
+    }
+   }
+  }
+ ]
+}

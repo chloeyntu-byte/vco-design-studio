@@ -528,7 +528,8 @@ def _verify_result(file,physical,circuit_hash,hash_cache=None):
     moved=_closure_changed(manifest.get('model_closure'),project.get('binding'))
     if moved:raise ValueError('Model evidence include changed: '+', '.join(moved))
     if manifest.get('passive_nport'):
-        raise ValueError('passive_nport designs (a frozen Passive_TOP n-port) are not part of this release')
+        from .nport_presim import check_files
+        check_files(manifest['passive_nport'], checked_hash)
     if manifest.get('passive_model'):
         from .passive_model import check_files as check_model_files
         check_model_files(manifest['passive_model'], checked_hash)

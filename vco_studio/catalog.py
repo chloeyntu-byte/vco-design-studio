@@ -58,8 +58,7 @@ def get_variant(family,variant=None):
     return with_performance_reference(read_json(topology_path(family,variant)))
 
 def new_project_hierarchy(family, variant, naming, binding=None):
-    """Hierarchy of a new project: 'flat' (the packaged hierarchy of docs/SCHEMATIC.md). The Active_TOP / Passive_TOP
-    split belongs to the layout chain, which is not part of this release."""
+    """Use the packaged hierarchy unless a project or export requests split."""
     return 'flat'
 
 

@@ -1,0 +1,3366 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "vco.layout.params.v2",
+ "title": "VCO layout parameters (registry v2)",
+ "type": "object",
+ "additionalProperties": false,
+ "properties": {
+  "assembly.bias_coil_gap": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 200.0,
+   "default": 20.0,
+   "description": "Hegazi top: tank coil top to the BIAS cell above it",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "R"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "assembly",
+   "x-v1": "bias.coil_gap",
+   "x-template-key": "bias_gap"
+  },
+  "assembly.block_gap": {
+   "type": "number",
+   "minimum": 0.5,
+   "maximum": 50.0,
+   "default": 2.0,
+   "description": "gap between stacked blocks between the legs (also sets the leg length)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "assembly",
+   "x-template-key": "block_gap"
+  },
+  "assembly.decap_to_leg": {
+   "type": "number",
+   "minimum": 5.0,
+   "maximum": 200.0,
+   "default": 20.0,
+   "description": "right leg outer edge to the DECAP column (= rules spacing.decap_to_leg)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "?"
+   },
+   "x-tunable": true,
+   "x-block": "assembly"
+  },
+  "assembly.mim_flavour_gap": {
+   "type": "number",
+   "minimum": 20.5,
+   "maximum": 100.0,
+   "default": 20.5,
+   "description": "MIM bodies of different flavours (mimflag): CTMDMY 10 um each must not touch (CBM.EN.2)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "assembly"
+  },
+  "assembly.pair_max_dr": {
+   "type": "number",
+   "minimum": 0.0,
+   "maximum": 1.0,
+   "default": 0.05,
+   "description": "paired nets: largest R difference of mirrored routes",
+   "x-unit": "ohm",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "?",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "assembly"
+  },
+  "assembly.pgs_exit_gap": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 50.0,
+   "default": 4.0,
+   "description": "PGS strap: coil outline to the jog (axis occupied)",
+   "x-unit": "um",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "assembly"
+  },
+  "assembly.pin_pitch": {
+   "type": "number",
+   "minimum": 0.6,
+   "maximum": 10.0,
+   "default": 1.0,
+   "description": "pitch of the bit / VDC pins left of the ring",
+   "x-unit": "um",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "assembly"
+  },
+  "assembly.ring_coil_gap": {
+   "type": "number",
+   "minimum": 5.0,
+   "maximum": 200.0,
+   "default": 30.0,
+   "description": "main coil outline to the AP ring inner edge, above and on both sides (round 2 rule 1)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "assembly"
+  },
+  "assembly.ring_margin": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 100.0,
+   "default": 8.0,
+   "description": "content to the ground ring inner edge",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "assembly",
+   "x-template-key": "ring.margin"
+  },
+  "assembly.ring_right_extra": {
+   "type": "number",
+   "minimum": 0.0,
+   "maximum": 100.0,
+   "default": 8.0,
+   "description": "extra margin right of the content (stack / aux floorplans)",
+   "x-unit": "um",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "assembly"
+  },
+  "assembly.ring_symmetric": {
+   "type": "integer",
+   "minimum": 0,
+   "maximum": 1,
+   "default": 1,
+   "description": "1: AP ring mirrored about the main magnetic axis (round 2 rule 1); 0: the template box as drawn",
+   "x-unit": "um",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "assembly"
+  },
+  "assembly.ring_tail_gap": {
+   "type": "number",
+   "minimum": 0.005,
+   "maximum": 200.0,
+   "default": 2.0,
+   "description": "tail coil (L_TAIL*) body to the AP ring inner edge (user rule 2026-12-01: no 30 um for the tail coil, only no contact + DRC). Default = M9.S (2 um): the VSS landing strip under the inner part of the AP ring carries M9 pads up to the inner edge (landing inset may be 0), so 2 um keeps M9.S to them; to the M9 VDD ring it is then 2 + landing strip + VDD ring space >= M9.S. Used by the ringfit ring (launch layout ring, plan --interface)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "assembly"
+  },
+  "assembly.ring_width": {
+   "type": "number",
+   "minimum": 3.0,
+   "maximum": 35.0,
+   "default": 20.0,
+   "description": "AP ground ring width (VSS; AP.W.2 3..35)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "area",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "assembly",
+   "x-template-key": "ring.width"
+  },
+  "assembly.row_below_gap": {
+   "type": "number",
+   "minimum": 0.5,
+   "maximum": 50.0,
+   "default": 0.5,
+   "description": "extra gap above a source row placed below the stack (tail MB)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "R"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "assembly"
+  },
+  "assembly.shield_tap_offset": {
+   "type": "number",
+   "minimum": 10.0,
+   "maximum": 200.0,
+   "default": 30.0,
+   "description": "substrate tap stacks on the ring bottom: this far inside the left/right ring ends",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "?",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "assembly"
+  },
+  "assembly.side_row_offset": {
+   "type": "number",
+   "minimum": 1.5,
+   "maximum": 50.0,
+   "default": 3.0,
+   "description": "right leg to a source row placed beside a module (cmos MBP)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "R"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "assembly"
+  },
+  "assembly.top_gap": {
+   "type": "number",
+   "minimum": 0.5,
+   "maximum": 50.0,
+   "default": 1.0,
+   "description": "bottom of the Flux leads (PGS cut) to the first block",
+   "x-unit": "um",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "assembly",
+   "x-template-key": "top_gap"
+  },
+  "assembly.trunk_inset": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 50.0,
+   "default": 3.0,
+   "description": "ring inner edge to the left / right VDD trunks",
+   "x-unit": "um",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "assembly"
+  },
+  "assembly.vdd_bar_gap": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 50.0,
+   "default": 3.0,
+   "description": "ring top to the VDD bar centre - 2.5",
+   "x-unit": "um",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "assembly"
+  },
+  "assembly.vdd_ring_layer": {
+   "type": "string",
+   "default": "M9",
+   "description": "VDD ring layer (thick metal under AP)",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "?",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "assembly"
+  },
+  "assembly.vdd_ring_space": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 10.0,
+   "default": 2.0,
+   "description": "VDD ring to the VSS landing strip (M9.S)",
+   "x-unit": "um",
+   "x-cat": [
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "assembly"
+  },
+  "assembly.vdd_ring_width": {
+   "type": "number",
+   "minimum": 0.0,
+   "maximum": 12.0,
+   "default": 10.0,
+   "description": "VDD ring under the outer part of the AP ring (0: no VDD ring; <= M9 max width; <= ring width - vdd_ring_space - 6 um so that one RV cut lands in the VSS strip: plan ring.landing)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "area"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "assembly"
+  },
+  "assembly.xfmr_bitline_pitch": {
+   "type": "number",
+   "minimum": 0.6,
+   "maximum": 10.0,
+   "default": 0.8,
+   "description": "pitch of the trunk bit lines (M4)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "assembly",
+   "x-v1": "xfmr.bitline_pitch"
+  },
+  "assembly.xfmr_core_gap": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 200.0,
+   "default": 10.0,
+   "description": "coil body to a rotated core pair (du)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "R",
+    "C"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "assembly",
+   "x-v1": "xfmr.core_gap",
+   "x-template-key": "core_gap"
+  },
+  "assembly.xfmr_tap_res_height": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 100.0,
+   "default": 7.0,
+   "description": "height reserved by a tap_res side item",
+   "x-unit": "um",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "assembly",
+   "x-v1": "xfmr.tap_res_height"
+  },
+  "assembly.xfmr_trunk_gap": {
+   "type": "number",
+   "minimum": 0.5,
+   "maximum": 10.0,
+   "default": 1.0,
+   "description": "VSS trunk to VDD trunk",
+   "x-unit": "um",
+   "x-cat": [
+    "DRC",
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "assembly",
+   "x-v1": "xfmr.trunk_gap"
+  },
+  "bias.*.out_strap_width": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 12.0,
+   "default": 6.0,
+   "description": "OUT strap (M8, tail current) left of the CB PLUS tab",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "bias",
+   "x-instance-scope": "bias.<INST>.out_strap_width",
+   "x-v1": "bias.out_strap_width"
+  },
+  "bias.*.row_gap": {
+   "type": "number",
+   "minimum": 1.5,
+   "maximum": 20.0,
+   "default": 1.5,
+   "description": "CB body to the MB row S bus (M5/M6 never over the CTM)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "bias",
+   "x-instance-scope": "bias.<INST>.row_gap",
+   "x-v1": "bias.row_gap"
+  },
+  "bias.*.supply_strip_gap": {
+   "type": "number",
+   "minimum": 1.5,
+   "maximum": 10.0,
+   "default": 1.5,
+   "description": "second supply strip outside the one over the MINUS frame (M8.S.3)",
+   "x-unit": "um",
+   "x-cat": [
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "bias",
+   "x-instance-scope": "bias.<INST>.supply_strip_gap",
+   "x-v1": "bias.supply_strip_gap"
+  },
+  "bias.*.supply_strip_width": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 12.0,
+   "default": 3.5,
+   "description": "second supply strip width (tail-current return)",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "bias",
+   "x-instance-scope": "bias.<INST>.supply_strip_width",
+   "x-v1": "bias.supply_strip_width"
+  },
+  "decap.*.bar_width": {
+   "type": "number",
+   "minimum": 6.0,
+   "maximum": 12.0,
+   "default": 6.5,
+   "description": "DECAP PLUS / MINUS collector bars (M8) to the rings",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "decap",
+   "x-instance-scope": "decap.<INST>.bar_width",
+   "x-v1": "decap.bar_width"
+  },
+  "decap.*.clearance": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 50.0,
+   "default": 3.0,
+   "description": "DECAP column to any other shape (same MIM flavour)",
+   "x-unit": "um",
+   "x-cat": [
+    "DRC",
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "decap",
+   "x-instance-scope": "decap.<INST>.clearance",
+   "x-v1": "decap.clearance"
+  },
+  "decap.*.column_gap": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 20.0,
+   "default": 2.0,
+   "description": "gap between two DECAP columns",
+   "x-unit": "um",
+   "x-cat": [
+    "DRC",
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "decap",
+   "x-instance-scope": "decap.<INST>.column_gap",
+   "x-v1": "decap.column_gap"
+  },
+  "decap.*.enable": {
+   "type": "integer",
+   "minimum": 0,
+   "maximum": 1,
+   "default": 1,
+   "description": "1: fill the free space with DECAP columns (design has DECAP)",
+   "x-unit": "um",
+   "x-cat": [
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "?"
+   },
+   "x-tunable": true,
+   "x-block": "decap",
+   "x-instance-scope": "decap.<INST>.enable",
+   "x-v1": "decap.enable"
+  },
+  "decap.*.kind": {
+   "oneOf": [
+    {
+     "type": "string"
+    },
+    {
+     "const": "auto"
+    }
+   ],
+   "default": "auto",
+   "description": "DECAP unit kind: mom (binding device via blocks.capunit) | mim | auto",
+   "x-unit": "um",
+   "x-cat": [
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "?"
+   },
+   "x-tunable": true,
+   "x-block": "decap",
+   "x-instance-scope": "decap.<INST>.kind",
+   "x-v1": "decap.kind",
+   "x-auto": "the design's DECAP device (capacitor decap = mom | mim)"
+  },
+  "decap.*.mom_row_gap": {
+   "type": "number",
+   "minimum": 0.5,
+   "maximum": 20.0,
+   "default": 1.0,
+   "description": "gap between two MOM units of a DECAP column (unit outline to outline)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "decap",
+   "x-instance-scope": "decap.<INST>.mom_row_gap",
+   "x-v1": "decap.mom_row_gap"
+  },
+  "decap.*.row_gap": {
+   "type": "number",
+   "minimum": 2.6,
+   "maximum": 20.0,
+   "default": 3.0,
+   "description": "MIM body pitch margin in the DECAP column (CBM.S.2: 2.6 um once the CTMDMY area exceeds 40000 um2)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "decap",
+   "x-instance-scope": "decap.<INST>.row_gap",
+   "x-v1": "decap.row_gap"
+  },
+  "decap.*.unit_sizes": {
+   "type": "string",
+   "default": "50,40,30,25,20,15,12",
+   "description": "DECAP unit side candidates (um, square MIM): the size giving the largest total area in the free space wins",
+   "x-unit": "um",
+   "x-cat": [
+    "C",
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "?"
+   },
+   "x-tunable": true,
+   "x-block": "decap",
+   "x-instance-scope": "decap.<INST>.unit_sizes",
+   "x-v1": "decap.unit_sizes"
+  },
+  "decap.*.vdd_strap_width": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 12.0,
+   "default": 3.5,
+   "description": "VDD M8 strap over the PLUS tabs",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "decap",
+   "x-instance-scope": "decap.<INST>.vdd_strap_width",
+   "x-v1": "decap.vdd_strap_width"
+  },
+  "decap.*.vss_strap_extra": {
+   "type": "number",
+   "minimum": 0.5,
+   "maximum": 10.0,
+   "default": 2.0,
+   "description": "VSS M8 strap: MINUS frame width + this much beyond",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "decap",
+   "x-instance-scope": "decap.<INST>.vss_strap_extra",
+   "x-v1": "decap.vss_strap_extra"
+  },
+  "fixed_cap.*.row_gap": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 20.0,
+   "default": 2.0,
+   "description": "MIM body to MIM body between rows (CBM.S.1)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "fixed_cap",
+   "x-instance-scope": "fixed_cap.<INST>.row_gap",
+   "x-v1": "fixed_caps.row_gap"
+  },
+  "fixed_cap.*.strap_width": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 12.0,
+   "default": 5.0,
+   "description": "PLUS / MINUS M8 strap to the legs and the M9 leg pad height (= rules rf_min_width)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "C"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "fixed_cap",
+   "x-instance-scope": "fixed_cap.<INST>.strap_width",
+   "x-v1": "fixed_caps.strap_width"
+  },
+  "gm.*.bus_gap": {
+   "type": "number",
+   "minimum": 1.6,
+   "maximum": 10.0,
+   "default": 1.6,
+   "description": "lower drain band to the source bus (Mx.S.4 next to the wide drain stacks)",
+   "x-unit": "um",
+   "x-cat": [
+    "C",
+    "area",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "gm",
+   "x-instance-scope": "gm.<INST>.bus_gap",
+   "x-v1": "gm.bus_gap"
+  },
+  "gm.*.bus_width": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 10.0,
+   "default": 2.0,
+   "description": "source / bulk bus height (M5 + M6) below the drain bands (source != bulk: the M6 source riser starts gm.bus_riser_gap above the bulk bus, whole range LVS-clean since api 1.6.1)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "area"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "gm",
+   "x-instance-scope": "gm.<INST>.bus_width",
+   "x-v1": "gm.bus_width"
+  },
+  "gm.*.column_gap": {
+   "type": "number",
+   "minimum": 1.5,
+   "maximum": 5.0,
+   "default": 1.5,
+   "description": "gap between plate columns",
+   "x-unit": "um",
+   "x-cat": [
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "gm",
+   "x-instance-scope": "gm.<INST>.column_gap",
+   "x-v1": "gm.column_gap"
+  },
+  "gm.*.column_max_width": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 12.0,
+   "default": 10.0,
+   "description": "widest drain / gate plate column (Mx.W.3 / M8.W.2 12 um maximum)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "gm",
+   "x-instance-scope": "gm.<INST>.column_max_width",
+   "x-v1": "gm.column_max_width"
+  },
+  "gm.*.device_gap_nmos": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 20.0,
+   "default": 2.0,
+   "description": "bbox gap between neighbouring binding device pcells (DNW.S.1 >= 2.0 with the 0.75 bbox margins)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "gm",
+   "x-instance-scope": "gm.<INST>.device_gap_nmos",
+   "x-v1": "gm.device_gap_nmos"
+  },
+  "gm.*.device_gap_pmos": {
+   "type": "number",
+   "minimum": 0.5,
+   "maximum": 20.0,
+   "default": 0.5,
+   "description": "bbox gap between neighbouring binding device pcells (same-net NW)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "gm",
+   "x-instance-scope": "gm.<INST>.device_gap_pmos",
+   "x-v1": "gm.device_gap_pmos"
+  },
+  "gm.*.drain_riser_clear": {
+   "type": "number",
+   "minimum": 1.55,
+   "maximum": 5.0,
+   "default": 1.55,
+   "description": "drain column wider than 4.45 um: M3..M8 stack kept this far from the bulk riser (M6.S.4)",
+   "x-unit": "um",
+   "x-cat": [
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "gm",
+   "x-instance-scope": "gm.<INST>.drain_riser_clear",
+   "x-v1": "gm.drain_riser_clear"
+  },
+  "gm.*.drain_strap_layers": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   },
+   "default": [
+    "M8",
+    "M7"
+   ],
+   "description": "[left-leg net, right-leg net] drain strap layer (different layers: the straps cross over the other net)",
+   "x-unit": "layer",
+   "x-cat": [
+    "R",
+    "C"
+   ],
+   "x-sens": {
+    "R": "?",
+    "C": "?"
+   },
+   "x-tunable": true,
+   "x-block": "gm",
+   "x-instance-scope": "gm.<INST>.drain_strap_layers",
+   "x-v1": "gm.drain_strap_layers"
+  },
+  "gm.*.gate_band_gap": {
+   "type": "number",
+   "minimum": 1.6,
+   "maximum": 10.0,
+   "default": 1.6,
+   "description": "gap between the two gate bands (Mx.S.4 wide-metal spacing of the full-width gate plates)",
+   "x-unit": "um",
+   "x-cat": [
+    "C",
+    "area",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "gm",
+   "x-instance-scope": "gm.<INST>.gate_band_gap",
+   "x-v1": "gm.gate_band_gap"
+  },
+  "gm.*.gate_band_inset": {
+   "type": "number",
+   "minimum": 0.7,
+   "maximum": 2.0,
+   "default": 0.7,
+   "description": "gate plate stack inset from its band edges (Mx.S.4 to the other band)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "gm",
+   "x-instance-scope": "gm.<INST>.gate_band_inset",
+   "x-v1": "gm.gate_band_inset"
+  },
+  "gm.*.gate_finger_pitch": {
+   "type": "number",
+   "minimum": 0.9,
+   "maximum": 5.0,
+   "default": 0.9,
+   "description": "max pitch of the 0.45 um M4 gate fingers (VIA3 pairs) along the G bar",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "gm",
+   "x-instance-scope": "gm.<INST>.gate_finger_pitch",
+   "x-v1": "gm.gate_finger_pitch"
+  },
+  "gm.*.gate_strap_layers": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   },
+   "default": [
+    "M8",
+    "M8"
+   ],
+   "description": "[left-leg net, right-leg net] gate strap layer (the two gate bands never cross: one layer is fine; M8 is the thick layer above the devices, nothing else of the pair uses it there; was M7 / M6: gate R_access -0.33 ohm, C -1.3 fF)",
+   "x-unit": "layer",
+   "x-cat": [
+    "R",
+    "C"
+   ],
+   "x-sens": {
+    "R": "?",
+    "C": "?"
+   },
+   "x-tunable": true,
+   "x-block": "gm",
+   "x-instance-scope": "gm.<INST>.gate_strap_layers",
+   "x-v1": "gm.gate_strap_layers"
+  },
+  "gm.*.source_plate": {
+   "type": "boolean",
+   "default": true,
+   "description": "M5 + M6 source plate over the devices joining the A and B sources (S-to-S 1.9 -> 0.6 ohm)",
+   "x-unit": "bool",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "gm",
+   "x-instance-scope": "gm.<INST>.source_plate",
+   "x-v1": "gm.source_plate"
+  },
+  "gm.*.source_plate_top": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 4.9,
+   "default": 4.9,
+   "description": "source plate top above the S bar (kept < 4.95: no wide-metal spacing class)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "gm",
+   "x-instance-scope": "gm.<INST>.source_plate_top",
+   "x-v1": "gm.source_plate_top"
+  },
+  "gm.*.source_riser_min": {
+   "type": "number",
+   "minimum": 0.6,
+   "maximum": 5.0,
+   "default": 0.6,
+   "description": "minimum width of the M5/M6 source riser inside the bbox margin",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "gm",
+   "x-instance-scope": "gm.<INST>.source_riser_min",
+   "x-v1": "gm.source_riser_min"
+  },
+  "gm.*.strap_gap": {
+   "type": "number",
+   "minimum": 0.6,
+   "maximum": 10.0,
+   "default": 0.6,
+   "description": "device bbox edge to the first strap band, and drain band to drain band",
+   "x-unit": "um",
+   "x-cat": [
+    "C",
+    "area",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "gm",
+   "x-instance-scope": "gm.<INST>.strap_gap",
+   "x-v1": "gm.strap_gap"
+  },
+  "gm.*.strap_width": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 12.0,
+   "default": 5.0,
+   "description": "width of the four RF strap bands (drain L/R, gate L/R) from the devices to the M9 leg landings (= rules rf_min_width)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "C",
+    "area"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "gm",
+   "x-instance-scope": "gm.<INST>.strap_width",
+   "x-v1": "gm.strap_width"
+  },
+  "magnetic.*.leg_gap": {
+   "oneOf": [
+    {
+     "type": "number",
+     "minimum": 2.0,
+     "maximum": 400.0
+    },
+    {
+     "const": "auto"
+    }
+   ],
+   "default": "auto",
+   "description": "distance between the legs inner edges (lower bound = SCA width: H1; leg must not cover a MIM / switch)",
+   "x-unit": "um",
+   "x-cat": [
+    "C",
+    "area",
+    "R"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-instance-scope": "magnetic.<INST>.leg_gap",
+   "x-v1": "legs.gap",
+   "x-template-key": "inductor.terminal_gap",
+   "x-auto": "ceil(max(H1 bank, H1f fixed caps, H2 pair, HA aux) + leg_gap_margin); within the Flux crossover bound H3"
+  },
+  "magnetic.*.leg_width": {
+   "oneOf": [
+    {
+     "type": "number",
+     "minimum": 2.0,
+     "maximum": 12.0
+    },
+    {
+     "const": "auto"
+    }
+   ],
+   "default": "auto",
+   "description": "M9 leg width below the Flux lead (class_b); transformer / aux floorplans: the Flux lead width",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "C"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-instance-scope": "magnetic.<INST>.leg_width",
+   "x-v1": "legs.width",
+   "x-template-key": "inductor.leg_width",
+   "x-auto": "rules layout_limits.leg_width_default (12 = M9 max)"
+  },
+  "magnetic.tail.aux_bar_gap": {
+   "type": "number",
+   "minimum": 0.5,
+   "maximum": 20.0,
+   "default": 1.5,
+   "description": "CT_AUX bottom to the M8 aux bar under it (its N rail to the left ring side; round 2)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "tail.aux_bar_gap"
+  },
+  "magnetic.tail.aux_bar_width": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 12.0,
+   "default": 3.0,
+   "description": "M8 aux bar under CT_AUX (single-ended bank RF return)",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "tail.aux_bar_width"
+  },
+  "magnetic.tail.bias_gap": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 200.0,
+   "default": 15.0,
+   "description": "tail coil body to the BIAS cell below it",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "R"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "tail.bias_gap",
+   "x-template-key": "tail.bias_gap"
+  },
+  "magnetic.tail.d_min": {
+   "type": "number",
+   "minimum": 30.0,
+   "maximum": 400.0,
+   "default": 30.0,
+   "description": "turns auto: smallest inner diameter (Flux octagonal_inductor minimum 30 um)",
+   "x-unit": "um",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "tail.d_min"
+  },
+  "magnetic.tail.inner_diameter": {
+   "oneOf": [
+    {
+     "type": "number",
+     "minimum": 20.0,
+     "maximum": 400.0
+    },
+    {
+     "const": "auto"
+    }
+   ],
+   "default": "auto",
+   "description": "tail coil inner diameter",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "tail.inner_diameter",
+   "x-template-key": "tail.inductor.inner_diameter",
+   "x-auto": "Mohan current-sheet D for graph LT x tail.l_scale (1 turn, leads excluded)"
+  },
+  "magnetic.tail.k_cm_max": {
+   "type": "number",
+   "minimum": 0.0,
+   "maximum": 0.5,
+   "default": 0.05,
+   "description": "T3: |k| tank common mode to tail",
+   "x-unit": "-",
+   "x-cat": [
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "tail.k_cm_max",
+   "x-template-key": "tail.k_cm_max"
+  },
+  "magnetic.tail.k_max": {
+   "type": "number",
+   "minimum": 0.0,
+   "maximum": 0.2,
+   "default": 0.02,
+   "description": "T3: |k| tank differential to tail (filament estimate)",
+   "x-unit": "-",
+   "x-cat": [
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "tail.k_max",
+   "x-template-key": "tail.k_max"
+  },
+  "magnetic.tail.l_scale": {
+   "type": "number",
+   "minimum": 0.5,
+   "maximum": 2.0,
+   "default": 1.0,
+   "description": "EMX correction of the Mohan sizing (inner_diameter auto); templates set 1.2",
+   "x-unit": "-",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "tail.l_scale",
+   "x-template-key": "tail.l_scale"
+  },
+  "magnetic.tail.l_tol": {
+   "type": "number",
+   "minimum": 0.0,
+   "maximum": 0.5,
+   "default": 0.1,
+   "description": "turns auto: a turn count whose L at d_min exceeds LT by at most this fraction is taken at d_min",
+   "x-unit": "-",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "tail.l_tol"
+  },
+  "magnetic.tail.lead_gap": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 100.0,
+   "default": 4.0,
+   "description": "leg ends to the S lead top (S lead runs in right under the legs)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "C"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "tail.lead_gap",
+   "x-template-key": "tail.lead_gap"
+  },
+  "magnetic.tail.min_clear": {
+   "type": "number",
+   "minimum": 5.0,
+   "maximum": 200.0,
+   "default": 10.0,
+   "description": "T2: coil body to legs / pair / banks",
+   "x-unit": "um",
+   "x-cat": [
+    "C"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "tail.min_clear",
+   "x-template-key": "tail.min_clear"
+  },
+  "magnetic.tail.n_gap": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 50.0,
+   "default": 3.0,
+   "description": "leads up, N = VSS: coil body to the N drop beside it (M9 to the bottom ring)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "tail.n_gap"
+  },
+  "magnetic.tail.n_max": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 8,
+   "default": 4,
+   "description": "turns auto: largest turn count tried",
+   "x-unit": "turns",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "tail.n_max"
+  },
+  "magnetic.tail.terminal_gap": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 100.0,
+   "default": 10.0,
+   "description": "tail coil lead gap (Flux terminal_gap)",
+   "x-unit": "um",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "tail.terminal_gap",
+   "x-template-key": "tail.inductor.terminal_gap",
+   "x-auto": "largest of 10 / 8 / 6 / 5 / 4 um Flux accepts for the coil (multi-turn: the terminal slot must fit the inner turn)"
+  },
+  "magnetic.tail.turns": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 8,
+   "default": 1,
+   "description": "tail coil turns (Flux octagonal_inductor)",
+   "x-unit": "turns",
+   "x-cat": [
+    "area",
+    "R"
+   ],
+   "x-sens": {
+    "R": "?",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "tail.turns",
+   "x-template-key": "tail.inductor.turns",
+   "x-auto": "most turns (<= tail.n_max) whose coil reaches the graph LT x tail.l_scale at an inner diameter >= tail.d_min (at d_min: within tail.l_tol of LT); round 2 (user item 7): area first, Q not optimised"
+  },
+  "magnetic.tail.width": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 12.0,
+   "default": 6.0,
+   "description": "tail coil winding width = S lead / N drop width (M9)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "area"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "tail.coil_width",
+   "x-template-key": "tail.inductor.width"
+  },
+  "magnetic.tail.x_clear": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 100.0,
+   "default": 4.0,
+   "description": "N pin end to the leftmost bank metal (bit buses)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "area"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "tail.x_clear",
+   "x-template-key": "tail.x_clear"
+  },
+  "magnetic.tank.inner_diameter": {
+   "type": "number",
+   "minimum": 20.0,
+   "maximum": 600.0,
+   "default": 170.0,
+   "description": "coil inner diameter (L; H3 crossover bound on the leg gap)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "inductor.inner_diameter",
+   "x-template-key": "inductor.inner_diameter"
+  },
+  "magnetic.tank.leg_length": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 100.0,
+   "default": 5.0,
+   "description": "Flux lead length below the body (the M9 legs continue below)",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "inductor.leg_length",
+   "x-template-key": "inductor.leg_length"
+  },
+  "magnetic.tank.pgs_spacing": {
+   "type": "number",
+   "minimum": 0.5,
+   "maximum": 20.0,
+   "default": 3.0,
+   "description": "PGS finger spacing",
+   "x-unit": "um",
+   "x-cat": [
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "inductor.pgs_spacing",
+   "x-template-key": "inductor.pgs_spacing"
+  },
+  "magnetic.tank.pgs_width": {
+   "type": "number",
+   "minimum": 0.5,
+   "maximum": 10.0,
+   "default": 1.0,
+   "description": "patterned ground shield finger width",
+   "x-unit": "um",
+   "x-cat": [
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "inductor.pgs_width",
+   "x-template-key": "inductor.pgs_width"
+  },
+  "magnetic.tank.spacing": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 50.0,
+   "default": 8.0,
+   "description": "turn spacing",
+   "x-unit": "um",
+   "x-cat": [
+    "C",
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "inductor.spacing",
+   "x-template-key": "inductor.spacing"
+  },
+  "magnetic.tank.turns": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 8,
+   "default": 1,
+   "description": "turns",
+   "x-unit": "-",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "inductor.turns",
+   "x-template-key": "inductor.turns"
+  },
+  "magnetic.tank.width": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 12.0,
+   "default": 9.0,
+   "description": "winding width (M9, H5)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "area"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "inductor.width",
+   "x-template-key": "inductor.width"
+  },
+  "magnetic.xfmr.coupling_gap": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 50.0,
+   "default": 3.0,
+   "description": "primary-secondary gap (k)",
+   "x-unit": "um",
+   "x-cat": [
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "transformer.coupling_gap",
+   "x-template-key": "transformer.coupling_gap"
+  },
+  "magnetic.xfmr.inner_diameter": {
+   "type": "number",
+   "minimum": 20.0,
+   "maximum": 600.0,
+   "default": 100.0,
+   "description": "transformer inner diameter",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "transformer.inner_diameter",
+   "x-template-key": "transformer.inner_diameter"
+  },
+  "magnetic.xfmr.primary_turns": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 8,
+   "default": 2,
+   "description": "primary turns",
+   "x-unit": "-",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "transformer.primary_turns",
+   "x-template-key": "transformer.primary_turns"
+  },
+  "magnetic.xfmr.primary_width": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 12.0,
+   "default": 8.0,
+   "description": "primary winding width",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "transformer.primary_width",
+   "x-template-key": "transformer.primary_width"
+  },
+  "magnetic.xfmr.secondary_turns": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 8,
+   "default": 2,
+   "description": "secondary turns",
+   "x-unit": "-",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "transformer.secondary_turns",
+   "x-template-key": "transformer.secondary_turns"
+  },
+  "magnetic.xfmr.secondary_width": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 12.0,
+   "default": 8.0,
+   "description": "secondary winding width",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "transformer.secondary_width",
+   "x-template-key": "transformer.secondary_width"
+  },
+  "magnetic.xfmr.terminal_gap": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 400.0,
+   "default": 40.0,
+   "description": "leg gap of both windings (HX lower bound: every block hung on the legs)",
+   "x-unit": "um",
+   "x-cat": [
+    "C",
+    "area"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "magnetic",
+   "x-v1": "transformer.terminal_gap",
+   "x-template-key": "transformer.terminal_gap"
+  },
+  "route.*.bend_cost": {
+   "type": "number",
+   "minimum": 0.0,
+   "maximum": 1000.0,
+   "default": 5.0,
+   "description": "A* cost of one bend (um equivalent)",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "?",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route",
+   "x-instance-scope": "route.<INST>.bend_cost"
+  },
+  "route.*.landing_inset": {
+   "type": "number",
+   "minimum": 0.0,
+   "maximum": 5.0,
+   "default": 0.5,
+   "description": "landing stack inside the target (ring side) edge",
+   "x-unit": "um",
+   "x-cat": [
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route",
+   "x-instance-scope": "route.<INST>.landing_inset"
+  },
+  "route.*.layer": {
+   "oneOf": [
+    {
+     "type": "string"
+    },
+    {
+     "const": "auto"
+    }
+   ],
+   "default": "auto",
+   "description": "layer of every link of the net (one metal: M1..M9 / AP); auto = template layers",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "C"
+   ],
+   "x-sens": {
+    "R": "?",
+    "C": "?"
+   },
+   "x-tunable": true,
+   "x-block": "route",
+   "x-instance-scope": "route.<INST>.layer",
+   "x-auto": "template connect.<net> layer(s)"
+  },
+  "route.*.max_r": {
+   "oneOf": [
+    {
+     "type": "number",
+     "minimum": 0.001,
+     "maximum": 1000.0
+    },
+    {
+     "const": "auto"
+    }
+   ],
+   "default": "auto",
+   "description": "series-R limit of the net: the router widens / changes layer above it, then reports",
+   "x-unit": "ohm",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "?",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route",
+   "x-instance-scope": "route.<INST>.max_r",
+   "x-auto": "template connect.<net> max_r / class default"
+  },
+  "route.*.waypoints": {
+   "type": "array",
+   "items": {
+    "type": "array",
+    "minItems": 2,
+    "maxItems": 2,
+    "items": {
+     "type": [
+      "number",
+      "string",
+      "null"
+     ]
+    }
+   },
+   "default": [],
+   "description": "channel route through these points [[x, y], ...] (null = any): pins the route of the net (escape hatch)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "C"
+   ],
+   "x-sens": {
+    "R": "?",
+    "C": "?"
+   },
+   "x-tunable": true,
+   "x-block": "route",
+   "x-instance-scope": "route.<INST>.waypoints"
+  },
+  "route.*.width": {
+   "oneOf": [
+    {
+     "type": "number",
+     "minimum": 0.1,
+     "maximum": 12.0
+    },
+    {
+     "const": "auto"
+    }
+   ],
+   "default": "auto",
+   "description": "width of every link of the net (overrides the template; auto = template value)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "C"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "route",
+   "x-instance-scope": "route.<INST>.width",
+   "x-auto": "template connect.<net> width (class default)"
+  },
+  "route.S.tail_strap_gap": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 20.0,
+   "default": 1.5,
+   "description": "tail link: M5 straps this far outside the pair / source row (clear of their bulk / source stacks)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route"
+  },
+  "route.S.tail_strap_overhang": {
+   "type": "number",
+   "minimum": 0.5,
+   "maximum": 20.0,
+   "default": 2.5,
+   "description": "tail link: horizontal M5 straps reach this far beyond the vertical straps",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route"
+  },
+  "route.S.tail_strap_width": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 12.0,
+   "default": 6.0,
+   "description": "M5 straps from the pair source bus around a source row below (tail current)",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route",
+   "x-v1": "assembly.tail_strap_width"
+  },
+  "route.SP.sheet_gap": {
+   "type": "number",
+   "minimum": 1.5,
+   "maximum": 10.0,
+   "default": 1.6,
+   "description": "head link: sheet end to the row S plates (Mx.S.4)",
+   "x-unit": "um",
+   "x-cat": [
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route"
+  },
+  "route.SP.sheet_stripe": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 12.0,
+   "default": 12.0,
+   "description": "M5 sheet stripes pair source -> side head-source row (cmos SP; Mx.W.3)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route",
+   "x-v1": "assembly.head_sheet_stripe"
+  },
+  "route.SP.side_strap_height": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 12.0,
+   "default": 4.0,
+   "description": "head link: M5 strap pair source bus -> side source row D bus (height)",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route"
+  },
+  "route.SPLIT.line_width": {
+   "type": "number",
+   "minimum": 0.4,
+   "maximum": 5.0,
+   "default": 1.2,
+   "description": "split-cap internal node lines (M3 / M4) up to the pins / across the coil",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "C"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "route",
+   "x-v1": "xfmr.split_cap_line_width"
+  },
+  "route.SRC.core_strap_h": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 20.0,
+   "default": 6.0,
+   "description": "same-side cores: height of the M8 sheet below a core source bus, strapped sideways to both supply trunks",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "area"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route"
+  },
+  "route.TAP.far_width": {
+   "type": "number",
+   "minimum": 0.2,
+   "maximum": 10.0,
+   "default": 0.5,
+   "description": "tap link res: M5 line from the far tap down the axis",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route"
+  },
+  "route.TAP.lead_width": {
+   "type": "number",
+   "minimum": 0.4,
+   "maximum": 10.0,
+   "default": 1.0,
+   "description": "tap_res hook: M5 lead width from an internal tap pin to its tap-resistor end",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route"
+  },
+  "route.TAP.res_above_coil": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 100.0,
+   "default": 6.0,
+   "description": "tap_res hook (place above): tap resistor centre line above the coil outline",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "R"
+   ],
+   "x-sens": {
+    "R": "?",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route"
+  },
+  "route.TAP.res_below_pins": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 100.0,
+   "default": 4.0,
+   "description": "tap_res hook: tap resistor centre line below the lowest leg pin bottom",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "R"
+   ],
+   "x-sens": {
+    "R": "?",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route"
+  },
+  "route.TAP.res_clear": {
+   "type": "number",
+   "minimum": 0.5,
+   "maximum": 20.0,
+   "default": 1.0,
+   "description": "tap_res hook (place between): clearance of the resistor and its pads to the coil, PGS and tap stacks",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route"
+  },
+  "route.TAP.res_gap": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 50.0,
+   "default": 3.5,
+   "description": "tap link res: lower tap pin bottom to the tap resistor centre line",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "area"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route"
+  },
+  "route.TAP.tie_width": {
+   "type": "number",
+   "minimum": 0.4,
+   "maximum": 10.0,
+   "default": 1.0,
+   "description": "tap link tie: M5 line on the axis between the two taps",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route"
+  },
+  "route.VDD.bar_width": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 12.0,
+   "default": 5.0,
+   "description": "VDD bar (M7, + M8 when a source row draws current) above the ring",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route",
+   "x-v1": "assembly.vdd_bar_width"
+  },
+  "route.VDD.trunk_width": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 12.0,
+   "default": 10.0,
+   "description": "right VDD trunk (M7 + M8 + M9) to a PMOS head source row",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route",
+   "x-v1": "assembly.vdd_trunk_width"
+  },
+  "route.VDD.xfmr_gm_strap": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 12.0,
+   "default": 8.0,
+   "description": "GM_P source bus -> VDD trunk M8 strap: extra height below the bus (strap = this + 1)",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route",
+   "x-v1": "xfmr.gm_vdd_strap"
+  },
+  "route.VDD.xfmr_trunk_width": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 12.0,
+   "default": 10.0,
+   "description": "left VDD trunk (M8 / M9) width",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route",
+   "x-v1": "xfmr.trunk_vdd_width"
+  },
+  "route.VSS.landing_width": {
+   "type": "number",
+   "minimum": 6.0,
+   "maximum": 20.0,
+   "default": 9.0,
+   "description": "left VSS trunk landing on the ring (M7..AP stack)",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route",
+   "x-v1": "assembly.vss_landing_width"
+  },
+  "route.VSS.tie_gap": {
+   "type": "number",
+   "minimum": 1.5,
+   "maximum": 10.0,
+   "default": 2.0,
+   "description": "gap between VSS tie columns",
+   "x-unit": "um",
+   "x-cat": [
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route",
+   "x-v1": "assembly.vss_tie_gap"
+  },
+  "route.VSS.tie_max_width": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 12.0,
+   "default": 12.0,
+   "description": "VSS tie column width limit (pair / source-row bus straight down to the ring; Mx.W.3)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route",
+   "x-v1": "assembly.vss_tie_max_width"
+  },
+  "route.VSS.xfmr_trunk_width": {
+   "type": "number",
+   "minimum": 0.5,
+   "maximum": 12.0,
+   "default": 2.0,
+   "description": "left VSS trunk (M7) width",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "route",
+   "x-v1": "xfmr.trunk_vss_width"
+  },
+  "sca.*.array_half_width_max": {
+   "type": "number",
+   "minimum": 10.0,
+   "maximum": 400.0,
+   "default": 70.0,
+   "description": "budget of the cap columns of one side (from the switch slot outward) for sca.cap_columns auto; the array may run under and past the legs (user rule 2026-11-24: height first)",
+   "x-unit": "um",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.array_half_width_max",
+   "x-v1": "sca.array_half_width_max"
+  },
+  "sca.*.bank_half_width_max": {
+   "type": "number",
+   "minimum": 0.0,
+   "maximum": 1000.0,
+   "default": 0.0,
+   "description": "optional budget of the whole bank half width (axis to the outermost bit bus, control zone included) for sca.cap_columns auto: 0 = no limit; a template sets it where a neighbour (another bank, a shield tap line) is close",
+   "x-unit": "um",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.bank_half_width_max",
+   "x-v1": "sca.bank_half_width_max"
+  },
+  "sca.*.bitbus_offset": {
+   "type": "number",
+   "minimum": 0.6,
+   "maximum": 10.0,
+   "default": 0.8,
+   "description": "control strip edge to the first bit bus (M4)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.bitbus_offset",
+   "x-v1": "sca.bitbus_offset"
+  },
+  "sca.*.bitbus_pitch": {
+   "type": "number",
+   "minimum": 0.6,
+   "maximum": 10.0,
+   "default": 0.8,
+   "description": "bit bus pitch (M4, LSB nearest the strip)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.bitbus_pitch",
+   "x-v1": "sca.bitbus_pitch"
+  },
+  "sca.*.bitbus_width": {
+   "type": "number",
+   "minimum": 0.3,
+   "maximum": 2.0,
+   "default": 0.3,
+   "description": "bit bus width (M4) and bit tap (M3) width",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "C"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.bitbus_width",
+   "x-v1": "sca.bitbus_width",
+   "x-constraint": "v <= p(\"sca.bitbus_pitch\") - 0.3"
+  },
+  "sca.*.bottom_bus": {
+   "type": "string",
+   "default": "none",
+   "description": "api 1.17: with sca.bottom_route = direct, bits whose switch is split into several copies (MSW m > 1): none = the 1.13 route (S band M4, drain strip with one collector at the copy nearest the N cap); m8 = every copy is fed in parallel: P = S band M4..M7 + an M8 plate over it, down the P gap and along the P cap pad (VIA7 on the pad), N = drain M6 / M7 strips along every copy + an M8 bus under the copies (VIA7 all along) into the N gap and along the N cap pad; single-copy bits are drawn as with none (docs/LAYOUT.md \"Bottom-plate route\")",
+   "x-unit": "-",
+   "x-cat": [
+    "R",
+    "C"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.bottom_bus",
+   "x-v1": "sca.bottom_bus",
+   "x-constraint": "v in ('none', 'm8')"
+  },
+  "sca.*.bottom_route": {
+   "type": "string",
+   "default": "legacy",
+   "description": "api 1.13: bottom-plate route of a differential per-bit MOM bank with one row of vertical switch copies (the round-2 drawing). legacy = the round-2 route (caps of every bit aligned to the widest switch slot, P: one M4 plate to the S band, N: an M2..M4 drain strap 0.38 um tall, an M4 riser and a 1.4 um bus whose M5 / M6 join only at the cap end). direct = each bit's caps sit sca.switch_mim_gap from its own switch copies (the M8 PLUS landing and the VIA8 under the leg stay at the bank-aligned column: the connection point is unchanged; the M9 bar runs from the leg to the moved caps); P = S band + an M4..M7 plate to the P cap pad; N = drain strip M2..M5, a collector (M2..M5 below, M6 / M7 over the device bottom) at the copy nearest the N cap, an M4..M7 plate, an M2..M5 block in the gap and M2 fingers under the N cap pad (docs/LAYOUT.md \"Bottom-plate route\"); api 1.20: also a single-ended bank with one switch copy per bit (CT_AUX: the drain side routed like the N side, mirrored to the cap on the left)",
+   "x-unit": "-",
+   "x-cat": [
+    "R",
+    "C",
+    "area"
+   ],
+   "x-sens": {
+    "R": "?",
+    "C": "?"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.bottom_route",
+   "x-v1": "sca.bottom_route",
+   "x-constraint": "v in ('legacy', 'direct')"
+  },
+  "sca.*.cap_columns": {
+   "oneOf": [
+    {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 64
+    },
+    {
+     "const": "auto"
+    }
+   ],
+   "default": "auto",
+   "description": "capacitor columns per side of a per-bit bank: the m copies of a bit fill row 0 first (inner columns first), a bit is ceil(m / columns) rows tall; every bit has the same width",
+   "x-unit": "-",
+   "x-cat": [
+    "area",
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "?"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.cap_columns",
+   "x-v1": "sca.cap_columns",
+   "x-auto": "largest power of two <= the largest per-side cap count m whose columns fit sca.array_half_width_max"
+  },
+  "sca.*.cbm_gap": {
+   "type": "number",
+   "minimum": 2.05,
+   "maximum": 10.0,
+   "default": 2.05,
+   "description": "MIM body to MIM body (CBM.S.1 2.0): slice pitch / per-bit MIM row pitch",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.cbm_gap",
+   "x-v1": "sca.cbm_gap"
+  },
+  "sca.*.core_half_width_max": {
+   "type": "number",
+   "minimum": 0.0,
+   "maximum": 1000.0,
+   "default": 0.0,
+   "description": "optional budget of the array core half width (axis to the outermost cap column) for sca.cap_columns auto: 0 = no limit; a template sets it where two banks sit side by side (Du same side)",
+   "x-unit": "um",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.core_half_width_max",
+   "x-v1": "sca.core_half_width_max"
+  },
+  "sca.*.ctrl_gap": {
+   "type": "number",
+   "minimum": 0.5,
+   "maximum": 400.0,
+   "default": 1.5,
+   "description": "array core (or the leg outer edge, whichever is further out) to the control zone; a large value moves the zone out of the critical area (e.g. past the ground ring)",
+   "x-unit": "um",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.ctrl_gap",
+   "x-v1": "sca.ctrl_gap"
+  },
+  "sca.*.ctrl_place": {
+   "type": "string",
+   "default": "left",
+   "description": "control zone (bias resistors, inverter, bit buses, supply rails) position: left = left of the array core and of the left leg, sca.ctrl_gap away; net2 / net1 / gate run there on M4 / M2 / M3",
+   "x-unit": "-",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.ctrl_place",
+   "x-v1": "sca.ctrl_place",
+   "x-constraint": "v in ('left',)"
+  },
+  "sca.*.dnw_gap": {
+   "type": "number",
+   "minimum": 1.5,
+   "maximum": 10.0,
+   "default": 1.5,
+   "description": "DNW.S.1 bbox gap between switch / inverter DNWs (slice pitch term)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.dnw_gap",
+   "x-v1": "sca.dnw_gap"
+  },
+  "sca.*.gate_line_clear": {
+   "type": "number",
+   "minimum": 0.55,
+   "maximum": 5.0,
+   "default": 0.55,
+   "description": "MSW gate line (M3) above the device width (0.13 above the gate ring)",
+   "x-unit": "um",
+   "x-cat": [
+    "C",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.gate_line_clear",
+   "x-v1": "sca.gate_line_clear"
+  },
+  "sca.*.inverter_gap": {
+   "type": "number",
+   "minimum": 0.8,
+   "maximum": 10.0,
+   "default": 0.8,
+   "description": "SW stack to the inverter bbox",
+   "x-unit": "um",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.inverter_gap",
+   "x-v1": "sca.inverter_gap"
+  },
+  "sca.*.mim_drop": {
+   "type": "number",
+   "default": 2.6,
+   "description": "MIM origin below the MOS origin: the shield ring crosses both M6 rails, CTM stays above them",
+   "x-unit": "um",
+   "x-cat": [
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": false,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.mim_drop",
+   "x-v1": "sca.mim_drop",
+   "readOnly": true
+  },
+  "sca.*.minus_channel_gap": {
+   "type": "number",
+   "minimum": 0.0,
+   "maximum": 10.0,
+   "default": 0.0,
+   "description": "footprint gap of two cap columns facing with their MINUS sides (0: the two M8 frames merge into one strip)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.minus_channel_gap",
+   "x-v1": "sca.minus_channel_gap"
+  },
+  "sca.*.mom_column_gap": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 10.0,
+   "default": 1.2,
+   "description": "MOM bank units: outline (shield NW) gap between two cap columns (NW.S.2 1.0; the BULK M2 drop of an upper row runs there)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.mom_column_gap",
+   "x-v1": "sca.mom_column_gap"
+  },
+  "sca.*.mom_row_gap": {
+   "type": "number",
+   "minimum": 0.3,
+   "maximum": 10.0,
+   "default": 0.4,
+   "description": "MOM bank units: gap between two cap rows of a bit (PLUS pad of one row to the BULK bar of the next)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.mom_row_gap",
+   "x-v1": "sca.mom_row_gap"
+  },
+  "sca.*.mos_origin_y": {
+   "type": "number",
+   "default": 3.52,
+   "description": "MOS origin in a slice (bbox bottom 0.75 above the slice bottom)",
+   "x-unit": "um",
+   "x-cat": [
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": false,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.mos_origin_y",
+   "x-v1": "sca.mos_origin_y",
+   "readOnly": true
+  },
+  "sca.*.net2_jog": {
+   "type": "number",
+   "minimum": 0.6,
+   "maximum": 5.0,
+   "default": 0.9,
+   "description": "net2 M4 jog left of the leg outer edge",
+   "x-unit": "um",
+   "x-cat": [
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.net2_jog",
+   "x-v1": "sca.net2_jog"
+  },
+  "sca.*.plus_bar_width": {
+   "type": "number",
+   "minimum": 2.0,
+   "maximum": 12.0,
+   "default": 4.0,
+   "description": "M9 contact bar of a bit (joins its PLUS strips, crosses the leg: the one P / N contact; min(value, cap height - 1)); the access R of the outermost column scales with 1 / width",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "C"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.plus_bar_width",
+   "x-v1": "sca.plus_bar_width"
+  },
+  "sca.*.plus_channel_gap": {
+   "type": "number",
+   "minimum": 0.0,
+   "maximum": 10.0,
+   "default": 1.0,
+   "description": "footprint gap of two cap columns facing with their PLUS sides; the shared M8 PLUS strip is this + 2 x 0.9 wide (VIA8 to the bit bar; 1.6 from either body: M8.S.3)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C",
+    "R"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.plus_channel_gap",
+   "x-v1": "sca.plus_channel_gap"
+  },
+  "sca.*.resistor_offset": {
+   "type": "number",
+   "minimum": 2.2,
+   "maximum": 20.0,
+   "default": 2.2,
+   "description": "control zone edge (replicate: the left leg outer edge) to the bias resistor origin",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.resistor_offset",
+   "x-v1": "sca.resistor_offset"
+  },
+  "sca.*.rf_strap_width": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 12.0,
+   "default": 2.0,
+   "description": "CP/CN PLUS -> leg M8 strap width (replicate: min(value, pitch - 1)); per-bit banks: the M8 strap to each MIM tab (was 5: bank R_access 0.03 -> 0.06 ohm, tank C -7 / -4 fF; rc-annot: feeds not wider than needed, upper end <= 0.10 ohm)",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "C"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.rf_strap_width",
+   "x-v1": "sca.rf_strap_width"
+  },
+  "sca.*.rpo_gap": {
+   "type": "number",
+   "minimum": 0.45,
+   "maximum": 5.0,
+   "default": 0.45,
+   "description": "RPO.S.1 between the bias resistors of neighbouring slices (pitch term)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.rpo_gap",
+   "x-v1": "sca.rpo_gap"
+  },
+  "sca.*.strip_margin": {
+   "type": "number",
+   "minimum": 0.5,
+   "maximum": 5.0,
+   "default": 0.5,
+   "description": "inverter bbox to the control strip edge (x_L)",
+   "x-unit": "um",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.strip_margin",
+   "x-v1": "sca.strip_margin"
+  },
+  "sca.*.strip_side": {
+   "type": "string",
+   "default": "left_outside",
+   "description": "control strip position (bias resistors, inverter, bit buses): outside the left leg (other positions: not implemented)",
+   "x-unit": "-",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "?",
+    "C": "?"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.strip_side",
+   "x-v1": "sca.strip_side",
+   "x-constraint": "v in ('left_outside',)"
+  },
+  "sca.*.supply_rail_offset": {
+   "type": "number",
+   "minimum": 0.0,
+   "maximum": 5.0,
+   "default": 0.02,
+   "description": "strip edge x_L to the VDD M7 rail",
+   "x-unit": "um",
+   "x-cat": [
+    "area"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.supply_rail_offset",
+   "x-v1": "sca.supply_rail_offset"
+  },
+  "sca.*.supply_rail_space": {
+   "type": "number",
+   "minimum": 0.1,
+   "maximum": 5.0,
+   "default": 0.1,
+   "description": "VDD rail to VSS rail",
+   "x-unit": "um",
+   "x-cat": [
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.supply_rail_space",
+   "x-v1": "sca.supply_rail_space"
+  },
+  "sca.*.supply_rail_width": {
+   "type": "number",
+   "minimum": 0.2,
+   "maximum": 5.0,
+   "default": 0.2,
+   "description": "VDD / VSS M7 rail width at the strip edge (inverter supplies; DC ~0)",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.supply_rail_width",
+   "x-v1": "sca.supply_rail_width"
+  },
+  "sca.*.switch_arrange": {
+   "type": "string",
+   "default": "row",
+   "description": "arrangement of the m copies of a bit switch (design m > 1, e.g. project switch_unit.nf_max): row = side by side (one row), column = stacked (one column), grid = sca.switch_cols columns, ceil(m / cols) rows; the bit is max(cap rows, switch stack) tall and the switch slot as wide as the widest bit's copies. Conditional (api 1.6.1 rows requires): design.switch_unit.nf_max below the widest bit switch nf (and a MOM bank)",
+   "x-unit": "-",
+   "x-cat": [
+    "area",
+    "R",
+    "C"
+   ],
+   "x-sens": {
+    "R": "?",
+    "C": "?"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.switch_arrange",
+   "x-v1": "sca.switch_arrange",
+   "x-constraint": "v in ('row', 'column', 'grid')"
+  },
+  "sca.*.switch_cols": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 64,
+   "default": 2,
+   "description": "columns of the switch copies when sca.switch_arrange = grid (min(value, m) per bit). Conditional (api 1.6.1 rows requires): switch_arrange = grid and a split switch (design.switch_unit.nf_max)",
+   "x-unit": "-",
+   "x-cat": [
+    "area",
+    "R",
+    "C"
+   ],
+   "x-sens": {
+    "R": "?",
+    "C": "?"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.switch_cols",
+   "x-v1": "sca.switch_cols"
+  },
+  "sca.*.switch_mim_gap": {
+   "type": "number",
+   "minimum": 1.5,
+   "maximum": 10.0,
+   "default": 1.5,
+   "description": "switch bbox to the CP/CN MIM shield NW (DNW.S.2 2.5 incl. 1.0 inside the bbox); sets the leg-gap lower bound H1",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.switch_mim_gap",
+   "x-v1": "sca.switch_mim_gap"
+  },
+  "sca.*.switch_orient": {
+   "type": "string",
+   "default": "vertical",
+   "description": "bank switch orientation: vertical = the pcell as drawn (S / D bars horizontal, leads up / down), horizontal = rotated R90 (fingers horizontal: D bar on the N side, gate bar on the P side, S plate in the middle: leads left / right towards the P / N caps, a tall narrow switch); per-bit MOM differential banks",
+   "x-unit": "-",
+   "x-cat": [
+    "area",
+    "R",
+    "C"
+   ],
+   "x-sens": {
+    "R": "?",
+    "C": "?"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.switch_orient",
+   "x-v1": "sca.switch_orient",
+   "x-constraint": "v in ('vertical', 'horizontal')"
+  },
+  "sca.*.unit_pitch": {
+   "oneOf": [
+    {
+     "type": "number",
+     "minimum": 0.0,
+     "maximum": 100.0
+    },
+    {
+     "const": "auto"
+    }
+   ],
+   "default": "auto",
+   "description": "replicate slice pitch; a number >= the auto value spreads the slices (lower slice-to-slice C, taller bank)",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "C"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "sca",
+   "x-instance-scope": "sca.<INST>.unit_pitch",
+   "x-v1": "sca.unit_pitch",
+   "x-auto": "ceil5(max(wr_sw + 5.54 + dnw_gap, w_inv + 5.54 + dnw_gap, lt + 3.52 + cbm_gap, 2 w_RB + 2.08 + rpo_gap))"
+  },
+  "source_row.*.bus_gap": {
+   "type": "number",
+   "minimum": 0.6,
+   "maximum": 5.0,
+   "default": 0.6,
+   "description": "device bbox to the D bus, D bus to S bus",
+   "x-unit": "um",
+   "x-cat": [
+    "C",
+    "area",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "+"
+   },
+   "x-tunable": true,
+   "x-block": "source_row",
+   "x-instance-scope": "source_row.<INST>.bus_gap",
+   "x-v1": "src_row.bus_gap"
+  },
+  "source_row.*.bus_width": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 10.0,
+   "default": 2.0,
+   "description": "D bus (M5) and S bus (M6) height",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "area"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "source_row",
+   "x-instance-scope": "source_row.<INST>.bus_width",
+   "x-v1": "src_row.bus_width"
+  },
+  "source_row.*.device_gap_nmos": {
+   "type": "number",
+   "minimum": 1.5,
+   "maximum": 20.0,
+   "default": 1.5,
+   "description": "bbox gap between the nmos pcells of a row",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "source_row",
+   "x-instance-scope": "source_row.<INST>.device_gap_nmos",
+   "x-v1": "src_row.device_gap_nmos"
+  },
+  "source_row.*.device_gap_pmos": {
+   "type": "number",
+   "minimum": 0.5,
+   "maximum": 20.0,
+   "default": 0.5,
+   "description": "bbox gap between the pmos pcells of a row",
+   "x-unit": "um",
+   "x-cat": [
+    "area",
+    "DRC"
+   ],
+   "x-sens": {
+    "R": "0",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "source_row",
+   "x-instance-scope": "source_row.<INST>.device_gap_pmos",
+   "x-v1": "src_row.device_gap_pmos"
+  },
+  "source_row.*.drain_riser_pitch": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 10.0,
+   "default": 2.0,
+   "description": "one 0.4 um M2 drain riser per this much D bar",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "source_row",
+   "x-instance-scope": "source_row.<INST>.drain_riser_pitch",
+   "x-v1": "src_row.drain_riser_pitch"
+  },
+  "source_row.*.gate_bus_width": {
+   "type": "number",
+   "minimum": 0.4,
+   "maximum": 5.0,
+   "default": 0.8,
+   "description": "G bus (M4) height above the row",
+   "x-unit": "um",
+   "x-cat": [
+    "R",
+    "area"
+   ],
+   "x-sens": {
+    "R": "-",
+    "C": "0"
+   },
+   "x-tunable": true,
+   "x-block": "source_row",
+   "x-instance-scope": "source_row.<INST>.gate_bus_width",
+   "x-v1": "src_row.gate_bus_width"
+  },
+  "source_row.*.gate_riser_pitch": {
+   "type": "number",
+   "minimum": 1.0,
+   "maximum": 10.0,
+   "default": 2.5,
+   "description": "one M3 gate riser per this much G bar",
+   "x-unit": "um",
+   "x-cat": [
+    "R"
+   ],
+   "x-sens": {
+    "R": "+",
+    "C": "-"
+   },
+   "x-tunable": true,
+   "x-block": "source_row",
+   "x-instance-scope": "source_row.<INST>.gate_riser_pitch",
+   "x-v1": "src_row.gate_riser_pitch"
+  }
+ },
+ "patternProperties": {
+  "^[a-z_]+\\.[A-Za-z0-9_]+\\.[a-z_0-9]+$": {
+   "description": "instance-scoped value of a <block>.*.<param>"
+  }
+ },
+ "x-aliases": {
+  "assembly.head_sheet_stripe": "route.SP.sheet_stripe",
+  "assembly.tail_strap_width": "route.S.tail_strap_width",
+  "assembly.vdd_bar_width": "route.VDD.bar_width",
+  "assembly.vdd_trunk_width": "route.VDD.trunk_width",
+  "assembly.vss_landing_width": "route.VSS.landing_width",
+  "assembly.vss_tie_gap": "route.VSS.tie_gap",
+  "assembly.vss_tie_max_width": "route.VSS.tie_max_width",
+  "bias.coil_gap": "assembly.bias_coil_gap",
+  "bias.out_strap_width": "bias.*.out_strap_width",
+  "bias.row_gap": "bias.*.row_gap",
+  "bias.supply_strip_gap": "bias.*.supply_strip_gap",
+  "bias.supply_strip_width": "bias.*.supply_strip_width",
+  "decap.bar_width": "decap.*.bar_width",
+  "decap.clearance": "decap.*.clearance",
+  "decap.column_gap": "decap.*.column_gap",
+  "decap.enable": "decap.*.enable",
+  "decap.kind": "decap.*.kind",
+  "decap.mom_row_gap": "decap.*.mom_row_gap",
+  "decap.row_gap": "decap.*.row_gap",
+  "decap.unit_sizes": "decap.*.unit_sizes",
+  "decap.vdd_strap_width": "decap.*.vdd_strap_width",
+  "decap.vss_strap_extra": "decap.*.vss_strap_extra",
+  "fixed_caps.row_gap": "fixed_cap.*.row_gap",
+  "fixed_caps.strap_width": "fixed_cap.*.strap_width",
+  "gm.bus_gap": "gm.*.bus_gap",
+  "gm.bus_width": "gm.*.bus_width",
+  "gm.column_gap": "gm.*.column_gap",
+  "gm.column_max_width": "gm.*.column_max_width",
+  "gm.device_gap_nmos": "gm.*.device_gap_nmos",
+  "gm.device_gap_pmos": "gm.*.device_gap_pmos",
+  "gm.drain_riser_clear": "gm.*.drain_riser_clear",
+  "gm.drain_strap_layers": "gm.*.drain_strap_layers",
+  "gm.gate_band_gap": "gm.*.gate_band_gap",
+  "gm.gate_band_inset": "gm.*.gate_band_inset",
+  "gm.gate_finger_pitch": "gm.*.gate_finger_pitch",
+  "gm.gate_strap_layers": "gm.*.gate_strap_layers",
+  "gm.source_plate": "gm.*.source_plate",
+  "gm.source_plate_top": "gm.*.source_plate_top",
+  "gm.source_riser_min": "gm.*.source_riser_min",
+  "gm.strap_gap": "gm.*.strap_gap",
+  "gm.strap_width": "gm.*.strap_width",
+  "inductor.inner_diameter": "magnetic.tank.inner_diameter",
+  "inductor.leg_length": "magnetic.tank.leg_length",
+  "inductor.pgs_spacing": "magnetic.tank.pgs_spacing",
+  "inductor.pgs_width": "magnetic.tank.pgs_width",
+  "inductor.spacing": "magnetic.tank.spacing",
+  "inductor.turns": "magnetic.tank.turns",
+  "inductor.width": "magnetic.tank.width",
+  "legs.gap": "magnetic.*.leg_gap",
+  "legs.width": "magnetic.*.leg_width",
+  "sca.array_half_width_max": "sca.*.array_half_width_max",
+  "sca.bank_half_width_max": "sca.*.bank_half_width_max",
+  "sca.bitbus_offset": "sca.*.bitbus_offset",
+  "sca.bitbus_pitch": "sca.*.bitbus_pitch",
+  "sca.bitbus_width": "sca.*.bitbus_width",
+  "sca.bottom_bus": "sca.*.bottom_bus",
+  "sca.bottom_route": "sca.*.bottom_route",
+  "sca.cap_columns": "sca.*.cap_columns",
+  "sca.cbm_gap": "sca.*.cbm_gap",
+  "sca.core_half_width_max": "sca.*.core_half_width_max",
+  "sca.ctrl_gap": "sca.*.ctrl_gap",
+  "sca.ctrl_place": "sca.*.ctrl_place",
+  "sca.dnw_gap": "sca.*.dnw_gap",
+  "sca.gate_line_clear": "sca.*.gate_line_clear",
+  "sca.inverter_gap": "sca.*.inverter_gap",
+  "sca.mim_drop": "sca.*.mim_drop",
+  "sca.minus_channel_gap": "sca.*.minus_channel_gap",
+  "sca.mom_column_gap": "sca.*.mom_column_gap",
+  "sca.mom_row_gap": "sca.*.mom_row_gap",
+  "sca.mos_origin_y": "sca.*.mos_origin_y",
+  "sca.net2_jog": "sca.*.net2_jog",
+  "sca.plus_bar_width": "sca.*.plus_bar_width",
+  "sca.plus_channel_gap": "sca.*.plus_channel_gap",
+  "sca.resistor_offset": "sca.*.resistor_offset",
+  "sca.rf_strap_width": "sca.*.rf_strap_width",
+  "sca.rpo_gap": "sca.*.rpo_gap",
+  "sca.strip_margin": "sca.*.strip_margin",
+  "sca.strip_side": "sca.*.strip_side",
+  "sca.supply_rail_offset": "sca.*.supply_rail_offset",
+  "sca.supply_rail_space": "sca.*.supply_rail_space",
+  "sca.supply_rail_width": "sca.*.supply_rail_width",
+  "sca.switch_arrange": "sca.*.switch_arrange",
+  "sca.switch_cols": "sca.*.switch_cols",
+  "sca.switch_mim_gap": "sca.*.switch_mim_gap",
+  "sca.switch_orient": "sca.*.switch_orient",
+  "sca.unit_pitch": "sca.*.unit_pitch",
+  "src_row.bus_gap": "source_row.*.bus_gap",
+  "src_row.bus_width": "source_row.*.bus_width",
+  "src_row.device_gap_nmos": "source_row.*.device_gap_nmos",
+  "src_row.device_gap_pmos": "source_row.*.device_gap_pmos",
+  "src_row.drain_riser_pitch": "source_row.*.drain_riser_pitch",
+  "src_row.gate_bus_width": "source_row.*.gate_bus_width",
+  "src_row.gate_riser_pitch": "source_row.*.gate_riser_pitch",
+  "tail.aux_bar_gap": "magnetic.tail.aux_bar_gap",
+  "tail.aux_bar_width": "magnetic.tail.aux_bar_width",
+  "tail.bias_gap": "magnetic.tail.bias_gap",
+  "tail.coil_width": "magnetic.tail.width",
+  "tail.d_min": "magnetic.tail.d_min",
+  "tail.inner_diameter": "magnetic.tail.inner_diameter",
+  "tail.k_cm_max": "magnetic.tail.k_cm_max",
+  "tail.k_max": "magnetic.tail.k_max",
+  "tail.l_scale": "magnetic.tail.l_scale",
+  "tail.l_tol": "magnetic.tail.l_tol",
+  "tail.lead_gap": "magnetic.tail.lead_gap",
+  "tail.min_clear": "magnetic.tail.min_clear",
+  "tail.n_gap": "magnetic.tail.n_gap",
+  "tail.n_max": "magnetic.tail.n_max",
+  "tail.terminal_gap": "magnetic.tail.terminal_gap",
+  "tail.turns": "magnetic.tail.turns",
+  "tail.x_clear": "magnetic.tail.x_clear",
+  "transformer.coupling_gap": "magnetic.xfmr.coupling_gap",
+  "transformer.inner_diameter": "magnetic.xfmr.inner_diameter",
+  "transformer.primary_turns": "magnetic.xfmr.primary_turns",
+  "transformer.primary_width": "magnetic.xfmr.primary_width",
+  "transformer.secondary_turns": "magnetic.xfmr.secondary_turns",
+  "transformer.secondary_width": "magnetic.xfmr.secondary_width",
+  "transformer.terminal_gap": "magnetic.xfmr.terminal_gap",
+  "xfmr.bitline_pitch": "assembly.xfmr_bitline_pitch",
+  "xfmr.core_gap": "assembly.xfmr_core_gap",
+  "xfmr.gm_vdd_strap": "route.VDD.xfmr_gm_strap",
+  "xfmr.split_cap_line_width": "route.SPLIT.line_width",
+  "xfmr.tap_res_height": "assembly.xfmr_tap_res_height",
+  "xfmr.trunk_gap": "assembly.xfmr_trunk_gap",
+  "xfmr.trunk_vdd_width": "route.VDD.xfmr_trunk_width",
+  "xfmr.trunk_vss_width": "route.VSS.xfmr_trunk_width"
+ },
+ "x-blocks": {
+  "assembly": "Top-level frame shared by every structure: block gaps, AP ground ring, MIM flavour clearance, VDD bar and trunks, VSS ties to the ring, side rows, pins.",
+  "bias": "BIAS cell (Hegazi current source): MB row above CB, OUT strap (M8) left, supply straps (M8) right.",
+  "decap": "DECAP column: VDD-VSS MIMs, PLUS strap (VDD, M8) left, MINUS strap (VSS, M8) right.",
+  "fixed_cap": "FixedCap generator (C0 / C0_R, CFP, C0B ...): MIM per row across the legs.",
+  "gm": "Cross-coupled pair generator (`gm.pair_cell`): NMOS/PMOS, AB/ABBA, any drain nets (left/right leg), strap layers per net, drain plate / gate plate / source plate and bus. Instance scope: `gm.GM_P.<name>`.",
+  "magnetic": "Flux black boxes (Magnetic generator): `tank` differential inductor, `xfmr` coplanar transformer, `tail` octagonal tail coil and its placement rules, `*` the M9 legs below the Flux leads.",
+  "route": "Connection widths per net class (`route.<net>.<param>`): VDD bar / trunks, VSS ties and landings, tail / head current straps, transformer trunks, split-cap lines.",
+  "sca": "Switched-capacitor array generator (main and aux banks, every bank_style). Shared control strip, bit buses and supply rails; instance scope by cell suffix (e.g. `sca.CT_AUX.rf_strap_width`).",
+  "source_row": "SourceRow generator (MB / MBP / BIAS MB): m pcells in a row with D / S / G buses. Instance = device name."
+ }
+}

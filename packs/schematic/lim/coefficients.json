@@ -1,0 +1,11 @@
+{
+  "*": {
+    "family": {
+      "tail_exp": {
+        "width": 1.0,
+        "array": 0.55
+      }
+    }
+  },
+  "_notes": "Calibrated technology coefficients belong in the user data overlay."
+}

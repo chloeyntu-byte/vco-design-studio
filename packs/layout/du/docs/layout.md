@@ -1,0 +1,5 @@
+# Du layout
+
+Dual core with shared tuning and compensation between modes.
+
+The pack manifest lists the layout variants and their inputs. The included selftest uses the fictional demo binding.

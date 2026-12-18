@@ -1,0 +1,225 @@
+{
+  "_doc": "template v2 sections shared by class_b nmos / tail / cmos (engine v2, docs/LAYOUT_PARAMS.md 'Template v2'): the variants add their place list and their own nets",
+  "checks": "plan",
+  "blocks": {
+    "L_TANK": {
+      "gen": "magnetic",
+      "kind": "inductor",
+      "cell": "IND_TANK",
+      "request": "inductor",
+      "inst": "L_TANK"
+    },
+    "CT_MAIN": {
+      "gen": "sca",
+      "opts": {
+        "leg_gap": "=legs.gap",
+        "leg_w": "=legs.w",
+        "outer_columns": "=plan.bank.get('outer_columns', False)"
+      }
+    },
+    "FIXED_CAPS": {
+      "gen": "fixed_cap",
+      "inst": "FIXED_CAPS",
+      "opts": {
+        "devices": "fixed",
+        "xi": "=legs.xi",
+        "xo": "=legs.xo",
+        "vss_x": "=CT_MAIN.port.VSS.cx"
+      }
+    }
+  },
+  "anchors": {
+    "legs": {
+      "of": "L_TANK",
+      "ports": [
+        "P",
+        "N"
+      ],
+      "width": "=plan.leg_width"
+    }
+  },
+  "frame": {
+    "ring": {
+      "box": [
+        "=snap(min(content.x1, CT_MAIN.x + CT_MAIN.dims.x_left - 6.0) - P('assembly.ring_margin') - P('assembly.ring_width'))",
+        "=snap(min(content.y1, frames.y1 - P('assembly.block_gap')) - P('assembly.ring_margin') - P('assembly.ring_width'))",
+        "=snap(content.x2 + P('assembly.ring_margin') + P('assembly.ring_right_extra') + P('assembly.ring_width'))",
+        "=snap(L_TANK.dims.body_extent + P('assembly.ring_margin') + P('assembly.ring_width'))"
+      ]
+    },
+    "shield": {
+      "of": "L_TANK",
+      "kind": "tank"
+    }
+  },
+  "symmetry": {
+    "axis": "x=0",
+    "pairs": [
+      [
+        "OUTP",
+        "OUTN"
+      ]
+    ]
+  },
+  "connect": {
+    "OUTP": {
+      "class": "tank",
+      "max_r": 0.5,
+      "doc": "M9 leg straight down from the Flux lead through every OUTP port (strategy a)",
+      "links": [
+        {
+          "name": "leg",
+          "style": "strap",
+          "track": "legs.P",
+          "layers": [
+            "M9"
+          ],
+          "leg": true,
+          "terminals": [
+            "L_TANK.port.P",
+            "CT_MAIN.port.P"
+          ]
+        }
+      ],
+      "pins": [
+        {
+          "wire": "leg",
+          "at": "bottom",
+          "size": 2.0,
+          "layer": "M9"
+        }
+      ]
+    },
+    "OUTN": {
+      "mirror": "OUTP",
+      "class": "tank",
+      "max_r": 0.5,
+      "pins": [
+        {
+          "wire": "leg",
+          "at": "bottom",
+          "size": 2.0,
+          "layer": "M9"
+        }
+      ]
+    },
+    "VSS": {
+      "class": "ground",
+      "max_r": 2.0,
+      "links": [
+        {
+          "name": "rail",
+          "doc": "control-strip supply rail (inverters, bias resistors: uA): no series-R budget",
+          "from": "CT_MAIN.port.VSS",
+          "to": "ring.bottom",
+          "style": "strap",
+          "layers": [
+            "M7"
+          ],
+          "land": {
+            "width": "route.VSS.landing_width"
+          },
+          "max_r": 1000.0
+        }
+      ],
+      "pins": [
+        {
+          "box": [
+            -10.0,
+            "=ring.y1",
+            10.0,
+            "=ring.y1 + ring.w"
+          ],
+          "layer": "AP"
+        }
+      ]
+    },
+    "VDD": {
+      "class": "power",
+      "max_r": 2.0,
+      "links": [
+        {
+          "name": "ct",
+          "when": "=L_TANK.net.get('CT') == 'VDD'",
+          "from": "L_TANK.port.CT",
+          "to": "VDD.ring_top",
+          "style": "strap",
+          "layers": [
+            "M7",
+            "M8"
+          ],
+          "_round2": "tap lead to the VDD ring: M7 + M8 (round 2 ring is 30 um off the coil)"
+        },
+        {
+          "name": "rail",
+          "from": {
+            "ref": "CT_MAIN.port.VDD",
+            "draw": true,
+            "box": [
+              "=CT_MAIN.port.VDD.x1",
+              "=CT_MAIN.frame.y2 - 0.3",
+              "=CT_MAIN.port.VDD.x2",
+              "=CT_MAIN.frame.y2 + 0.6"
+            ]
+          },
+          "to": "VDD.ring_left",
+          "style": "strap",
+          "axis": "x",
+          "layers": [
+            "M7"
+          ],
+          "max_r": 1000.0,
+          "doc": "control-strip supply rail (inverters, bias resistors: uA): no series-R budget"
+        }
+      ],
+      "pins": [
+        {
+          "box": [
+            -4.0,
+            "=ring.y2 - ring.vdd_w",
+            4.0,
+            "=ring.y2"
+          ],
+          "layer": "M9"
+        }
+      ]
+    },
+    "BITS": {
+      "class": "ctrl",
+      "doc": "bit buses: M4 down from the bank bottom, M3 left to the pins outside the ring (channel A*)",
+      "links": [
+        {
+          "name": "bit",
+          "for_each": "port:CT_MAIN:B\\d+",
+          "style": "channel",
+          "hv": [
+            "M3",
+            "M4"
+          ],
+          "width": 0.3,
+          "exit": "down",
+          "from": "CT_MAIN.port.{port}",
+          "to": {
+            "ref": "box",
+            "layer": "M3",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=CT_MAIN.frame.y1 - 2.0 - P('assembly.pin_pitch') * {k} - 0.15",
+              "=ring.x1 - 1.0",
+              "=CT_MAIN.frame.y1 - 2.0 - P('assembly.pin_pitch') * {k} + 0.15"
+            ]
+          },
+          "pin": {
+            "layer": "M3",
+            "box": [
+              "=ring.x1 - 2.0",
+              "=CT_MAIN.frame.y1 - 2.0 - P('assembly.pin_pitch') * {k} - 0.15",
+              "=ring.x1 - 1.0",
+              "=CT_MAIN.frame.y1 - 2.0 - P('assembly.pin_pitch') * {k} + 0.15"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

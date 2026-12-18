@@ -1,0 +1,141 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "vco.layout.decap_config.v1",
+  "title": "DECAP of a layout job for a native schematic export (api.decap_config, launch layout api decap)",
+  "description": "Parsed with vco_studio.lvs_cdl.decap_from from layout-receipt.json `decap` (vco.layout.decap.v1, returned unchanged in `decap`). A native export writes `rows` units (C0..) of `unit` into the DECAP subcircuit and one top-level instance per name in `instances`, nodes as `nodes`. present false: the layout drew no DECAP (no DECAP in the source).",
+  "type": "object",
+  "required": [
+    "schema",
+    "status"
+  ],
+  "properties": {
+    "schema": {
+      "const": "vco.layout.decap_config.v1"
+    },
+    "api": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "error"
+      ]
+    },
+    "error": {
+      "$ref": "#/definitions/error"
+    },
+    "source": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "decap": {
+      "type": "object"
+    },
+    "present": {
+      "type": "boolean"
+    },
+    "kind": {
+      "enum": [
+        "mom",
+        "mim",
+        null
+      ]
+    },
+    "cell": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rows": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "columns": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "instances": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "nodes": {
+      "type": "object",
+      "properties": {
+        "PLUS": {
+          "type": "string"
+        },
+        "MINUS": {
+          "type": "string"
+        },
+        "BULK": {
+          "type": "string"
+        }
+      }
+    },
+    "unit": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "MOM: nv nh w_um s_um stm spm m; MIM: lt_um wt_um mimflag m"
+    },
+    "unit_si": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "MOM binding device CDF: nv nh w s (m) stm spm m; MIM: l w (m) mimflag m"
+    },
+    "c_unit_f": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "c_total_f": {
+      "type": [
+        "number",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "error": {
+      "type": "object",
+      "required": [
+        "category",
+        "message"
+      ],
+      "properties": {
+        "category": {
+          "enum": [
+            "infeasible",
+            "build_failed",
+            "lvs_incorrect",
+            "tool_error",
+            "invalid_request"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "object"
+        },
+        "stage": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

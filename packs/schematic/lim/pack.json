@@ -1,0 +1,65 @@
+{
+  "schema": "vco.pack.v1",
+  "id": "lim",
+  "kind": "schematic",
+  "family": "lim",
+  "name": {
+    "en": "Lim"
+  },
+  "summary": {
+    "en": "Inverse Class-F transformer-coupled tank."
+  },
+  "version": "1.0.0",
+  "order": 30,
+  "api": {
+    "ds": ">=1.2.4"
+  },
+  "requires": [],
+  "license": "MIT",
+  "catalog": "family",
+  "legacy_paths": {
+    "data/topologies/lim/": "topologies/",
+    "data/schematic/lim/": "schematic/",
+    "docs/knowledge/structures/lim.md": "knowledge/structure.md",
+    "data/evidence/lim-xfmr-screen-20261113.jsonl": "evidence/lim-xfmr-screen-20261113.jsonl"
+  },
+  "guidance": {
+    "variant": "inverse_f",
+    "mechanism": "Inverse-F waveform shaping tests harmonic-voltage timing and device-noise weighting."
+  },
+  "flags": {
+    "passive_nport_tuned_c0": [
+      "inverse_f"
+    ]
+  },
+  "provides": {
+    "variants": [
+      {
+        "id": "inverse_f",
+        "name": {
+          "en": "drain-gate multi-mode"
+        },
+        "topology": "topologies/inverse_f.json",
+        "schematic": "schematic/inverse_f.json",
+        "ui": "schematic/inverse_f.ui.json"
+      }
+    ],
+    "knowledge": {
+      "structure": "knowledge/structure.md"
+    },
+    "coefficients": "coefficients.json",
+    "concept": "concept.json",
+    "selftest": "selftest.json"
+  },
+  "files_sha256": {
+    "LICENSE": "fccf4ecc7c5e1493404489b7badf7919611b45bfaf6c3678b5de53a54400550a",
+    "README.md": "027f64cf7f2eba3393d37a9384c54a349b691933403d5354995b005798cf39f2",
+    "coefficients.json": "e9d88b9ae3d6f8e600cb4987658c3aef61f11d048494c572e63cb7c248f19415",
+    "concept.json": "056d18b52223d59dd3855ca11edd0419a975d51b5172bbe9d95d48b95fd4a612",
+    "knowledge/structure.md": "45cbe0244f8b4f5358c962f2492273733d83f541b920953160d55a7a55224fbc",
+    "schematic/inverse_f.json": "52bc6fa206e04056fdb4db4b8e3e53b023f7da75d1a79ac34240ad54ca649030",
+    "schematic/inverse_f.ui.json": "3265ffca49be10052455b89f8ad868bb4759e1b1f085e1bd34f2644e99f36fd4",
+    "selftest.json": "d483c50b77f2132621b93f5d4e7bc74636bb010ae980297c2943a8e326a2b911",
+    "topologies/inverse_f.json": "3bb51fb983b8813d08b75b5f12e8649401b7f5e1400e6b1ab4efc858d31ba364"
+  }
+}

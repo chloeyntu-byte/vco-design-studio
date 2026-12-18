@@ -1,0 +1,88 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "vco.layout.suggest.v1",
+  "title": "Hotspot -> parameter proposals (api.Session.suggest)",
+  "description": "status ok: items (one per hotspot: parameter, direction, bound, side effect) and C by block; status error: invalid_request (no extraction) or tool_error.",
+  "type": "object",
+  "required": [
+    "schema",
+    "status"
+  ],
+  "properties": {
+    "schema": {
+      "const": "vco.layout.suggest.v1"
+    },
+    "api": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "error"
+      ]
+    },
+    "error": {
+      "$ref": "#/definitions/error"
+    },
+    "key": {
+      "type": "string"
+    },
+    "job_dir": {
+      "type": "string"
+    },
+    "params_hash": {
+      "type": "string"
+    },
+    "generation": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "C_by_block": {
+      "type": "object"
+    },
+    "text": {
+      "type": "string"
+    },
+    "file": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "error": {
+      "type": "object",
+      "required": [
+        "category",
+        "message"
+      ],
+      "properties": {
+        "category": {
+          "enum": [
+            "infeasible",
+            "build_failed",
+            "lvs_incorrect",
+            "tool_error",
+            "invalid_request"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "object"
+        },
+        "stage": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

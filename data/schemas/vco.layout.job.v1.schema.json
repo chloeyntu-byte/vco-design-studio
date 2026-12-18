@@ -1,0 +1,401 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "vco.layout.job.v1",
+  "title": "Layout job (api.Session.build / verify; jobs/<key16>/job.json)",
+  "description": "One build of one parameter set. status: building | built | verified | fail (infeasible / build_failed / lvs_incorrect) | error (tool_error / invalid_request: retried on the next call). Stages: plan (only in a refused build), build, lvs, drc, rcheck (status fail = r_limits violations, no error), parasitics, suggest, annotate, postsim; each verify stage keeps its receipt (verify-lvs.json / verify-drc.json). generation counts the builds of this key (a rebuild invalidates every derived result). A build refused before a key exists has key and dir null. Directory layout: docs/LAYOUT_API.md.",
+  "type": "object",
+  "required": [
+    "schema",
+    "key",
+    "dir",
+    "status",
+    "stages"
+  ],
+  "properties": {
+    "hierarchy": {"enum": ["split"], "description": "api 1.7: only on a hierarchy split job (Active_TOP / Passive_TOP)"},
+    "cells": {"type": "object", "description": "api 1.7 split: {top, active, passive} cell names"},
+    "pin_check": {"type": "object", "description": "api 1.7 split: interface pin check {status, checked, errors}"},
+    "derived_design": {
+      "type": ["object", "null"],
+      "description": "api 1.6: the request carried design.* overrides and ran on a derived design: {source, generated, graph_hash, changes, actual {capacitor_unit, bank_caps [{path, bit, nv, nh, m, c_fF}], switches}}"
+    },
+    "schema": {
+      "const": "vco.layout.job.v1"
+    },
+    "api": {
+      "type": "string"
+    },
+    "key": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "identity": {
+      "type": "object",
+      "description": "what the key hashes: design, graph_hash, template (key order kept), params (registry hash), legacy_sets (non-registry template overrides, canonical), cell, pdk, code (git HEAD[-dirty-...]), flux (commit), tools (layout profile hash), lib (explicit OA library or null)"
+    },
+    "dir": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "created": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "building",
+        "built",
+        "verified",
+        "fail",
+        "error"
+      ]
+    },
+    "cached": {
+      "type": "boolean"
+    },
+    "design": {
+      "$ref": "#/definitions/design"
+    },
+    "lib": {
+      "type": "string"
+    },
+    "cell": {
+      "type": "string"
+    },
+    "request": {
+      "type": "object",
+      "properties": {
+        "overrides": {},
+        "sets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "params": {
+      "type": "object",
+      "required": [
+        "hash"
+      ],
+      "properties": {
+        "hash": {
+          "type": "string",
+          "description": "api.params_hash: registry hash + Flux commit"
+        },
+        "non_default": {
+          "type": "object"
+        },
+        "registry_hash": {
+          "type": "string"
+        },
+        "flux_rev": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "flux_commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "files": {
+      "type": "object",
+      "properties": {
+        "interface": {"type": ["string", "null"], "description": "api 1.7 split: the vco.interface.v1 file"},
+        "gds": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "oa_lib": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "skill": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "receipt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "params": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lvs_report": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "drc_report": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dspf": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rc_summary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rc_summary_named": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rcheck": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parasitics": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "suggest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "annotate": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "stages": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "enum": [
+              "running",
+              "ok",
+              "fail",
+              "error",
+              "skipped",
+              "measured",
+              "failed"
+            ]
+          },
+          "error": {
+            "$ref": "#/definitions/error"
+          },
+          "finished": {
+            "type": "string"
+          },
+          "elapsed_s": {
+            "type": "number"
+          },
+          "generation": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "receipt": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "error": {
+      "$ref": "#/definitions/error"
+    },
+    "flux": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "generation": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "build count of this key; derived results carry the generation they belong to"
+    },
+    "checked": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "lvs",
+          "drc",
+          "rcheck"
+        ]
+      },
+      "description": "checks (with dependencies) the last verify status covers"
+    },
+    "stage": {
+      "type": "string",
+      "description": "refused build: the stage that refused it (plan)"
+    },
+    "options": {
+      "type": "object",
+      "description": "advanced settings in effect (vco.layout.options.v1, api 1.3.0): file, hash of the canonical form (null = the settings change nothing), canonical (what they change: sets, design, flux, structure; part of the job identity), effective (every mapped value), derived_design",
+      "properties": {
+        "schema": {
+          "const": "vco.layout.options.v1"
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "canonical": {
+          "type": "object"
+        },
+        "effective": {
+          "type": "object"
+        },
+        "derived_design": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "schema",
+        "hash",
+        "canonical"
+      ]
+    }
+  },
+  "definitions": {
+    "error": {
+      "type": "object",
+      "required": [
+        "category",
+        "message"
+      ],
+      "properties": {
+        "category": {
+          "enum": [
+            "infeasible",
+            "build_failed",
+            "lvs_incorrect",
+            "tool_error",
+            "invalid_request"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "object"
+        },
+        "stage": {
+          "type": "string"
+        }
+      }
+    },
+    "design": {
+      "type": "object",
+      "properties": {
+        "generated": {
+          "type": "string"
+        },
+        "family": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "variant": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "graph_hash": {
+          "type": "string"
+        },
+        "cell": {
+          "type": "string"
+        },
+        "pdk": {
+          "type": "string"
+        },
+        "template": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "flux_rev": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "flux_commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_generated": {
+          "type": "string",
+          "description": "design the options derived this one from (design section)"
+        }
+      }
+    }
+  }
+}

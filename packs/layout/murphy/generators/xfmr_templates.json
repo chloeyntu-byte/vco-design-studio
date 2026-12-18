@@ -1,0 +1,13 @@
+{
+ "schema": "vco.layout.template_generator.v1",
+ "generator": "core:tools/layout_xfmr_templates.py",
+ "_note": "Recipe of the generated templates: core tools/layout_xfmr_templates.py <function>() writes <template> (a seed keeps the template's own v1 sections: the committed file is read first); `launch pack verify` regenerates into a scratch copy and compares the sha256; regenerate with `python tools/layout_xfmr_templates.py` (writes the pack templates and these sha256).",
+ "outputs": [
+  {
+   "function": "murphy",
+   "template": "templates/cmos.json",
+   "seed": "templates/cmos.json",
+   "sha256": "49de04432233d9698bd49b2916de6605f516750cf4408ac41c3617967bae54c0"
+  }
+ ]
+}

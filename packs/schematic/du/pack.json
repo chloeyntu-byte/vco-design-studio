@@ -1,0 +1,76 @@
+{
+  "schema": "vco.pack.v1",
+  "id": "du",
+  "kind": "schematic",
+  "family": "du",
+  "name": {
+    "en": "Du"
+  },
+  "summary": {
+    "en": "Dual core with shared tuning and compensation between modes."
+  },
+  "version": "1.0.0",
+  "order": 50,
+  "api": {
+    "ds": ">=1.2.4"
+  },
+  "requires": [],
+  "license": "MIT",
+  "catalog": "family",
+  "flags": {
+    "passive_nport_tuned_c0": [
+      "autotracking"
+    ],
+    "passive_nport_tuned_caps": {
+      "autotracking": [
+        "C0B"
+      ]
+    }
+  },
+  "ui": {
+    "independent_aux": false
+  },
+  "legacy_paths": {
+    "data/topologies/du/": "topologies/",
+    "data/schematic/du/": "schematic/",
+    "docs/knowledge/structures/du.md": "knowledge/structure.md"
+  },
+  "guidance": {
+    "variant": "autotracking",
+    "mechanism": "Intrinsic tracking tests whether fixed physical coupling follows the main tuning domain.",
+    "fallback": {
+      "rank": 2,
+      "when": "no_aux"
+    }
+  },
+  "provides": {
+    "variants": [
+      {
+        "id": "autotracking",
+        "name": {
+          "en": "shared-tuning dual core"
+        },
+        "topology": "topologies/autotracking.json",
+        "schematic": "schematic/autotracking.json",
+        "ui": "schematic/autotracking.ui.json"
+      }
+    ],
+    "knowledge": {
+      "structure": "knowledge/structure.md"
+    },
+    "coefficients": "coefficients.json",
+    "concept": "concept.json",
+    "selftest": "selftest.json"
+  },
+  "files_sha256": {
+    "LICENSE": "fccf4ecc7c5e1493404489b7badf7919611b45bfaf6c3678b5de53a54400550a",
+    "README.md": "9fd25717136ebb1044bbe586115ecaf9b7a606984f2fa5ffd45fe311248c0858",
+    "coefficients.json": "9db828fa619544b7f111fe13592b23ff812994889473b0a44a2e182fbc434dd0",
+    "concept.json": "63f0bf9869a06d78d99bfeff7f016070b1e87e532bcb129b91d90bd08de4e8db",
+    "knowledge/structure.md": "2bb09f0e6a29d65d2c4a485183d14010fde00df0d2eb69720bdb512bd3506890",
+    "schematic/autotracking.json": "09ab39bd3db86195c7a553144af6ddbbcc36887fbd12ad3a03f2f38d5f47759c",
+    "schematic/autotracking.ui.json": "1705fa329d9e66dcdb53aa4d9cc63071d03a36707ad35ced2b59c0e59c6edfb4",
+    "selftest.json": "243dabed4bff68fb0f0b553d8bb30ae4e78aec68b193f0225dfe120b66af565b",
+    "topologies/autotracking.json": "84dc2d0e538954969e02800e2134a24ab3b3629258f907db1cf8568782706162"
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "_notes": "Concept overview of drawing.ConceptViewer per variant: node positions (canvas units, 1020 x 765), MOS (x, y, orientation 1 = NMOS / -1 = PMOS), the description text; pair_offsets: branch offset base for a node pair (either order, + 65 per repeat); name_offsets: fixed offset of named branches. Nets in v1 names (translated for v2 projects).",
+  "inverse_f": {
+    "nodes": {
+      "VDD": [
+        260,
+        70
+      ],
+      "VSS": [
+        740,
+        720
+      ],
+      "DP": [
+        260,
+        240
+      ],
+      "DN": [
+        740,
+        240
+      ],
+      "MID": [
+        500,
+        395
+      ],
+      "OUTP": [
+        260,
+        550
+      ],
+      "OUTN": [
+        740,
+        550
+      ]
+    },
+    "mos": {
+      "MP": [
+        260,
+        150,
+        -1
+      ],
+      "MN": [
+        740,
+        640,
+        1
+      ]
+    },
+    "notes": "The gate winding carries the fundamental output. Observe the second harmonic at the drain winding."
+  }
+}

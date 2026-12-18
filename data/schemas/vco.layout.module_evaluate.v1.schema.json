@@ -1,0 +1,522 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "vco.layout.module_evaluate.v1",
+  "title": "Standalone module evaluation (api.Session.module_evaluate, api 1.5)",
+  "description": "Test cell of one module -> SKILL / GDS -> module LVS (official CDL + the test cell's subckt) -> xRC (DSPF + calview, -xcell, as rcheck) -> rcannot summary / r-path -> objectives (keys in metrics_def; the same function as evaluate module_objectives). status ok = the requested steps ran; fail = infeasible / build_failed / lvs_incorrect (cached); error = tool_error / invalid_request (never cached). Cached per key (module geometry, design, code, tools) and metric set in workdir/modules/<module>/<key16>.",
+  "type": "object",
+  "required": [
+    "schema",
+    "api",
+    "module",
+    "structure",
+    "key",
+    "job_dir",
+    "status",
+    "error",
+    "stages",
+    "objectives",
+    "metrics_def",
+    "params_hash",
+    "cached",
+    "elapsed_s",
+    "ignored_overrides"
+  ],
+  "properties": {
+    "geometry": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "api 1.6.1, module array: api 1.6.1: geometry of the array of this build (the record of plan modules.CT_MAIN.geometry and the modules() array item geometry): {array {W_um, H_um, x0_um, x1_um, fits_between_legs, leg_gap_um, leg_gap_to_fit_um, switch_orient, switch_arrange, switch_cols}, cap_columns, bits {B<k>: {height_um, switch {orient, rows, cols, copies, w, h, copy_w, copy_h, nf}, caps {rows, cols}}}}; null for a bank without the per-bit report"
+    },
+    "derived_design": {
+      "type": ["object", "null"],
+      "description": "api 1.6: the request carried design.* overrides and ran on a derived design: {source, generated, graph_hash, changes, actual {capacitor_unit, bank_caps [{path, bit, nv, nh, m, c_fF}], switches}}"
+    },
+    "schema": {
+      "const": "vco.layout.module_evaluate.v1"
+    },
+    "api": {
+      "type": "string"
+    },
+    "module": {
+      "type": "string"
+    },
+    "structure": {
+      "type": "string"
+    },
+    "bank_style": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "capacitor": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "key": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "job_dir": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "fail",
+        "error"
+      ]
+    },
+    "error": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/definitions/error"
+        }
+      ]
+    },
+    "stages": {
+      "type": "object",
+      "properties": {
+        "build": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "ok",
+                "fail",
+                "error",
+                "skipped"
+              ]
+            },
+            "error": {
+              "$ref": "#/definitions/error"
+            },
+            "elapsed_s": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        "lvs": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "ok",
+                "fail",
+                "error",
+                "skipped"
+              ]
+            },
+            "error": {
+              "$ref": "#/definitions/error"
+            },
+            "elapsed_s": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        "rcx": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "ok",
+                "fail",
+                "error",
+                "skipped"
+              ]
+            },
+            "error": {
+              "$ref": "#/definitions/error"
+            },
+            "elapsed_s": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "objectives": {
+      "type": "object",
+      "description": "flat {metric key: value or null} (units in metrics_def)",
+      "additionalProperties": {
+        "type": [
+          "number",
+          "null"
+        ]
+      }
+    },
+    "metrics_def": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/metric"
+      }
+    },
+    "params_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cached": {
+      "type": "boolean"
+    },
+    "elapsed_s": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "metrics": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "overrides": {
+      "type": "object"
+    },
+    "ignored_overrides": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "files": {
+      "type": "object",
+      "properties": {
+        "gds": {
+          "type": "string"
+        },
+        "lvs_report": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dspf": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "calview": {
+          "type": "string"
+        },
+        "objectives": {
+          "type": "string"
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "finished": {
+      "type": "string"
+    },
+    "violations": {
+      "type": "array",
+      "description": "api 1.5.1: plan violations of the top build the test cell is cut from, and of the test cell, each with scope (module: a parameter of this module out of range / its test cell; context: the top plan: placement, routing, route_r, other blocks). context violations that do not stop the build (route_r) leave the status ok",
+      "items": {
+        "type": "object",
+        "required": [
+          "scope"
+        ],
+        "properties": {
+          "rule": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "where": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "enum": [
+              "module",
+              "context"
+            ]
+          }
+        }
+      }
+    },
+    "snapped": {
+      "type": "object",
+      "description": "api 1.5.1: values the grid snap moved (params.SNAP_RULE: um parameters on multiples of step = 2 x grid, round half up): {path: {requested, snapped, step, source}}; the job key and params_hash use the snapped values",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "requested",
+          "snapped",
+          "step"
+        ],
+        "properties": {
+          "requested": {
+            "type": "number"
+          },
+          "snapped": {
+            "type": "number"
+          },
+          "step": {
+            "type": "number"
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "cache_source": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "api 1.5.1: null = this call ran the flow; on a cache hit, the cached run's own request fields (overrides, ignored_overrides, params_hash, snapped, ...) and {file, key, finished, elapsed_s}. The top-level request fields are always this call's",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finished": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "elapsed_s": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "overrides": {},
+        "ignored_overrides": {
+          "type": "array"
+        },
+        "params_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapped": {
+          "type": "object"
+        }
+      }
+    }
+  },
+  "definitions": {
+    "error": {
+      "type": "object",
+      "required": [
+        "category",
+        "message"
+      ],
+      "properties": {
+        "category": {
+          "enum": [
+            "infeasible",
+            "build_failed",
+            "lvs_incorrect",
+            "tool_error",
+            "invalid_request"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "object"
+        },
+        "stage": {
+          "type": "string"
+        },
+        "scope": {
+          "enum": [
+            "module",
+            "context"
+          ],
+          "description": "api 1.5.1 (module_evaluate): scope of the violations that stopped the plan"
+        }
+      }
+    },
+    "metric": {
+      "type": "object",
+      "required": [
+        "key",
+        "desc",
+        "unit",
+        "kind",
+        "where",
+        "sense",
+        "target"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "gm.<N|P>.*, array.*, source.*"
+        },
+        "desc": {
+          "type": "string"
+        },
+        "unit": {
+          "enum": [
+            "ohm",
+            "fF",
+            "rel"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "R",
+            "C",
+            "ratio"
+          ]
+        },
+        "where": {
+          "type": "object",
+          "required": [
+            "net",
+            "terminals"
+          ],
+          "properties": {
+            "net": {
+              "type": "string"
+            },
+            "terminals": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "sense": {
+          "enum": [
+            "min",
+            "max"
+          ]
+        },
+        "target": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "ref": {
+          "type": "object",
+          "description": "api 1.5.1: end points and method of the metric in the module test cell and in the top",
+          "required": [
+            "method",
+            "from",
+            "to",
+            "comparable"
+          ],
+          "properties": {
+            "method": {
+              "enum": [
+                "R_access",
+                "r_path",
+                "difference",
+                "c_box",
+                "c_model_coupling",
+                "ratio"
+              ]
+            },
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "object",
+              "required": [
+                "module",
+                "top"
+              ],
+              "properties": {
+                "module": {
+                  "type": "string"
+                },
+                "top": {
+                  "type": "string"
+                }
+              }
+            },
+            "comparable": {
+              "enum": [
+                "same",
+                "approx",
+                "no"
+              ],
+              "description": "same: one geometry and end points; approx: same end points, the top net has more branches; no: another end point (module values start at a test-cell pin)"
+            },
+            "note": {
+              "type": "string"
+            }
+          }
+        },
+        "target_basis": {
+          "type": "object",
+          "description": "api 1.5.1: where target comes from and which design it applies to",
+          "properties": {
+            "rule": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "formula": {
+              "type": "string"
+            },
+            "applies_to": {
+              "type": "string"
+            },
+            "note": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}
