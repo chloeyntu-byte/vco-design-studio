@@ -86,8 +86,8 @@ def _paths(a, b):
 
 def _intersects(a, b, c, d):
     # The OA drawing API can split a new wire where it crosses an existing wire.
-    return all(max(min(f, t), min(p, q)) <= min(max(f, t), max(p, q))
-               for f, t, p, q in zip(a, b, c, d))
+    return (max(min(a[0], b[0]), min(c[0], d[0])) <= min(max(a[0], b[0]), max(c[0], d[0]))
+            and max(min(a[1], b[1]), min(c[1], d[1])) <= min(max(a[1], b[1]), max(c[1], d[1])))
 
 
 def _wire(cell, net, path, bus=False):
@@ -103,22 +103,50 @@ def _label(cell, net, a, b):
     cell['labels'].append({'net': net, 'xy': list(start), 'orient': 'R90' if vertical else 'R0'})
 
 
+def _nearby_pairs(pins, limit):
+    """Return candidate pin pairs within routing distance, in stable distance order."""
+    order = sorted(range(len(pins)), key=lambda i: pins[i][1][0])
+    pairs = []
+    for k, i in enumerate(order):
+        a = pins[i][1]
+        for j in order[k + 1:]:
+            b = pins[j][1]
+            if b[0] - a[0] > limit:
+                break
+            distance = _distance(a, b)
+            if distance <= limit:
+                pairs.append((distance, min(i, j), max(i, j)))
+    return [(i, j) for _, i, j in sorted(pairs)]
+
+
 def _route(cell, sites, boxes, priority):
     """Keep nearby terminals on the same wire and label disconnected groups."""
-    occupied = []
+    occupied = defaultdict(set)
     arms = defaultdict(int)
+
+    def columns(a, b):
+        lo, hi = sorted((int(a[0] // 2), int(b[0] // 2)))
+        return range(lo, hi + 1)
+
+    def remember(a, b):
+        for col in columns(a, b):
+            occupied[col].add((a, b))
+
+    def nearby(a, b):
+        return set().union(*(occupied.get(col, ()) for col in columns(a, b)))
+
     endpoints = {p for group in sites.values() for p, _, _ in group}
     groups = defaultdict(list)
     for net, pins in sites.items():
         for point, directions, owner in pins:
             for start in directions:
                 if start not in endpoints and not any(_inside(point, start, b) for n, b in boxes.items() if n != owner) \
-                        and not any(_intersects(point, start, a, b) for a, b in occupied):
+                        and not any(_intersects(point, start, a, b) for a, b in nearby(point, start)):
                     break
             else:
                 raise ValueError('No pin escape in %s for %s at %s' % (cell['name'], net, point))
             _wire(cell, net, (point, start))
-            occupied.append((point, start))
+            remember(point, start)
             arms[point] += 1
             arms[start] += 1
             groups[net].append((point, start, not owner))
@@ -128,8 +156,10 @@ def _route(cell, sites, boxes, priority):
         parts = [[i] for i in range(len(groups[net]))]
         pins = groups[net]
         linked = []
-        pairs = sorted(combinations(range(len(pins)), 2), key=lambda pair: _distance(pins[pair[0]][1], pins[pair[1]][1]))
-        for i, j in pairs:
+        limit = 24 if cell['role'] in ('cap_unit', 'split_top') else 11
+        if cell['role'] == 'active_top' and net in ('VDD', 'VDDB', 'VSS', '0'):
+            limit = 2
+        for i, j in _nearby_pairs(pins, limit):
             u = next(p for p in parts if i in p)
             v = next(p for p in parts if j in p)
             if u is v:
@@ -137,18 +167,13 @@ def _route(cell, sites, boxes, priority):
             a, b = pins[i][1], pins[j][1]
             if arms[a] >= 3 or arms[b] >= 3:
                 continue
-            limit = 24 if cell['role'] in ('cap_unit', 'split_top') else 11
-            if cell['role'] == 'active_top' and net in ('VDD', 'VDDB', 'VSS', '0'):
-                limit = 2
-            if _distance(a, b) > limit:
-                break
             for path in _paths(a, b):
                 segs = [(f, t) for f, t in zip(path, path[1:]) if f != t]
                 if not segs or any(_inside(f, t, box) for f, t in segs for box in boxes.values()):
                     continue
                 blocked = False
                 for f, t in segs:
-                    for p, q in occupied:
+                    for p, q in nearby(f, t):
                         if not _intersects(f, t, p, q):
                             continue
                         common = {f, t} & {p, q} & {a, b}
@@ -164,7 +189,7 @@ def _route(cell, sites, boxes, priority):
                 if not blocked:
                     for edge in segs:
                         _wire(cell, net, edge)
-                    occupied.extend(segs)
+                        remember(*edge)
                     arms[a] += 1
                     arms[b] += 1
                     linked.append((i, segs))
