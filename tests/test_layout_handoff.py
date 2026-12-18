@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from vco_studio import catalog, generator, handoff, native, postcal
 from vco_studio.common import electrical_hash, read_json, write_json
-from vco_studio.layout import ctx, hier, ringfit
+from vco_studio.layout import ctx, hier, layers, ringfit
 
 
 class LayoutHandoffTests(unittest.TestCase):
@@ -51,6 +51,11 @@ class LayoutHandoffTests(unittest.TestCase):
         self.assertEqual(pdk, 'example_b')
         actual = ctx.load_rules(pdk, generated=generated)
         self.assertEqual(ringfit.magnetic_stream_layers(actual, 'coil_body'), ((203, 4),))
+        self.assertEqual(layers.layer(actual, 'ground_route'), 'M2')
+        self.assertEqual(layers.layer(actual, 'via_leg'), layers.via(actual, 'top-1', 'leg'))
+        contact = actual['taps']['ptap']['via']
+        self.assertEqual(layers.layer(actual, contact), 'TAP_CONTACT')
+        self.assertIn('TAP_CONTACT', actual['vias'])
         with self.assertRaisesRegex(ctx.PdkMismatch, 'requires demo_a'):
             ctx.rules_pdk(generated, {'pdk': 'demo_a'})
 

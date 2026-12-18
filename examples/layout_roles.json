@@ -290,6 +290,39 @@
         "value": 0.2
       },
       "array_space": 0.08
+    },
+    "diffusion": {
+      "name": "EXDIFF",
+      "kind": "diffusion",
+      "gds": [
+        140,
+        0
+      ]
+    },
+    "p_implant": {
+      "name": "EXPIMP",
+      "kind": "implant",
+      "gds": [
+        141,
+        0
+      ]
+    },
+    "contact_sub": {
+      "name": "EXCONTACT",
+      "legacy_key": "TAP_CONTACT",
+      "kind": "contact",
+      "gds": [
+        142,
+        0
+      ],
+      "lower": "diffusion",
+      "upper": "metal1",
+      "def": "EXCONTACT",
+      "cut": 0.08,
+      "space": 0.08,
+      "array_space": 0.08,
+      "enc_lower": 0.035,
+      "enc_upper": 0.035
     }
   },
   "functional": {
@@ -302,7 +335,7 @@
     "leg": [
       "metal9"
     ],
-    "via_leg": "pad_via",
+    "via_leg": "via8",
     "mim_top": "metal7",
     "mim_bottom": "metal6",
     "local_wiring": {
@@ -319,7 +352,8 @@
         "metal7"
       ],
       "range": true
-    }
+    },
+    "ground_route": "metal2"
   },
   "devices": {
     "rf_nmos": {
@@ -537,6 +571,13 @@
     "spacing": {},
     "lvs": {},
     "drc": {},
-    "taps": {}
+    "taps": {
+      "ptap": {
+        "od": "diffusion",
+        "implant": "p_implant",
+        "implant_enc": 0.25,
+        "via": "contact_sub"
+      }
+    }
   }
 }
