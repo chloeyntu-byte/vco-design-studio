@@ -4,7 +4,7 @@ import copy
 import unittest
 
 from vco_studio import catalog, graphview, lvs_cdl, native, schematic
-from vco_studio.schematic_bus import bank_bus, cdl_scalar_names, drawing_graph
+from vco_studio.schematic_bus import drawing_graph, interface_ports
 from vco_studio.schematic_order import slots
 from vco_studio.schematic_place import geometry_errors
 
@@ -72,14 +72,18 @@ class PlacementTest(unittest.TestCase):
         mid = schematic.snap((y + yy) / 2)
         broken['wires'].append({'net': 'BAD', 'pts': [[x - 1, mid], [xx + 1, mid]]})
         broken['pins'][0]['xy'][0] += 1
+        p = broken['pins'][0]
+        px, py = p['xy']
+        broken['wires'].append({'net': p['name'], 'pts': [[px - .25, py], [px + .25, py]]})
+        broken['labels'] = [lab for lab in broken['labels'] if lab['net'] != 'VSS']
         broken['wires'] += [{'net': 'A', 'pts': [[10, 10], [12, 10]]},
                             {'net': 'B', 'pts': [[11, 9], [11, 11]]}]
         next(i for i in broken['instances'] if i['name'] == 'CN')['pins']['n'] = (3, -3)
         reasons = geometry_errors(broken)
-        for cause in ('overlaps', 'crosses', 'column order', 'wire crossings', 'mirrored'):
+        for cause in ('overlaps', 'crosses', 'column order', 'wire crossings', 'mirrored', 'pin touches a wire', 'no same-name circuit label'):
             self.assertTrue(any(cause in reason for reason in reasons), reasons)
 
-    def test_width_taps_and_scalar_cdl_contract(self):
+    def test_width_taps_and_cdl_word_members(self):
         for bits in (1, 2, 4, 6, 9):
             with self.subTest(bits=bits):
                 project = catalog.default_project('class_b', 'nmos')
@@ -88,21 +92,30 @@ class PlacementTest(unittest.TestCase):
                 packed = prep['packaged']
                 before = copy.deepcopy(packed)
                 draw = drawing_graph(packed)
-                bank = next(c for c in packed['subcircuits'] if c['name'] == 'CT_MAIN')
-                vector, members = bank_bus(bank)
+                vector = 'MAIN<%d:0>' % (bits - 1) if bits > 1 else 'MAIN<0>'
+                members = {'MAIN<%d>' % bit for bit in range(bits)}
                 unit = prep['layout']['cells']['CT_MAIN']
                 self.assertEqual(set(unit['symbol']['pins']) - {'P', 'N', 'VDD', 'VSS'}, {vector})
                 child = next(i for i in draw['instances'] if i.get('master') == 'CT_MAIN')
-                self.assertEqual(child['nodes'][vector], ','.join('MAIN_B' + b[1:] for b in members))
+                self.assertEqual(child['nodes'][vector], vector)
+                top = prep['layout']['cells'][draw['name']]
+                self.assertEqual(set(top['symbol']['pins']) - {'VDC', 'VDD', 'VSS', 'OUTP', 'OUTN'}, {vector})
+                for plan in (top['schematic'], unit['schematic']):
+                    self.assertIn(vector, {p['name'] for p in plan['pins']})
+                    self.assertIn(vector, {lab['net'] for lab in plan['labels']})
                 self.assertEqual(len(unit['schematic'].get('bus_taps', {})), bits if bits > 1 else 0)
                 self.assertTrue(prep['ok'], prep['connectivity'])
                 self.assertEqual(packed, before)
-                self.assertEqual(lvs_cdl.build(packed, prep['binding']), lvs_cdl.build(before, prep['binding']))
+                cdl = lvs_cdl.parse(lvs_cdl.build(packed, prep['binding'])['text'])
+                for name in ('VCO_DUT', 'VCO_DUT_CT_MAIN'):
+                    self.assertEqual({p for p in cdl[name]['ports'] if '<' in p}, members)
+                self.assertEqual(set(prep['names']['control_bit_aliases'][''].values()), members)
+                self.assertIn(vector, prep['names']['cells'][0]['oa_ports'])
                 if bits == 4:
                     sql, expected, *_ = native.build_script_layout(packed, prep['layout'], prep['binding'],
                                                                    {'cell': 'VCO', 'library': 'TEST'}, '.')
                     self.assertIn('0.0625 0.0625 0.0625', sql)
-                    self.assertIn(['VCO', 'CT_MAIN', vector, 'MAIN_B3,MAIN_B2,MAIN_B1,MAIN_B0'], expected)
+                    self.assertIn(['VCO', 'CT_MAIN', vector, vector], expected)
 
     def test_tail_segments_place_inverter_above_switch_and_resistors(self):
         devices = [{'name': name} for name in ('R0_0', 'MSW0', 'I0', 'R1_0', 'R1_1', 'MSW1', 'I1')]
@@ -112,11 +125,21 @@ class PlacementTest(unittest.TestCase):
             self.assertLess(position['R%d_0' % k][0], position['MSW%d' % k][0])
         self.assertLess(position['MSW0'][1], position['MSW1'][1])
 
-    def test_aux_and_tail_local_aliases(self):
+    def test_aux_and_tail_interfaces_and_cdl_brackets(self):
         for name, vector in [('CT_AUX', 'AUX<1:0>'), ('TR_N', 'TAIL<1:0>'), ('TR_P', 'TAIL<1:0>')]:
             cell = {'name': name, 'ports': [{'name': p} for p in ['B1', 'B0']]}
-            self.assertEqual(bank_bus(cell)[0], vector)
-        native_cdl = '.SUBCKT TOP MAIN_B0\nX1 MAIN_B0 / TOP_CT_MAIN\n.ENDS\n.SUBCKT TOP_CT_MAIN MAIN<0>\n*.PININFO MAIN<0>:I\n.ENDS\n'
-        parsed = lvs_cdl.parse(cdl_scalar_names(native_cdl, {'TOP_CT_MAIN': {'MAIN<0>': 'B0'}}))
-        self.assertEqual(parsed['TOP']['ports'], ['MAIN_B0'])
-        self.assertEqual(parsed['TOP_CT_MAIN']['ports'], ['B0'])
+            self.assertEqual([p['name'] for p in interface_ports(cell)], [vector])
+        parsed = lvs_cdl.parse('.SUBCKT TOP MAIN[0]\nX1 MAIN[0] / TOP_CT_MAIN\n.ENDS\n'
+                               '.SUBCKT TOP_CT_MAIN MAIN<0>\n*.PININFO MAIN<0>:I\n.ENDS\n')
+        self.assertEqual(parsed['TOP']['ports'], ['MAIN<0>'])
+        self.assertEqual(parsed['TOP_CT_MAIN']['ports'], ['MAIN<0>'])
+
+    def test_split_top_and_active_share_control_words(self):
+        prep = schematic.prepare('class_b', 'nmos', logical_split_cell='VCO')
+        graph = graphview.from_prepared('class_b', 'nmos', prep)
+        word = 'MAIN<3:0>'
+        for name in (graph['top'], 'ACTIVE', 'CT_MAIN'):
+            plan = graphview.layout_cell(graph['cells'][name], graph['layout'], graph['cells'])['plan']
+            self.assertEqual([p['name'] for p in plan['pins'] if p['name'].startswith('MAIN')], [word])
+            self.assertIn(word, {label['net'] for label in plan['labels']})
+            self.assertEqual(geometry_errors(plan), [])

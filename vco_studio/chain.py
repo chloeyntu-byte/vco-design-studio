@@ -956,6 +956,8 @@ def schematic(flow, skip=False, timeout_s=1800):
           'open_command': (receipt.get('workspace_entry') or {}).get('open_command'),
           'model_overrides': overrides, 'warnings': receipt.get('warnings'),
           'elapsed_s': r['elapsed_s']}
+    if 'control_ports' in receipt:
+        sr.update(control_ports=receipt['control_ports'], control_bit_aliases=receipt['control_bit_aliases'])
     if receipt.get('measurement_points'):
         sr['measurement_points'] = receipt['measurement_points']
     cs['schematic_receipt'] = sr
@@ -1154,7 +1156,7 @@ def tb(flow, skip=False, tb_level='auto', codes='ends', offsets=None):
     maestro_lcv = {'lib': tblib, 'cell': 'VCO_TB', 'view': 'maestro', 'test': 'HB_OSCILLATOR'}
     common = dict(dut=dut, workspace=str(ws), cds_lib=str(cds), library_path=str(ws / 'oa' / tblib), maestro=maestro_lcv)
     try:
-        # DUT output pins are already wired to these points by the native schematic.
+        # The native DUT exposes these measurement nets as output pins.
         measurement = sr.get('measurement_points') or {}
         output_nodes = [measurement.get(port, {}).get('testbench_node', '/' + port) for port in ('OUTP', 'OUTN')]
         if tb_level == 'L-c':
@@ -1169,6 +1171,8 @@ def tb(flow, skip=False, tb_level='auto', codes='ends', offsets=None):
                 kw['delivery'] = delivery_options(pts, offsets, few=[p['registers']['main']['value'] for p in _tb_codes(pts, spec, 'ends')],
                                                   tail_map=tail_map, frequency_guess_hz=float(guess_ghz) * 1e9)
             spec_tb = tbgen.from_design_lab(str(cdir), completeness=tb_level, **kw)
+        from .tb_launch import apply_native_control_ports
+        apply_native_control_ports(spec_tb, sr)
         if measurement:
             spec_tb['source']['measurement_points'] = measurement
     except Exception as exc:  # noqa: BLE001 - a tbgen refusal is a blocked step with its message

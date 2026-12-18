@@ -408,6 +408,12 @@ def build_profile(generated_dir, run_root, variant=None, interface=None, cell=DE
         'contract': dict(CONTRACT_FIELDS),
         'freeze': freeze_state(facts['generated_dir']),
     }
+    from .schematic_bus import control_ports, member_aliases
+
+    graph_path = Path(facts['generated_dir']) / 'graph.json'
+    if graph_path.is_file():
+        graph = _read(graph_path)
+        profile['design'].update(control_ports=control_ports(graph), control_bit_aliases=member_aliases(graph))
     sel = passive_selection(facts['project'])
     if sel:
         # docs/PASSIVE.md: the Studio's magnetic structure choice; ``switch`` is a ``--passive-switch`` document

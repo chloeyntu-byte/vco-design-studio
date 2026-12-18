@@ -50,3 +50,14 @@ to select logical split even when the generated directory contains an interface.
 
 A per-magnet hand-off uses `ds.flux_handoff.v1` and carries the realized magnetic design, technology identity,
 work library, leg lengths, port roles and EM frequency hint. See [Passive models](PASSIVE.md).
+
+## Control ports
+
+The external TOP and Active_TOP schematic and symbol interfaces use one OA port per register word they carry,
+such as `MAIN<3:0>`. Source CDL and native netlists expand that port to `MAIN<3>` through `MAIN<0>`. The RCopt
+profile records the member order in `design.control_ports` and the Studio Spectre-to-CDL name mapping in
+`design.control_bit_aliases`. See [Naming](NAMING.md) for the array-local names and single-bit form.
+
+Flux connection points describe winding contacts, feeds, outputs and the shield return. Register words connect at
+the schematic TOP and Active_TOP boundary. The Flux magnetic port order still follows the physical connection
+points.

@@ -3,6 +3,7 @@ from functools import lru_cache
 import re
 
 from . import naming
+from .schematic_bus import interface_ports, member_aliases
 from .common import ROOT, read_json
 
 # register bits of the tail-resistor array (tailres.py): TAIL_B<k> (v1 tail_B<k>); not a bank register, so not in
@@ -60,6 +61,7 @@ def build_names(graph, packaged, spec, binding, family, variant, top='VCO_DUT'):
     net_roles = _roles()['nets']
     classified = {}
     cells, instances, black_box_ports = {}, [], []
+    bit_aliases = {}
     series = {}
     for cap in graph.get('fabrication', {}).get('fixed_caps', {}).get('caps', []):
         if cap['scheme'] == 'back_to_back_series':
@@ -136,9 +138,13 @@ def build_names(graph, packaged, spec, binding, family, variant, top='VCO_DUT'):
     def walk(sub, path='', parents=None, up=None):
         suffix = sub['name'] if path else ''
         ports = [p['name'] for p in sub['ports']]
+        aliases = member_aliases(sub)
         if suffix not in cells:
+            bit_aliases[suffix] = aliases
             cells[suffix] = {'suffix': suffix, 'graph': graph_cells.get(suffix) if path else graph['name'],
-                             'ports': ports, 'port_directions': {p: direction(suffix, p) for p in ports}}
+                             'ports': [aliases.get(p, p) for p in ports],
+                             'oa_ports': [p['name'] for p in interface_ports(sub)],
+                             'port_directions': {aliases.get(p, p): direction(suffix, p) for p in ports}}
         local = dict.fromkeys(ports)
         for inst in sub['instances']:
             local.update(dict.fromkeys(inst['nodes'].values()))
@@ -183,7 +189,14 @@ def build_names(graph, packaged, spec, binding, family, variant, top='VCO_DUT'):
     port_rows = [dict(name=p['name'], dir=direction('', p['name']),
                       **{k: classified['', p['name']][k] for k in ('class', 'semantic')})
                  for p in packaged['ports']]
-    net_names = {name for _, name in classified}
+    for row in port_rows:
+        row['name'] = bit_aliases[''].get(row['name'], row['name'])
+    paths = {i['packaged']: i['cell'] for i in instances if 'cell' in i}
+    for (path, name), row in classified.items():
+        if name in (aliases := bit_aliases[paths.get(path, '')]):
+            row['name'] = aliases[name]
+            row['aliases'] = list(dict.fromkeys([name, *row['aliases']]))
+    net_names = {row['name'] for row in classified.values()}
     pairs = []
     for a, b in _roles()['pairs']:
         scope = 'bank_diff' if a.startswith('BOT_') else 'top'
@@ -192,7 +205,8 @@ def build_names(graph, packaged, spec, binding, family, variant, top='VCO_DUT'):
         if a in net_names and b in net_names:
             pairs.append([a, b])
     return {'schema': 'vco.names.v2', 'naming': naming.version(graph), 'family': family, 'variant': variant,
-            'top': top, 'ports': port_rows, 'nets': list(classified.values()), 'pairs': pairs,
+            'top': top, 'ports': port_rows, 'control_bit_aliases': {k: v for k, v in bit_aliases.items() if v},
+            'nets': list(classified.values()), 'pairs': pairs,
             'cells': list(cells.values()), 'instances': instances, 'black_box_ports': black_box_ports}
 
 

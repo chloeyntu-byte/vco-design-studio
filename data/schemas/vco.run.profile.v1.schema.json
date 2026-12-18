@@ -29,7 +29,11 @@
       "type": "object",
       "required": ["generated_dir"],
       "properties": {"generated_dir": {"type": "string"}, "graph_hash": {"type": ["string", "null"]},
-                     "pdk": {"type": ["string", "null"], "description": "PDK registry id of the design (vco_studio/pdkreg.py)"}}
+                     "pdk": {"type": ["string", "null"], "description": "PDK registry id of the design (vco_studio/pdkreg.py)"},
+                     "control_ports": {"type": "object", "description": "OA control port to ordered CDL members, MSB first",
+                                       "additionalProperties": {"type": "array", "items": {"type": "string"}}},
+                     "control_bit_aliases": {"type": "object", "description": "DS Spectre control net to OA/CDL member name",
+                                             "additionalProperties": {"type": "string"}}}
     },
     "layout": {
       "type": "object",

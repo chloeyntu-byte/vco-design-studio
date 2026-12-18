@@ -1349,8 +1349,18 @@ def adapt_symbol_bits(sym, ports):
 
     The drawn bit column (position of the first bit pin, pitch, stub direction) is kept;
     other pins are left untouched and the column skips their positions."""
-    have = sorted([p for p in sym['pins'] if BIT_RE.match(p)], key=_bit_order)
-    want = sorted([p for p in ports if BIT_RE.match(p)], key=_bit_order)
+    from .schematic_bus import BIT, BUS
+
+    def controls(names):
+        order = []
+        for name in names:
+            match = BIT_RE.fullmatch(name) or BIT.fullmatch(name) or BUS.fullmatch(name)
+            if match:
+                order.append((*_bit_order(match[1] + '_B' + match[2]), name))
+        return [name for _, _, name in sorted(order)]
+
+    have = controls(sym['pins'])
+    want = controls(ports)
     if have == want:
         return sym
     s = copy.deepcopy(sym)
@@ -1414,6 +1424,7 @@ def cell_symbol(sub, spec):
             s = sym_cross_pair(**sym.get('args', {}))
         elif kind == 'box':
             s = symbol_box(sub['name'], {k: tuple(v) for k, v in sym['pins'].items()}, sym.get('title'), sym.get('w'), sym.get('h'), sym.get('glyph'))
+            s = adapt_symbol_bits(s, ports)
         else:
             raise ValueError('Unknown symbol generator ' + kind)
     elif sub['name'] in ('CT_MAIN', 'CT_AUX'):
@@ -1830,9 +1841,6 @@ def _ports_left(cell, sub, x, y0):
     for k, p in enumerate(sub['ports']):
         xy = [snap(x), snap(y0 - 0.375 * k)]
         cell['pins'].append({'name': p['name'], 'xy': xy, 'direction': p.get('direction', 'inputOutput')})
-        q = [snap(x + 0.5), xy[1]]
-        cell['wires'].append({'net': p['name'], 'pts': [xy, q], 'auto': True})
-        cell['labels'].append({'net': p['name'], 'xy': q})
 
 
 def template_inductor(sub, binding, geo):
@@ -1948,11 +1956,10 @@ def _split_symbols(top, masters):
 
 def build_layout(packaged, full_spec, binding, geometry=None):
     """Symbols + schematic layout for every cell of a packaged graph."""
-    from .schematic_bus import bank_bus, drawing_graph
+    from .schematic_bus import BIT, BUS, drawing_graph
     from .schematic_order import cell_role, port_side
     from .schematic_place import arrange_labels, instance_bounds, place
 
-    original = {sub['name']: sub for sub in packaged['subcircuits']}
     packaged = drawing_graph(packaged)
     geo = copy.deepcopy(geometry) if geometry is not None else copy.deepcopy(master_symbols())
     shapes_by_key = {k: v.get('shapes', []) for k, v in geo.items()}
@@ -1965,7 +1972,7 @@ def build_layout(packaged, full_spec, binding, geometry=None):
     for sub in packaged['subcircuits']:
         if sub['name'] in split_symbols:
             sym = split_symbols[sub['name']]
-        elif bank_bus(original[sub['name']]):
+        elif any(BIT.fullmatch(p['name']) or BUS.fullmatch(p['name']) for p in sub['ports']):
             pins = {}
             for port in sub['ports']:
                 side = 'L' if port_side(port, cell_role(sub, {})) == 'left' else 'R'
@@ -2014,6 +2021,9 @@ def build_layout(packaged, full_spec, binding, geometry=None):
     return {'top': packaged['name'], 'cells': cells, 'shapes': shapes_by_key}
 
 
+DRAWING_SCHEMA = 'vco.schematic-drawing.v2'
+
+
 def drawing_record(layout):
     """Serialize the drawing, including the point-keyed bus tap map."""
     cells = {}
@@ -2022,7 +2032,7 @@ def drawing_record(layout):
         if 'bus_taps' in plan:
             plan['bus_taps'] = list(plan['bus_taps'].items())
         cells[name] = dict(cell, schematic=plan)
-    return dict(layout, cells=cells)
+    return dict(layout, cells=cells, schema=DRAWING_SCHEMA)
 
 
 def restore_drawing(record):
@@ -2038,7 +2048,7 @@ def restore_drawing(record):
 
 def name_all_nets(cell):
     """Every wired net gets at least one label so OA keeps the graph net name."""
-    have = {lab['net'] for lab in cell['labels']} | {p['name'] for p in cell['pins']}
+    have = {lab['net'] for lab in cell['labels']}
     for w in cell['wires']:
         net = w.get('net')
         if net is None or net in have:

@@ -798,9 +798,12 @@ def _postsim(root, state, freeze, candidate, directory, project, codes, netlist,
     graph = read_json(directory / 'graph.json')
     expected_name = graph['name']
     top = top or expected_name
+    from .schematic_bus import member_name, netlist_member
+
     pins = [p['name'] for p in graph['ports']]
     actual = _subckts(text)
-    if top != expected_name or actual.get(top) != pins:
+    actual_members = [member_name(netlist_member(pin)) for pin in actual.get(top, ())]
+    if top != expected_name or actual_members != [member_name(pin) for pin in pins]:
         raise ValueError('Extracted top/port mismatch: expected %s %s; selected %s %s; available %s' %
                          (expected_name, pins, top, actual.get(top), sorted(actual)))
     # External includes need an explicit, portable extraction snapshot. Reject ambiguous dependencies.

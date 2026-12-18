@@ -13,7 +13,7 @@ Maestro prepares HB and HBNOISE with frequency, phase noise and per-supply power
 | `dut` | Required object with OA `lib`, `cell`, `view` and optional `symbol_view` (defaults to `symbol`). |
 | `maestro` | Required object with `lib` (the DUT work library), a distinct `cell`, `view` set to `maestro`, and `test`. The Studio suggests `<DUT>_TB`. |
 | `ports` | Required list of scalar `name`, `net`, `direction` and `role` objects. Roles are `supply`, `ground`, `output_p`, `output_n`, `bias`, `control`, `register`, `external`, `unused` and `unknown`. Assign an explicit role to every port. Ground uses net `0`. L-c requires one positive and one negative output net. |
-| `buses` | Optional list of original OA bus names such as `MAIN<3:0>`. Include each expanded member in `ports`. The generator restores the original OA terminal and connects members in declared bus order. |
+| `buses` | Optional list of original OA bus names such as `MAIN<3:0>`. Include each expanded member in `ports`. The Studio sends one entry per multi-bit register word. The generator creates one DUT terminal connection for each entry. |
 | `supplies`, `controls` | `supplies` is required and `controls` defaults to an empty list. Driver objects use `name`, `positive`, `negative`, `value` (a numeric string or a variable name), plus `domain` for a supply or `kind` (`voltage` or `current`) for a control. List the core rail first for oscillator initial conditions. |
 | `registers` | Optional objects with `name`, `width`, `members_lsb_first`, `code_variable`, `vdd`, `vss`, `implementation` (`veriloga`) and optional `invert`. Members name fixture nets. |
 | `variables`, `temperature_c` | Required numeric design variables, including an integer default for each code variable. Temperature defaults to 27 °C. |
@@ -22,6 +22,11 @@ Maestro prepares HB and HBNOISE with frequency, phase noise and per-supply power
 | `corners` | Optional list of objects with `name`, `variables` and optional `enabled`. |
 | `lock_command` | Optional site wrapper argv prefix. The Studio resolves `{library}` in its `sim_lock_command` before writing this field. The generator serializes work-library writes with an advisory lock on the mapped directory. |
 | `delivery` | Optional L-e CLI options. The editor generates L-c. |
+
+For a four-bit MAIN word the request sends `"buses": ["MAIN<3:0>"]`, member rows in `ports`, and
+`"members_lsb_first": ["MAIN<0>", "MAIN<1>", "MAIN<2>", "MAIN<3>"]` on `REG_main`. The DUT is wired in the
+order of its OA bus while the register driver codes count from bit 0. AUX and TAIL follow the same convention.
+A one-bit word uses a single member row, for example `MAIN<0>`.
 
 With a selected work library, use **Advanced tools → Open VCO TB Generator** in the Studio or run:
 
