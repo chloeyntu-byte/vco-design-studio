@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Open VCO TB Generator from Advanced tools or `launch tb`. The work-library handoff carries the
+  generated DUT interface, default operating point and register values. Edit the test conditions in the
+  generator and keep design frequency in Studio.
+
 ## v1.2.4
 
 - Design tuning arrays show the active device parameter names and unit values. Explicit parameter choices apply

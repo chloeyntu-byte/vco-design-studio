@@ -3,7 +3,7 @@
 Nothing here is needed to generate the circuit: the testbench (tb.scs) is written by Generate. The page groups the
 tools (static analysis without a simulator, testbench export, simulator measurements), gives each a one-line purpose,
 and keeps the result / receipt box visible (diagnostics and PDK discovery also write there). The Studio attributes
-the rest of ui.py uses: ``tools_page``, ``tool_buttons``, ``tb_level``, ``opt_*``, ``ac_*``, ``artifacts``,
+the rest of ui.py uses: ``tools_page``, ``tool_buttons``, ``opt_*``, ``ac_*``, ``artifacts``,
 ``advanced_body``, ``set_advanced_open``.
 """
 from __future__ import annotations
@@ -23,7 +23,8 @@ GROUPS = (
                                            'measured AC result'),
     )),
     ('Testbench export', (
-        ('isf', 'Build VCO testbench', 'DUT and testbench for the ISF Explorer; levels L-a…L-d set the completeness'),
+        ('tbgen', 'Open VCO TB Generator', 'Create the oscillator schematic, config and Maestro views in the work library'),
+        ('isf', 'Open ISF Explorer', 'Prepare the DUT and ISF testbench for device selection'),
     )),
     ('Simulator measurements (your Spectre installation)', (
         ('simulate', 'Measure HB and noise', 'one HB and phase-noise run at the current main / aux codes'),
@@ -48,7 +49,6 @@ def build(app, notebook):
     body = ttk.Frame(page)
     app.advanced_body = body
     app.tool_buttons = []
-    app.tb_level = tk.StringVar(value='L-d')
     app.opt_parameter = tk.StringVar(value='core_width_scale')
     app.opt_low, app.opt_high, app.opt_budget = tk.StringVar(value='0.9'), tk.StringVar(value='1.1'), tk.StringVar(value='4')
     app.ac_bank, app.ac_codes = tk.StringVar(value='main'), tk.StringVar(value='0,15')
@@ -65,13 +65,7 @@ def build(app, notebook):
             ttk.Label(group, text=purpose, foreground=fw.DIM).grid(row=row, column=1, sticky='w', padx=(12, 0))
             row += 1
             extra = ttk.Frame(group)
-            if tool == 'isf':
-                ttk.Label(extra, text='Testbench level').pack(side='left')
-                ttk.Combobox(extra, textvariable=app.tb_level, state='readonly', width=6,
-                             values=('L-a', 'L-b', 'L-c', 'L-d')).pack(side='left', padx=8)
-                ttk.Label(extra, text='DUT export / TB fixture / oscillator test / ISF Explorer',
-                          foreground=fw.DIM).pack(side='left')
-            elif tool == 'bank_ac':
+            if tool == 'bank_ac':
                 ttk.Label(extra, text='Bank').pack(side='left')
                 app.ac_bank_box = ttk.Combobox(extra, textvariable=app.ac_bank, values=['main'], state='readonly', width=7)
                 app.ac_bank_box.pack(side='left', padx=4)
