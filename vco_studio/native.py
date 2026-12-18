@@ -301,6 +301,15 @@ def verify_netlist(path, graph, binding, mapping, names=None, model_overrides=Fa
             name,nets,model,params=match.groups()
             values=dict(re.findall(r'(\w+)\s*=\s*(\([^)]*\)|[^\s]+)',params or ''))
             actual[current][name]={'nets':(nets or '').split(),'model':model,'parameters':values}
+    from .schematic_bus import scalar_aliases
+    for cell, aliases in scalar_aliases(graph, mapping).items():
+        def scalar(net):
+            return aliases.get(net.replace('\\', ''), net)
+
+        if cell in headers:
+            headers[cell] = [scalar(net) for net in headers[cell]]
+        for row in actual.get(cell, {}).values():
+            row['nets'] = [scalar(net) for net in row['nets']]
     name_sets = {}
     if names and names['naming'] == 'v2':
         from .names_table import cell_nets
@@ -897,6 +906,9 @@ def _fit_audit_script(lib, cells, out):
 def build_script_layout(packaged, layout, binding, target, folder):
     """SKILL for a packaged graph + layout (schematic.build_layout)."""
     from .schematic import _on_segment
+    from .schematic_bus import drawing_graph
+
+    packaged = drawing_graph(packaged)
     lib, top = _name(target['library']), _name(target['cell'])
     graphs = _graphs(packaged)
     mapping = {g['name']: (top if g is packaged else top + '_' + _name(g['name'])) for g in graphs}
@@ -953,19 +965,23 @@ def build_script_layout(packaged, layout, binding, target, folder):
         segs = []
         for w in lay['wires']:
             for a, c in zip(w['pts'], w['pts'][1:]):
-                segs.append((a, c))
-        for k, (a, c) in enumerate(segs):
-            body += 'w%d=car(schCreateWire(cv "draw" "full" list(%s %s) 0.0625 0.0625 0.0))\nunless(w%d error("Wire creation failed"))\n' % (k, _pt(a), _pt(c), k)
+                segs.append((a, c, w))
+        for k, (a, c, w) in enumerate(segs):
+            width = '0.0625' if w.get('bus') else '0.0'
+            body += ('w%d=car(schCreateWire(cv "draw" "full" list(%s %s) 0.0625 0.0625 %s))\n'
+                     'unless(w%d error("Wire creation failed"))\n') % (k, _pt(a), _pt(c), width, k)
         for lab in lay['labels']:
-            k = next((k for k, (a, c) in enumerate(segs) if _on_segment(tuple(lab['xy']), tuple(a), tuple(c))), None)
+            k = next((k for k, (a, c, w) in enumerate(segs) if w.get('net') == lab['net'] and
+                      _on_segment(tuple(lab['xy']), tuple(a), tuple(c))), None)
             if k is None:
                 raise ValueError('Label %s not on a wire in %s' % (lab['net'], cell))
             net = 'gnd!' if lab['net'] == '0' else lab['net']
-            body += 'l=schCreateWireLabel(cv w%d %s %s %s %s "stick" %s nil)\n' % (
-                k, _pt(lab['xy']), sq(net), sq(lab.get('just', 'lowerLeft')),
-                sq(lab.get('orient', 'R0')), _f(lab.get('h', 0.0625)))
-            if lab.get('hidden'):
+            xy, just, orient, height = _pt(lab['xy']), sq(lab.get('just', 'lowerLeft')), sq(lab.get('orient', 'R0')), _f(lab.get('h', 0.0625))
+            body += 'l=schCreateWireLabel(cv w%d %s %s %s %s "stick" %s nil)\n' % (k, xy, sq(net), just, orient, height)
+            if lab.get('hidden') or lab.get('display'):
                 body += 'l~>isVisible=nil\n'
+            if lab.get('display'):
+                body += 'dbCreateLabel(cv list("annotate" "drawing") %s %s %s %s "stick" %s)\n' % (xy, sq(lab['display']), just, orient, height)
         for p in lay['pins']:
             body += 'unless(schCreatePin(cv iopinMaster %s %s nil %s %s) error("Cannot create pin %s"))\n' % (
                 sq(p['name']), sq(p.get('direction', 'inputOutput')), _pt(p['xy']), sq(p.get('orient', 'R0')), p['name'])
@@ -1100,9 +1116,19 @@ def _export_aucdl(folder, workspace, binding, packaged, names, target, profile, 
     if run['exit_code'] or not netlist.is_file():
         raise RuntimeError('Native auCdl netlisting failed: ' + str(folder / 'stdout.log'))
     boxes = [b['cell'] for b in source['black_boxes']]
-    connectivity = compare(expected, netlist, boxes)
-    net_names = verify_names(netlist.read_text(), names)
-    return {'path': str(netlist), 'sha256': sha256(netlist), 'devices': connectivity, 'names': net_names}
+    from .schematic_bus import cdl_scalar_names, scalar_aliases
+    mapping = {g['name']: target['cell'] if g is packaged else target['cell'] + '_' + g['name']
+               for g in _graphs(packaged)}
+    raw = netlist.read_text()
+    canonical = cdl_scalar_names(raw, scalar_aliases(packaged, mapping))
+    comparison = netlist
+    if canonical != raw:
+        comparison = folder / 'native-scalar.cdl'
+        comparison.write_text(canonical)
+    connectivity = compare(expected, comparison, boxes)
+    net_names = verify_names(canonical, names)
+    return {'path': str(netlist), 'sha256': sha256(netlist), 'comparison_path': str(comparison),
+            'devices': connectivity, 'names': net_names}
 
 def _require_no_errors(markers):
     errors = [m for m in markers if m.split('\t')[2].strip('"').lower() in ('error', 'criticalerror', 'fatal')]
@@ -1441,7 +1467,8 @@ def _export_layout(prep, target, folder, execute, cancel_event):
     try:
         Path(libpath).parent.mkdir(parents=True, exist_ok=True)
         receipt['build'] = run_skill(workspace, body, folder / 'build-worker', profile, cancel_event=cancel_event, timeout=900)
-        receipt['readback'] = _verify_readback(folder, expected, packaged, mapping)
+        from .schematic_bus import drawing_graph
+        receipt['readback'] = _verify_readback(folder, expected, drawing_graph(packaged), mapping)
         rows = (folder / 'connectivity.tsv').read_text().splitlines()
         markers = [row for row in rows if row.startswith('MARKER\t')]
         receipt['check_markers'] = markers

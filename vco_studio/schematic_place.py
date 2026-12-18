@@ -1,0 +1,365 @@
+"""Geometry-aware placement and local wiring for generated schematics."""
+
+from collections import defaultdict
+from itertools import combinations
+
+from . import schematic as sch
+from .schematic_order import port_side, slots
+
+
+def _bounds(points):
+    x, y = zip(*points)
+    return min(x), min(y), max(x), max(y)
+
+
+def _turned(box, orient):
+    x0, y0, x1, y1 = box
+    return _bounds([sch.orient_point(orient, x, y) for x in (x0, x1) for y in (y0, y1)])
+
+
+def instance_bounds(item, geo, shapes):
+    """Return the transformed master bounds for a placed instance."""
+    box = _turned(sch._bbox_of(item['master'], geo, shapes), item['orient'])
+    x, y = item['xy']
+    return x + box[0], y + box[1], x + box[2], y + box[3]
+
+
+def _inside(a, b, box):
+    x0, y0, x1, y1 = box
+    if a[0] == b[0]:
+        return x0 < a[0] < x1 and max(min(a[1], b[1]), y0) < min(max(a[1], b[1]), y1)
+    return y0 < a[1] < y1 and max(min(a[0], b[0]), x0) < min(max(a[0], b[0]), x1)
+
+
+def _overlap(a, b):
+    return max(a[0], b[0]) < min(a[2], b[2]) and max(a[1], b[1]) < min(a[3], b[3])
+
+
+def _orientation(inst, role, pins, box):
+    name = inst['name']
+    if role == 'cap_unit':
+        if name == 'INV':
+            ends = {'IN': 'top', 'OUT': 'bottom'}
+        elif name == 'MSW' and {'d', 'g', 's'} <= pins.keys():
+            uses = {'BOT_P': 'left', 'BOT_N': 'right', 'RTN': 'right'}
+            ends = {'g': 'top', **{t: uses[n] for t, n in inst['nodes'].items() if t in ('s', 'd') and n in uses}}
+        elif name in ('CP', 'CN'):
+            ends = {'p': 'left' if name == 'CP' else 'right', 'n': 'right' if name == 'CP' else 'left'}
+        elif name in ('RBP', 'RBN'):
+            ends = {'p': 'top', 'n': 'bottom'}
+        else:
+            return 'R0'
+    elif role == 'gm' and 'g' in pins:
+        ends = {'g': 'right' if inst['nodes'].get('d') in ('DP', 'OUTP') else 'left'}
+        ends['d'] = 'top' if inst['role'] == 'nmos' else 'bottom'
+    else:
+        return 'R0'
+
+    def score(orient):
+        x0, y0, x1, y1 = _turned(box, orient)
+        cost = 0
+        for term, side in ends.items():
+            if term in pins:
+                x, y = sch.orient_point(orient, *pins[term])
+                cost += {'left': x - x0, 'right': x1 - x, 'top': y1 - y, 'bottom': y - y0}[side]
+        return cost
+
+    return min(sch.ORIENTS, key=score)
+
+
+def _distance(a, b):
+    return abs(a[0] - b[0]) + abs(a[1] - b[1])
+
+
+def _paths(a, b):
+    """Shortest Manhattan options first, followed by nearby channel offsets."""
+    ax, ay = a
+    bx, by = b
+    yield (a, (ax, by), b)
+    yield (a, (bx, ay), b)
+    for delta in (0, .5, -.5, 1, -1, 1.5, -1.5):
+        x = sch.snap((ax + bx) / 2 + delta)
+        y = sch.snap((ay + by) / 2 + delta)
+        yield (a, (x, ay), (x, by), b)
+        yield (a, (ax, y), (bx, y), b)
+
+
+def _intersects(a, b, c, d):
+    # The OA drawing API can split a new wire where it crosses an existing wire.
+    return all(max(min(f, t), min(p, q)) <= min(max(f, t), max(p, q))
+               for f, t, p, q in zip(a, b, c, d))
+
+
+def _wire(cell, net, path, bus=False):
+    wire = {'net': net, 'pts': [list(p) for p in path]}
+    if bus or ',' in net:
+        wire['bus'] = True
+    cell['wires'].append(wire)
+
+
+def _label(cell, net, a, b):
+    vertical = a[0] == b[0]
+    start = min(a, b)
+    cell['labels'].append({'net': net, 'xy': list(start), 'orient': 'R90' if vertical else 'R0'})
+
+
+def _route(cell, sites, boxes, priority):
+    """Keep nearby terminals on the same wire and label disconnected groups."""
+    occupied = []
+    arms = defaultdict(int)
+    endpoints = {p for group in sites.values() for p, _, _ in group}
+    groups = defaultdict(list)
+    for net, pins in sites.items():
+        for point, directions, owner in pins:
+            for start in directions:
+                if start not in endpoints and not any(_inside(point, start, b) for n, b in boxes.items() if n != owner) \
+                        and not any(_intersects(point, start, a, b) for a, b in occupied):
+                    break
+            else:
+                raise ValueError('No pin escape in %s for %s at %s' % (cell['name'], net, point))
+            _wire(cell, net, (point, start))
+            occupied.append((point, start))
+            arms[point] += 1
+            arms[start] += 1
+            groups[net].append((point, start, not owner))
+
+    for net in sorted(groups, key=priority):
+        # Join the closest existing groups while keeping labels available for long/disconnected routes.
+        parts = [[i] for i in range(len(groups[net]))]
+        pins = groups[net]
+        linked = []
+        pairs = sorted(combinations(range(len(pins)), 2), key=lambda pair: _distance(pins[pair[0]][1], pins[pair[1]][1]))
+        for i, j in pairs:
+            u = next(p for p in parts if i in p)
+            v = next(p for p in parts if j in p)
+            if u is v:
+                continue
+            a, b = pins[i][1], pins[j][1]
+            if arms[a] >= 3 or arms[b] >= 3:
+                continue
+            limit = 24 if cell['role'] in ('cap_unit', 'split_top') else 11
+            if cell['role'] == 'active_top' and net in ('VDD', 'VDDB', 'VSS', '0'):
+                limit = 2
+            if _distance(a, b) > limit:
+                break
+            for path in _paths(a, b):
+                segs = [(f, t) for f, t in zip(path, path[1:]) if f != t]
+                if not segs or any(_inside(f, t, box) for f, t in segs for box in boxes.values()):
+                    continue
+                blocked = False
+                for f, t in segs:
+                    for p, q in occupied:
+                        if not _intersects(f, t, p, q):
+                            continue
+                        common = {f, t} & {p, q} & {a, b}
+                        if common and not any(sch._on_segment(other, f, t)
+                                              for other in (p, q) if other not in common) \
+                                and not any(sch._on_segment(other, p, q)
+                                            for other in (f, t) if other not in common):
+                            continue
+                        blocked = True
+                        break
+                    if blocked:
+                        break
+                if not blocked:
+                    for edge in segs:
+                        _wire(cell, net, edge)
+                    occupied.extend(segs)
+                    arms[a] += 1
+                    arms[b] += 1
+                    linked.append((i, segs))
+                    u.extend(v)
+                    parts.remove(v)
+                    break
+        for part in parts:
+            if any(pins[i][2] for i in part):
+                continue
+            edges = [edge for i, links in linked if i in part for edge in links]
+            edge = max(edges, key=lambda e: _distance(*e), default=pins[part[0]][:2])
+            _label(cell, net, *edge)
+
+
+def _pin_escapes(point, box):
+    x, y = point
+    x0, y0, x1, y1 = box
+    targets = [(sch.snap(x0 - .3125), y), (sch.snap(x1 + .3125), y),
+               (x, sch.snap(y0 - .3125)), (x, sch.snap(y1 + .3125))]
+    return sorted(targets, key=lambda p: _distance(point, p))
+
+
+def place(cell, binding, geo, shapes, role, masters, floating=()):
+    """Place centred roles with clearance measured from the actual master geometry."""
+    places = slots(cell['instances'], role, masters)
+    items = []
+    for inst in cell['instances']:
+        key = sch._master_key(inst, binding)
+        local = sch._mk(inst, binding, geo, (0, 0))
+        box = sch._bbox_of(key, geo, shapes)
+        orient = _orientation(inst, role, local['pins'], box)
+        items.append((inst, orient, _turned(box, orient)))
+    width = max([b[2] - b[0] for _, _, b in items] or [1]) + (1.5 if role == 'cap_unit' else 2.75)
+    heights = defaultdict(float)
+    for inst, _, box in items:
+        row = places[inst['name']][1]
+        heights[row] = max(heights[row], box[3] - box[1])
+    centres = {}
+    y, previous = 0, 0
+    for row in sorted(heights):
+        if centres:
+            y -= 1.75 + (previous + heights[row]) / 2
+        centres[row] = y
+        previous = heights[row]
+    lay = {'name': cell['name'], 'role': role, 'instances': [], 'wires': [], 'labels': [], 'pins': []}
+    boxes, sites = {}, defaultdict(list)
+    for inst, orient, box in items:
+        name = inst['name']
+        col, row = places[name]
+        x0, y0, x1, y1 = box
+        x, y = sch.snap(col * width - (x0 + x1) / 2), sch.snap(centres[row] - (y0 + y1) / 2)
+        item = sch._mk(inst, binding, geo, (x, y), orient)
+        bbox = (x + x0, y + y0, x + x1, y + y1)
+        boxes[name] = item['bbox'] = bbox
+        item['slot'] = [col, row]
+        lay['instances'].append(item)
+        for term, point in item['pins'].items():
+            if (name, term) not in floating:
+                sites[str(inst['nodes'][term])].append((point, _pin_escapes(point, bbox), name))
+
+    left = min([b[0] for b in boxes.values()] or [0]) - 3
+    right = max([b[2] for b in boxes.values()] or [0]) + 3
+    top = max([b[3] for b in boxes.values()] or [0])
+    bus_port = next((p['name'] for p in cell['ports'] if ':' in p['name'] and '<' in p['name']), None)
+    bus_pin = None
+    by_side = defaultdict(int)
+    for port in cell['ports']:
+        name = port['name']
+        side = port_side(port, role)
+        x = sch.snap(left if side == 'left' else right)
+        start_y = min([b[1] for b in boxes.values()] or [top]) + .5 if role == 'cap_unit' and side == 'right' else top
+        y = sch.snap(start_y - by_side[side] * .5)
+        by_side[side] += 1
+        xy = (x, y)
+        lay['pins'].append(dict(port, xy=list(xy), side=side, orient='R0' if side == 'left' else 'MY'))
+        if name == bus_port:
+            bus_pin = xy
+        else:
+            sites[name].append((xy, [(x + (.5 if side == 'left' else -.5), y)], None))
+    taps = {}
+    if bus_pin:
+        stem = bus_port.split('<')[0] + '<'
+        spine = bus_pin[0] + 1
+        ys = set()
+        for net, points in sites.items():
+            if not net.startswith(stem):
+                continue
+            y = min(points[0][0][1], bus_pin[1] - .5)
+            while y in ys:
+                y -= .25
+            ys.add(y)
+            tap, escape = (spine, y), (spine + .5, y)
+            sites[net].insert(0, (tap, [escape], None))
+            taps[net] = tap, escape
+    priorities = {'SWG': 0, 'SW': 1, 'BOT_P': 2, 'BOT_N': 2}
+    priority = lambda n: (n in ('VDD', 'VDDB', 'VSS', '0'), priorities.get(n, 3), n)
+    _route(lay, sites, boxes, priority)
+    if taps:
+        trunk = [(spine, y) for y in sorted(ys, reverse=True)]
+        _wire(lay, bus_port, (bus_pin, (spine, bus_pin[1]), *trunk), bus=True)
+        lay['bus_taps'] = {tap: (bus_port, net) for net, (tap, _) in taps.items()}
+        for net, (tap, escape) in taps.items():
+            _label(lay, net, tap, escape)
+    for lab in lay['labels']:
+        if ',' in lab['net']:
+            for item in lay['instances']:
+                terminals = [(term, xy) for term, xy in item['pins'].items()
+                             if item['nodes'][term] == lab['net'] and ':' in term]
+                if terminals:
+                    lab['display'] = terminals[0][0]
+                    lab['just'] = 'lowerRight'
+                    break
+    return lay
+
+
+def _label_box(label):
+    x, y = label['xy']
+    h = label.get('h', .0625)
+    w = .72 * h * len(label.get('display', label['net']))
+    just = label.get('just', 'lowerLeft')
+    x0 = -w if just.endswith('Right') else 0
+    y0 = -h if just.startswith('upper') else 0
+    box = _turned((x0, y0, x0 + w, y0 + h), label.get('orient', 'R0'))
+    return x + box[0], y + box[1], x + box[2], y + box[3]
+
+
+def _label_candidates(label, segments):
+    anchor = label['xy']
+    attached = [(a, b) for a, b in segments if sch._on_segment(anchor, a, b)]
+    for a, b in sorted(attached, key=lambda edge: -_distance(*edge)):
+        start, end = sorted((a, b))
+        mid = [sch.snap((f + t) / 2) for f, t in zip(start, end)]
+        orient = 'R90' if a[0] == b[0] and not label.get('display') else 'R0'
+        # The wire label attaches by position. Vertices can resolve to another OA shape.
+        distance = _distance(start, end)
+        points = []
+        if distance >= 2 * sch.GRID:
+            step = [(t - f) / distance * sch.GRID for f, t in zip(start, end)]
+            points.extend([mid, [f + d for f, d in zip(start, step)], [t - d for t, d in zip(end, step)]])
+        if anchor not in (start, end):
+            points.append(anchor)
+        points.extend((start, end))
+        for xy in points:
+            for just in (label.get('just', 'lowerLeft'), 'lowerRight', 'upperLeft', 'upperRight'):
+                yield dict(label, xy=xy, just=just, orient=orient)
+
+
+def arrange_labels(lay):
+    """Anchor names against free space beside the wire that carries them."""
+    occupied = [i['bbox'] for i in lay['instances']]
+    wires = defaultdict(list)
+    for wire in lay['wires']:
+        wires[wire['net']].extend(zip(wire['pts'], wire['pts'][1:]))
+    for label in lay['labels']:
+        for candidate in _label_candidates(label, wires[label['net']]):
+            box = _label_box(candidate)
+            if not any(_overlap(box, other) for other in occupied):
+                label.update(candidate)
+                occupied.append(box)
+                break
+
+
+def geometry_errors(lay):
+    """Report device collisions, off-grid or obstructed wires, and misplaced pins."""
+    problems = []
+    instances = [i for i in lay['instances'] if 'bbox' in i]
+    for a, b in combinations(instances, 2):
+        if _overlap(a['bbox'], b['bbox']):
+            problems.append('%s overlaps %s' % (a['name'], b['name']))
+    for point, (bus, member) in lay.get('bus_taps', {}).items():
+        adjacent = {w['net'] for w in lay['wires'] if list(point) in w['pts']}
+        if not {bus, member} <= adjacent:
+            problems.append('%s is missing a tap on %s' % (member, bus))
+    for wire in lay['wires']:
+        for a, b in zip(wire['pts'], wire['pts'][1:]):
+            off_grid = any(sch.snap(v) != v for p in (a, b) for v in p)
+            if off_grid or (a[0] != b[0] and a[1] != b[1]):
+                problems.append('%s has an off-grid or diagonal wire' % wire['net'])
+                continue
+            for item in instances:
+                pins = {xy for t, xy in item['pins'].items() if str(item['nodes'][t]) == wire['net']}
+                if _inside(a, b, item['bbox']) and not pins.intersection((tuple(a), tuple(b))):
+                    problems.append('%s crosses %s' % (wire['net'], item['name']))
+    if lay.get('role') is not None:
+        labels = [(lab['net'], _label_box(lab)) for lab in lay['labels'] if not lab.get('hidden')]
+        for net, box in labels:
+            for item in instances:
+                if _overlap(box, item['bbox']):
+                    problems.append('%s label overlaps %s' % (net, item['name']))
+        for (a, x), (b, y) in combinations(labels, 2):
+            if _overlap(x, y):
+                problems.append('%s and %s labels overlap' % (a, b))
+    for side in ('left', 'right'):
+        pins = [p for p in lay['pins'] if p.get('side') == side]
+        ys = [p['xy'][1] for p in pins]
+        if len({p['xy'][0] for p in pins}) > 1 or any(a <= b for a, b in zip(ys, ys[1:])):
+            problems.append('%s pins are outside their column order' % side)
+    return problems
