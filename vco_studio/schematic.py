@@ -2014,6 +2014,28 @@ def build_layout(packaged, full_spec, binding, geometry=None):
     return {'top': packaged['name'], 'cells': cells, 'shapes': shapes_by_key}
 
 
+def drawing_record(layout):
+    """Serialize the drawing, including the point-keyed bus tap map."""
+    cells = {}
+    for name, cell in layout['cells'].items():
+        plan = dict(cell['schematic'])
+        if 'bus_taps' in plan:
+            plan['bus_taps'] = list(plan['bus_taps'].items())
+        cells[name] = dict(cell, schematic=plan)
+    return dict(layout, cells=cells)
+
+
+def restore_drawing(record):
+    """Restore coordinate tuples used by the shared geometry and net checks."""
+    for cell in record['cells'].values():
+        plan = cell['schematic']
+        for item in plan['instances']:
+            item['pins'] = {term: tuple(p) for term, p in item['pins'].items()}
+        if 'bus_taps' in plan:
+            plan['bus_taps'] = {tuple(p): tuple(nets) for p, nets in plan['bus_taps']}
+    return record
+
+
 def name_all_nets(cell):
     """Every wired net gets at least one label so OA keeps the graph net name."""
     have = {lab['net'] for lab in cell['labels']} | {p['name'] for p in cell['pins']}

@@ -1649,6 +1649,10 @@ def _export_layout(prep, target, folder, execute, cancel_event):
             receipt['magnet_models']['skipped'] = magnet_models['skipped']
     if prep.get('no_layout'):
         receipt['logical_split'] = 'requested (--no-layout)'
+    from .schematic import drawing_record
+    drawing = folder / 'schematic-layout.json'
+    write_json(drawing, drawing_record(layout))
+    receipt['schematic_layout'] = str(drawing)
     (folder / 'native-request.json').write_text(json.dumps(receipt, indent=2))
     (folder / 'build.il').write_text(body)
     (folder / 'expected-connectivity.json').write_text(json.dumps(expected, indent=2))

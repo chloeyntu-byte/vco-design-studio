@@ -31,7 +31,9 @@ their bound view), and fails on any error-severity Check marker.
 Generated schematics and the Circuit graph put active blocks in vertical order with P on the left and N on
 the right. Inputs and supplies sit in a left column and differential outputs sit in a right column. The split
 layout roles place Active_TOP to the left of Passive_TOP. Cap unit cells put the inverter above the switch and
-mirror the capacitors and bias resistors around the switch.
+mirror the capacitors and bias resistors around the switch. The bias rail connects to SW above the inverter,
+and its output runs vertically to the switch gate. The P wire wraps below the device row to the right pin column.
+The graph projects the same schematic plan and reads the saved plan from a matching native export when available.
 
 A bank schematic and symbol expose one control pin such as `MAIN<3:0>`, `AUX<3:0>` or `TAIL<2:0>`, based on
 the register width. The schematic uses a wide wire with member taps to the individual units. A bank instance

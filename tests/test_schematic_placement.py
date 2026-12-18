@@ -46,7 +46,7 @@ class PlacementTest(unittest.TestCase):
             self.assertEqual(len(left_x), 1)
             self.assertEqual(len(right_x), 1)
             self.assertLess(min(left_x), min(right_x))
-            graph = graphview.layout_cell(cells[cell_name], cells=cells)
+            graph = graphview.layout_cell(cells[cell_name], layout, cells)
             cards = {c['name']: c for c in graph['cards']}
             self.assertLess(cards[left]['x'], cards[right]['x'])
             self.assertEqual(cards[left]['y'], cards[right]['y'])
@@ -55,10 +55,15 @@ class PlacementTest(unittest.TestCase):
     def test_symmetric_unit_and_geometry_errors(self):
         prep = schematic.prepare('class_b', 'nmos')
         layout = prep['layout']['cells']['CTB0_MAIN']['schematic']
-        places = {i['name']: i['slot'] for i in layout['instances']}
-        for left, right in [('CP', 'CN'), ('RBP', 'RBN')]:
-            self.assertEqual(places[left], [-places[right][0], places[right][1]])
-        self.assertLess(places['INV'][1], places['MSW'][1])
+        items = {i['name']: i for i in layout['instances']}
+        for left, right, terminal in [('CP', 'CN', 'n'), ('RBP', 'RBN', 'n')]:
+            x, y = items[left]['pins'][terminal]
+            xx, yy = items[right]['pins'][terminal]
+            self.assertEqual((x, y), (-xx, yy))
+        self.assertEqual(items['INV']['pins']['OUT'][0], items['MSW']['pins']['g'][0])
+        self.assertGreater(items['INV']['pins']['OUT'][1], items['MSW']['pins']['g'][1])
+        self.assertTrue(any(w['net'] == 'SWG' and w['pts'] == [
+            list(items['INV']['pins']['OUT']), list(items['MSW']['pins']['g'])] for w in layout['wires']))
         self.assertEqual(geometry_errors(layout), [])
         broken = copy.deepcopy(layout)
         a, b = broken['instances'][:2]
@@ -67,8 +72,11 @@ class PlacementTest(unittest.TestCase):
         mid = schematic.snap((y + yy) / 2)
         broken['wires'].append({'net': 'BAD', 'pts': [[x - 1, mid], [xx + 1, mid]]})
         broken['pins'][0]['xy'][0] += 1
+        broken['wires'] += [{'net': 'A', 'pts': [[10, 10], [12, 10]]},
+                            {'net': 'B', 'pts': [[11, 9], [11, 11]]}]
+        next(i for i in broken['instances'] if i['name'] == 'CN')['pins']['n'] = (3, -3)
         reasons = geometry_errors(broken)
-        for cause in ('overlaps', 'crosses', 'column order'):
+        for cause in ('overlaps', 'crosses', 'column order', 'wire crossings', 'mirrored'):
             self.assertTrue(any(cause in reason for reason in reasons), reasons)
 
     def test_width_taps_and_scalar_cdl_contract(self):

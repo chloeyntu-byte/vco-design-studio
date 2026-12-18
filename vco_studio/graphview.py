@@ -1,20 +1,4 @@
-"""Circuit graph page: one cell of the packaged hierarchy at a time, every device wired.
-
-The data is the packaged schematic hierarchy of the design (``schematic.prepare``: the top cell and the module cells
-below it), so the cells and instances are the ones the native export builds. The
-drawing is an automatic channel layout (no positions from the Virtuoso plan): devices sit in rows on both sides of a
-routing channel, every net is a drawn wire with junction dots at the device pins, its name at the wire end, cell ports
-as flags. Nets that span several bands run through a trunk on the left. So no device is left with label-only
-connections and every pin is on a wire of its net.
-
-Every device card names its instance and the PDK device it becomes (role -> lib/cell of the binding; ``ideal`` for
-analogLib primitives; Flux structure and pre-simulation model tier for a magnetic cell). Clicking a card shows the
-instance path, cell, PDK lib/cell/view, terminal -> net connections and every parameter (generated value and the PDK
-parameter name through the binding ``parameter_map``).
-
-Pure functions (``package``, ``layout_cell``, ``device_info``) are display-only: they never change the graph or the
-netlist and are tested without a display.
-"""
+"""Interactive projection of the shared schematic layout and electrical hierarchy."""
 from __future__ import annotations
 
 import copy
@@ -27,50 +11,6 @@ from . import fieldwork_tk as fw
 
 SUPPLY = re.compile(r'^(VDD\w*|AVDD\w*|VCC\w*)$', re.I)
 GROUND = re.compile(r'^(VSS\w*|AVSS\w*|GND\w*|PGS_GND|0|gnd!)$', re.I)
-
-# layout units = canvas pixels at zoom 1
-PITCH = 28          # pin spacing on a card edge
-CARD_H = 82
-CARD_MIN_W = 6 * PITCH
-GAP = 2 * PITCH     # between cards in a row
-TRACK = 19          # channel track pitch
-CH_PAD = 18         # channel padding above / below the tracks
-BAND_GAP = 46
-TRUNK_STEP = 14
-MIN_WHOLE_FIT = .5  # below this zoom the viewer stops shrinking a cell to the window and scrolls instead
-TAP_ROOM = 14       # extra channel height above / below a wire with taps
-MARGIN = 24
-MAX_ROW_W = 1500
-
-# card header fill per kind: the panel colour tinted with the kit series colours (dark theme)
-KIND_STYLE = {
-    'mos': fw._mix(fw.PANEL, fw.SERIES[0], .16), 'cap': fw._mix(fw.PANEL, fw.SERIES[3], .14),
-    'res': fw._mix(fw.PANEL, fw.SERIES[1], .14), 'ind': fw._mix(fw.PANEL, fw.SERIES[5], .14),
-    'magnet': fw._mix(fw.PANEL, fw.SERIES[5], .22), 'module': fw._mix(fw.PANEL, fw.SERIES[4], .16),
-    'short': fw.RAISED, 'mutual': fw._mix(fw.PANEL, fw.SERIES[2], .14), 'source': fw.RAISED, 'other': fw.RAISED,
-}
-
-
-def text_w(text, size=9):
-    """Width estimate of a canvas string in pixels (CJK twice a Latin character)."""
-    def one(ch):
-        if ord(ch) > 0x2e80:
-            return 12.5
-        if ch in 'ijlt.,:;|!\' ':
-            return 3.4
-        if ch.isupper() or ch in 'mw_':
-            return 7.4
-        return 6.2
-    return sum(one(ch) for ch in str(text)) * size / 9.0
-
-
-def clip(text, width, size=9):
-    text = str(text)
-    if text_w(text, size) <= width:
-        return text
-    while text and text_w(text + '…', size) > width:
-        text = text[:-1]
-    return text + '…'
 
 
 def eng(value):
@@ -138,30 +78,41 @@ def _tree(top, cells):
     return rows
 
 
-def package(family, variant, graph, binding=None):
-    """Display model of a design: {'top', 'cells': {name: cell graph}, 'tree', 'reference', 'packaged', 'error'}.
-    Uses the schematic package selected by the project hierarchy and falls back to the graph's own
-    subcircuits when the structure has no packaging. Never mutates the inputs."""
-    graph = copy.deepcopy(graph)
-    reference = not binding_complete(graph, binding)
-    draw_binding = reference_binding() if reference else copy.deepcopy(binding)
-    error = None
-    try:
-        from .schematic import prepare
-        from .hierarchy import SPLIT, mode_of
-        cell = graph.get('name', 'TOP') if mode_of(graph) == SPLIT else None
-        packaged = prepare(family, variant, graph=graph, binding=draw_binding, logical_split_cell=cell)['packaged']
-    except Exception as exc:  # noqa: BLE001 - no packaging (or an unsupported design): the raw graph hierarchy
-        error = '%s: %s' % (type(exc).__name__, exc)
-        packaged = copy.deepcopy(graph)
+def from_prepared(family, variant, prepared, *, reference=False, error=None):
+    """Use the same prepared plan that the schematic writer receives."""
     from .schematic_bus import drawing_graph
+
+    packaged = prepared['packaged']
     display_graph = drawing_graph(packaged)
-    cells = {display_graph.get('name', 'TOP'): display_graph}
+    top = display_graph.get('name', 'TOP')
+    cells = {top: display_graph}
     for sub in _walk_subs(display_graph):
         cells.setdefault(sub['name'], sub)
-    top = packaged.get('name', 'TOP')
     return {'top': top, 'cells': cells, 'tree': _tree(top, cells), 'reference': reference,
-            'packaged': packaged, 'error': error, 'family': family, 'variant': variant}
+            'packaged': packaged, 'layout': prepared['layout'], 'error': error,
+            'family': family, 'variant': variant}
+
+
+def package(family, variant, graph, binding=None):
+    """Prepare the display hierarchy and schematic once, without mutating the inputs."""
+    from . import schematic
+    from .hierarchy import SPLIT, mode_of
+
+    graph = copy.deepcopy(graph)
+    graph.setdefault('subcircuits', [])
+    for cell in [graph, *_walk_subs(graph)]:
+        cell['ports'] = [p if isinstance(p, dict) else {'name': p, 'direction': 'inputOutput'}
+                         for p in cell.get('ports', [])]
+    reference = not binding_complete(graph, binding)
+    draw_binding = reference_binding() if reference else copy.deepcopy(binding)
+    split = graph.get('name', 'TOP') if mode_of(graph) == SPLIT else None
+    error = None
+    try:
+        prepared = schematic.prepare(family, variant, graph=graph, binding=draw_binding, logical_split_cell=split)
+    except Exception as exc:  # noqa: BLE001 - retain the raw graph when a pack cannot be loaded
+        error = '%s: %s' % (type(exc).__name__, exc)
+        prepared = {'packaged': graph, 'layout': schematic.build_layout(graph, {}, draw_binding)}
+    return from_prepared(family, variant, prepared, reference=reference, error=error)
 
 
 def cell_label(design, path, inst, cell):
@@ -415,7 +366,7 @@ def net_info(net, cell_name, cell, group=None):
         for n in joined:
             port = '  [port]' if n in _ports(cell) else ''
             rows.append(('%s%s\n' % (n, port), 'mono'))
-        rows.append(('Ideal shorts are drawn as taps on the wire; tick Show ideal shorts to draw them as devices.\n', 'note'))
+        rows.append(('Ideal shorts appear as continuous links; Show ideal shorts displays their symbols.\n', 'note'))
     return rows
 
 
@@ -432,55 +383,13 @@ def cell_info(design, path, cell_name, ctx):
     rows += [('How to use\n', 'h2'), ('Click a device for its instance, PDK device and parameters; click a wire for its net; '
                                       'double-click a module to open it.\n', 'body'),
              ('Scroll to zoom, drag to pan; Fit window / Fit width reset the view. Ideal shorts (SHORT_*) are drawn as '
-              'taps on the wire.\n', 'body')]
+              'continuous links when hidden.\n', 'body')]
     return rows
 
 
 # ------------------------------------------------------------------------------------------------ layout
-def _order(cards, nets):
-    """Linear device order: the packaged order, greedily regrouped so that devices sharing a (non-supply, low fan-out)
-    net are neighbours."""
-    if len(cards) <= 2:
-        return list(cards)
-
-    def links(card):
-        return {n for t, n in card['pins'] if net_class(n) == 'signal' and len(nets.get(n, ())) <= 8}
-    rest = list(cards)
-    order = [rest.pop(0)]
-    while rest:
-        recent = set().union(*(links(c) for c in order[-2:]))
-        best = max(range(len(rest)), key=lambda i: (len(links(rest[i]) & recent), -i))
-        if not links(rest[best]) & recent:
-            best = 0
-        order.append(rest.pop(best))
-    return order
-
-
 def _natural(name):
     return [int(t) if t.isdigit() else t for t in re.split(r'(\d+)', str(name))]
-
-
-def family_key(inst):
-    """Devices of one kind share a key (``CTB#_MAIN`` for the bit cells of an array, ``short``) and sit together."""
-    role = inst.get('role', '')
-    if role == 'subckt':
-        return 'M:' + re.sub(r'\d+', '#', str(inst.get('master')))
-    if role in ('short', 'mutual'):
-        return role
-    return role + ':' + re.sub(r'\d+', '#', inst['name'])
-
-
-def _families(order):
-    """The device order regrouped: every family (family_key) at the position of its first member, members in
-    natural name order."""
-    groups, keys = {}, []
-    for c in order:
-        k = family_key(c['inst'])
-        if k not in groups:
-            groups[k] = []
-            keys.append(k)
-        groups[k].append(c)
-    return [sorted(groups[k], key=lambda c: _natural(c['name'])) for k in keys]
 
 
 def short_groups(cell):
@@ -517,366 +426,73 @@ def short_groups(cell):
     return rep, shorts
 
 
-def layout_cell(cell, ctx=None, cells=None, max_row=MAX_ROW_W, show_shorts=False, text_scale=1.0):
-    """Channel layout of one cell. Returns {'cards', 'segments', 'trunks', 'flags', 'labels', 'taps', 'dots', 'size',
-    'group', 'shorts'}; every pin of every card lies on a wire of its net.
+def layout_cell(cell, layout, cells=None, show_shorts=False):
+    """Project schematic coordinates into canvas space with a uniform scale and a flipped y axis."""
+    from collections import defaultdict
+    from .schematic import _on_segment
 
-    Ideal shorts (``short`` = analogLib iprobe, e.g. SHORT_* instances) are not drawn as devices unless
-    ``show_shorts``: the nets they join are one wire (``group``: net -> drawn net) and every joined net is a named tap
-    on it (a small flag for a cell port). Devices of one family (array bits, shorts) sit together on one row.
-    ``text_scale`` (>= 1) widens every space reserved for text: the viewer passes how much larger than nominal the
-    (minimum-size) fonts are at the zoom the drawing will be shown at, so names still fit when zoomed out."""
-    ts = max(1.0, float(text_scale))
-    ctx = ctx or {}
-    ports = _ports(cell)
+    plan = layout['cells'][cell['name']]['schematic']
+    points = [tuple(p) for w in plan['wires'] for p in w['pts']]
+    points += [tuple(p['xy']) for p in plan['pins']]
+    for item in plan['instances']:
+        x0, y0, x1, y1 = item['bbox']
+        points.extend(((x0, y0), (x1, y1)))
+    xs, ys = zip(*(points or [(0, 0)]))
+    unit = 96
+    horizontal_margin, vertical_margin = 115, 35
+
+    def project(point):
+        x, y = point
+        return ((x - min_x) * unit + horizontal_margin, (max_y - y) * unit + vertical_margin)
+
+    min_x, max_y = min(xs), max(ys)
     group, shorts = ({}, []) if show_shorts else short_groups(cell)
-
-    def G(n):
-        return group.get(str(n), str(n))
-    insts = [i for i in cell.get('instances', []) if show_shorts or i.get('role') != 'short']
+    hidden = {s['name'] for s in shorts}
+    by_name = {inst['name']: inst for inst in cell['instances']}
+    segments = [dict(w, pts=[project(p) for p in w['pts']], net=group.get(w['net'], w['net']))
+                for w in plan['wires']]
     cards = []
-    for inst in insts:
-        title, line2, line3 = card_lines(inst, ctx, cells)
-        pins = [(t, str(n)) for t, n in (inst.get('nodes') or {}).items()] if inst.get('role') != 'mutual' else []
-        # terminal names sit inside the card edge; long names are staggered on two rows and widen the pin pitch
-        term_w = max([text_w(t, 8) * 1.2 * ts + 10 for t, _n in pins] or [0])
-        stagger = term_w > PITCH
-        pitch = max(PITCH, PITCH * int(math.ceil(term_w / (2.0 * PITCH))) if stagger else PITCH)
-        width = max(CARD_MIN_W if inst.get('role') != 'short' else 4 * PITCH, len(pins) * pitch + PITCH,
-                    40 + max(text_w(title, 10) + 6, text_w(line2, 9), text_w(line3, 8.5)) * ts + 12)
-        width = int(math.ceil(width / PITCH) * PITCH)
-        cards.append({'name': inst['name'], 'inst': inst, 'kind': kind_of(inst, cells), 'lines': (title, line2, line3),
-                      'pins': pins, 'w': width, 'h': CARD_H * ts, 'ts': ts, 'pitch': pitch, 'stagger': stagger})
-    bus_labels = {net: term for c in cards for term, net in c['pins'] if ',' in net and ':' in term}
-    bus_ports = {net for net in bus_labels if set(net.split(',')) <= set(ports)}
-    vector_members = {bit for net in bus_ports for bit in net.split(',')}
-    ports = [n for n in ports if n not in vector_members] + sorted(bus_ports)
-    nets = {}
-    for c in cards:
-        for _t, n in c['pins']:
-            nets.setdefault(G(n), []).append(c['name'])
-    from .schematic_order import cell_role, port_side, slots
+    for item in plan['instances']:
+        pins = item['pins']
+        inst = by_name[item['name']]
+        if item['name'] in hidden:
+            net = next(iter(inst['nodes'].values()))
+            segments.append({'net': group.get(net, net), 'pts': [project(p) for p in pins.values()],
+                             'short': True})
+            continue
+        x0, y0, x1, y1 = item['bbox']
+        x, y = project((x0, y1))
+        cards.append({'name': item['name'], 'inst': inst, 'placed': item, 'x': x, 'y': y,
+                      'w': (x1 - x0) * unit, 'h': (y1 - y0) * unit,
+                      'kind': kind_of(inst, cells), 'pins': list(inst['nodes'].items()),
+                      'pin_xy': {term: project(p) for term, p in pins.items()}})
 
-    role = cell_role(cell, cells or {}, top='family' in cell or cell.get('hierarchy') == 'flat')
-    positions = slots(insts, role, cells or {}) if role and role != 'bank' else {}
-    if positions:
-        bands = [[] for _ in range(max(row for _, row in positions.values()) // 2 + 1)]
-        for card in cards:
-            col, row = positions[card['name']]
-            card.update(band=row // 2, side='top' if row % 2 == 0 else 'bottom', column=col)
-            bands[card['band']].append(card)
-    else:
-        families = _families(_order(cards, {n: v for n, v in nets.items()}))
-        # bands: each band = a top row + channel + bottom row. A family goes whole onto the shorter row that holds it
-        # (else the other row, else a new band); a family wider than a row fills rows one after the other.
-        bands, widths = [[]], {'top': 0, 'bottom': 0}
-
-        def put(c, side):
-            bands[-1].append(c)
-            widths[side] += c['w'] + GAP
-            c['band'], c['side'] = len(bands) - 1, side
-        for fam in families:
-            need = sum(c['w'] + GAP for c in fam) - GAP
-            short_side = 'top' if widths['top'] <= widths['bottom'] else 'bottom'
-            other = 'bottom' if short_side == 'top' else 'top'
-            if need <= max_row or len(fam) == 1:
-                if not widths[short_side] or widths[short_side] + need <= max_row:
-                    side = short_side
-                elif widths[other] + need <= max_row:
-                    side = other
-                else:
-                    bands.append([])
-                    widths = {'top': 0, 'bottom': 0}
-                    side = 'top'
-                for c in fam:
-                    put(c, side)
-                continue
-            side = short_side if not widths[short_side] else other if not widths[other] else None
-            if side is None:
-                bands.append([])
-                widths = {'top': 0, 'bottom': 0}
-                side = 'top'
-            for c in fam:
-                if widths[side] and widths[side] + c['w'] > max_row:
-                    if side == 'top' and not widths['bottom']:
-                        side = 'bottom'
-                    else:
-                        bands.append([])
-                        widths = {'top': 0, 'bottom': 0}
-                        side = 'top'
-                put(c, side)
-        if not bands[-1] and len(bands) > 1:
-            bands.pop()
-    # the wires: drawn nets (short groups joined) with their pins; joined nets / ports become taps
-    members = {}
-    for n in set(group) | {n for c in cards for _t, n in c['pins']} | set(ports):
-        members.setdefault(G(n), set()).add(n)
-    band_of_net = {}
-    for c in cards:
-        for _t, n in c['pins']:
-            band_of_net.setdefault(G(n), set()).add(c['band'])
-    for g, ms in members.items():
-        if g not in band_of_net and (len(ms) > 1 or g in ports):
-            band_of_net[g] = {0}          # joined nets and unused ports are drawn in the first band
-    cross = sorted([n for n, bs in band_of_net.items() if len(bs) > 1],
-                   key=lambda n: (net_class(n) != 'supply', net_class(n) != 'ground', n))
-    flag_w = {n: int(text_w(bus_labels.get(n, n), 8.5) * 1.6 * ts) + 24 for n in ports}
-    lab_w = {}
-
-    def label_w(n):
-        if n not in lab_w:
-            lab_w[n] = int(text_w(bus_labels.get(n, n), 8.5) * 1.5 * ts) + 16
-        return lab_w[n]
-    column_ports = ({p['name']: port_side(p, role) for p in cell.get('ports', []) if isinstance(p, dict)}
-                    if positions else {})
-    if positions:
-        column_ports.update((net, 'left') for net in bus_ports)
-    cross_flag = max([w for n, w in flag_w.items() if n in column_ports or n in cross] or [0])
-    x0 = MARGIN + (cross_flag + 10 if cross_flag else 0) + len(cross) * TRUNK_STEP + (12 if cross else 0)
-    trunk_x = {n: x0 - 12 - i * TRUNK_STEP for i, n in enumerate(cross)}
-
-    def place_rows():
-        if positions:
-            stride = max(c['w'] for c in cards) + GAP
-            origin = x0 - (min(c['column'] for c in cards) - .5) * stride
-            for c in cards:
-                c['x'] = origin + c['column'] * stride - c['w'] / 2
-        else:
-            for b in range(len(bands)):
-                for side, off in (('top', 0), ('bottom', PITCH // 2)):
-                    x = x0 + off
-                    for c in [c for c in bands[b] if c['side'] == side]:
-                        c['x'] = x
-                        x += c['w'] + GAP
-        for c in cards:
-            step = c['pitch'] // PITCH
-            slots = c['w'] // PITCH
-            start = (slots - (len(c['pins']) - 1) * step - 1) // 2 if c['pins'] else 0
-            c['pin_x'] = [c['x'] + PITCH // 2 + PITCH * (start + i * step) for i in range(len(c['pins']))]
-    place_rows()
-    # pin order of module / magnet cards: by the mean x of the other ends of each net (aligns a module's pins with
-    # the devices they connect to); primitive terminals keep their natural order
-    for _ in range(2):
-        for c in cards:      # one card at a time against the current positions of the others (converges, no swap)
-            if c['kind'] not in ('module', 'magnet') or len(c['pins']) < 3:
-                continue
-            xs = {}
-            for o in cards:
-                if o is not c:
-                    for (t, n), x in zip(o['pins'], o['pin_x']):
-                        xs.setdefault(G(n), []).append(x)
-
-            def bary(pin, xs=xs):
-                other = xs.get(G(pin[1]), [])
-                return (sum(other) / len(other)) if other else 1e9
-            c['pins'] = sorted(c['pins'], key=bary)
-            place_rows()
-    right_column = max((c['x'] + c['w'] for c in cards), default=x0) + 30
-    # tracks per band channel (left-edge packing): name or port flag left of the wire, taps of joined nets right
-    segments, labels, flags, trunks, dots, taps = [], [], [], [], [], []
-    y = MARGIN
-    seg_y = {}
-    for b, band in enumerate(bands):
-        top = [c for c in band if c['side'] == 'top']
-        bottom = [c for c in band if c['side'] == 'bottom']
-        for c in top:
-            c['y'] = y
-        ch_top = y + (CARD_H * ts if top else 0)
-        pins_by_net = {}
-        for c in band:
-            for (t, n), x in zip(c['pins'], c['pin_x']):
-                pins_by_net.setdefault(G(n), []).append((x, c['side'], c['name'], t))
-        for g, bs in band_of_net.items():
-            if b == min(bs) and g not in pins_by_net:
-                pins_by_net[g] = []
-        intervals = []
-        for g, pins in pins_by_net.items():
-            xs = [p[0] for p in pins] or [x0 + (flag_w.get(g) or label_w(g)) + 8]
-            left, right = min(xs), max(xs)
-            first = b == min(band_of_net.get(g, {b}))
-            if g in trunk_x:
-                lo, hi = trunk_x[g], right + label_w(g) + 6
-                if g in ports and first:
-                    lo = MARGIN
-            elif g in ports:
-                lo, hi = left - flag_w[g] - 4, right + 4
-            else:
-                lo, hi = left - label_w(g) - 4, right + 4
-            if first and g in column_ports:
-                if column_ports[g] == 'right':
-                    hi = max(hi, right_column + flag_w[g])
-                else:
-                    lo = MARGIN
-            # taps: every other net joined into this wire, alternately above / below the line
-            tap_list = []
-            if first:
-                xt = hi + 10 if g in trunk_x else right + 16
-                last = {'up': None, 'down': None}
-                for k, m in enumerate(sorted(members.get(g, set()) - {g}, key=_natural)):
-                    side = 'up' if k % 2 == 0 else 'down'
-                    w = (flag_w[m] - 6) if m in ports else label_w(m) + 8
-                    prev = last[side]
-                    if prev is not None:
-                        xt = max(xt, prev[0] + prev[1] + 8)
-                    tap_list.append({'net': g, 'member': m, 'x': xt, 'side': side, 'w': w, 'port': m in ports,
-                                     'shorts': [s['name'] for s in shorts if m in s['nets']]})
-                    last[side] = (xt, w)
-                    xt += 16
-                if tap_list:
-                    hi = max(t['x'] + t['w'] for t in tap_list) + 6
-                    right = max(right, max(t['x'] for t in tap_list))
-            frac = (sum(1 for p in pins if p[1] == 'bottom') / float(len(pins))) if pins else 0.5
-            intervals.append({'net': g, 'lo': lo, 'hi': hi, 'left': left, 'right': right, 'pright': max(xs),
-                              'pins': pins, 'frac': frac,
-                              'taps': tap_list, 'pinless': not pins})
-        intervals.sort(key=lambda r: (r['lo'], r['hi']))
-        tracks = []
-        for r in intervals:
-            for tr in tracks:
-                if tr['end'] + 10 < r['lo']:
-                    tr['end'] = r['hi']
-                    tr['items'].append(r)
-                    break
-            else:
-                tracks.append({'end': r['hi'], 'items': [r]})
-        tracks.sort(key=lambda tr: sum(r['frac'] for r in tr['items']) / len(tr['items']))
-        ty = ch_top + CH_PAD - TRACK * ts
-        prev_down = False
-        for tr in tracks:
-            up = any(t['side'] == 'up' for r in tr['items'] for t in r['taps'])
-            ty += (TRACK + (TAP_ROOM if up else 0) + (TAP_ROOM if prev_down else 0)) * ts
-            prev_down = any(t['side'] == 'down' for r in tr['items'] for t in r['taps'])
-            for r in tr['items']:
-                n = r['net']
-                seg_y.setdefault(n, []).append(ty)
-                x_from = trunk_x.get(n, r['left'])
-                first = b == min(band_of_net.get(n, {b}))
-                if n in column_ports and first:
-                    right = column_ports[n] == 'right'
-                    fx = right_column if right else MARGIN
-                    edge = fx if right else fx + flag_w[n]
-                    flags.append({'net': n, 'x': fx, 'y': ty, 'w': flag_w[n]})
-                    segments.append({'net': n, 'pts': [(r['right'] if right else x_from, ty), (edge, ty)]})
-                elif n in trunk_x and n in ports and first:
-                    flags.append({'net': n, 'x': MARGIN, 'y': ty, 'w': flag_w[n]})
-                    segments.append({'net': n, 'pts': [(MARGIN + flag_w[n], ty), (trunk_x[n], ty)]})
-                end = max(r['right'], x_from)
-                if end > x_from or len(r['pins']) > 1 or n in trunk_x:
-                    segments.append({'net': n, 'pts': [(x_from, ty), (end, ty)]})
-                if n in trunk_x:
-                    labels.append({'net': n, 'x': max(r['pright'], x_from) + 5, 'y': ty, 'anchor': 'w',
-                                   'w': label_w(n)})
-                    dots.append({'net': n, 'x': trunk_x[n], 'y': ty})
-                elif n in ports and n not in column_ports:
-                    flags.append({'net': n, 'x': r['left'] - flag_w[n], 'y': ty, 'w': flag_w[n]})
-                    if len(r['pins']) <= 1:
-                        segments.append({'net': n, 'pts': [(r['left'] - 4, ty), (end, ty)]})
-                elif n not in column_ports:
-                    labels.append({'net': n, 'x': r['left'] - 5, 'y': ty, 'anchor': 'e', 'w': label_w(n)})
-                    if len(r['pins']) <= 1:
-                        segments.append({'net': n, 'pts': [(r['left'] - 4, ty), (end, ty)]})
-                for t in r['taps']:
-                    taps.append(dict(t, y=ty))
-                    dots.append({'net': n, 'x': t['x'], 'y': ty})
-                for x, side, name, term in r['pins']:
-                    segments.append({'net': n, 'pin': (name, term), 'side': side, 'x': x, 'ty': ty,
-                                     'py': ch_top if side == 'top' else None, 'pts': [(x, ty), (x, ty)]})
-                    dots.append({'net': n, 'x': x, 'y': ty})
-        bottom_y = max(ch_top + CH_PAD * 2, ty + CH_PAD + (TAP_ROOM * ts if prev_down else 0))
-        names = {c['name'] for c in bottom}
-        for c in bottom:
-            c['y'] = bottom_y
-        for s in segments:
-            if 'pin' in s and s['py'] is None and s['pin'][0] in names:
-                s['py'] = bottom_y
-            if 'pin' in s and s['py'] is not None:
-                s['pts'] = [(s['x'], s['py']), (s['x'], s['ty'])]
-        y = bottom_y + (CARD_H * ts if bottom else 0) + BAND_GAP
-    for n, x in trunk_x.items():
-        ys = seg_y.get(n, [])
-        if len(ys) > 1:
-            trunks.append({'net': n, 'pts': [(x, min(ys)), (x, max(ys))]})
-    # flags / names left of the first wire may reach past the margin: shift the whole drawing right
-    lefts = [f['x'] for f in flags] + [l['x'] - l['w'] for l in labels if l['anchor'] == 'e'] + \
-        [p[0] for seg in segments for p in seg['pts']]
-    dx = max(0, MARGIN - min(lefts or [MARGIN]))
-    if dx:
-        for c in cards:
-            c['x'] += dx
-            c['pin_x'] = [x + dx for x in c['pin_x']]
-        for seg in segments + trunks:
-            seg['pts'] = [(x + dx, yy) for x, yy in seg['pts']]
-            if 'x' in seg:
-                seg['x'] += dx
-        for item in flags + labels + dots + taps:
-            item['x'] += dx
-    right_edges = [c['x'] + c['w'] for c in cards] + [l['x'] + l['w'] for l in labels if l['anchor'] == 'w'] + \
-                  [t['x'] + t['w'] + 4 for t in taps] + [f['x'] + f['w'] for f in flags] + [400]
-    width = max(right_edges) + MARGIN
-    height = y - BAND_GAP + MARGIN
-    for c in cards:
-        if c['kind'] == 'mutual':
-            p = c['inst'].get('parameters') or {}
-            c['couples'] = [p.get('ind1'), p.get('ind2')]
-    return {'cards': cards, 'segments': segments, 'trunks': trunks, 'flags': flags, 'labels': labels, 'dots': dots,
-            'taps': taps, 'size': (int(width), int(height)), 'ports': ports, 'group': group, 'shorts': shorts, 'role': role, 'bus_labels': bus_labels}
+    # Dot only actual branches, keeping bends and ordinary pin endpoints clear.
+    edges = defaultdict(list)
+    for wire in plan['wires']:
+        edges[wire['net']].extend((tuple(a), tuple(b)) for a, b in zip(wire['pts'], wire['pts'][1:]))
+    dots = []
+    for net, paths in edges.items():
+        arms = defaultdict(int)
+        for a, b in paths:
+            arms[a] += 1
+            arms[b] += 1
+        for point, count in arms.items():
+            if count >= 3 or (count == 1 and any(point not in (a, b) and _on_segment(point, a, b)
+                                                  for a, b in paths)):
+                dots.append((group.get(net, net), project(point)))
+    return {'size': ((max(xs) - min_x) * unit + 2 * horizontal_margin,
+                     (max_y - min(ys)) * unit + 2 * vertical_margin),
+            'plan': plan, 'shapes': layout['shapes'], 'project': project, 'unit': unit,
+            'cards': cards, 'segments': segments, 'dots': dots, 'group': group, 'shorts': shorts}
 
 
 def check_layout(lay):
-    """Every pin sits on a vertical drop that ends on a horizontal wire of its (drawn) net; every hidden ideal short
-    joins nets drawn as one wire with a tap for the joined net; no two cards overlap."""
-    problems = []
-    horizontal = {}
-    for s in lay['segments']:
-        if 'pin' not in s:
-            (xa, ya), (xb, yb) = s['pts']
-            horizontal.setdefault(s['net'], []).append((min(xa, xb), max(xa, xb), ya))
-    for s in lay['segments']:
-        if 'pin' not in s:
-            continue
-        (x, py), (_x, ty) = s['pts']
-        card = next(c for c in lay['cards'] if c['name'] == s['pin'][0])
-        edge = card['y'] + card['h'] if card['side'] == 'top' else card['y']
-        if abs(py - edge) > 0.5:
-            problems.append('%s.%s: drop does not start on the card edge' % s['pin'])
-        if not any(lo - 0.5 <= x <= hi + 0.5 and abs(yy - ty) < 0.5 for lo, hi, yy in horizontal.get(s['net'], [])) \
-                and not len([d for d in lay['segments'] if d.get('net') == s['net'] and 'pin' in d]) == 1:
-            problems.append('%s.%s: drop does not reach a wire of %s' % (s['pin'] + (s['net'],)))
-    pins = {(c['name'], t) for c in lay['cards'] for t, _n in c['pins']}
-    drawn = {s['pin'] for s in lay['segments'] if 'pin' in s}
-    for missing in sorted(pins - drawn):
-        problems.append('%s.%s: pin not wired' % missing)
-    group = lay.get('group') or {}
-    tapped = {(t['net'], t['member']) for t in lay.get('taps', [])}
-    for sh in lay.get('shorts', []):
-        reps = {group.get(n, n) for n in sh['nets']}
-        if len(reps) != 1:
-            problems.append('%s: joined nets drawn apart' % sh['name'])
-            continue
-        rep = reps.pop()
-        if rep not in horizontal:
-            problems.append('%s: joined net %s has no wire' % (sh['name'], rep))
-        for n in sh['nets']:
-            if n != rep and (rep, n) not in tapped:
-                problems.append('%s: no tap for %s on %s' % (sh['name'], n, rep))
-        for t in lay.get('taps', []):
-            if t['net'] == rep and not any(lo - 0.5 <= t['x'] <= hi + 0.5 and abs(yy - t['y']) < 0.5
-                                           for lo, hi, yy in horizontal.get(rep, [])):
-                problems.append('tap %s is not on the wire %s' % (t['member'], rep))
-    boxes = [(c['x'], c['y'], c['x'] + c['w'], c['y'] + c['h'], c['name']) for c in lay['cards']]
-    for i, a in enumerate(boxes):
-        for b in boxes[i + 1:]:
-            if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]:
-                problems.append('cards %s and %s overlap' % (a[4], b[4]))
-    from .schematic_place import _inside
-    for wire in lay['segments'] + lay['trunks']:
-        for a, b in zip(wire['pts'], wire['pts'][1:]):
-            if a[0] != b[0] and a[1] != b[1]:
-                problems.append('non-orthogonal wire ' + wire['net'])
-            for x0, y0, x1, y1, name in boxes:
-                if _inside(a, b, (x0, y0, x1, y1)):
-                    problems.append('%s crosses %s' % (wire['net'], name))
-    return problems
+    """Check the underlying shared plan."""
+    from .schematic import connectivity_check
+    from .schematic_place import geometry_errors
+
+    return connectivity_check(lay['plan'])['errors'] + geometry_errors(lay['plan'])
 
 
 # ------------------------------------------------------------------------------------------------ context
@@ -914,7 +530,6 @@ def magnet_context(project, model_texts=None):
 
 
 # ------------------------------------------------------------------------------------------------ Tk widgets
-_FONT_RATIO = {}
 
 
 def _tk_classes():
@@ -1106,39 +721,9 @@ def _tk_classes():
             self.show_path(self.path + '/' + name)
 
         # ---------------------------------------------------------------- view
-        ROW_CHOICES = (520, 700, 900, 1150, 1450, 1800, 2300, 3000)
-
         def _relayout(self):
-            """Lay the cell out for the canvas: of a few row widths, the one whose whole drawing fits the window
-            at the largest zoom (wide windows get long rows, tall windows more bands)."""
-            cw, ch = max(300, self.canvas.winfo_width()), max(200, self.canvas.winfo_height())
-            self._laid_for = (cw, ch)
-            best = None
-            for row in self.ROW_CHOICES:
-                ts = 1.0
-                for _ in range(6):           # text room for the zoom the drawing will be shown at (grows to fit)
-                    lay = layout_cell(self.graph, self.ctx, self.design['cells'], max_row=row,
-                                      show_shorts=self.show_shorts.get(), text_scale=ts)
-                    w, h = lay['size']
-                    fit = min((cw - 12) / float(w), (ch - 12) / float(h))
-                    need = max(1.0, min(2.5, 8.0 / (8.5 * min(1.15, max(fit, .2)))))
-                    if need <= ts + .03:
-                        break
-                    ts = max(need, ts * 1.08)
-                if best is None or fit > best[0] + 1e-6:
-                    best = (fit, lay)
-                if w < row * .8:          # wider rows change nothing more
-                    break
-            self.min_fit = .2
-            if best[0] < MIN_WHOLE_FIT:
-                # too big for the window at a readable zoom: rows as wide as the window shows at that zoom, scroll
-                # down for the rest
-                ts = 8.0 / (8.5 * MIN_WHOLE_FIT)
-                best = (MIN_WHOLE_FIT, layout_cell(self.graph, self.ctx, self.design['cells'],
-                                                   max_row=(cw - 20) / MIN_WHOLE_FIT - 260, show_shorts=self.show_shorts.get(),
-                                                   text_scale=ts))
-                self.min_fit = MIN_WHOLE_FIT
-            self.lay = best[1]
+            self.lay = layout_cell(self.graph, self.design['layout'], self.design['cells'],
+                                   show_shorts=self.show_shorts.get())
 
         def fit(self, whole=True):
             """Fit the whole drawing in the window (default) or, with ``whole=False``, its width (tall cells
@@ -1148,7 +733,7 @@ def _tk_classes():
             w, h = self.lay['size']
             cw, ch = max(50, self.canvas.winfo_width()), max(50, self.canvas.winfo_height())
             fit_w, fit_h = (cw - 12) / float(w), (ch - 12) / float(h)
-            self.scale = max(getattr(self, 'min_fit', .2),
+            self.scale = max(.05,
                              min(1.15, min(fit_w, fit_h) if whole else max(min(fit_w, fit_h), min(fit_w, 1.0))))
             self.user_zoom = False
             self.render()
@@ -1160,10 +745,6 @@ def _tk_classes():
                 self.after_idle(self._refit)
 
         def _refit(self):
-            cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
-            old = getattr(self, '_laid_for', (0, 0))
-            if self.graph and (abs(cw - old[0]) > 60 or abs(ch - old[1]) > 60):
-                self._relayout()
             self.fit(True)
 
         def zoom(self, ratio, event=None):
@@ -1172,7 +753,7 @@ def _tk_classes():
             c = self.canvas
             ex, ey = (event.x, event.y) if event is not None else (c.winfo_width() / 2, c.winfo_height() / 2)
             wx, wy = c.canvasx(ex) / self.scale, c.canvasy(ey) / self.scale
-            self.scale = max(.2, min(3.0, self.scale * ratio))
+            self.scale = max(.05, min(4.0, self.scale * ratio))
             self.user_zoom = True
             self.render()
             W, H = self.lay['size']
@@ -1194,101 +775,60 @@ def _tk_classes():
         def render(self):
             c = self.canvas
             c.delete('all')
-            lay, s, fam = self.lay, self.scale, self.font_family
+            lay, s = self.lay, self.scale
             if not lay:
                 return
 
-            def P(x, y):
-                return x * s, y * s
+            def draw_point(point):
+                return tuple(p * s for p in lay['project'](point))
 
-            def font(size, weight='normal'):
-                return (fam, max(8, int(round(size * s))), weight) if weight != 'normal' else (fam, max(8, int(round(size * s))))
-            for seg in lay['segments'] + lay['trunks']:
+            for seg in lay['segments']:
                 color = WIRE[net_class(seg['net'])]
-                pts = [v for p in seg['pts'] for v in P(*p)]
-                if len(pts) == 4 and pts[0] == pts[2] and pts[1] == pts[3]:
-                    continue
-                wide = ',' in seg['net'] or (':' in seg['net'] and '<' in seg['net'])
-                c.create_line(*pts, fill=color, width=max(1, (3 if wide else 1.6) * s),
-                              tags=('wire', 'net:' + seg['net']), capstyle='round')
+                pts = [v * s for p in seg['pts'] for v in p]
+                c.create_line(*pts, fill=color, width=max(1, (3 if seg.get('bus') else 1.6) * s),
+                              tags=('wire', 'net:' + seg['net'], 'bus' if seg.get('bus') else 'scalar'))
             r = max(1.5, 2.6 * s)
-            for d in lay['dots']:
-                x, y = P(d['x'], d['y'])
-                color = WIRE[net_class(d['net'])]
-                c.create_oval(x - r, y - r, x + r, y + r, fill=color, outline=color, tags=('dot', 'net:' + d['net']))
-            for lab in lay['labels']:
-                x, y = P(lab['x'], lab['y'])
-                display = lay.get('bus_labels', {}).get(lab['net'], lab['net'])
-                self._label(x, y, display, lab['w'] * s - 4, lab['anchor'], WIRE[net_class(lab['net'])],
-                            font(8.5), ('netlabel', 'net:' + lab['net']), lab['net'])
-            for f in lay['flags']:
-                x, y = P(f['x'], f['y'])
-                w, hh = f['w'] * s, max(7 * s, 7)
-                pts = [x, y - hh, x + w - 8 * s, y - hh, x + w, y, x + w - 8 * s, y + hh, x, y + hh]
-                tags = ('flag', 'net:' + f['net'])
-                c.create_polygon(*pts, fill=FLAG_BG, outline=ACCENT, width=max(1, 1.2 * s), tags=tags)
-                display = lay.get('bus_labels', {}).get(f['net'], f['net'])
-                self._label(x + 5 * s, y, display, w - 14 * s, 'w', INK, font(8.5, 'bold'), tags,
-                            'port ' + f['net'], background=False)
-            for t in lay.get('taps', []):
-                x, y = P(t['x'], t['y'])
-                dy = (-1 if t['side'] == 'up' else 1) * max(10 * s, 11)
-                tags = ('tap', 'net:' + t['net'], 'tap:' + t['member'])
-                color = ACCENT if t['port'] else WIRE[net_class(t['net'])]
-                c.create_line(x, y, x, y + dy * .55, fill=color, width=max(1, 1.2 * s), tags=tags)
-                tip = '%s%s - joined to %s by ideal short %s' % ('port ' if t['port'] else '', t['member'], t['net'],
-                                                                ', '.join(t['shorts']) or '-')
-                if t['port']:
-                    w, hh = t['w'] * s, max(6 * s, 6.5)
-                    pts = [x, y + dy - hh, x + w - 6 * s, y + dy - hh, x + w, y + dy, x + w - 6 * s, y + dy + hh,
-                           x, y + dy + hh]
-                    c.create_polygon(*pts, fill=FLAG_BG, outline=ACCENT, width=max(1, s), tags=tags)
-                    self._label(x + 4 * s, y + dy, t['member'], w - 11 * s, 'w', INK, font(8, 'bold'), tags,
-                                tip, background=False)
-                else:
-                    self._label(x + 3 * s, y + dy, t['member'], t['w'] * s - 6, 'w', color, font(8), tags, tip)
+            for net, (x, y) in lay['dots']:
+                x, y = x * s, y * s
+                color = WIRE[net_class(net)]
+                c.create_oval(x - r, y - r, x + r, y + r, fill=color, outline=color, tags=('dot', 'net:' + net))
+            for pin in lay['plan']['pins']:
+                x, y = draw_point(pin['xy'])
+                right = pin.get('side') == 'right'
+                sign = 1 if right else -1
+                net = lay['group'].get(pin['name'], pin['name'])
+                tags = ('flag', 'net:' + net)
+                c.create_polygon(x, y, x + sign * 5, y - 4, x + sign * 9, y - 4,
+                                 x + sign * 9, y + 4, x + sign * 5, y + 4,
+                                 fill=FLAG_BG, outline=ACCENT, tags=tags)
+                c.create_text(x + sign * 13, y, text=pin['name'], anchor='w' if right else 'e',
+                              fill=INK, font=self._font(.09, minimum=7), tags=tags)
+            for point, (bus, member) in lay['plan'].get('bus_taps', {}).items():
+                x, y = draw_point(point)
+                c.create_rectangle(x - r, y - r, x + r, y + r, fill=ACCENT, outline='',
+                                   tags=('net:' + member,))
+            for lab in lay['plan']['labels']:
+                if lab.get('hidden'):
+                    continue
+                x, y = draw_point(lab['xy'])
+                angle = 90 if lab.get('orient') == 'R90' else 0
+                net = lay['group'].get(lab['net'], lab['net'])
+                just = lab.get('just', 'lowerLeft')
+                anchor = {'lowerLeft': 'sw', 'lowerRight': 'se', 'upperLeft': 'nw', 'upperRight': 'ne'}[just]
+                color = WIRE[net_class(net)]
+                c.create_text(x, y, text=lab.get('display', lab['net']), angle=angle, anchor=anchor,
+                              fill=color, font=self._font(lab.get('h', .0625)), tags=('netlabel', 'net:' + net))
             for card in lay['cards']:
-                self._card(card)
+                self._card(card, draw_point)
             for tag in {t for item in c.find_all() for t in c.gettags(item) if t.startswith('net:')}:
                 c.tag_bind(tag, '<Button-1>', lambda e, n=tag[4:]: self.select_net(n))
-            for t in lay.get('taps', []):
-                c.tag_bind('tap:' + t['member'], '<Button-1>',
-                           lambda e, n=t['net'], m=t['member']: self.select_net(n, m))
             W, H = lay['size']
             c.configure(scrollregion=(-20, -20, W * s + 20, H * s + 20))
             if self.selected:
                 self._highlight()
 
-        SAMPLE = 'OUTN__B3 VDD_CT PGS_GND MAIN_B0 sn_aux'
-
-        def _measure(self, text, fnt):
-            """Pixel width of ``text`` in ``fnt``: the width estimate scaled by one real measurement per font (a Tk
-            measure is slow with X core fonts: one per label would take seconds)."""
-            ratio = _FONT_RATIO.get(fnt)
-            if ratio is None:
-                real = tkfont.Font(family=fnt[0], size=fnt[1], weight=fnt[2] if len(fnt) > 2 else 'normal')
-                ratio = _FONT_RATIO[fnt] = real.measure(self.SAMPLE) / text_w(self.SAMPLE, 9) * 1.04
-            return text_w(text, 9) * ratio
-
-        def _label(self, x, y, text, avail, anchor, color, fnt, tags, tip, background=True):
-            """A wire / port / tap name: whole when it fits ``avail`` px, else shortened with … and the full name
-            on hover. Labels sit on a background patch so a crossing wire never runs through the letters."""
-            c = self.canvas
-            shown = str(text)
-            if self._measure(shown, fnt) > avail:
-                while len(shown) > 1 and self._measure(shown + '…', fnt) > avail:
-                    shown = shown[:-1]
-                shown += '…'
-            item = c.create_text(x, y, text=shown, anchor=anchor, fill=color, font=fnt, tags=tags)
-            if background:
-                bb = c.bbox(item)
-                if bb:
-                    bg = c.create_rectangle(bb[0] - 1, bb[1], bb[2] + 1, bb[3], fill=BG, outline='', tags=tags)
-                    c.tag_lower(bg, item)
-            if shown != str(text) or tip != text:
-                c.tag_bind(item, '<Enter>', lambda e, t=tip: self._tip(e, t))
-                c.tag_bind(item, '<Leave>', lambda e: self.canvas.delete('tip'))
-            return item
+        def _font(self, height, minimum=5):
+            return (self.font_family, -max(minimum, round(height * self.lay['unit'] * self.scale * 1.45)))
 
         def _tip(self, event, text):
             c = self.canvas
@@ -1301,94 +841,80 @@ def _tk_classes():
                                      tags=('tip',))
             c.tag_lower(box, item)
 
-        def _card(self, card):
-            c, s, fam = self.canvas, self.scale, self.font_family
-            x, y, w, h = card['x'] * s, card['y'] * s, card['w'] * s, card['h'] * s
-            tag = 'card:' + card['name']
-            pin_side = 'bottom' if card['side'] == 'top' else 'top'
-            c.create_rectangle(x, y, x + w, y + h, fill=fw.PANEL, outline=fw.MUTED, width=max(1, 1.2 * s),
-                               tags=(tag, 'cardbox'))
-            u = s * card.get('ts', 1.0)          # vertical text unit: follows the (minimum-size) fonts
-            head_h = 34 * u
-            hy = y + ((24 if card.get('stagger') else 14) * u if pin_side == 'top' else 0)
-            c.create_rectangle(x + 1, hy + 1, x + w - 1, hy + head_h, fill=KIND_STYLE.get(card['kind'], fw.RAISED),
-                               outline='', tags=(tag,))
-            self._glyph(card['kind'], card['inst'], x + 18 * s, hy + head_h / 2 + 1, min(u, 1.2 * s + .2), tag)
-            title, line2, line3 = card['lines']
-            tx = x + 38 * s
-            room = w - 44 * s
-            f1, f2, f3 = (fam, max(8, int(round(10 * s))), 'bold'), (fam, max(8, int(round(9 * s)))), \
-                (fam, max(8, int(round(8.5 * s))))
-            self._label(tx, hy + 10 * u, title, room, 'w', INK, f1, (tag,), title, background=False)
-            self._label(tx, hy + 25 * u, line2, room, 'w', MAGNET if card['kind'] == 'magnet' else fw.SERIES[0], f2,
-                        (tag,), line2, background=False)
-            if line3:
-                self._label(x + 8 * s, hy + head_h + 11 * u, line3, w - 14 * s, 'w', MUTED, f3, (tag,), line3,
-                            background=False)
-            for k, ((term, _net), px) in enumerate(zip(card['pins'], card['pin_x'])):
-                px *= s
-                edge = y + h if pin_side == 'bottom' else y
-                c.create_line(px, edge, px, edge + (-5 if pin_side == 'bottom' else 5) * s, fill=INK,
-                              width=max(1, 1.4 * s), tags=(tag,))
-                off = 11 + (10 if card.get('stagger') and k % 2 else 0)
-                c.create_text(px, edge + (-off if pin_side == 'bottom' else off) * u, text=term,
-                              fill=MUTED, font=(fam, max(8, int(round(7.5 * s)))), tags=(tag,))
-            c.tag_bind(tag, '<Button-1>', lambda e, n=card['name']: self.select_device(n))
-            if card['kind'] == 'module' or card['kind'] == 'magnet':
-                c.tag_bind(tag, '<Double-Button-1>', lambda e, n=card['name']: self.enter(n))
+        def _card(self, card, draw_point):
+            from .schematic import place_point
+            from .graph_symbols import primitive_shapes
 
-        def _glyph(self, kind, inst, cx, cy, s, tag):
-            c = self.canvas
-            kw = dict(fill=INK, width=max(1, 1.5 * s), tags=(tag,))
-            if kind == 'mos':
-                c.create_line(cx - 3 * s, cy - 9 * s, cx - 3 * s, cy + 9 * s, **kw)
-                c.create_line(cx + 1 * s, cy - 10 * s, cx + 1 * s, cy + 10 * s, **kw)
-                c.create_line(cx + 1 * s, cy - 7 * s, cx + 9 * s, cy - 7 * s, cx + 9 * s, cy - 12 * s, **kw)
-                c.create_line(cx + 1 * s, cy + 7 * s, cx + 9 * s, cy + 7 * s, cx + 9 * s, cy + 12 * s, **kw)
-                c.create_line(cx - 3 * s, cy, cx - 11 * s, cy, **kw)
-                if inst.get('role') == 'pmos':
-                    c.create_oval(cx - 8 * s, cy - 2.5 * s, cx - 3 * s, cy + 2.5 * s, outline=INK, fill=fw.PANEL, tags=(tag,))
-            elif kind == 'cap':
-                c.create_line(cx - 7 * s, cy - 3 * s, cx + 7 * s, cy - 3 * s, **kw)
-                c.create_line(cx - 7 * s, cy + 3 * s, cx + 7 * s, cy + 3 * s, **kw)
-                c.create_line(cx, cy - 3 * s, cx, cy - 11 * s, **kw)
-                c.create_line(cx, cy + 3 * s, cx, cy + 11 * s, **kw)
-            elif kind == 'res':
-                pts = [cx, cy - 12 * s]
-                for k in range(6):
-                    pts += [cx + (5 if k % 2 == 0 else -5) * s, cy - 9 * s + k * 3.6 * s]
-                pts += [cx, cy + 12 * s]
-                c.create_line(*pts, **kw)
-            elif kind in ('ind', 'magnet'):
-                for k in range(3):
-                    c.create_arc(cx - 5 * s, cy - 11 * s + k * 7 * s, cx + 5 * s, cy - 4 * s + k * 7 * s, start=-90,
-                                 extent=180, style='arc', outline=MAGNET if kind == 'magnet' else INK,
-                                 width=max(1, 1.5 * s), tags=(tag,))
-            elif kind == 'module':
-                c.create_rectangle(cx - 9 * s, cy - 8 * s, cx + 9 * s, cy + 8 * s, outline=INK, width=max(1, 1.4 * s),
-                                   tags=(tag,))
-                c.create_line(cx - 5 * s, cy - 3 * s, cx + 5 * s, cy - 3 * s, **kw)
-                c.create_line(cx - 5 * s, cy + 2 * s, cx + 5 * s, cy + 2 * s, **kw)
-            elif kind == 'short':
-                c.create_line(cx, cy - 12 * s, cx, cy + 12 * s, arrow='last', **kw)
-            elif kind == 'mutual':
-                c.create_text(cx, cy, text='K', fill=fw.SERIES[4], font=(self.font_family, max(6, int(13 * s)), 'bold'),
-                              tags=(tag,))
-            else:
-                c.create_oval(cx - 8 * s, cy - 8 * s, cx + 8 * s, cy + 8 * s, outline=INK, width=max(1, 1.4 * s), tags=(tag,))
+            c, s = self.canvas, self.scale
+            item = card['placed']
+            tag = 'card:' + card['name']
+            shapes = self.lay['shapes'].get(item['master']) or primitive_shapes(item, card['kind'])
+            ink = MAGNET if card['kind'] == 'magnet' else INK
+
+            def pt(p):
+                return draw_point(place_point(item, *p))
+
+            for shape in shapes:
+                kind = shape['t']
+                tags = (tag, 'device-shape')
+                if kind == 'label':
+                    label = shape.get('preview_text', shape['text'])
+                    if label.startswith('[@'):
+                        if label != '[@instanceName]':
+                            continue
+                        label = card['name']
+                    x, y = pt(shape['xy'])
+                    just = shape.get('just', 'centerCenter')
+                    anchor = {'lowerCenter': 's', 'upperCenter': 'n', 'centerLeft': 'w',
+                              'centerRight': 'e'}.get(just, 'center')
+                    c.create_text(x, y, text=label, fill=MUTED if shape.get('layer') == 'pin' else ink,
+                                  anchor=anchor, font=self._font(shape.get('h', .0625)), tags=(tag,))
+                elif kind in ('rect', 'ellipse', 'arc'):
+                    x0, y0, x1, y1 = shape['box']
+                    a, b = pt((x0, y0)), pt((x1, y1))
+                    bounds = (min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))
+                    if kind == 'rect':
+                        c.create_rectangle(*bounds, outline=ink, fill=BG if card['inst']['role'] == 'subckt' else '',
+                                           width=max(1, 1.2 * s), tags=tags)
+                    elif kind == 'ellipse':
+                        c.create_oval(*bounds, outline=ink, width=max(1, 1.2 * s), tags=tags)
+                    else:
+                        angles = [math.radians(shape['start'] + i * (shape['stop'] - shape['start']) / 16)
+                                  for i in range(17)]
+                        arc = [pt(((x0 + x1 + (x1 - x0) * math.cos(a)) / 2,
+                                   (y0 + y1 + (y1 - y0) * math.sin(a)) / 2)) for a in angles]
+                        c.create_line(*[v for point in arc for v in point], fill=ink, tags=tags)
+                else:
+                    points = shape['pts'] + (shape['pts'][:1] if kind == 'poly' else [])
+                    c.create_line(*[v for p in points for v in pt(p)], fill=ink, width=max(1, 1.2 * s), tags=tags)
+            if not any(shape.get('text') == '[@instanceName]' for shape in shapes):
+                x, y = draw_point(item['xy'])
+                c.create_text(x, y - max(5, 12 * s), text=card['name'], anchor='s', fill=ink,
+                              font=self._font(.08), tags=(tag,))
+            for term, (x, y) in card['pin_xy'].items():
+                x, y = x * s, y * s
+                r = max(1, 1.8 * s)
+                c.create_rectangle(x - r, y - r, x + r, y + r, fill=BG, outline=ink, tags=(tag,))
+            c.tag_bind(tag, '<Button-1>', lambda e, n=card['name']: self.select_device(n))
+            c.tag_bind(tag, '<Enter>', lambda e, t=card['name']: self._tip(e, t))
+            c.tag_bind(tag, '<Leave>', lambda e: c.delete('tip'))
+            if card['inst']['role'] == 'subckt':
+                c.tag_bind(tag, '<Double-Button-1>', lambda e, n=card['name']: self.enter(n))
 
         # ---------------------------------------------------------------- selection
         def _reset_colors(self):
             c = self.canvas
+            if not self.lay:
+                return
             for item in c.find_withtag('wire') + c.find_withtag('dot'):
                 net = next((t[4:] for t in c.gettags(item) if t.startswith('net:')), None)
                 color = WIRE[net_class(net)] if net else INK
                 if c.type(item) == 'line':
-                    c.itemconfigure(item, fill=color, width=max(1, 1.6 * self.scale))
+                    c.itemconfigure(item, fill=color, width=max(1, (3 if 'bus' in c.gettags(item) else 1.6) * self.scale))
                 else:
                     c.itemconfigure(item, fill=color, outline=color)
-            for item in c.find_withtag('cardbox'):
-                c.itemconfigure(item, outline=fw.MUTED, width=max(1, 1.2 * self.scale))
+            for card in self.lay['cards']:
+                self._paint_card(card['name'], MAGNET if card['kind'] == 'magnet' else INK)
 
         def _paint_net(self, net):
             c = self.canvas
@@ -1398,10 +924,11 @@ def _tk_classes():
                 elif c.type(item) == 'oval':
                     c.itemconfigure(item, fill=ACCENT, outline=ACCENT)
 
-        def _paint_card(self, name):
-            for item in self.canvas.find_withtag('card:' + name):
-                if 'cardbox' in self.canvas.gettags(item):
-                    self.canvas.itemconfigure(item, outline=ACCENT, width=max(2, 2.4 * self.scale))
+        def _paint_card(self, name, color=ACCENT):
+            c = self.canvas
+            for item in c.find_withtag('card:' + name):
+                if 'device-shape' in c.gettags(item):
+                    c.itemconfigure(item, **{'fill' if c.type(item) == 'line' else 'outline': color})
 
         def _highlight(self):
             self._reset_colors()
@@ -1527,6 +1054,29 @@ def DeviceTable(parent, **kw):
 
 
 # ------------------------------------------------------------------------------------------------ Studio wiring
+def _exported_drawing(generated, graph):
+    """Read the prepared/verified drawing for this generated design, when present."""
+    from pathlib import Path
+    from .common import electrical_hash
+    from .schematic import restore_drawing
+
+    folder = generated / 'native'
+    for name in ('native-receipt.json', 'native-request.json'):
+        try:
+            receipt = json.loads((folder / name).read_text(encoding='utf-8'))
+            if receipt['status'] not in ('prepared', 'verified') or receipt['source_graph_hash'] != electrical_hash(graph):
+                continue
+            drawing = Path(receipt['schematic_layout']).resolve()
+            if drawing.name != 'schematic-layout.json' or folder.resolve() not in drawing.parents:
+                continue
+            layout = restore_drawing(json.loads(drawing.read_text(encoding='utf-8')))
+            packed = json.loads(drawing.with_name('packaged-graph.json').read_text(encoding='utf-8'))
+            return {'packaged': packed, 'layout': layout}
+        except (OSError, ValueError, KeyError):
+            continue
+    return None
+
+
 def app_design(app, generated=None):
     """(design, ctx, note) of the Studio's current design: the generated design directory when given, else the draft
     project (falls back to the variant default project). Display only: nothing is written."""
@@ -1566,7 +1116,13 @@ def app_design(app, generated=None):
         models = app._model_states()
     except Exception:  # noqa: BLE001
         pass
-    design = package(project.get('family') or app.family_id, project.get('variant') or app.variant_id.get(), graph, binding)
+    family = project.get('family') or app.family_id
+    variant = project.get('variant') or app.variant_id.get()
+    prepared = _exported_drawing(gdir, graph) if generated is not None else None
+    if prepared:
+        design = from_prepared(family, variant, prepared, reference=not binding_complete(graph, binding))
+    else:
+        design = package(family, variant, graph, binding)
     ctx = {'binding': binding, 'reference': design['reference'], 'magnets': magnet_context(project, models),
            'family': design['family'], 'variant': design['variant']}
     if design['reference']:

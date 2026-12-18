@@ -23,25 +23,14 @@ The main notebook has four pages, in this order; a newly chosen structure opens 
    images are not distributed (set `VCO_STUDIO_PAPER_FIGURES` to a folder with your own crops).
    **Structure notes…** opens the variant's mechanism and qualification text (overview, features, connectivity, use
    and calibration, reference data with its conditions, provenance) as a formatted dialog.
-2. **Circuit graph** — the packaged hierarchy the native export builds: the top cell and each module cell below it
-   (this release packages the flat hierarchy only). Pick a cell in **Hierarchy**, go **Up**, or double-click a module
-   to open it. The drawing is an automatic channel layout: device cards sit on both sides of a routing channel, every
-   net is a drawn wire with junction dots at the pins and its name at the wire end, cell ports are flags, and nets that
-   span several rows run through a trunk on the left. No device is left with label-only connections
-   (`graphview.check_layout` checks every pin). A card names the instance and the device it becomes: the binding role's
-   library/cell, `ideal · analogLib/<cell>` for ideal primitives, and for a magnet cell its Flux structure (the project
-   selection, else the pack default) and its pre-simulation model (ideal / quick / em / em_fit). Without a bound PDK
-   devices are shown by role.
-   Clicking a device fills the **Details** panel: instance path, cell, PDK library / cell / view, terminal -> net (and
-   the other pins on that net), and every parameter as the netlist writes it — the generated value after the role's
-   FinFET `fin` rule, its CDF name (`parameter_map`) and its Spectre name (`netlist_parameter_map`); mappings that the
-   parameter recognition flags carry `[confirm]`, and the panel names the mapping source (the binding, or a user
-   override file). Clicking a wire lists its connections. Ideal shorts (analogLib `iprobe`, `SHORT_*`) are drawn as
-   taps on the wire they join; **Show ideal shorts** draws them as small devices. Devices of one family (the bits of
-   an array) share a row. Names that do not fit are shortened with … and shown whole on hover. A cell opens fitted to
-   the window (**Fit window**, **Fit width**); the wheel zooms, dragging pans. The draft follows the inputs (redrawn
-   about 300 ms after an edit; **Redraw** at once); after **Generate circuit files**, and until the next edit, the
-   generated design directory is drawn.
+2. **Circuit graph** — the schematic layout for the packaged flat or split hierarchy. Pick a cell in
+   **Hierarchy**, go **Up**, or double-click a module. The graph uses the schematic's symbols, terminal positions,
+   orthogonal wires, labels, pins and bus taps. A design with an export receipt opens the saved drawing, including
+   the geometry probed from the bound masters when Virtuoso ran.
+   Clicking a device fills the **Details** panel with its instance path, PDK mapping, connections and parameters.
+   Clicking a wire lists its connections. Ideal shorts (analogLib `iprobe`, `SHORT_*`) appear as continuous links.
+   **Show ideal shorts** shows their symbols at the same positions. Use **Fit window**, **Fit width**, the mouse wheel
+   and drag to navigate. The draft redraws after edits and **Redraw** refreshes it immediately.
 3. **Devices and nets** — every instance of the hierarchy as a tree table (device or structure, key parameters,
    terminal -> net). Double-click a row to open it in the circuit graph with the instance selected.
 4. **Advanced tools (optional)** — folded by default. Generating the circuit needs nothing here: Generate also writes

@@ -19,9 +19,9 @@ empty afterwards).
   `examples/make_work_library.py`, and the Work library and Device parameter mapping panels),
   `test_pdkparams.py` (synthetic planar and FinFET CDFs: fins and fingers apart, prompt head noun, contradicting and
   prompt-only matches flagged, MOM and resistor variants, the fin rule in the netlist, overrides) and
-  `test_graphview.py` (every cell of every bundled structure wired pin by pin with and without shorts and at a larger
-  text scale, graph and hashes unchanged by the display, PDK names and parameter mapping, ideal shorts as taps on a
-  synthetic cell, the fin rule and override source in the details, structure notes). `test_ui.py` covers the page
+  `test_graphview.py` (every cell of every bundled structure using the schematic's wire and pin coordinates,
+  the saved native drawing, graph and hashes unchanged by the display, PDK names and parameter mapping,
+  ideal shorts as continuous links, the fin rule and override source in the details, structure notes). `test_ui.py` covers the page
   order, the structure notes dialog, the folded advanced tools and the circuit graph / device table.
 - `launch kb check`: 29 cards, no problems. `tools/check_docs.py`: local links and documented CLI help passed.
 - README (English and Chinese) commands run as written in a fresh clone: 42 each. All exit 0 except the documented
