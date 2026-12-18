@@ -11,6 +11,7 @@ import uuid
 from . import site, worklib
 from .common import evaluate_expression, read_json, write_json
 from .runner import site_lock, site_locked
+from .schematic_bus import interface_ports, member_name
 
 SCHEMA = 'vco.tb-request.v1'
 _IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
@@ -49,7 +50,7 @@ def _env(folder):
 
 def _classify(folder, generated, output):
     descriptor = output / 'dut-ports.json'
-    write_json(descriptor, {'ports': read_json(generated / 'graph.json')['ports']})
+    write_json(descriptor, {'ports': interface_ports(read_json(generated / 'graph.json'))})
     proc = subprocess.run(_command('classify', descriptor), env=_env(folder),
                           capture_output=True, text=True, timeout=30, cwd=output)
     if proc.returncode:
@@ -96,7 +97,10 @@ def build_request(generated, output, classified, work, *, runtime=None, lock=Non
     reg_rows = []
     for register in registers:
         name = register['name']
-        members = [bit for pin in register['pins_msb_first'] for bit in bits.get(pin, [pin])]
+        members = []
+        for pin in register['pins_msb_first']:
+            pin = pin if pin in bits else member_name(pin)
+            members.extend(bits.get(pin, [pin]))
         if len(members) != register['bits']:
             raise ValueError('Register pins do not match the width of ' + name)
         var = name.upper() + '_CODE'
@@ -127,6 +131,20 @@ def build_request(generated, output, classified, work, *, runtime=None, lock=Non
     if lock:
         result['lock_command'] = lock
     return result
+
+
+def apply_native_control_ports(spec, receipt):
+    """Adapt the delivery fixture to the port names of the DUT in its native receipt."""
+    aliases = receipt.get('control_bit_aliases', {})
+    if not aliases:
+        return
+    for port in spec['ports']:
+        for key in ('name', 'net'):
+            port[key] = aliases.get(port[key], port[key])
+    for register in spec.get('registers', []):
+        register['members_lsb_first'] = [aliases.get(net, net) for net in register['members_lsb_first']]
+    buses = {port: bits for port, bits in receipt['control_ports'].items() if len(bits) > 1}
+    spec['source'].setdefault('port_buses', {}).update(buses)
 
 
 def _work_library(project):

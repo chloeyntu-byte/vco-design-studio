@@ -120,6 +120,9 @@ def _native_value(value, params):
 
 
 def build_script(graph, binding, target, folder):
+    from .schematic_bus import drawing_graph, is_bus
+
+    graph = drawing_graph(graph)
     lib, top = _name(target['library']), _name(target['cell'])
     graphs = _graphs(graph)
     mapping = {g['name']:(top if g is graph else top+'__'+_name(g['name'])) for g in graphs}
@@ -155,7 +158,7 @@ def build_script(graph, binding, target, folder):
             for key,net in inst.get('nodes',{}).items():
                 actual=b['terminals'][key]
                 net='gnd!' if net=='0' else net
-                body += 'vcoStub(cv i %s %s)\n' % (sq(actual),sq(net))
+                body += 'vcoStub(cv i %s %s %s)\n' % (sq(actual),sq(net),'0.0625' if is_bus(net) else '0.0')
                 expected.append([cell,inst['name'],actual,net])
             values=inst.get('parameters',{}) if inst['role']=='subckt' or inst.get('ideal') else pdkparams.netlist_values(b,inst.get('parameters',{}))
             for key,value in values.items():
@@ -174,7 +177,8 @@ def build_script(graph, binding, target, folder):
             direction=p.get('direction','inputOutput')
             if direction not in ('input','output','inputOutput'):
                 raise ValueError('Invalid port direction '+direction)
-            body += 'vcoPort(cv %s %s list(-4 %s))\n' % (sq(p['name']),sq(direction),-index*1.25)
+            x, orient = (40, 'MY') if direction == 'output' else (-4, 'R0')
+            body += 'vcoPort(cv %s %s list(%s %s) %s)\n' % (sq(p['name']),sq(direction),x,-index*1.25,sq(orient))
         body += 'schCheck(cv)\nunless(dbSave(cv) error("Check/save failed"))\ndbClose(cv)\n'
         body += 'cv=dbOpenCellViewByType(%s %s "symbol" "schematicSymbol" "w")\nmaster=dbOpenCellViewByType("basic" "sympin" "symbol" "" "r")\n' % (sq(lib),sq(cell))
         height=max(1,len(g.get('ports',[]))*.25)
@@ -242,6 +246,8 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None)
     from .common import electrical_hash
     identity=electrical_hash({'graph':graph,'binding':binding})
     receipt={'schema':'vco.native.v1','status':'prepared','target':dict(target,library_path=libpath),'source_identity':identity,'source_graph_hash':electrical_hash(graph),'hierarchy':mapping,'expected_connections':len(expected),'limitations':['Seed circuit; no performance qualification implied.']}
+    from .schematic_bus import control_ports, drawing_graph, member_aliases
+    receipt.update(control_ports=control_ports(graph), control_bit_aliases=member_aliases(graph))
     receipt['model_refs']=_model_refs(binding)
     from .packs import record_provenance
     receipt=record_provenance(receipt,graph.get('family'))
@@ -255,7 +261,7 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None)
     try:
         Path(libpath).parent.mkdir(parents=True,exist_ok=True)
         receipt['build']=run_skill(workspace,body,folder/'build-worker',profile,cancel_event=cancel_event,timeout=600)
-        receipt['readback']=_verify_readback(folder,expected,graph,mapping)
+        receipt['readback']=_verify_readback(folder,expected,drawing_graph(graph),mapping)
         listing, main_netlist = _netlist_layout(folder / 'netlist-worker', 'schematic', graph, binding,
                                                 target, libpath, profile, cancel_event)
         receipt['netlisting'] = listing
@@ -280,6 +286,8 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None)
 def verify_netlist(path, graph, binding, mapping, names=None, model_overrides=False):
     """Compare native emitted devices, ordered nets, models and explicit values."""
     from .schematic import _evaluate, _resolve_env
+    from .schematic_bus import electrical_graph, netlist_member
+    graph = electrical_graph(graph)
     text=Path(path).read_text().replace('\\\n',' ')
     headers={}
     actual={}
@@ -293,23 +301,14 @@ def verify_netlist(path, graph, binding, mapping, names=None, model_overrides=Fa
             defaults.setdefault(current, {}).update(re.findall(r'(\w+)\s*=\s*(\([^)]*\)|[^\s]+)', line))
             continue
         if line.startswith('subckt '):
-            tokens=line.split();headers[tokens[1]]=tokens[2:]
+            tokens=line.split();headers[tokens[1]]=[netlist_member(net) for net in tokens[2:]]
         if not line or line.startswith(('//','subckt ','ends ')):
             continue
         match=re.match(r'^(\w+)\s+(?:\(([^)]*)\)\s+)?([\w]+)(?:\s+(.*))?$',line)
         if match and current in mapping.values():
             name,nets,model,params=match.groups()
             values=dict(re.findall(r'(\w+)\s*=\s*(\([^)]*\)|[^\s]+)',params or ''))
-            actual[current][name]={'nets':(nets or '').split(),'model':model,'parameters':values}
-    from .schematic_bus import scalar_aliases
-    for cell, aliases in scalar_aliases(graph, mapping).items():
-        def scalar(net):
-            return aliases.get(net.replace('\\', ''), net)
-
-        if cell in headers:
-            headers[cell] = [scalar(net) for net in headers[cell]]
-        for row in actual.get(cell, {}).values():
-            row['nets'] = [scalar(net) for net in row['nets']]
+            actual[current][name]={'nets':[netlist_member(net) for net in (nets or '').split()],'model':model,'parameters':values}
     name_sets = {}
     if names and names['naming'] == 'v2':
         from .names_table import cell_nets
@@ -619,14 +618,11 @@ def _copy_view(lib, cell, source, destination):
                 sq(lib), sq(cell), sq(source), source, sq(lib), sq(cell), sq(destination), destination)
 
 
-def _view_pins(ports):
+def _view_pins(ports, x=-4):
     body = 'pinm=dbOpenCellViewByType("basic" "iopin" "symbol" "" "r")\n'
     for index, port in enumerate(ports):
-        point = (-4, -index * 0.5)
-        body += ('unless(schCreatePin(cv pinm %s "inputOutput" nil %s "R0") error("Cannot create %s pin"))\n'
-                 'w=car(schCreateWire(cv "draw" "full" list(%s %s) 0.0625 0.0625 0.0))\n'
-                 'schCreateWireLabel(cv w %s %s "lowerLeft" "R0" "stick" 0.0625 nil)\n') % (
-                    sq(port), _pt(point), port, _pt(point), _pt((-3.5, point[1])), _pt(point), sq(port))
+        body += 'unless(schCreatePin(cv pinm %s "inputOutput" nil %s "R0") error("Cannot create pin"))\n' % (
+            sq(port), _pt((x, -index * 0.5)))
     return body
 
 
@@ -758,19 +754,12 @@ def _fit_template_script(fmp, lib, cell, flux, cds_lib):
              'm=dbOpenCellViewByType(%s %s "symbol" "" "r")\n'
              'i=dbCreateInst(cv m "MODEL" list(0 0) "R0")\n'
              'unless(i error("Cannot place fmp model"))\n'
-             'dbClose(m)\n'
-             'pinm=dbOpenCellViewByType("basic" "iopin" "symbol" "" "r")\n'
-             'unless(pinm error("Cannot open iopin"))\n') % (sq(lib), sq(cell), sq(lib), sq(model))
+             'dbClose(m)\n') % (sq(lib), sq(cell), sq(lib), sq(model))
     for port in model_ports:
         # fmp: PGS / ring were fixed ground pins at the SUB reference in EMX -> SUB goes to the shield's ground
         # (the cell's GND pin); an unshielded coil keeps SUB on the global ground (EMX stack-bottom reference)
         body += 'fmpStub(cv i %s %s)\n' % (sq(port), sq((ground or 'gnd!') if port == 'SUB' else fit_port_map[port]))
-    for index, port in enumerate(ports):
-        start, end = (-5, -index * 0.5), (-4.5, -index * 0.5)
-        body += ('unless(schCreatePin(cv pinm %s "inputOutput" nil %s "R0") error("Cannot create fit pin"))\n'
-                 'w=car(schCreateWire(cv "draw" "full" list(%s %s) 0.0625 0.0625 0.0))\n'
-                 'schCreateWireLabel(cv w %s %s "lowerLeft" "R0" "stick" 0.0625 nil)\n') % (
-                     sq(port), _pt(start), _pt(start), _pt(end), _pt(end), sq(port))
+    body += _view_pins(ports, x=-5)
     body += ('dbReplaceProp(cv "fmpGeneratedFor" "string" %s)\n'
              'schCheck(cv)\nunless(dbSave(cv) error("Cannot save fit wrapper"))\ndbClose(cv)\n') % sq(cell)
     return body
@@ -809,19 +798,12 @@ def _magnet_fit_script(fmp, lib, cell, model, cell_ports, cds_lib, view='schemat
              'unless(m error("Missing %s symbol"))\n'
              'i=dbCreateInst(cv m "MODEL" list(0 0) "R0")\n'
              'unless(i error("Cannot place magnet fit model"))\n'
-             'dbClose(m)\n'
-             'pinm=dbOpenCellViewByType("basic" "iopin" "symbol" "" "r")\n'
-             'unless(pinm error("Cannot open iopin"))\n') % (sq(lib), sq(cell), sq(view), sq(lib), sq(helper), helper)
+             'dbClose(m)\n') % (sq(lib), sq(cell), sq(view), sq(lib), sq(helper), helper)
     if 'fmpStub' not in body:
         raise RuntimeError('fmp segleg-cell SKILL has no fmpStub helper')
     for t in terms:
         body += 'fmpStub(cv i %s %s)\n' % (sq(t), sq((ground or 'gnd!') if t == 'SUB' else t))
-    for index, port in enumerate(cell_ports):
-        start, end = (-5, -index * 0.5), (-4.5, -index * 0.5)
-        body += ('unless(schCreatePin(cv pinm %s "inputOutput" nil %s "R0") error("Cannot create fit pin"))\n'
-                 'w=car(schCreateWire(cv "draw" "full" list(%s %s) 0.0625 0.0625 0.0))\n'
-                 'schCreateWireLabel(cv w %s %s "lowerLeft" "R0" "stick" 0.0625 nil)\n') % (
-                     sq(port), _pt(start), _pt(start), _pt(end), _pt(end), sq(port))
+    body += _view_pins(cell_ports, x=-5)
     body += ('dbReplaceProp(cv "dsMagnetModel" "string" %s)\n'
              'schCheck(cv)\nunless(dbSave(cv) error("Cannot save magnet fit wrapper"))\ndbClose(cv)\n') % sq(model['subckt'])
     return body
@@ -1194,24 +1176,15 @@ def _export_aucdl(folder, workspace, binding, packaged, names, target, profile, 
     if run['exit_code'] or not netlist.is_file():
         raise RuntimeError('Native auCdl netlisting failed: ' + str(folder / 'stdout.log'))
     boxes = [b['cell'] for b in source['black_boxes']]
-    from .schematic_bus import cdl_scalar_names, scalar_aliases
-    mapping = {g['name']: target['cell'] if g is packaged else target['cell'] + '_' + g['name']
-               for g in _graphs(packaged)}
-    raw = netlist.read_text()
-    canonical = cdl_scalar_names(raw, scalar_aliases(packaged, mapping))
-    comparison = netlist
-    if canonical != raw:
-        comparison = folder / 'native-scalar.cdl'
-        comparison.write_text(canonical)
-    connectivity = compare(expected, comparison, boxes)
+    connectivity = compare(expected, netlist, boxes)
     if split:
         suffixes = {c[len(target['cell']) + 1:] for c in source['hierarchy'].values()} | {''}
         wanted_paths = {i['packaged'] for i in names['instances'] if i.get('cell') in suffixes} | {''}
         names = dict(names, cells=[c for c in names['cells'] if c['suffix'] in suffixes],
                      instances=[i for i in names['instances'] if i['packaged'] in wanted_paths],
                      nets=[n for n in names['nets'] if n['path'] in wanted_paths])
-    net_names = verify_names(canonical, names, black_boxes=boxes if split else ())
-    return {'path': str(netlist), 'sha256': sha256(netlist), 'comparison_path': str(comparison),
+    net_names = verify_names(netlist.read_text(), names, black_boxes=boxes if split else ())
+    return {'path': str(netlist), 'sha256': sha256(netlist), 'comparison_path': str(netlist),
             'devices': connectivity, 'names': net_names}
 
 def _require_no_errors(markers):
@@ -1585,6 +1558,7 @@ def _export_layout(prep, target, folder, execute, cancel_event):
     body, expected, mapping, libpath = build_script_layout(packaged, layout, binding, target, folder)
     from .common import electrical_hash, sha256, write_json
     from .names_table import receipt_aliases
+    from .schematic_bus import control_ports, member_aliases
     names = dict(prep['names'], top=target['cell'])
     names_path = folder / 'names.json'
     write_json(names_path, names)
@@ -1594,7 +1568,8 @@ def _export_layout(prep, target, folder, execute, cancel_event):
                'names': str(names_path), 'names_sha256': sha256(names_path),
                'packaging': prep['spec'].get('id'), 'equivalence': prep['equivalence'], 'hierarchy': mapping,
                'expected_connections': len(expected), 'limitations': ['Seed circuit; no performance qualification implied.'],
-               'model_refs': _model_refs(binding)}
+               'model_refs': _model_refs(binding), 'control_ports': control_ports(packaged),
+               'control_bit_aliases': member_aliases(packaged)}
     from .packs import record_provenance
     receipt = record_provenance(receipt, prep['graph'].get('family'))
     flux_cells = {mapping[g['name']]: g['flux_inductor'] for g in _graphs(packaged) if 'flux_inductor' in g}

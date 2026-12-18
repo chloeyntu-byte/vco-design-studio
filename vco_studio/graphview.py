@@ -1058,7 +1058,7 @@ def _exported_drawing(generated, graph):
     """Read the prepared/verified drawing for this generated design, when present."""
     from pathlib import Path
     from .common import electrical_hash
-    from .schematic import restore_drawing
+    from .schematic import DRAWING_SCHEMA, restore_drawing
 
     folder = generated / 'native'
     for name in ('native-receipt.json', 'native-request.json'):
@@ -1069,7 +1069,10 @@ def _exported_drawing(generated, graph):
             drawing = Path(receipt['schematic_layout']).resolve()
             if drawing.name != 'schematic-layout.json' or folder.resolve() not in drawing.parents:
                 continue
-            layout = restore_drawing(json.loads(drawing.read_text(encoding='utf-8')))
+            record = json.loads(drawing.read_text(encoding='utf-8'))
+            if record.get('schema') != DRAWING_SCHEMA:
+                continue
+            layout = restore_drawing(record)
             packed = json.loads(drawing.with_name('packaged-graph.json').read_text(encoding='utf-8'))
             return {'packaged': packed, 'layout': layout}
         except (OSError, ValueError, KeyError):

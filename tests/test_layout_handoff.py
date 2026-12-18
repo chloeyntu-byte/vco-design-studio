@@ -26,6 +26,8 @@ class LayoutHandoffTests(unittest.TestCase):
         path, profile = handoff.write_profile(design, profile_out=self.root / 'profile.json', no_emx=True)
         self.assertEqual(handoff.read_profile(path), profile)
         self.assertEqual(profile['design']['graph_hash'], manifest['graph_hash'])
+        self.assertEqual(profile['design']['control_ports']['MAIN<3:0>'], [f'MAIN<{k}>' for k in (3, 2, 1, 0)])
+        self.assertEqual(profile['design']['control_bit_aliases']['MAIN_B0'], 'MAIN<0>')
         self.assertEqual(profile['passive']['emx'], 'none')
         self.assertEqual(profile['layout']['template'], 'pack:class_b.layout/templates/cmos.json')
         self.assertEqual(profile['run']['root_rel'], 'rcopt')

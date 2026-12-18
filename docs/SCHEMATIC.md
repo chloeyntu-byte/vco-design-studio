@@ -32,14 +32,13 @@ Generated schematics and the Circuit graph put active blocks in vertical order w
 the right. Inputs and supplies sit in a left column and differential outputs sit in a right column. The split
 layout roles place Active_TOP to the left of Passive_TOP. Cap unit cells put the inverter above the switch and
 mirror the capacitors and bias resistors around the switch. The bias rail connects to SW above the inverter,
-and its output runs vertically to the switch gate. The P wire wraps below the device row to the right pin column.
+and its output runs vertically to the switch gate. The P wire wraps below the device row and carries the P label.
 The graph projects the same schematic plan and reads the saved plan from a matching native export when available.
 
-A bank schematic and symbol expose one control pin such as `MAIN<3:0>`, `AUX<3:0>` or `TAIL<2:0>`, based on
-the register width. The schematic uses a wide wire with member taps to the individual units. A bank instance
-receives a concatenation of the existing scalar parent nets in descending bit order. The electrical graph,
-top-level ports and LVS source CDL retain their scalar names. Native netlist comparison resolves the local
-bank members to their scalar port names.
+The schematic and symbol expose one control pin per word at TOP, Active_TOP, and the array cells. A word
+such as `MAIN<3:0>`, `AUX<3:0>` or `TAIL<2:0>` connects instance terminals over bus wires. A bank uses a
+labeled bus spine with member taps to its units. External pins sit apart from the circuit and connect to the
+wires by matching the net labels. [Naming](NAMING.md) lists the member names and DS Spectre aliases.
 
 ## Structure packs
 
@@ -145,7 +144,7 @@ then built as MIM and the receipt says so). Bindings without fabrication rules k
 ```
 
 The check extracts nets from the generated geometry using the editor's junction and label rules. It also checks
-grid alignment, instance and label overlap, wire clearance, and pin placement. The router labels nets when a
+grid alignment, instance and label overlap, wire clearance, detached pins and their circuit labels. The router labels nets when a
 direct connection would cross another net or require a long wire.
 
 ## Explicit symbols

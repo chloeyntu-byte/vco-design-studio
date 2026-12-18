@@ -59,7 +59,10 @@ def build(packaged, binding, cell='VCO_DUT'):
     """CDL text + black-box list for a packaged graph (schematic.prepare()['packaged'])."""
     from .bank_device import cdl_parameters
     from .native import _graphs, _name
+    from .schematic_bus import electrical_graph
+
     top = _name(cell)
+    packaged = electrical_graph(packaged)
     graphs = _graphs(packaged)
     mapping = {g['name']: (top if g is packaged else top + '_' + _name(g['name'])) for g in graphs}
     roles = binding.get('roles', {})
@@ -288,7 +291,8 @@ def write(generated, out, cell='VCO_DUT', svrf=None, allow_ideal=False, decap=No
     from .resistors import require_faithful_export
     require_faithful_export(graph, binding)
     project = json.loads((generated / 'project.json').read_text())
-    from .names_table import receipt_aliases
+    from .names_table import build_names, receipt_aliases
+    from .schematic_bus import control_ports, member_name
     if isinstance(decap, (str, Path)):
         decap = json.loads(Path(decap).read_text())
     prep = prepare(project['family'], project['variant'], graph=graph, binding=binding, decap=decap_from(decap))
@@ -319,6 +323,17 @@ def write(generated, out, cell='VCO_DUT', svrf=None, allow_ideal=False, decap=No
         from .split_schematic import partition
         pk, split = partition(prep['packaged'], cell, roles, shielded)
         res = dict(build(pk, binding, cell), problems=res['problems'])
+        active = pk['subcircuits'][-2]
+        passive_nodes = pk['instances'][1]['nodes']
+        pin_nets = {name: point[0] for name, point in split['contacts'].items()}
+        for name in passive_nodes:
+            pin_nets.setdefault(name, 'VSS' if name == hier.PGS_PIN else name.split('__', 1)[0])
+        pk['interface_nets'] = pin_nets
+        names = build_names(graph, pk, prep['spec'], binding, project['family'], project['variant'], top=res['top'])
+        names.update(hierarchy='split', interface_pins=[
+            {'name': name, 'net': net, 'top_net': passive_nodes[name]} for name, net in pin_nets.items()])
+        split['active'] = [member_name(port) for port in split['active']]
+        split['control_ports'] = control_ports(active)
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(res['text'])
@@ -335,7 +350,7 @@ def write(generated, out, cell='VCO_DUT', svrf=None, allow_ideal=False, decap=No
             'black_boxes': [{'cell': b['cell'], 'ports': b['ports']} for b in res['black_boxes']],
             'hierarchy': res['hierarchy'], 'problems': res['problems'],
             'graph_hash': json.loads((generated / 'manifest.json').read_text()).get('graph_hash') if (generated / 'manifest.json').is_file() else None,
-            'unused_ports': unused_ports(graph), 'decap': dec_applied,
+            'unused_ports': [member_name(p) for p in unused_ports(graph)], 'decap': dec_applied,
             'hierarchy_mode': hier.SPLIT if split else hier.FLAT, 'split': split}
 
 
@@ -348,6 +363,8 @@ def unused_ports(graph):
 
 def parse(text):
     """{cell: {'ports': [...], 'devices': {inst: (model, nets, {param: float})}}} of a CDL file."""
+    from .schematic_bus import netlist_member
+
     cells, cur = {}, None
     joined = re.sub(r'\n\+', ' ', text)
     for raw in joined.splitlines():
@@ -356,7 +373,7 @@ def parse(text):
             continue
         tok = line.split()
         if tok[0].upper() == '.SUBCKT':
-            cur = cells.setdefault(tok[1], {'ports': [t for t in tok[2:] if '=' not in t], 'devices': {}})
+            cur = cells.setdefault(tok[1], {'ports': [netlist_member(t) for t in tok[2:] if '=' not in t], 'devices': {}})
             continue
         if tok[0].upper() == '.ENDS':
             cur = None
@@ -385,12 +402,16 @@ def parse(text):
             nets = (pos[:-1] if len(pos) >= 3 else pos[:2]) if kind == 'R' else pos[:2] if kind in ('L', 'C') else (
                 [] if kind == 'K' else pos)
             cur['devices'][name] = (kind, nets, kv)
+    for cell in cells.values():
+        for inst, (model, nets, params) in cell['devices'].items():
+            cell['devices'][inst] = (model, [netlist_member(net) for net in nets], params)
     return cells
 
 
 def verify_names(text, names, black_boxes=()):
     """Compare each CDL cell with the naming table. Source black boxes have only ports."""
     from .names_table import cell_nets
+    from .schematic_bus import BIT
 
     cells = parse(text)
     interface_pins = {p['name'] for p in names.get('interface_pins', [])}
@@ -414,7 +435,7 @@ def verify_names(text, names, black_boxes=()):
         if names['naming'] == 'v2':
             bad = sorted(n for n in found if re.match(r'_?NET\d|N_\d+$|X_\d+$', n, re.IGNORECASE) or (
                 not (suffix.startswith('IND_') and n.startswith('z') and n in wanted)
-                and (not re.fullmatch(r'[A-Z_][A-Z0-9_]{0,23}', n) or n == 'GND' or ('__' in n and n not in interface_pins)
+                and (not (re.fullmatch(r'[A-Z_][A-Z0-9_]{0,23}', n) or BIT.fullmatch(n)) or n == 'GND' or ('__' in n and n not in interface_pins)
                      or n.startswith(('BB_', 'RPEX_', 'CPEX_')) or (n in _RESERVED and n not in interfaces[suffix]))))
             if bad:
                 problems.append('%s: invalid v2 nets %s' % (cell, bad))

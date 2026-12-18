@@ -208,8 +208,8 @@ class GenerateByModule(unittest.TestCase):
         script = native.build_script(graph, b, {'library': 'TLIB', 'cell': 'VCO_T', 'workspace': str(out / 'ws')}, out / 'n')
         text = script[0]
         self.assertIn('"rpoly_x_3t"', text)
-        self.assertIn('vcoStub(cv i "B" "VSS")', text)
-        self.assertIn('vcoStub(cv i "SUB" "VSS")', text)
+        self.assertIn('vcoStub(cv i "B" "VSS" 0.0)', text)
+        self.assertIn('vcoStub(cv i "SUB" "VSS" 0.0)', text)
 
     def test_two_terminal_passives_still_work(self):
         b = resolve({'nmos': 'n_lvt_x_rf', 'pmos': 'p_lvt_x_rf', 'cap': 'mom_2t', 'res': 'rpoly_x'})

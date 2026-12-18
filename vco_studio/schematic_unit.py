@@ -32,10 +32,9 @@ def cap_unit(cell, binding, geo, shapes):
         if len(path) > 1:
             _wire(drawing, net, path)
 
-    def stub(net, point, end, label=True):
+    def stub(net, point, end):
         wire(net, point, end)
-        if label:
-            _label(drawing, net, point, end)
+        _label(drawing, net, point, end)
 
     inv = place('INV', 'R270', 'OUT', 0, 0)
     switch = sch._mk(source['MSW'], binding, geo, (0, 0))
@@ -102,7 +101,7 @@ def cap_unit(cell, binding, geo, shapes):
     left_res = next((res for side, _, res in legs if side < 0), None)
     right_res = next((res for side, _, res in legs if side > 0), None)
     west = (at(left_res, 'p')[0], rail) if left_res else (left, rail)
-    wire(bias, (left, rail), west, sw_join)
+    wire(bias, west, sw_join)
     if left_res:
         wire(bias, west, at(left_res, 'p'))
     if right_res:
@@ -111,9 +110,6 @@ def cap_unit(cell, binding, geo, shapes):
     wire(bias, sw_join, inv_in)
 
     left_pins = {'SW': (left, rail), 'VDD': (left, rail - .5), 'VSS': (left, rail - 1)}
-    for net in ('VDD', 'VSS'):
-        p = left_pins[net]
-        stub(net, p, (p[0] + .375, p[1]), label=False)
     for term in ('VSS', 'VDD'):
         a = at('INV', term)
         sign = -1 if a[0] < 0 else 1
@@ -132,16 +128,16 @@ def cap_unit(cell, binding, geo, shapes):
     p_cap = branches[-1][0]
     a = at(p_cap, 'p')
     turn = sch.snap(items[p_cap]['bbox'][0] - .375)
-    wire('P', a, (turn, a[1]), (turn, bottom), right_pins['P'])
+    wire('P', a, (turn, a[1]), (turn, bottom), (right - .5, bottom))
     if 1 in branches:
         a = at(branches[1][0], 'p')
         right_pins['N'] = (right, a[1])
-        wire('N', a, right_pins['N'])
+        wire('N', a, (right - .5, a[1]))
     elif 'RTN' in sw['nodes'].values():
         term = next(t for t in ('d', 's') if sw['nodes'][t] == 'RTN')
         a = at('MSW', term)
         right_pins['RTN'] = (right, a[1])
-        wire('RTN', a, right_pins['RTN'])
+        wire('RTN', a, (right - .5, a[1]))
 
     for side, pins in (('left', left_pins), ('right', right_pins)):
         for p in sorted(cell['ports'], key=lambda p: -pins.get(p['name'], (0, 0))[1]):

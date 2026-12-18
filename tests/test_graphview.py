@@ -80,6 +80,11 @@ class GraphViewTests(unittest.TestCase):
             self.assertTrue(schematic.check_layout(expected['layout'])['ok'])
             other_graph = dict(graph, name='different')
             self.assertIsNone(gv._exported_drawing(generated, other_graph))
+            drawing = generated / 'native' / 'schematic-layout.json'
+            record = json.loads(drawing.read_text())
+            del record['schema']
+            drawing.write_text(json.dumps(record))
+            self.assertIsNone(gv._exported_drawing(generated, graph))
 
     def test_graph_hash_unchanged_by_display(self):
         _project, graph, binding = _design('class_b', 'tail', self.demo)

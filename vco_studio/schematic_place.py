@@ -5,6 +5,7 @@ from collections import defaultdict
 from itertools import combinations
 
 from . import schematic as sch
+from .schematic_bus import BIT, BUS, is_bus
 from .schematic_order import port_side, slots
 
 
@@ -83,9 +84,9 @@ def _intersects(a, b, c, d):
             and max(min(a[1], b[1]), min(c[1], d[1])) <= min(max(a[1], b[1]), max(c[1], d[1])))
 
 
-def _wire(cell, net, path, bus=False):
+def _wire(cell, net, path):
     wire = {'net': net, 'pts': [list(p) for p in path]}
-    if bus or ',' in net:
+    if is_bus(net):
         wire['bus'] = True
     cell['wires'].append(wire)
 
@@ -149,7 +150,7 @@ def _route(cell, sites, boxes, priority):
             remember(point, start)
             arms[point] += 1
             arms[start] += 1
-            groups[net].append((point, start, not owner))
+            groups[net].append((point, start, point in taps))
 
     for net in sorted(groups, key=priority):
         # Join the closest existing groups while keeping labels available for long/disconnected routes.
@@ -261,17 +262,12 @@ def place(cell, binding, geo, shapes, role, masters, floating=()):
     left = min([b[0] for b in boxes.values()] or [0]) - 3
     right = max([b[2] for b in boxes.values()] or [0]) + 3
     top = max([b[3] for b in boxes.values()] or [0])
-    bus_port = next((p['name'] for p in cell['ports'] if ':' in p['name'] and '<' in p['name']), None)
-    bus_pin = None
     by_side = defaultdict(int)
     ports = cell['ports']
     active_rows = {}
     if role in ('active_top', 'split_top'):
         # Order each column by the terminal it serves. Align direct runs and
         # leave a regular pitch for terminals that share a horizontal level.
-        member_rows = {member: points[0][0][1] - k * .25
-                       for net, points in sites.items() if ',' in net
-                       for k, member in enumerate(net.split(','))}
         ordered = []
         for side in ('left', 'right'):
             side_ports = [p for p in ports if port_side(p, role) == side]
@@ -279,7 +275,7 @@ def place(cell, binding, geo, shapes, role, masters, floating=()):
                 net = p['name']
                 terminals = sites.get(net, [])
                 closest = sorted(terminals, key=lambda t: t[0][0], reverse=side == 'right')
-                active_rows[net] = closest[0][0][1] if closest else member_rows.get(net, top)
+                active_rows[net] = closest[0][0][1] if closest else top
             side_ports.sort(key=lambda p: -active_rows[p['name']])
             previous = top + .5
             for p in side_ports:
@@ -295,45 +291,37 @@ def place(cell, binding, geo, shapes, role, masters, floating=()):
         by_side[side] += 1
         xy = (x, y)
         lay['pins'].append(dict(port, xy=list(xy), side=side, orient='R0' if side == 'left' else 'MY'))
-        if name == bus_port:
-            bus_pin = xy
-        else:
-            sites[name].append((xy, [(x + (.5 if side == 'left' else -.5), y)], None))
     taps = {}
-    if bus_pin:
-        stem = bus_port.split('<')[0] + '<'
-        spine = bus_pin[0] + 1
+    for port in ports:
+        bus_port = port['name']
+        match = BUS.fullmatch(bus_port)
+        if not match or bus_port in sites:
+            continue
+        members = {net: points for net, points in sites.items()
+                   if (bit := BIT.fullmatch(net)) and bit[1] == match[1] and int(bit[2]) <= int(match[2])}
+        if not members:
+            continue
+        spine = sch.snap(left + 1)
         ys = set()
-        for net, points in sites.items():
-            if not net.startswith(stem):
-                continue
-            y = min(points[0][0][1], bus_pin[1] - .5)
+        for net, points in members.items():
+            y = points[0][0][1]
             while y in ys:
                 y -= .25
             ys.add(y)
             tap, escape = (spine, y), (spine + .5, y)
             sites[net].insert(0, (tap, [escape], None))
-            taps[net] = tap, escape
+            taps[tap] = bus_port, net
+        trunk = [(spine, max(ys) + .5), *((spine, y) for y in sorted(ys, reverse=True))]
+        _wire(lay, bus_port, trunk)
+        _label(lay, bus_port, trunk[0], trunk[1])
+    if taps:
+        lay['bus_taps'] = taps
     priorities = {'SWG': 0, 'SW': 1, 'BOT_P': 2, 'BOT_N': 2}
     priority = lambda n: (n in ('VDD', 'VDDB', 'VSS', '0'), priorities.get(n, 3),
                           0 if n in active_rows else 1, n)
-    if taps:
-        trunk = [(spine, y) for y in sorted(ys, reverse=True)]
-        _wire(lay, bus_port, (bus_pin, (spine, bus_pin[1]), *trunk), bus=True)
-        lay['bus_taps'] = {tap: (bus_port, net) for net, (tap, _) in taps.items()}
     _route(lay, sites, boxes, priority)
-    if taps:
-        for net, (tap, escape) in taps.items():
-            _label(lay, net, tap, escape)
-    for lab in lay['labels']:
-        if ',' in lab['net']:
-            for item in lay['instances']:
-                terminals = [(term, xy) for term, xy in item['pins'].items()
-                             if item['nodes'][term] == lab['net'] and ':' in term]
-                if terminals:
-                    lab['display'] = terminals[0][0]
-                    lab['just'] = 'lowerRight'
-                    break
+    for tap, (_, net) in taps.items():
+        _label(lay, net, tap, (tap[0] + .5, tap[1]))
     return lay
 
 
@@ -446,6 +434,16 @@ def geometry_errors(lay):
         adjacent = {w['net'] for w in lay['wires'] if list(point) in w['pts']}
         if not {bus, member} <= adjacent:
             problems.append('%s is missing a tap on %s' % (member, bus))
+    segments = [(a, b, w['net']) for w in lay['wires'] for a, b in zip(w['pts'], w['pts'][1:])]
+    labels = {lab['net'] for lab in lay['labels']}
+    circuit_nets = {item['nodes'][term] for item in lay['instances'] for term in item['pins']}
+    circuit_nets.update(bus for bus, _ in lay.get('bus_taps', {}).values())
+    for pin in lay['pins']:
+        name = pin['name']
+        if any(sch._on_segment(pin['xy'], a, b) for a, b, _ in segments):
+            problems.append('%s pin touches a wire' % name)
+        if name in circuit_nets and name not in labels:
+            problems.append('%s pin has no same-name circuit label' % name)
     for wire in lay['wires']:
         for a, b in zip(wire['pts'], wire['pts'][1:]):
             off_grid = any(sch.snap(v) != v for p in (a, b) for v in p)
