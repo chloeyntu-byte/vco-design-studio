@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.2.3
+
+- New PDK straight from the work library: when no registered binding declares the library's technology library, that
+  library is taken as the device library. The device rows are filled from its cells (read from the library folders,
+  no Virtuoso: nmos / pmos / cap / res guessed, RF devices preferred), and a Spectre model file found in a `models`
+  folder near it is proposed. After "Resolve terminals and CDF" the binding is saved as a registered PDK named after the
+  technology library in the user binding folder (`~/.vco-design-studio/bindings`, or `$VCO_USER_BINDINGS`), and the work
+  library matches and locks it from then on.
+- Device binding page: library and PDK detection (work library, registered PDKs, device discovery) is folded behind the
+  **Library and PDK detection** button with a one-line summary; the device rows, model files and parameter mapping stay
+  visible. The duplicate workspace path field is gone (the work-library panel holds the one cds.lib path).
+
 ## v1.2.2
 
 - The workspace mapping is found by itself: `cds.lib`, `cds.lib.<x>` or `cds_<x>.lib` (backup copies ignored) in the

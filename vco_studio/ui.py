@@ -264,26 +264,29 @@ class StudioApp:
         self.native_button.pack(fill='x', pady=4)
         # the work library first (docs/WORK_LIBRARY.md): workspace + library picked from lists, PDK locked from it
         from .ui_worklib import WorkLibPanel, ParamMapPanel
-        self.worklib = WorkLibPanel(self, pdkpage)
-        # every device-binding setting sits behind one button: the work library above decides the PDK; the role /
-        # CDF / model / onboarding controls open only on request
-        self.binding_shown = tk.BooleanVar(value=False)
-        bindtoggle = ttk.Button(pdkpage, text='Device binding settings \u25b8')
-        bindtoggle.pack(fill='x', pady=(4, 0))
-        bindpage = ttk.Frame(pdkpage)
+        # library and PDK detection (cds.lib, work library, technology -> PDK, registered PDKs, device discovery) is
+        # folded behind one button with a one-line summary; the device bindings below stay visible (user 2026-12-18)
+        self.detect_shown = tk.BooleanVar(value=False)
+        detecttoggle = ttk.Button(pdkpage, text='Library and PDK detection \u25b8')
+        detecttoggle.pack(fill='x', pady=(0, 2))
+        detectframe = ttk.Frame(pdkpage)
+        self.worklib = WorkLibPanel(self, detectframe)
+        self.worklib_summary = ttk.Label(pdkpage, textvariable=self.worklib.info, wraplength=310, foreground=fw.DIM,
+                                         justify='left')
+        self.worklib_summary.pack(fill='x', pady=(0, 6))
 
-        def _toggle_binding(button=bindtoggle, frame=bindpage):
-            shown = not self.binding_shown.get()
-            self.binding_shown.set(shown)
-            button.configure(text='Device binding settings \u25be' if shown else 'Device binding settings \u25b8')
+        def _toggle_detect(button=detecttoggle, frame=detectframe):
+            shown = not self.detect_shown.get()
+            self.detect_shown.set(shown)
+            button.configure(text='Library and PDK detection \u25be' if shown else 'Library and PDK detection \u25b8')
             if shown:
                 frame.pack(fill='x', after=button)
             else:
                 frame.pack_forget()
-        bindtoggle.configure(command=_toggle_binding)
-        self._toggle_binding = _toggle_binding
-        # registered PDKs next (data/pdk_bindings, site binding_dirs, $VCO_BINDINGS_PATH): most users only load one
-        regbar = ttk.Frame(bindpage)
+        detecttoggle.configure(command=_toggle_detect)
+        self._toggle_detect = _toggle_detect
+        # registered PDKs (data/pdk_bindings, site binding_dirs, $VCO_BINDINGS_PATH, the user binding folder)
+        regbar = ttk.Frame(detectframe)
         regbar.pack(fill='x', pady=(0, 8))
         ttk.Label(regbar, text='Registered PDK').pack(side='left')
         self.registered_pdk = tk.StringVar()
@@ -291,14 +294,11 @@ class StudioApp:
                                            values=self._registered_pdks(), postcommand=self._refresh_registered)
         self.registered_box.pack(side='left', padx=4)
         ttk.Button(regbar, text='Load', command=self.load_registered_binding).pack(side='left')
-        ttk.Label(bindpage, text='Workspace containing cds.lib').pack(anchor='w')
-        ttk.Entry(bindpage, textvariable=self.workspace).pack(fill='x', pady=4)
-        discoverbar = ttk.Frame(bindpage)
-        discoverbar.pack(fill='x')
-        ttk.Button(discoverbar, text='Browse workspace', command=self.choose_workspace).pack(side='left')
-        self.discover_button = ttk.Button(discoverbar, text='Discover devices', command=self.discover_pdk)
-        self.discover_button.pack(side='right')
-        self.roles_frame = ttk.Frame(bindpage)
+        # the workspace is the work library's (one cds.lib field only, in the work-library panel)
+        self.discover_button = ttk.Button(detectframe, text='Discover devices of the workspace (Virtuoso)',
+                                          command=self.discover_pdk)
+        self.discover_button.pack(fill='x', pady=(0, 4))
+        self.roles_frame = ttk.Frame(pdkpage)
         self.roles_frame.pack(fill='x', pady=8)
         ttk.Label(self.roles_frame, text='Role').grid(row=0, column=0, sticky='w')
         ttk.Label(self.roles_frame, text='library / cell / view').grid(row=0, column=1, sticky='w')
@@ -317,28 +317,28 @@ class StudioApp:
             variables[2].set('symbol')
             self.role_vars[role] = (variables, widgets)
         self.roles_frame.columnconfigure(1, weight=1)
-        ttk.Label(bindpage, text='res binds bank bias resistors. Primitive inductors use\nanalogLib/ind; magnetic structures: header "Passive structures...".', wraplength=310, foreground=fw.DIM).pack(fill='x', pady=4)
-        ttk.Label(bindpage, text='Model files (path | section, one per line)').pack(anchor='w', pady=(4, 0))
-        self.model_text = tk.Text(bindpage, height=3, width=30, wrap='none')
+        ttk.Label(pdkpage, text='res binds bank bias resistors. Primitive inductors use\nanalogLib/ind; magnetic structures: header "Passive structures...".', wraplength=310, foreground=fw.DIM).pack(fill='x', pady=4)
+        ttk.Label(pdkpage, text='Model files (path | section, one per line)').pack(anchor='w', pady=(4, 0))
+        self.model_text = tk.Text(pdkpage, height=3, width=30, wrap='none')
         self.model_text.pack(fill='x', pady=4)
         self.model_text.bind('<<Modified>>', self._models_changed)
-        self.resolve_button = ttk.Button(bindpage, text='Resolve terminals and CDF', command=self.resolve_binding)
+        self.resolve_button = ttk.Button(pdkpage, text='Resolve terminals and CDF', command=self.resolve_binding)
         self.resolve_button.pack(fill='x', pady=4)
-        bindbar = ttk.Frame(bindpage)
+        bindbar = ttk.Frame(pdkpage)
         bindbar.pack(fill='x')
         ttk.Button(bindbar, text='Load binding', command=self.load_binding).pack(side='left')
         ttk.Button(bindbar, text='Save binding', command=self.save_binding).pack(side='right')
         # onboarding: merge the resolved roles into the selected registered binding (engineered fields kept), diff,
         # capability check (docs/NEW_PDK.md)
-        onbar = ttk.Frame(bindpage)
+        onbar = ttk.Frame(pdkpage)
         onbar.pack(fill='x', pady=(4, 0))
         # one button per row: side by side the second one was cut off by the fixed-width side panel
         ttk.Button(onbar, text='Merge into registered binding', command=self.merge_into_registered).pack(fill='x')
         ttk.Button(onbar, text='Check capabilities', command=self.check_binding).pack(fill='x', pady=(4, 0))
-        ttk.Label(bindpage, text='New PDK: discover, resolve, merge into a similar registered binding, check capabilities, '
+        ttk.Label(pdkpage, text='New PDK: discover, resolve, merge into a similar registered binding, check capabilities, '
                   'save to a binding directory (docs/NEW_PDK.md).', wraplength=310, foreground=fw.DIM).pack(fill='x', pady=(4, 0))
-        self.param_panel = ParamMapPanel(self, bindpage)
-        ttk.Label(bindpage, textvariable=self.binding_status, wraplength=315, foreground=fw.WARN).pack(fill='x', pady=8)
+        self.param_panel = ParamMapPanel(self, pdkpage)
+        ttk.Label(pdkpage, textvariable=self.binding_status, wraplength=315, foreground=fw.WARN).pack(fill='x', pady=8)
         self.pages = ttk.Notebook(right)
         self.pages.pack(fill='both', expand=True, padx=(12, 0))
         # page order: the topology first, then the wired circuit graph, the device table and the optional analysis
@@ -908,7 +908,14 @@ class StudioApp:
             self._error(ValueError('Provide a workspace'))
             return
         self._start('Resolve terminals and CDF', lambda cancel, log: pdk.resolve_binding(workspace, roles, model_includes=includes, lock=pdk.site_lock()),
-                    lambda b: self._apply_binding(b) if self.worklib.confirm_binding_change(b) else None)
+                    self._resolved_binding)
+
+    def _resolved_binding(self, b):
+        if getattr(self.worklib, 'pending_tech', None):
+            self._apply_binding(b)
+            self.worklib.adopt_resolved(b)
+        elif self.worklib.confirm_binding_change(b):
+            self._apply_binding(b)
 
     def _binding_vdd(self):
         """Start VDD of the active binding (pdkreg.supply default), None without a bound PDK."""

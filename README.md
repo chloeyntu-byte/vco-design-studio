@@ -92,9 +92,9 @@ The window has a header with the global actions (**Structure packs**, **Passive 
 
 - **Side panel, Design**: topology variant, operating point, tuning controls, tuning-array construction and the output
   target. **Generate circuit files** is the main action; **Build in native workspace** runs the native build.
-- **Side panel, Device binding**: the **Work library** panel on top; every device-binding setting (registered PDK,
-  workspace discovery and binding resolution, the **Device parameter mapping** table) is folded behind the
-  **Device binding settings** button.
+- **Side panel, Device binding**: **Library and PDK detection** (work library, registered PDKs, device discovery) is
+  folded behind one button with a one-line summary; the device rows, model files and the **Device parameter
+  mapping** table stay visible.
 - **Topology** (first page; a newly chosen structure opens here): the variant drawn the way its paper draws it, labels
   = schematic instance paths. **Structure notes…** opens the mechanism, calibration, reference conditions and
   provenance as a formatted dialog.
@@ -123,7 +123,9 @@ Real structure packs go into a directory listed in `packs_dirs` or `$VCO_PACKS_P
 The Studio finds the workspace mapping by itself: a `cds.lib`, `cds.lib.<x>` or `cds_<x>.lib` in the folder holding
 the Studio folder, in the Studio folder or in the current directory (only when none is found do you pick one). An
 INCLUDEd mapping file that is missing or that you may not read (for example a colleague's) is skipped with a note;
-only the library you choose has to be readable.
+only the library you choose has to be readable. When no registered binding declares the technology library, that
+library becomes the device library of a new PDK: the device rows are filled from its cells and a model file near it is
+proposed; after **Resolve terminals and CDF** the binding is saved under `~/.vco-design-studio/bindings` and locked.
 
 Pick an existing library of your Virtuoso workspace as the project's **work library** (Device binding page: **Choose
 cds.lib…**, then the library from the list; or `launch worklib set`). The Studio reads which technology library it is

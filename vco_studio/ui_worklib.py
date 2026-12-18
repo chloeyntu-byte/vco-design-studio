@@ -52,7 +52,7 @@ class WorkLibPanel:
         self.clear_button = ttk.Button(row, text='Clear', command=self.clear, style='Ghost.TButton')
         self.clear_button.pack(side='right')
         # shown only when no registered binding declares the technology library
-        self.onboard_button = ttk.Button(box, text='New PDK: onboard…', command=self.onboard)
+        self.onboard_button = ttk.Button(box, text='Fill device rows from the technology library', command=self.onboard)
         app.root.after_idle(self._site_default)
 
     def _site_default(self):
@@ -91,7 +91,8 @@ class WorkLibPanel:
         else:
             how = (r.get('pdk_match') or {}).get('how')
             pdk = ('PDK: several registered PDKs match; choose one' if how == 'ambiguous' else
-                   'PDK: new PDK (no registered binding declares this technology library)')
+                   'PDK: new, from technology library %s - device rows filled from its cells; check them and '
+                   'click "Resolve terminals and CDF" to save and lock it' % (r.get('tech_library') or '?'))
         return 'Technology library: %s (%s)\n%s' % (tech, src, pdk)
 
     def _refresh(self):
@@ -189,6 +190,8 @@ class WorkLibPanel:
             self.app.registered_pdk.set(rec['pdk'])
         self.app._log('INFO', 'Work library %s (%s): technology library %s -> PDK %s' % (
             rec['library'], how, rec.get('tech_library'), rec.get('pdk') or 'no match'))
+        if not rec.get('pdk') and rec.get('tech_library') and (rec.get('pdk_match') or {}).get('how') != 'ambiguous':
+            self.onboard()           # the technology library is the device library of a new PDK
         self.app._changed()
 
     def _bound_to(self, pid):
@@ -254,21 +257,65 @@ class WorkLibPanel:
             self.app._log('WARN', 'Work library PDK lock released by the user (%s -> %s)' % (self.record['pdk'], pid))
         return ok
 
-    def onboard(self):
-        """New PDK: hand the work library's workspace to the onboarding (discover -> choose devices -> resolve -> merge)."""
-        if not self.record:
+    def onboard(self, quiet=False):
+        """New PDK: no registered binding declares the work library's technology library, so that library is taken
+        as the device library. The device rows are filled from its cells (read from the library folders, no
+        Virtuoso) and the model list from model files found near it; after the user checks them, "Resolve terminals
+        and CDF" reads the real masters and the result is saved as a registered PDK named after the technology
+        library (user binding folder), which the work library then locks."""
+        if not self.record or not self.record.get('tech_library'):
             return
+        from . import worklib
         app = self.app
+        tech = self.record['tech_library']
         app.workspace.set(self.record['workspace'])
-        tech = self.record.get('tech_library')
+        try:
+            seed = worklib.seed_binding(self.record['cds_lib'], tech)
+        except Exception as error:  # noqa: BLE001 - the library is not defined / readable here: preset its name only
+            for role in ('nmos', 'pmos', 'cap', 'res'):
+                if not app.role_vars[role][0][0].get():
+                    app.role_vars[role][0][0].set(tech)
+            self.pending_tech = tech
+            app._log('WARN', 'New PDK %s: %s; the device library is preset to it, choose the cells after "Discover '
+                     'devices of the workspace"' % (tech, error))
+            return
+        cells = sorted(seed['cells'])
         for role in ('nmos', 'pmos', 'cap', 'res'):
-            variables = app.role_vars[role][0]
-            if tech and not variables[0].get():
-                variables[0].set(tech)
-        app._log('INFO', 'New PDK: discovering the libraries of %s (device library preset to %s); then choose a cell per '
-                 'role, resolve terminals and CDF, merge into a similar registered binding, check capabilities and save '
-                 '(docs/NEW_PDK.md)' % (self.record['workspace'], tech))
-        app.discover_pdk()
+            variables, widgets = app.role_vars[role]
+            variables[0].set(tech)
+            widgets[0].configure(values=[tech])
+            widgets[1].configure(values=cells)
+            if seed['roles'].get(role):
+                variables[1].set(seed['roles'][role])
+                widgets[2].configure(values=seed['cells'][seed['roles'][role]])
+            variables[2].set('symbol')
+        if seed['models'] and not app.model_text.get('1.0', 'end').strip():
+            app.model_text.delete('1.0', 'end')
+            app.model_text.insert('1.0', seed['models'][0])
+        self.pending_tech = tech
+        app._log('INFO', 'New PDK from technology library %s (%s): %d cells; devices guessed %s; model file %s. Check '
+                 'the device rows and the model file, then click "Resolve terminals and CDF": the binding is saved as '
+                 'PDK %s and locked.' % (tech, seed['path'], len(cells),
+                                         ', '.join('%s=%s' % kv for kv in sorted(seed['roles'].items())) or 'none',
+                                         seed['models'][0] if seed['models'] else 'not found (add it)', tech))
+
+    def adopt_resolved(self, binding):
+        """After "Resolve terminals and CDF" for a new PDK: register the binding under the technology library and
+        lock it."""
+        tech = getattr(self, 'pending_tech', None)
+        if not tech or not self.record or self.record.get('pdk'):
+            return
+        from . import worklib
+        try:
+            path = worklib.register_binding(binding, tech)
+            rec = worklib.describe(self.record['cds_lib'], self.record['library'], probe=False)
+        except Exception as error:  # noqa: BLE001
+            self.app._error(error)
+            return
+        self.pending_tech = None
+        self.app._log('INFO', 'New PDK %s saved to %s and locked by the work library' % (tech, path))
+        self._adopt(rec, 'static')
+        self.app._refresh_registered()
 
     # ------------------------------------------------------------------ project
     def to_project(self, project):

@@ -1,12 +1,11 @@
-# VCO Design Studio v1.2.2
+# VCO Design Studio v1.2.3
 
-A small usability release on top of v1.2.1.
+- **A new PDK from the technology library itself.** If no registered binding declares the technology library your
+  work library is attached to, the Studio takes that library as the device library: the device rows are filled from its
+  cells (no Virtuoso needed) and a model file found near it is proposed. Check them and click **Resolve terminals and
+  CDF**; the binding is saved as a PDK named after the technology library (`~/.vco-design-studio/bindings`) and locked,
+  and next time the work library matches it at once.
+- **Device binding page reorganised.** Library and PDK detection is folded behind one button with a one-line summary;
+  the device bindings stay visible. The duplicate cds.lib path field is gone.
 
-- **Workspace found by itself**: the Studio looks for `cds.lib`, `cds.lib.<x>` or `cds_<x>.lib` in the folder holding
-  the Studio folder, in the Studio folder and in the current directory, and loads it; you pick the file only when none
-  is found. The file dialog accepts the same names.
-- **No blocking on other people's files**: an INCLUDEd library mapping you may not read (or that is missing) is
-  skipped with a note; only the work library you choose has to be readable.
-- **Device binding folded**: all device-binding settings are behind the **Device binding settings** button.
-
-Needs Flux Studio v1.3.2 or later for the same behaviour on the Flux side (v1.3.1 still works). See CHANGELOG.md.
+See CHANGELOG.md.

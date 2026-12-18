@@ -73,8 +73,12 @@ def _fuzzy(value):
     return str(value).lower().replace('nm', '').replace('_', '').replace('-', '').replace(' ', '')
 
 
+USER_DIR = Path(os.environ.get('VCO_USER_BINDINGS') or '~/.vco-design-studio/bindings').expanduser()
+
+
 def binding_dirs():
-    """[(directory, source)] searched in order: $VCO_BINDINGS_PATH, site binding_dirs, data/pdk_bindings."""
+    """[(directory, source)] searched in order: $VCO_BINDINGS_PATH, site binding_dirs, the user binding folder
+    (~/.vco-design-studio/bindings or $VCO_USER_BINDINGS: PDKs created from a work library), data/pdk_bindings."""
     from . import site
     out = []
     for part in (os.environ.get('VCO_BINDINGS_PATH') or '').split(os.pathsep):
@@ -83,6 +87,7 @@ def binding_dirs():
     for d in site.load().get('binding_dirs') or []:
         p = site.resolve(d)
         out.append((p if p.is_absolute() else ROOT / p, 'site'))
+    out.append((USER_DIR, 'user'))
     out.append((CORE_DIR, 'core'))
     seen, uniq = set(), []
     for p, src in out:

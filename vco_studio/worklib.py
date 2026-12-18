@@ -329,6 +329,138 @@ def match_pdk(tech_library, library=None):
             'tech_library': tech_library}
 
 
+# ------------------------------------------------------------------------------------------------ new PDK from a
+# technology library: when no registered binding declares it, the technology library itself is the device library
+ROLE_HINTS = {
+    'nmos': (('nmos', 'nch', 'nfet'), ('rf',)),
+    'pmos': (('pmos', 'pch', 'pfet'), ('rf',)),
+    'cap': (('mim', 'mom', 'cap'), ('rf',)),
+    'res': (('res', 'rpo', 'poly'), ()),
+}
+SKIP_CELL = ('dummy', 'dnw', 'esd', 'pad', 'bjt', 'diode', 'var', 'mvar', 'na', 'iso', '25', '33', 'hv', 'nw', 'pw')
+
+
+def static_cells(libpath):
+    """{cell: [views]} of an OA library read from its folders (no Virtuoso)."""
+    out = {}
+    try:
+        entries = list(os.scandir(str(libpath)))
+    except OSError:
+        return out
+    for e in entries:
+        try:
+            if not e.is_dir() or e.name.startswith('.'):
+                continue
+            views = sorted(v.name for v in os.scandir(e.path) if v.is_dir() and not v.name.startswith('.'))
+        except OSError:
+            continue
+        if views:
+            out[e.name] = views
+    return out
+
+
+def guess_roles(cells):
+    """{role: cell} guessed from cell names (a symbol view required): the role keyword, RF devices preferred, plain
+    names before variants. Only a starting point; the user checks it before resolving."""
+    out = {}
+    for role, (keys, prefer) in ROLE_HINTS.items():
+        best = None
+        for cell, views in cells.items():
+            low = cell.lower()
+            if 'symbol' not in views or not any(k in low for k in keys):
+                continue
+            if any(x in re.split(r'_+', low) for x in SKIP_CELL):
+                continue
+            score = (0 if any(p in low for p in prefer) else 1, len(cell), cell)
+            if best is None or score < best[0]:
+                best = (score, cell)
+        if best:
+            out[role] = best[1]
+    return out
+
+
+def model_candidates(libpath, limit=12):
+    """Spectre model files near a technology library: ``models`` / ``model`` folders inside it and inside up to
+    three folders above it (only those folders are searched), *.scs / *.lib files holding sections, a 'tt' section
+    first. A starting point for the model include list."""
+    here = Path(libpath).resolve()
+    found = []
+    for up in [here] + list(here.parents)[:3]:
+        for d in _children(up):
+            if d.name.lower() in ('models', 'model'):
+                found += [f for f in _walk(d, depth=4) if f.suffix.lower() in ('.scs', '.lib')][:300]
+    seen, out = set(), []
+    for f in found:
+        if str(f) in seen:
+            continue
+        seen.add(str(f))
+        try:
+            head = f.read_text(errors='replace')[:200000].lower()
+        except OSError:
+            continue
+        if 'section' in head:
+            out.append((0 if 'section tt' in head else 1, 0 if 'spectre' in str(f).lower() else 1, len(str(f)), str(f)))
+    return [row[-1] for row in sorted(out)][:limit]
+
+
+def _children(d):
+    try:
+        return [Path(e.path) for e in os.scandir(str(d)) if e.is_dir()]
+    except OSError:
+        return []
+
+
+def _walk(d, depth):
+    if depth < 0:
+        return []
+    out = []
+    try:
+        entries = list(os.scandir(str(d)))
+    except OSError:
+        return out
+    for e in entries:
+        try:
+            if e.is_file():
+                out.append(Path(e.path))
+            elif e.is_dir() and not e.name.startswith('.'):
+                out += _walk(e.path, depth - 1)
+        except OSError:
+            continue
+    return out
+
+
+def seed_binding(cds_lib, tech_library):
+    """The starting point of a new PDK whose devices are in ``tech_library``: its folder, cells, guessed roles and
+    model file candidates."""
+    path = library_path(cds_lib, tech_library)
+    if not path or not readable_dir(path):
+        raise ValueError('technology library %s is not readable from %s' % (tech_library, cds_lib))
+    cells = static_cells(path)
+    return {'tech_library': tech_library, 'path': path, 'cells': cells, 'roles': guess_roles(cells),
+            'models': model_candidates(path)}
+
+
+def register_binding(binding, tech_library, folder=None):
+    """Save a binding resolved for a new technology library as a registered PDK (id = the technology library) in
+    the user binding folder; the work library then matches and locks it. Returns the file."""
+    from . import pdkreg
+    b = dict(binding)
+    b.setdefault('schema', pdkreg.BINDING_SCHEMA)
+    meta = dict(b.get('pdk') or {})
+    pid = re.sub(r'[^a-z0-9_]+', '_', tech_library.lower()).strip('_') or 'pdk'
+    meta['id'] = meta.get('id') or (pid if re.match(r'[a-z]', pid) else 'pdk_' + pid)
+    meta['aliases'] = sorted(set(meta.get('aliases') or []) | {tech_library})
+    b['pdk'] = meta
+    b['technology'] = b.get('technology') or tech_library
+    b.setdefault('name', tech_library)
+    d = Path(folder) if folder else pdkreg.USER_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    out = d / ('%s.json' % re.sub(r'[^A-Za-z0-9_.-]+', '_', meta['id']))
+    out.write_text(json.dumps(b, indent=2, ensure_ascii=False) + '\n')
+    pdkreg.reset_cache()
+    return out
+
+
 def describe(cds_lib, library, probe=True, profile=None, cancel_event=None, lock='site'):
     """The work-library record of (cds.lib, library): library path, technology library (Virtuoso probe when
     ``probe``, else / on failure the static reader), PDK match."""

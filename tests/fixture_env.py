@@ -10,6 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 os.environ['VCO_BINDINGS_PATH'] = str(HERE / 'fixtures' / 'bindings')
 os.environ['VCO_SITE'] = str(HERE / 'fixtures' / 'site.json')
+os.environ['VCO_USER_BINDINGS'] = str(HERE / 'fixtures' / 'no_user_bindings')   # no ~/.vco-design-studio PDKs
 os.environ['VCO_PACKS_PATH'] = ''
 os.environ['VCO_FLUX_PATH'] = ''          # no Flux unless a test points at its fake Flux
 

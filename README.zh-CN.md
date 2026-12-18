@@ -86,8 +86,8 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 
 - **左侧 Design 页**：拓扑变体、工作点、调谐码、调谐阵列构造和输出目标。主操作是 **Generate circuit files**，
   **Build in native workspace** 执行原生构建。
-- **左侧 Device binding 页**：最上面是 **Work library**（工作库）面板；器件绑定的全部设置（已注册 PDK、工作区器件发现与
-  绑定解析、**Device parameter mapping** 器件参数映射表）收在 **Device binding settings** 按钮里，点开才显示。
+- **左侧 Device binding 页**：库与 PDK 识别（工作库、已注册 PDK、器件发现）收在 **Library and PDK detection** 按钮里，
+  平时只显示一行摘要；具体的器件绑定、模型文件和 **Device parameter mapping** 器件参数映射表直接显示。
 - **Topology**（第一页；新选的结构停在这里）：按论文画法画出的变体，标注就是原理图实例路径。**Structure notes…**
   按钮以排好版的对话框显示机理、校准、参考数据的条件和来源。
 - **Circuit graph**（电路图）：每次显示封装层级中的一个 cell（层级下拉、**Up**、双击模块进入）。每个网络都是一条实际
@@ -114,7 +114,9 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 
 Studio 会自己找工作区的库定义文件：在 Studio 文件夹所在的目录、Studio 文件夹本身或当前目录里找 `cds.lib`、`cds.lib.<x>`
 或 `cds_<x>.lib`，找不到才需要手动选。被 INCLUDE 的库定义文件如果不存在或没有读权限（比如同事的），会跳过并给出提示，
-只要你选的那个库能访问即可。
+只要你选的那个库能访问即可。如果没有已注册的绑定声明这个工艺库，就把这个工艺库当作新 PDK 的器件库：按它的 cell
+自动填好器件行，并给出附近找到的模型文件；点 **Resolve terminals and CDF** 后，绑定保存到 `~/.vco-design-studio/bindings`
+并锁定。
 
 在 Virtuoso 工作区里选一个已有的库作为项目的**工作库**（Device binding 页：**Choose cds.lib…**，再从列表中选库；或用
 `launch worklib set`）。Studio 读出这个库挂接的工艺库，并锁定在 `technology` 或 `pdk.aliases` 中声明了这个名字的
