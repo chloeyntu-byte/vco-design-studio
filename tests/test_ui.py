@@ -108,6 +108,9 @@ class ActualTkTests(unittest.TestCase):
                 p['spec'] = {'power_max_mw':12}
                 self.app.apply_project(p)
                 self.assertEqual(self.app.collect_project()['registers']['main'], p['registers']['main'])
+                self.assertEqual(set(self.app.parameter_vars), {'frequency_guess_ghz'})
+                for key in ('vdd', 'vdc', 'temp_c'):
+                    self.assertEqual(self.app.collect_project()['parameters'].get(key), p['parameters'].get(key))
                 self.assertEqual(self.app.collect_project()['tools'], p['tools'])
                 self.assertEqual(self.app.collect_project()['spec'], p['spec'])
         self.root.geometry('1024x768')
@@ -146,7 +149,10 @@ class ActualTkTests(unittest.TestCase):
         self.pump(timeout=.1)
         self.assertFalse(app.advanced_body.winfo_ismapped())
         self.assertTrue(app.artifacts.winfo_ismapped())
-        self.assertEqual(len(app.tool_buttons), 6)
+        labels = [button.cget('text') for button in app.tool_buttons]
+        self.assertEqual(labels.count('Open VCO TB Generator'), 1)
+        self.assertIn('Open ISF Explorer', labels)
+        self.assertFalse(hasattr(app, 'tb_level'))
         app.set_advanced_open(True)
         self.pump(timeout=.1)
         self.assertTrue(app.advanced_body.winfo_ismapped())

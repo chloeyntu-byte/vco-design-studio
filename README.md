@@ -104,7 +104,9 @@ The window has a header with the global actions (**Structure packs**, **Passive 
   parameter with its CDF and netlist names. The draft redraws as you edit; after Generate the generated design is shown.
 - **Devices and nets**: the whole hierarchy as a table; double-click a row to open it in the circuit graph.
 - **Advanced tools (optional)**: folded; nothing there is needed to generate the circuit (the testbench is written by
-  Generate). Results and receipts stay visible below.
+  Generate). **Open VCO TB Generator** hands the current design and selected work library to the
+  [testbench editor](docs/TB_REQUEST.md), where you set the operating point and create all three native views.
+  Results and receipts stay visible below.
 
 | Devices and nets | Advanced tools (folded) | Structure notes |
 |---|---|---|

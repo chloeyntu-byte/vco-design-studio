@@ -222,7 +222,7 @@ class StudioApp:
         self.variant_box = ttk.Combobox(design, state='readonly', width=32)
         self.variant_box.pack(fill='x', pady=(4, 12))
         self.variant_box.bind('<<ComboboxSelected>>', self._choose_variant)
-        self.parameters_frame = ttk.LabelFrame(design, text='Operating point', padding=8)
+        self.parameters_frame = ttk.LabelFrame(design, text='Design frequency', padding=8)
         self.parameters_frame.pack(fill='x', pady=4)
         self.register_frame = ttk.LabelFrame(design, text='Tuning controls', padding=8)
         self.register_frame.pack(fill='x', pady=4)
@@ -611,7 +611,7 @@ class StudioApp:
             # the active binding's start VDD (pdk.vdd_default, else vdd_nominal), as `launch project --binding`
             # (docs/NEW_PDK.md "Supply"), not the template's value
             parameters['vdd'] = vdd
-        labels = [('vdd', 'Supply VDD (V)'), ('vdc', 'Bias VDC (V)'), ('temp_c', 'Temperature (°C)'), ('frequency_guess_ghz', 'Frequency guess (GHz)')]
+        labels = [('frequency_guess_ghz', 'Frequency guess (GHz)')]
         if self.target_cell.get() == self.default_target_cell:
             self.default_target_cell = project['target_cell'] if ui_flag(self.family_id, 'keep_target_cell', False) else 'vco_design'
             self.target_cell.set(self.default_target_cell)
@@ -638,8 +638,7 @@ class StudioApp:
             fields.grid(row=row*2+1, column=0, columnspan=2, sticky='w')
             ttk.Label(fields, text='bits').pack(side='left')
             ttk.Spinbox(fields, textvariable=bits, from_=1, to=12, width=5).pack(side='left', padx=(4, 12))
-            ttk.Label(fields, text='code').pack(side='left')
-            ttk.Entry(fields, textvariable=value, width=9).pack(side='left', padx=4)
+            bits.trace_add('write', lambda *_, width=bits, code=value: self._clamp_register_code(width, code))
             for var in (bits, value):
                 var.trace_add('write', lambda *a: self._changed())
         if hasattr(self, 'ac_bank_box'):
@@ -802,6 +801,10 @@ class StudioApp:
             for key, var in self.array_vars.items():
                 var.set(str(switch.get(key, cap.get(key, ''))))
             self._apply_binding(project.get('binding', self.binding))
+            if 'vdd' not in project.get('parameters', {}) and 'vdd' in self.extra_parameters:
+                vdd = self._binding_vdd()
+                if vdd is not None:
+                    self.extra_parameters['vdd'] = vdd
             self.worklib.from_project(project)
             self._update_passive_summary()
         finally:
@@ -914,6 +917,15 @@ class StudioApp:
     def ask_extra(self, key, text):
         return messagebox.askyesno('Unmapped device terminals', text, parent=self.root)
 
+    def _clamp_register_code(self, bits_var, code):
+        # Keep a loaded default when it fits the edited register width.
+        try:
+            width = int(bits_var.get())
+        except ValueError:
+            return
+        if 1 <= width <= 12 and int(code.get()) >= 2**width:
+            code.set('0')
+
     def _binding_vdd(self):
         """Start VDD of the active binding (pdkreg.supply default), None without a bound PDK."""
         if not self.binding.get('roles'):
@@ -963,13 +975,11 @@ class StudioApp:
             self._loading = old_loading
         self._update_hierarchy()
         vdd = self._binding_vdd()
-        if not old_loading and vdd is not None and 'vdd' in getattr(self, 'parameter_vars', {}):
-            # a newly selected binding sets the design-flow start conditions (its VDD, 27 C); a loaded project keeps its own
-            self.parameter_vars['vdd'].set(str(vdd))
-            if 'temp_c' in self.parameter_vars:
-                self.parameter_vars['temp_c'].set('27')
-            if isinstance(getattr(self, 'parameter_defaults', None), dict):
-                self.parameter_defaults['vdd'] = vdd
+        if not old_loading and hasattr(self, 'extra_parameters'):
+            if vdd is not None and 'vdd' in self.extra_parameters:
+                self.extra_parameters['vdd'] = vdd
+            if 'temp_c' in self.extra_parameters:
+                self.extra_parameters['temp_c'] = 27
         self._status_pdk()
         if getattr(self, 'param_panel', None) is not None:
             self.param_panel.refresh()
@@ -1186,6 +1196,9 @@ class StudioApp:
             self.status.set('Circuit and native scripts generated; native build not executed')
 
     def run_tool(self, tool):
+        if tool == 'tbgen':
+            self._open_tbgen()
+            return
         if self.generated_dir is None or self.generated_revision != self.revision:
             self._error(ValueError('Generate the current design first; existing outputs use earlier inputs'))
             return
@@ -1195,8 +1208,7 @@ class StudioApp:
             parameters = self.collect_project().get('parameters', {})
             options = {}
             if tool == 'isf':
-                level = self.tb_level.get()
-                options = dict(completeness=level, open_ui=level == 'L-d')
+                options = dict(completeness='L-d', open_ui=True)
             elif tool == 'z11':
                 f0 = float(parameters.get('frequency_guess_ghz', 10)) * 1e9
                 options = {'port': ['OUTP', 'OUTN'], 'frequencies_hz': [f0 * factor for factor in (.5, .75, 1, 1.25, 1.5, 2)]}
@@ -1247,15 +1259,45 @@ class StudioApp:
             return integrations.execute_action(spec, evaluate=evaluate, cancel_event=cancel, log=log)
         self._start(tool, work, self._tool_completed)
 
+    def _open_tbgen(self):
+        if self.busy:
+            return
+        from . import generator, tb_launch
+        folder = getattr(self, 'tbgen_folder', None) or tb_launch.discover()
+        if folder is None:
+            selected = filedialog.askdirectory(parent=self.root, mustexist=True,
+                                               title='VCO TB Generator not found. Choose its folder')
+            if not selected:
+                return
+            folder = tb_launch.tool_folder(selected)
+            if folder is None:
+                self._error(ValueError('The selected folder does not contain VCO TB Generator'))
+                return
+            self.tbgen_folder = folder
+        try:
+            project = self.collect_project()
+        except Exception as error:
+            self._error(error)
+            return
+        output = self.runtime / 'tools' / ('tbgen-' + uuid.uuid4().hex[:12])
+        generated = self.generated_dir if self.generated_revision == self.revision else None
+
+        def work(cancel, log):
+            source = generated
+            if source is None:
+                source = output / 'generated'
+                generator.generate(project, source)
+            return tb_launch.prepare(source, output / 'handoff', folder, open_ui=True, cancel=cancel, log=log)
+
+        self._start('VCO TB Generator', work, self._tool_completed)
+
     def _tool_completed(self, result):
         self._set_text(self.artifacts, json.dumps(result, ensure_ascii=False, indent=2))
         status = result.get('status')
         if status in ('failed', 'cancelled'):
             self.status.set('Task failed or cancelled: ' + str(result.get('outcome', result.get('error', status))))
         elif result.get('tool') == 'tbgen':
-            level = result['completeness']
-            self.status.set('Testbench level '+level+' needs input. See the preparation report.'
-                            if status == 'needs_input' else 'Testbench level '+level+' ready')
+            self.status.set('VCO TB Generator opened. Review the settings and generate the testbench.')
         elif result.get('tool') == 'isf':
             self.status.set('ISF testbench ready. Start the run in Explorer.' if status == 'ready'
                             else 'Select the gm device, outputs or stimulus in ISF Explorer.')
