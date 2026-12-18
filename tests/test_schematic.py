@@ -88,6 +88,19 @@ class PackagingTest(unittest.TestCase):
         p['ports'] = [x for x in p['ports'] if x['name'] != 'VDC']
         self.assertFalse(S.equivalence(r['graph'], p, r['spec'])['equivalent'])
 
+    def test_parallel_capacitors_are_drawn_and_connected(self):
+        result = S.prepare('class_b', 'nmos')
+        packaged = result['packaged']
+        unit = next(sub for sub in packaged['subcircuits'] if sub['name'].startswith(('CTB', 'CTU')))
+        caps = [inst for inst in unit['instances'] if inst['role'] == 'cap']
+        self.assertEqual(len(caps), 2)
+        for cap in caps:
+            unit['instances'].append(dict(cap, name='PAR_' + cap['name']))
+        layout = S.build_layout(packaged, result['spec'], result['binding'])
+        drawn = layout['cells'][unit['name']]['schematic']['instances']
+        self.assertEqual({inst['name'] for inst in drawn}, {inst['name'] for inst in unit['instances']})
+        self.assertTrue(S.check_layout(layout)['ok'], S.check_layout(layout)['cells'][unit['name']])
+
     def test_register_widths_other_than_the_plan(self):
         from vco_studio.catalog import default_project
         for fam, var in VARIANTS:

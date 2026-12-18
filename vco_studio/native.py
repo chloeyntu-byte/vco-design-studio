@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 from . import bank_device, pdkparams
-from .pdk import NativeWorkerError, ROOT, sq, run_skill, load_profile, inspect_masters
+from .pdk import NativeWorkerError, ROOT, sq, run_skill, load_profile, inspect_masters, workspace_mapping
 
 IDEAL = {
  'short':{'cell':'iprobe','model':'iprobe','terminals':{'p':'PLUS','n':'MINUS'},'parameter_map':{}},
@@ -403,7 +403,7 @@ def prepare_workspace(receipt, profile=None, output_dir=None, workspace=None, li
     if receipt.get('status')!='verified':
         raise ValueError('Only a verified native receipt can produce a GUI entry')
     profile=load_profile(profile, fallback=receipt.get('profile'))
-    source=Path(workspace or target['workspace']).resolve()/'cds.lib'
+    source=workspace_mapping(workspace or target.get('cds_lib') or target['workspace'])
     libpath=Path(library_path or target['library_path']).resolve()
     if not source.is_file() or not (libpath/'cdsinfo.tag').is_file():
         raise ValueError('Destination workspace cds.lib or private OA library is unavailable')
@@ -982,6 +982,8 @@ def build_script_layout(packaged, layout, binding, target, folder):
         view = 'schematic_ideal' if 'flux_inductor' in g or g.get('kind') == 'passive_top' else 'schematic'
         body += 'cv=dbOpenCellViewByType(%s %s %s "schematic" "w")\nunless(cv error("Cannot create schematic"))\n' % (sq(lib), sq(cell), sq(view))
         byname = {i['name']: i for i in g['instances']}
+        if sorted(item['name'] for item in lay['instances']) != sorted(byname):
+            raise ValueError('Schematic placement does not cover every instance in ' + g['name'])
         for item in lay['instances']:
             inst = byname[item['name']]
             _name(inst['name'])
@@ -1233,7 +1235,7 @@ def existing_library(workspace, library):
     """Path of ``library`` when the workspace cds.lib already defines it (export into an existing library), else None."""
     if not workspace:
         return None
-    return cds_libraries(Path(workspace) / 'cds.lib').get(library)
+    return cds_libraries(workspace_mapping(workspace)).get(library)
 
 
 def _target_library(target, folder):
@@ -1242,7 +1244,7 @@ def _target_library(target, folder):
     lib = _name(target['library'])
     if target.get('library_path'):
         return Path(target['library_path']).resolve(), bool(target.get('existing_library'))
-    found = existing_library(target.get('workspace'), lib)
+    found = existing_library(target.get('cds_lib') or target.get('workspace'), lib)
     if found:
         return Path(found).resolve(), True
     return (Path(folder) / 'oa' / lib).resolve(), False
@@ -1267,7 +1269,7 @@ def _library_header(lib, libpath, cells, existing, overwrite=False):
 
 def _private_mapping(netfolder, workspace, library, libpath):
     netfolder.mkdir()
-    text = 'INCLUDE ' + sq(Path(workspace).resolve() / 'cds.lib') + '\n'
+    text = 'INCLUDE ' + sq(workspace_mapping(workspace)) + '\n'
     if existing_library(workspace, library) != str(Path(libpath).resolve()):
         text += 'DEFINE ' + library + ' ' + sq(libpath) + '\n'
     (netfolder / 'cds.lib').write_text(text)
@@ -1451,7 +1453,7 @@ def _netlist_layout(netfolder, design, packaged, binding, target, libpath, profi
 
 
 def _netlist_attempt(netfolder, design, packaged, binding, target, libpath, profile, cancel_event):
-    workspace = target['workspace']
+    workspace = target.get('cds_lib') or target['workspace']
     _private_mapping(netfolder, workspace, target['library'], libpath)
     netbody = "envSetVal(\"asimenv.startup\" \"projectDir\" 'string %s)\nsimulator('spectre)\ndesign(%s %s %s)\nresultsDir(%s)\n" % (sq(netfolder / 'simulation'), sq(target['library']), sq(target['cell']), sq(design), sq(netfolder / 'simulation'))
     if design == 'schematic':
@@ -1547,10 +1549,11 @@ def _export_layout(prep, target, folder, execute, cancel_event):
         raise FileExistsError('Refusing existing private library path ' + str(libpath))
     if existing:
         target = dict(target, existing_library=True)
+    workspace = target.get('cds_lib') or target['workspace']
     if execute:
         profile = load_profile(target.get('profile'), fallback=binding.get('profile'))
         # pin positions differ between PDK masters: lay out with the masters actually bound
-        geometry, _probe = probe_master_geometry(packaged, binding, target['workspace'], folder,
+        geometry, _probe = probe_master_geometry(packaged, binding, workspace, folder,
                                                  profile, cancel_event)
         (folder / 'master-geometry.json').write_text(json.dumps(geometry, indent=1))
         prep = relayout_with_geometry(prep, geometry)
@@ -1634,7 +1637,6 @@ def _export_layout(prep, target, folder, execute, cancel_event):
     (folder / 'packaged-graph.json').write_text(json.dumps(packaged, indent=1))
     if not execute:
         return receipt
-    workspace = target['workspace']
     try:
         Path(libpath).parent.mkdir(parents=True, exist_ok=True)
         receipt['build'] = run_skill(workspace, body, folder / 'build-worker', profile, cancel_event=cancel_event, timeout=900)

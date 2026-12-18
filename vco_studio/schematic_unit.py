@@ -5,7 +5,8 @@ from . import schematic as sch
 
 def cap_unit(cell, binding, geo, shapes):
     """Lay out the control and differential branches using the actual master pins."""
-    from .schematic_place import _wire, _label, instance_bounds
+    from collections import defaultdict
+    from .schematic_place import _wire, _label, _pin_escapes, _route, instance_bounds
 
     source = {inst['name']: inst for inst in cell['instances']}
     drawing = {'name': cell['name'], 'role': 'cap_unit', 'instances': [], 'wires': [], 'labels': [], 'pins': []}
@@ -144,4 +145,38 @@ def cap_unit(cell, binding, geo, shapes):
             if p['name'] in pins:
                 drawing['pins'].append(dict(p, xy=list(pins[p['name']]), side=side,
                                             orient='R0' if side == 'left' else 'MY'))
+    # Scaled bits can add parallel devices. Extend the two mirrored legs below the primary unit.
+    parallel = {-1: [], 0: [], 1: []}
+    for name, inst in source.items():
+        if name in items:
+            continue
+        side = {'P': -1, 'N': 1}.get(inst['nodes'].get('p'), 0) if inst['role'] == 'cap' else 0
+        parallel[side].append(name)
+    sites = defaultdict(list)
+    height = max((item['bbox'][3] - item['bbox'][1] for item in items.values()), default=1)
+    for side, names in parallel.items():
+        for row, name in enumerate(names, 1):
+            y = sch.snap(bottom - row * (height + 2))
+            if side in branches:
+                primary = items[branches[side][0]]
+                item = place(name, primary['orient'], 'n', primary['pins']['n'][0], y)
+            else:
+                terminal = next(iter(source[name]['nodes']))
+                item = place(name, 'R0', terminal, 0, y)
+            for term, point in item['pins'].items():
+                net = item['nodes'][term]
+                x, y = point
+                x0, y0, x1, _ = item['bbox']
+                left, right = (sch.snap(x0 - .375), y), (sch.snap(x1 + .375), y)
+                if side and term in ('p', 'n'):
+                    out = (side > 0) == (term == 'p')
+                    escapes = [right if out else left]
+                elif side and term == 'b':
+                    escapes = [(x, sch.snap(y0 - .375))]
+                else:
+                    escapes = _pin_escapes(point, item['bbox'])
+                sites[net].append((point, escapes, name))
+    if sites:
+        sch.name_all_nets(drawing)
+        _route(drawing, sites, {n: i['bbox'] for n, i in items.items()}, str)
     return drawing
