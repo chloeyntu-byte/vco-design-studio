@@ -5,7 +5,8 @@ background when Virtuoso is available. The workspace scan registers other techno
 The command-line equivalent is `launch worklib bind --cds-lib F --library L`.
 
 Model discovery replaces leaked demo includes in older user bindings and keeps timestamped backups. The
-Device binding page asks for the PDK model file when discovery turns up none.
+Device binding page asks for the PDK model file when discovery turns up none. Designs generated with such a
+binding used the example placeholder model: generate them again before trusting any simulation result.
 
 **Generate** writes circuit files and builds native cells in the selected work library when Virtuoso is available.
 
