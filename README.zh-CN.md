@@ -39,6 +39,8 @@
 - 在 **Passive structures…** 对话框或用 `launch passive ...` 为每个电感、变压器 cell 选择**磁件结构**（需要 Flux Studio v1.3.0 及以上；找不到时保留结构包默认值，见可选集成）。中心抽头由拓扑决定；只有带屏蔽地（PGS）或地环时磁件 cell 才有 GND 脚。
 - 为每个磁件选择**前仿模型**：理想、快速模型、导入的 EM Touchstone 或其分段腿拟合，并带进网表和原生原理图视图（`--magnet-views`）。几何与设计不一致只给警告，确认后可以启用。
 - 从统一电气图生成 Spectre 电路、测试台和不可变清单；导出原生 OA 构建脚本，把每个设计封装成可复用的层级并画好 symbol，封装后的网表与电气图逐器件核对一致。
+- 导出 **Active / Passive 拆分**（`--hierarchy split`、`--no-layout`）：TOP 左边 Active_TOP、右边 Passive_TOP，Passive_TOP 上有逐磁件视图，并通过文件接口对接外部版图工具、优化器和 Flux（[接口约定](docs/INTERFACE_V1.md)）。
+- 在 Advanced tools 打开 **VCO TB Generator**：在其中点一次即可在工作库的同一个 TB cell 里生成 schematic、config 和 maestro；电源、偏置、温度和默认码在那里设置。
 - 通过 CLI 驱动有预算的设计流程、证据检查和资格验证阶段；`skills/` 提供九份 Agent 工作流说明。
 
 | 电路图与信息面板 | 工作库与 PDK 锁定 |
@@ -84,7 +86,7 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 窗口由页眉（全局操作 **Structure packs**、**Passive structures…**、**Open project**、**Save project**）、结构家族按钮行、
 左侧设置面板和右侧四个页面组成，详见 [docs/UI.md](docs/UI.md)。界面文字为英文。
 
-- **左侧 Design 页**：拓扑变体、工作点、调谐码、调谐阵列构造和输出目标。主操作是 **Generate circuit files**，
+- **左侧 Design 页**：拓扑变体、设计频率、调谐码、调谐阵列单元（每个器件变化的参数、真实参数名和当前值）、理想无源配置（L、Q）和输出目标。主操作是 **Generate circuit files**，
   **Build in native workspace** 执行原生构建。
 - **左侧 Device binding 页**：库与 PDK 识别（工作库、已注册 PDK、器件发现）收在 **Library and PDK detection** 按钮里，
   平时只显示一行摘要；按电路模块分组的器件行、模型文件和 **Device parameter mapping** 器件参数映射表直接显示。

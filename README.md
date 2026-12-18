@@ -45,6 +45,8 @@ It also works on a phone:
 - Choose the **magnetic structure** of every inductor and transformer cell in the **Passive structures…** dialog or with `launch passive ...` (needs Flux Studio v1.3.0 or later; without it the pack defaults stay, see Integrations). Centre taps follow the topology, and a magnet cell gets a GND pin only when it has a ground shield or ring.
 - Pick a **pre-simulation model per magnet** — ideal, quick model, imported EM Touchstone or its segmented-leg fit — and carry it into the netlist and the native schematic views (`--magnet-views`). A geometry that differs from the design is a warning you can confirm.
 - Generate Spectre circuit/testbench files and immutable manifests from one electrical graph, and export native OA build scripts that package each design into a reusable hierarchy with drawn symbols; the packaged netlist is checked to be identical to the electrical graph.
+- Export the **Active / Passive split** (`--hierarchy split`, `--no-layout`): TOP with Active_TOP left and Passive_TOP right, per-magnet views on Passive_TOP, and file interfaces for an external layout tool, an optimizer and Flux ([contract](docs/INTERFACE_V1.md)).
+- Open **VCO TB Generator** from Advanced tools: one click there writes the schematic, config and maestro of one TB cell in your work library; supply, bias, temperature and default codes are set there.
 - Drive bounded design flows, evidence checks and qualification stages through the CLI, with nine agent workflow skills under `skills/`.
 
 | Circuit graph with the details panel | Work library and PDK lock |
@@ -90,7 +92,8 @@ Output directories must be new or empty. Keep runtime outputs outside the progra
 The window has a header with the global actions (**Structure packs**, **Passive structures…**, **Open project**,
 **Save project**), a row of structure-family buttons, a side panel and four pages. See [docs/UI.md](docs/UI.md).
 
-- **Side panel, Design**: topology variant, operating point, tuning controls, tuning-array construction and the output
+- **Side panel, Design**: topology variant, design frequency, tuning controls, tuning array units (the scaling
+  parameter of each device with its real name and value), ideal passive configuration (L, Q) and the output
   target. **Generate circuit files** is the main action; **Build in native workspace** runs the native build.
 - **Side panel, Device binding**: **Library and PDK detection** (work library, registered PDKs, device discovery) is
   folded behind one button with a one-line summary; the device rows (grouped by circuit module), model files and the
