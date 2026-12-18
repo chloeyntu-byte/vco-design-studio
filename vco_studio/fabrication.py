@@ -546,7 +546,7 @@ def require_mom_rules(fab):
         raise ValueError('capacitor.array = mom requires a fabrication.mom section in the PDK binding')
 
 
-def mom_banks(graph, subcircuits, binding, styles, receipt, unit=None):
+def mom_banks(graph, subcircuits, binding, styles, receipt, unit=None, explicit_caps=()):
     """Bank capacitors (PDK MIM in the bank unit / per-bit cells) -> finger MOMs of the same modelled capacitance.
     The LSB / unit geometry: nh within +-25 % of mom['bank_unit_nh'] (finger length), nv solved, smallest error; replicate / replicate_mcap keep the
     unit at m = 2^k (exact ratio); scaled bits keep the LSB's nv (the bit's width) and grow nh to 2^k x the LSB
@@ -562,6 +562,7 @@ def mom_banks(graph, subcircuits, binding, styles, receipt, unit=None):
     by = {s['name']: s for s in graph.get('subcircuits', [])}
     for reg, cells in subcircuits.items():
         style = cells['style']
+        grow_strip = style == 'scaled' and reg not in explicit_caps
         names = cells['cells']
         unit_geo = {}
         for k, cname in enumerate(names):
@@ -572,7 +573,7 @@ def mom_banks(graph, subcircuits, binding, styles, receipt, unit=None):
                 key = inst['name']
                 c_mim = mim_equivalent(inst, mim)
                 m0 = float(inst['parameters'].get('m', 1))
-                if unit_geo.get(key) is None or style != 'scaled':
+                if unit_geo.get(key) is None or not grow_strip:
                     per = mim_c(inst['parameters']['l'], inst['parameters']['w'], mim['models'][str(int(inst['parameters'].get('mimflag', 3)))])
                     if key not in unit_geo and unit is not None:
                         # project capacitor_unit: the LSB finger count (or aspect) of the user, nv solved
@@ -580,7 +581,7 @@ def mom_banks(graph, subcircuits, binding, styles, receipt, unit=None):
                         units.append(dict(urec, path=cname + '/' + key, register=reg, style=style))
                     if key not in unit_geo:
                         unit_geo[key] = _bank_unit(per, mom)
-                    if unit_geo[key] is None and style != 'scaled' and unit is None:
+                    if unit_geo[key] is None and not grow_strip and unit is None:
                         # below the smallest MOM (the MIM itself may be the element of a series stack): n equal MOMs
                         # of n x the capacitance in series, as the generator stacks MIMs below their domain
                         # (generator._series_count); only where the single MOM does not exist, so a design that had a

@@ -2,6 +2,10 @@
 
 ## v1.2.4
 
+- Design tuning arrays show the active device parameter names and unit values. Explicit parameter choices apply
+  to generated netlists and native schematics. The Design tab estimates all-on capacitance and provides editable
+  ideal tank inductance and Q. The array switch master is selected in Device binding.
+
 - Devices by circuit module: a binding's `module_roles` overrides the global roles per module (`gm`, `array`,
   `aux_array`, and `bias`, `driver`, `tail_array`, `fixed` for later rows), by slot (`array.switch`, `array.cap`,
   `array.res` ...). The aux array falls back to the main array, every module to the global roles. The module of a device

@@ -193,10 +193,10 @@ token); without it Flux uses its own nominal stack. The shipped `demo_a` declare
 
 ## 6. Bank switch device
 
-The project field `switch_device` selects the bank switch: `nmos` (default: the binding's `nmos` role), `switch_lvt`
-(a dedicated low-Vt switch the binding declares as `bank_switch_role`, a role entry like `roles.nmos` with optional
-`grid` and `junction {end_m, spacing_m}`), or `rf_lvt_constructed` (a binding `bank_switch` block naming a model file;
-historical projects).
+Choose the switch under **Device binding**. The binding uses `module_roles.array.switch` and, for a separate
+auxiliary switch, `module_roles.aux_array.switch`. The default falls back to `roles.nmos`. The Studio logs and ignores
+a stored `switch_device` when opening a project. Legacy command-line generation still accepts `nmos`, `switch_lvt`
+with a dedicated `bank_switch_role`, or `rf_lvt_constructed` with the historical `bank_switch` block.
 
 ## 7. Model identity is path-independent
 

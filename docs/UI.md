@@ -52,8 +52,12 @@ The main notebook has four pages, in this order; a newly chosen structure opens 
 
 ## Side panel
 
-The **Design** page holds the topology variant, operating point, tuning controls, tuning-array construction (bank
-style, MOM finger options, bank switch device) and the output target. The supply shown comes from the active binding.
+The **Design** page holds the topology variant, operating point, tuning controls, tuning-array construction and
+the output target. **Tuning array units** shows the actual bound parameter names and bit-zero values for the switch,
+capacitor and bias resistor. Choose an explicit parameter or edit its unit value, or select **Auto** to restore the
+construction's sizing rules. Switch masters are selected under **Device binding**. The **Ideal passive configuration**
+directly below shows the calculated differential inductance and winding Q. **Recompute L** restores the estimate at
+the displayed design frequency. See [project fields and estimate assumptions](SCHEMATIC.md#array-sizing-and-ideal-passives).
 
 The **Device binding** page, top to bottom:
 

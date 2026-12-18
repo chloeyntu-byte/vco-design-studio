@@ -38,8 +38,9 @@ capacitor array and its switch often need different devices, so `module_roles` o
 A role entry has the same fields as a global role. An entry with the same library / cell / view as the role it falls
 back to may be partial (it inherits the rest); an entry of another master is complete (resolved). On generation each
 device of an overridden module gets the binding role `<graph role>@<module>` (for example `nmos@array`) and that entry
-is added to the generated `binding.json`; the netlist, the native export and the CDL use it. A device that already has
-a binding role of its own (a bank switch model chosen by `switch_device`, a MOM, a tail resistor) keeps it. Module
+is added to the generated `binding.json`; the netlist, the native export and the CDL use it. The array switch
+uses the module choice and falls back to the global NMOS. A device that already has a specialized role when module
+selection runs (such as a tail resistor) keeps that role. Module
 entries that change nothing change nothing: a binding with only global roles generates exactly what it generated
 before (the same netlist, `graph_hash`, `physical_identity` and `binding_hash`), and `module_roles` itself is not part
 of any identity; the devices it realizes are.

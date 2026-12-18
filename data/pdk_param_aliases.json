@@ -410,10 +410,21 @@
             "c",
             "cap",
             "capacitance",
-            "ctot"
+            "ctot",
+            "totalcapacitance",
+            "totalcap",
+            "ctotal",
+            "captotal",
+            "cval",
+            "capval",
+            "capvalue",
+            "capacitancevalue",
+            "nominalcapacitance",
+            "cphysical"
           ],
           "regex": [
-            "^c(ap(acitance)?|tot)?$"
+            "^c(ap(acitance)?|tot|0)?$",
+            "^total[ _-]?cap(acitance)?$"
           ],
           "prompt": [
             "capacitance"
@@ -509,10 +520,21 @@
             "c",
             "cap",
             "capacitance",
-            "ctot"
+            "ctot",
+            "totalcapacitance",
+            "totalcap",
+            "ctotal",
+            "captotal",
+            "cval",
+            "capval",
+            "capvalue",
+            "capacitancevalue",
+            "nominalcapacitance",
+            "cphysical"
           ],
           "regex": [
-            "^c(ap(acitance)?|tot)?$"
+            "^c(ap(acitance)?|tot|0)?$",
+            "^total[ _-]?cap(acitance)?$"
           ],
           "prompt": [
             "capacitance"

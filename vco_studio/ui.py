@@ -135,7 +135,6 @@ class StudioApp:
         self.parameter_vars = {}
         self.register_vars = {}
         self.bank_style = tk.StringVar()
-        self.switch_device = tk.StringVar()
         self.hierarchy = tk.StringVar(value='flat')
         self.array_vars = {key: tk.StringVar() for key in ('nh', 'aspect', 'nf_max')}
         self._loading = False
@@ -230,30 +229,8 @@ class StudioApp:
         self.parameters_frame.pack(fill='x', pady=4)
         self.register_frame = ttk.LabelFrame(design, text='Tuning controls', padding=8)
         self.register_frame.pack(fill='x', pady=4)
-        array = ttk.LabelFrame(design, text='Tuning array units (blank = default)', padding=8)
-        array.pack(fill='x', pady=4)
-        from .generator import BANK_STYLES
-        # the two choice boxes sit on their own full-width rows (label above): next to the long entry labels they
-        # were pushed past the fixed-width side panel and cut off on the right
-        array.columnconfigure(0, weight=1)
-        ttk.Label(array, text='Array construction').grid(row=0, column=0, columnspan=2, sticky='w', pady=(4, 0))
-        ttk.Combobox(array, textvariable=self.bank_style, values=BANK_STYLES,
-                     state='readonly', width=16).grid(row=1, column=0, columnspan=2, sticky='ew', pady=(2, 4))
-        self.bank_style.trace_add('write', lambda *a: self._changed())
-        for row, (key, label) in enumerate([
-            ('nh', 'MOM vertical fingers nh'),
-            ('aspect', 'MOM aspect ratio (instead of nh)'),
-            ('nf_max', 'Switch unit max fingers nf_max'),
-        ], start=2):
-            var = self.array_vars[key]
-            ttk.Label(array, text=label).grid(row=row, column=0, sticky='w', pady=4)
-            ttk.Entry(array, textvariable=var, width=9).grid(row=row, column=1, sticky='e', padx=(4, 0))
-            var.trace_add('write', lambda *a: self._changed())
-        ttk.Label(array, text='Array switch').grid(row=5, column=0, columnspan=2, sticky='w', pady=(4, 0))
-        self.switch_device_box = ttk.Combobox(array, textvariable=self.switch_device,
-                                               state='readonly', width=19)
-        self.switch_device_box.grid(row=6, column=0, columnspan=2, sticky='ew', pady=(2, 4))
-        self.switch_device.trace_add('write', lambda *a: self._changed())
+        from .ui_array import ArrayPanel
+        self.array_panel = ArrayPanel(self, design)
         target = ttk.LabelFrame(design, text='New output target', padding=8)
         target.pack(fill='x', pady=4)
         for row, (label, var) in enumerate([('Library', self.target_library), ('Cell', self.target_cell), ('Output folder', self.output_root)]):
@@ -433,6 +410,8 @@ class StudioApp:
         if not self._loading:
             self.revision += 1
             self._schedule_circuit(300)     # the draft graph follows the inputs (debounced; Redraw redraws now)
+            if hasattr(self, 'array_panel'):
+                self.array_panel.schedule()
 
     def _models_changed(self, _event=None):
         if self.model_text.edit_modified():
@@ -582,8 +561,7 @@ class StudioApp:
             self.extra_project.pop('bank_style', None)
             self.extra_project.pop('magnetics', None)        # the magnets belong to the variant
             self.bank_style.set(catalog.DEFAULT_BANK_STYLE)
-            if not self.switch_device.get() and 'schema' not in self.extra_project:
-                self._update_switch_devices(default=True)
+            self.array_panel.load({})
         self._update_hierarchy(default=not self._loading)
         self._update_passive_summary()
         self._show_variant_graph()
@@ -740,14 +718,11 @@ class StudioApp:
         if 'nf_max' in values:
             project['switch_unit'] = switch_unit({'switch_unit': {'nf_max': values['nf_max']}})
 
-    def collect_project(self):
+    def collect_project(self, *, include_ideal=True, include_scaling=True):
         from . import catalog
         project = catalog.default_project(self.family_id, self.variant_id.get(), binding=self.binding)
         project.update(copy.deepcopy(self.extra_project))
-        if self.switch_device.get():
-            project['switch_device'] = self.switch_device.get()
-        else:
-            project.pop('switch_device', None)
+        project.pop('switch_device', None)
         project.update({'family': self.family_id, 'variant': self.variant_id.get(), 'binding': copy.deepcopy(self.binding), 'workspace': self.workspace.get(), 'target_library': self.target_library.get(), 'target_cell': self.target_cell.get(), 'output_root': self.output_root.get()})
         project['parameters'] = copy.deepcopy(self.extra_parameters)
         for name, variable in self.parameter_vars.items():
@@ -766,13 +741,16 @@ class StudioApp:
         self._collect_array_options(project)
         if self.bank_style.get() != BANK_STYLE_PER_REGISTER:
             project['bank_style'] = self.bank_style.get()
-        return self.worklib.to_project(project)
+        project = self.worklib.to_project(project)
+        self.array_panel.collect(project, include_ideal=include_ideal, include_scaling=include_scaling)
+        return project
 
     def apply_project(self, project):
         from . import bank_device
         if project.get('schema') not in (bank_device.LEGACY_SCHEMA, bank_device.PROJECT_SCHEMA):
             raise ValueError('Expected a vco.project.v1 or vco.project.v2 project')
-        bank_device.selection(project)
+        if 'switch_device' in project:
+            self._log('INFO', 'Ignored legacy switch_device. Using the Device binding page’s array switch.')
         from .catalog import LEGACY_BANK_STYLE
         from .fabrication import LEGACY_CAPACITOR, capacitor_unit
         from .generator import switch_unit
@@ -804,7 +782,9 @@ class StudioApp:
                 if key in project:
                     getattr(self, key).set(project[key])
             self.extra_project = {key: copy.deepcopy(value) for key, value in project.items() if key not in ('switch_device', 'family', 'variant', 'binding', 'parameters', 'registers', 'workspace', 'target_library', 'target_cell', 'output_root', 'work_library')}
-            self.switch_device.set(project.get('switch_device') or '')
+            self.array_panel.load(project)
+            if 'switch_device' in project:
+                self.extra_project['schema'] = bank_device.PROJECT_SCHEMA
             self.extra_project.setdefault('naming', 'v1')
             self.hierarchy.set(project.get('hierarchy', 'flat'))
             self.extra_project.setdefault('capacitor', LEGACY_CAPACITOR)
@@ -940,32 +920,14 @@ class StudioApp:
         if default or self.hierarchy.get() not in ('flat', 'split'):
             self.hierarchy.set('flat')
 
-    def _update_switch_devices(self, default=False):
-        from . import bank_device
-        binding = self.binding
-        choices = [bank_device.RF]
-        if bank_device.supports_logic_lvt(binding):
-            choices.append(bank_device.MODEL)
-        if binding.get('bank_switch'):
-            choices.append(bank_device.LEGACY)
-        if self.extra_project.get('schema') == bank_device.LEGACY_SCHEMA:
-            choices.insert(0, '')
-        self.switch_device_box.configure(values=choices)
-        if default:
-            self.switch_device.set(bank_device.MODEL if bank_device.MODEL in choices else bank_device.RF)
-
     def _apply_binding(self, binding):
         if not isinstance(binding, dict):
             from .generator import resolve_project
             binding = resolve_project({'family': self.family_id, 'variant': self.variant_id.get(), 'binding': binding})['binding']
-        from . import bank_device
-        previous_default = (bank_device.project_default(self.binding) if self.binding.get('roles')
-                            else bank_device.RF)
         self.binding = copy.deepcopy(binding)
         old_loading = self._loading
         self._loading = True
         try:
-            self._update_switch_devices(default=not old_loading and self.switch_device.get() == previous_default)
             self.device_rows.load(binding)
             self.model_text.delete('1.0', 'end')
             self.model_text.insert('1.0', '\n'.join(row['path'] + (' | ' + row['section'] if row.get('section') else '') for row in binding.get('model_includes', [])))
@@ -1409,6 +1371,7 @@ class StudioApp:
 
     def _destroyed(self, event):
         if event.widget is self.root:
+            self.array_panel.cancel_refresh()
             if getattr(self, 'poll_id', None):
                 try:
                     self.root.after_cancel(self.poll_id)

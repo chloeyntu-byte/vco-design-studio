@@ -56,7 +56,7 @@ def role_kind(role, b=None, path=None):
         role = base_role(role)
     data = _load(str(path or TABLE))
     b = b or {}
-    cdf = _cdf(b)
+    cdf = cdf_parameters(b)
     names = {n.lower() for n in cdf}
     if role in ('nmos', 'pmos') or role in data['kinds']['mos']['roles']:
         return 'mos'
@@ -73,7 +73,7 @@ def role_kind(role, b=None, path=None):
     return None
 
 
-def _cdf(b):
+def cdf_parameters(b):
     """{name: {type, default, prompt?, units?}} of a role (binding role or raw inspect_masters metadata)."""
     meta = b.get('provenance', {}).get('metadata', {}) if 'provenance' in b else b
     return dict(meta.get('cdf') or {})
@@ -194,7 +194,7 @@ def recognize(role, b, path=None):
            'confirm_below': data.get('confirm_below', 0.7)}
     if kind is None:
         return out
-    cdf = _cdf(b)
+    cdf = cdf_parameters(b)
     nets = netlist_names(b)
     params = data['kinds'][kind]['params']
     cands = []
