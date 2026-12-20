@@ -44,14 +44,16 @@ The main notebook has four pages, in this order; a newly chosen structure opens 
 The **Design** page holds the topology variant, design frequency, tuning controls, tuning-array construction and
 the output target. **Tuning array units** shows the actual bound parameter names and bit-zero values for the switch,
 capacitor and bias resistor. Choose an explicit parameter or edit its unit value, or select **Auto** to restore the
-construction's sizing rules. Switch masters are selected under **Device binding**. The **Ideal passive configuration**
+construction's sizing rules. Pick the **Second** parameter from the count fields for that master. Its default
+is the multiplier when available. Studio shows the bits that use a split and says when the first parameter's PDK
+limit is unknown. Switch masters are selected under **Device binding**. The **Ideal passive configuration**
 directly below shows the calculated differential inductance and winding Q. **Recompute L** restores the estimate at
 the displayed design frequency. See [project fields and estimate assumptions](SCHEMATIC.md#array-sizing-and-ideal-passives).
 
 With `tail_r` enabled, **Tuning array units** also shows **Tail resistor array**. The bypass MOS and resistor rows
 show the actual CDF names and bit-zero values. Select a parameter or edit its value to set the sizing explicitly.
-The tail section reports the resistor LSB and estimated resistance for all eight codes, per side. The estimate
-labels its resistance source, including when it uses a generic sheet-resistance assumption.
+The tail section reports the resistor LSB and resistance of the selected series segments for all eight codes,
+per side. It labels the CDF source or the sizing estimate, including when a generic sheet resistance is used.
 See [tail weighting and estimates](SCHEMATIC.md#tail-resistor-array).
 
 The **Device binding** page, top to bottom:

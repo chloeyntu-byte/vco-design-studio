@@ -68,10 +68,12 @@ class TailCalibration(unittest.TestCase):
         self.assertGreater(plan['x'], 1.0)
         self.assertGreaterEqual(plan["pred"], 2.8)
 
-    def test_switch_ratio_generic_and_bound(self):
-        cfg = {'ron_frac': 0.8}
-        self.assertAlmostEqual(tailres.ron_lsb(cfg, 'TT'), 0.8)
-        self.assertAlmostEqual(tailres.ron_lsb(dict(cfg, ron_eff={'TT': 0.5, 'H1': 0.25}), 'H1'), 0.2)
+    def test_tail_stack_uses_resistors_only_at_every_condition(self):
+        cfg = {'style': 'binary', 'r_lsb_ohm': 8, 'r_lsb_ohm_p': 10, 'sides': ['n', 'p'],
+               'ron_frac': 0.8, 'ron_eff': {'TT': 0.5, 'H1': 0.25}}
+        for cond in ('TT', 'H1'):
+            self.assertEqual([tailres.stack_r(cfg, code, cond) for code in range(8)],
+                             [18 * code for code in range(8)])
 
 
 if __name__ == '__main__':

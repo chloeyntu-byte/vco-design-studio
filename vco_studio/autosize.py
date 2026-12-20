@@ -3761,7 +3761,7 @@ def _tail_calibration(project):
     return {'xs': tuple(round(1.0 + TAIL_X_STEP * k, 4) for k in range(n + 1)),
             'exp_width': cal.get('exp_width', 0.0), 'exp_array': cal.get('exp_array', TAIL_EXP_GENERIC),
             'exp_balance': cal.get('exp_balance', cal.get('exp_array', TAIL_EXP_GENERIC)),
-            'p_frac': cal.get('p_frac', TAIL_P_FRAC), 'calibrated': widen, 'ron_eff': raw.get('ron_eff')}
+            'p_frac': cal.get('p_frac', TAIL_P_FRAC), 'calibrated': widen}
 
 
 def _tail_plan(view, p_spec, need, target, xs=(1.0,), exp_width=0.0, exp_array=TAIL_EXP_GENERIC):
@@ -3970,8 +3970,6 @@ def _tail_stage(ex, project, cell, ev, codes, rec, info, ctx, src, broken, recov
         rows = _tail_points(ex, src_p, src_e, src_c, cell, meas_codes, tailres.MEASURE_TAILS, power_code, label, mirror, pn)
         out['measured'] = rows
         cfg = dict(tailres.config(src_p), sides=sides, pdk=src_p.get('pdk'))
-        if tcal.get('ron_eff') is not None:
-            cfg['ron_eff'] = tcal['ron_eff']
         good = [r for r in rows if (r['cond'] == 'H1' and r.get('gain') is not None) or (r['cond'] == 'TT' and r.get('p_mw') is not None)]
         model = tailres.fit(good, cfg)
         h1m = (model['cond'].get('H1') or {})
@@ -3979,7 +3977,7 @@ def _tail_stage(ex, project, cell, ev, codes, rec, info, ctx, src, broken, recov
         out['model'] = {'shape': model.get('shape'), 'kG_h1': h1m.get('kG'), 'kP_tt': ttm.get('kP'), 'kPN_tt': ttm.get('kPN'),
                         'hP_h1': h1m.get('hP'), 'hG_h1': h1m.get('hG'), 'bG_h1': h1m.get('bG'), 'hP_tt': ttm.get('hP'),
                         'G0_h1': h1m.get('G0'), 'P0_tt': ttm.get('P0'), 'r_span_h1': h1m.get('r_span'),
-                        'r_lsb_ohm': r0, 'sides': sides, 'ron_lsb_h1': round(tailres.ron_lsb(cfg, 'H1'), 4)}
+                        'r_lsb_ohm': r0, 'sides': sides}
         if not isinstance(h1m.get('kG'), (int, float)) or not isinstance(ttm.get('kP'), (int, float)):
             attempt.update(status='skipped', reason='tail model not identified (an H1 gain or the TT power missing)')
             return None

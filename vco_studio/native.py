@@ -126,8 +126,12 @@ def _instance_writes(inst, device, parent_parameters, cell):
                                    fallback=_derived_props(inst, device))
 
 
-def _cdf_receipt(folder, graph, binding, mapping, receipt):
-    devices = {}
+def _cdf_receipt(folder, graph, binding, mapping, receipt, source_graph=None):
+    from .array_scaling import instances, sizing
+
+    source_rows = {(cell['name'], inst['name']): info for cell, inst, info in instances(source_graph or graph)}
+
+    devices, array_rows = {}, {}
     for g in _graphs(graph):
         for inst in g['instances']:
             if inst.get('ideal') or inst['role'] in ('subckt', 'mutual', 'vsource', 'isource'):
@@ -136,11 +140,26 @@ def _cdf_receipt(folder, graph, binding, mapping, receipt):
             source = inst.get('provenance', {}).get('cdf_source', [g['name'], inst['name']])
             actual = {cdfprobe.actual_name(device, key): key for key in inst['parameters']}
             # A synthesized fin count does not have a direct inverse to the requested finger width.
-            devices[mapping[g['name']], inst['name']] = device, source, actual
+            key = mapping[g['name']], inst['name']
+            devices[key] = device, source, actual
+            info = sizing(inst) or source_rows.get(tuple(source))
+            if info:
+                array_rows[key] = info
     rows, warnings = cdfprobe.receipt(Path(folder) / 'cdf-readback.tsv', devices)
     receipt['cdf_readback'] = rows
     if warnings:
         receipt['warnings'] = warnings
+    for row in rows:
+        key = row['cell'], row['instance']
+        if key in array_rows:
+            row['array_sizing'] = array_rows[key]
+    receipt['array_sizing'] = [dict(row['array_sizing'], source=row['source'])
+                               for row in rows if 'array_sizing' in row]
+    for row in rows:
+        if 'array_sizing' in row and (row['callback_errors'] or any(
+                pair['changed'] for pair in row['parameters'].values())):
+            raise ValueError('Array CDF readback differs at %s/%s; see the native receipt.' %
+                             (row['cell'], row['instance']))
     return {(row['cell'], row['instance']): row for row in rows}
 
 
@@ -1660,7 +1679,8 @@ def _export_layout(prep, target, folder, execute, cancel_event):
         Path(libpath).parent.mkdir(parents=True, exist_ok=True)
         receipt['build'] = run_skill(workspace, body, folder / 'build-worker', profile, cancel_event=cancel_event, timeout=900)
         from .schematic_bus import drawing_graph
-        cdf_actual = _cdf_receipt(folder, drawing_graph(packaged), binding, mapping, receipt)
+        cdf_actual = _cdf_receipt(folder, drawing_graph(packaged), binding, mapping, receipt,
+                                  prep.get('array_source'))
         receipt['readback'] = _verify_readback(folder, expected, drawing_graph(packaged), mapping)
         rows = (folder / 'connectivity.tsv').read_text().splitlines()
         markers = [row for row in rows if row.startswith('MARKER\t')]
@@ -1960,9 +1980,38 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
     generated = Path(generated)
     graph = json.loads((generated / 'graph.json').read_text())
     binding = json.loads((generated / 'binding.json').read_text())
+    project = json.loads((generated / 'project.json').read_text())
+    adjusted = None
+    if execute:
+        from .common import electrical_hash, write_json
+        from .generator import generate
+        from .pdkreg import workspace_of
+
+        mapping = target.get('workspace') or cdfprobe.workspace(binding) or workspace_of(binding)
+        if mapping and cdfprobe.array_cases(graph, binding)[0]:
+            out = Path(output_dir).resolve()
+            profile = load_profile(target.get('profile'), fallback=binding.get('profile'))
+            try:
+                revised, resolved = cdfprobe.preflight_arrays(graph, dict(project, binding=binding),
+                                                              mapping=mapping, profile=profile,
+                                                              runtime=out / 'cdf-preflight',
+                                                              cancel_event=cancel_event)
+            except (ValueError, OSError, RuntimeError) as error:
+                write_json(out / 'native-receipt.json', {'status': 'failed', 'stage': 'array CDF preflight',
+                                                        'error': str(error)})
+                raise
+            if electrical_hash(revised) != electrical_hash(graph):
+                from uuid import uuid4
+                adjusted = out / ('resolved-design-' + uuid4().hex[:8])
+                generate(resolved, adjusted)
+                generated = adjusted
+                graph = json.loads((generated / 'graph.json').read_text())
+                project = json.loads((generated / 'project.json').read_text())
+            binding = resolved['binding']
+            if binding.get('cdf_limits'):
+                write_json(out / 'resolved-binding.json', binding)
     from .resistors import require_faithful_export
     require_faithful_export(graph, binding)
-    project = json.loads((generated / 'project.json').read_text())
     fam, var = project.get('family'), project.get('variant')
     from . import split_schematic
     from .hierarchy import mode_of
@@ -2075,6 +2124,7 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
                 prep['post']['touchstone_identity'] = split_schematic.touchstone_identity(interface, prep['post']['snp'])
             if segmented_fit:
                 prep['segmented_fit'] = str(Path(segmented_fit).resolve())
+        prep['array_source'] = graph
         prep['magnetic_geometry_source'] = geometry_source
         if magnet_models:
             prep['magnet_models'] = magnet_models
@@ -2087,6 +2137,9 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
     if over and isinstance(res, dict) and res.get('hierarchy_mode') != 'split':
         res.setdefault('warnings', []).append('%d instance(s) simulated with program-built models; native schematic uses '
                                               'the PDK device (MODEL_OVERRIDES.txt)' % len(over))
+    if adjusted is not None:
+        res['resolved_design'] = str(adjusted)
+        write_json(Path(output_dir) / 'native-receipt.json', res)
     return res
 
 

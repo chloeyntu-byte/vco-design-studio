@@ -78,6 +78,22 @@ Native discovery needs a workspace with a valid user `cds.lib` and a user runtim
 
 Optional site keys include `python`, `spectre`, `cadence_env`, `runs_root`, `native_profile`, `pdk_workspaces`, `binding_dirs`, `packs_dirs`, `tools`, `evidence_indexes`, `evidence_failure_files`, `path_map`, `kb`, `work_library` (a default work library, [WORK_LIBRARY.md](WORK_LIBRARY.md)) and `sim_lock_command` (an argv prefix, for example `["my-lock", "run", "eda", "--"]`: solver runs, the Studio's Virtuoso children — Discover devices, Resolve terminals and CDF, the work-library check — run under it with their timeout counted from the moment the lock is held, and a native build or an analysis tool started from the Studio holds it once for the whole run). `VCO_STUDIO_PYTHON`, `VCO_SPECTRE`, `VCO_CADENCE_ENV`, `VCO_RUNS_ROOT` and `VCO_KB_COMMAND` provide overrides. External tool paths belong to the user profile. License values are inherited from the user's environment and are never included in the repository.
 
+## Callback limits
+
+`roles.<role>.limits` accepts a `[min, max]` pair for a sizing parameter, with `null` for an unknown bound.
+The tuning-array probe records repeatable CDF limits under the master and the actual CDF field name:
+
+```json
+"cdf_limits": {
+  "example_devices/demo_cap/symbol": {"l": {"max": 0.0000068}}
+}
+```
+
+Values are in SI units or dimensionless counts. Each field may contain `min`, `max`, or both.
+A probe identifies a boundary when an out-of-range request and a farther request return the same value.
+Save the device binding from Studio to reuse those bounds, or use the native output's `resolved-binding.json`.
+The same master limits apply when a module selects that master through an inherited role or an override.
+
 ## Calibration
 
 A few design predictions use empirical coefficients that depend on the devices. None is shipped: the repository has
@@ -86,8 +102,7 @@ no measured data, and the demo binding declares none. Fit them on your own PDK a
 ```json
 "calibration": {
   "osc_power":  {"beta0": 0, "beta_p": 0, "smooth": 0, "beta_scale": 1.0, "conflict_tol": 0.1},
-  "tail_stage": {"exp_width": 0, "exp_array": 0, "exp_balance": 0, "x_max": 1.0, "p_frac": 1.0,
-                 "ron_eff": {"TT": 1.0, "H1": 1.0}}
+  "tail_stage": {"exp_width": 0, "exp_array": 0, "exp_balance": 0, "x_max": 1.0, "p_frac": 1.0}
 }
 ```
 
@@ -99,8 +114,7 @@ no measured data, and the demo binding declares none. Fit them on your own PDK a
   predicted, and the log says so. HB measurement decides as usual.
 - `tail_stage`: the tail-resistor stage of the gain recovery (`autosize._tail_calibration`). Without `exp_width` and
   `x_max > 1` no wider realization is planned (power-target factor 1 only); the array exponents fall back to the
-  square-law form (H1 ~ P^0.5); `p_frac` defaults to 1 (the spec power); `ron_eff` defaults to 1 (the bypass switch
-  at its sized Ron). The measured tail points and their fit decide the table either way.
+  square-law form (H1 ~ P^0.5); `p_frac` defaults to 1 (the spec power). The measured tail points and their fit determine the table.
 - A structure pack may override the tail exponents per family (`coefficients.json`, key `tail_exp`).
 
 Method thresholds that are not fitted coefficients (acceptance margins, extrapolation penalties, search grids) are

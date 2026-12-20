@@ -178,7 +178,7 @@ def estimate(graph, project, reference=None, pdk_results=None):
         devices = {i['name']: i for i in lsb_cell['instances']}
         bank = byname['CT_R3_' + reg]
         counts = Counter(i['master'] for i in bank['instances'])
-        cap_param, _ = overrides.get(array_scaling.module_for(reg), {}).get('cap', (None, None))
+        cap_param = overrides.get(array_scaling.module_for(reg), {}).get('cap', array_scaling.Setting()).param
         caps = [_cell_capacitance(byname[name], devices, binding, cap_param, pdk_results) for name in names]
         banks[reg] = {'lsb_f': caps[0][0], 'sources': sorted(caps[0][1]),
                       'all_on_sources': sorted(set().union(*(sources for _, sources in caps))),

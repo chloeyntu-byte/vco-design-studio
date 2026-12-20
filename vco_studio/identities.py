@@ -24,7 +24,7 @@ from .fabrication import identity_view
 
 # binding fields that describe the host or the record, not the realized devices
 _HOST_FIELDS = {'workspace', 'cds_lib', 'profile', 'identity', 'pdk', 'limits_source', 'provenance', 'qualification',
-                'status', 'unresolved', 'name', 'technology'}
+                'status', 'unresolved', 'name', 'technology', 'cdf_limits'}
 _ROLE_HOST_FIELDS = {'provenance', 'note', 'notes', 'source',
                      'oppoint_device', 'cdf_value'}
 

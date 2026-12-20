@@ -130,6 +130,22 @@ class TailArrayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'No tail array'):
             generator.make_graph(p)
 
+    def test_length_limit_splits_tail_resistors_in_series(self):
+        binding = separate_binding()
+        role = binding['module_roles']['tail_array']['res']
+        role['limits']['l'] = [1e-6, 5e-6]
+        p = project(binding)
+        p['array_scaling'] = {'tail_array': {'res': {'param': 'l', 'value': '3u', 'second': {'param': 'm'}}}}
+        graph, _ = generator.make_graph(p)
+        for side, row in cells(graph).items():
+            with self.subTest(side=side):
+                high = [inst for name, inst in row.items() if name.startswith('R2_')]
+                self.assertEqual(len(high), 3)
+                self.assertEqual(high[0]['nodes']['n'], high[1]['nodes']['p'])
+                self.assertEqual(high[1]['nodes']['n'], high[2]['nodes']['p'])
+                self.assertAlmostEqual(sum(inst['parameters']['l'] for inst in high), 12e-6)
+                self.assertEqual(array_scaling.sizing(high[0])['second']['series_copies'], 3)
+
     def test_class_b_test_attachment_scales_value_parameter(self):
         p = catalog.default_project('class_b', 'nmos', binding(), naming='v1')
         p['tail_r'] = {'r_lsb_ohm': 8}
@@ -161,7 +177,7 @@ class TailArrayTests(unittest.TestCase):
         estimate = tailres.estimate(g, resolved['binding'])
         self.assertEqual(estimate['n']['lsb_ohm'], 24)
         self.assertEqual(estimate['n']['code_ohm'][7], 168)
-        self.assertLess(0, estimate['n']['code_ohm'][0])
+        self.assertEqual(estimate['n']['code_ohm'][0], 0)
         self.assertLess(estimate['n']['code_ohm'][0], estimate['n']['code_ohm'][1])
         res.pop('cdf')
         g, resolved = generator.make_graph(p)
@@ -201,9 +217,11 @@ class TailArrayUI(unittest.TestCase):
                 row['value'].set('3u')
                 app.array_panel.refresh()
                 saved = app.collect_project()
-                self.assertEqual(saved['array_scaling']['tail_array']['res'], {'param': 'l', 'value': 3e-6})
+                self.assertEqual(saved['array_scaling']['tail_array']['res'],
+                                 {'param': 'l', 'value': 3e-6, 'second': {'param': 'm'}})
                 self.assertIn('LSB 1 Ω', app.array_panel.tail_note.get())
                 self.assertIn('7:', app.array_panel.tail_note.get())
+                self.assertIn('Resistor network codes in Ω', app.array_panel.tail_note.get())
                 app.apply_project(saved)
                 app.array_panel.refresh()
                 self.assertEqual(app.array_panel.rows['tail_array', 'res']['selection'].get(), 'StripLength')

@@ -91,9 +91,9 @@ another name. The Design tab displays the name of the actual CDF property.
 {
   "array_scaling": {
     "array": {
-      "switch": {"param": "nfin", "value": 2},
-      "cap": {"param": "m", "value": 1},
-      "res": {"param": "w", "value": 3e-6}
+      "switch": {"param": "nfin", "value": 2, "second": {"param": "m"}},
+      "cap": {"param": "l", "value": 2e-6, "second": {"param": "m"}},
+      "res": {"param": "w", "value": 3e-6, "second": {"param": "m"}}
     },
     "aux_array": {"switch": {"param": "nf", "value": 4}}
   },
@@ -110,6 +110,13 @@ another name. The Design tab displays the name of the actual CDF property.
   uses the multiplier where the master supports it. `scaled` grows finger count for converted MOM,
   strip length for MIM or native finger-length devices, or capacitance for a value-based primitive.
   MOS `nf` counts gate fingers. `nfin` counts fins per finger and uses the binding's fin rule when present.
+- `second.param` stores a distinct canonical count key. The dropdown shows actual CDF names. When omitted,
+  Studio prefers `m`, then another mapped count. A second-only entry such as `{"second": {"param": "nf"}}`
+  keeps the first parameter in Auto. Device limits may be declared on the role or learned from CDF callbacks
+  ([binding format](BINDINGS.md#callback-limits)). When the requested primary is outside those limits, Studio picks
+  the smallest integral split that fits both parameter ranges. A primary target of 8 µm with a 6.8 µm maximum
+  can use two units of 4 µm. Counts remain integral and the MOM finger grid stays even. With no known limit,
+  the original sizing request is retained. The Design page shows the parameter values for bits that split.
 - The all-on estimate treats conducting switches as shorts and combines capacitor devices at each bank's
   own P/N port. It adds the main and auxiliary bank totals, each counted once, and an explicit
   `fixed_parasitic_c_f` estimate when supplied in the project parameters or spec. A binding/CDF
@@ -139,12 +146,15 @@ An existing dedicated `roles.res_tail` still takes precedence with `tail_r.resis
 masters, set the applicable slots `switch`, `switch_p` and `res` under `binding.module_roles.tail_array`.
 The independent resistor choice takes precedence over the legacy dedicated role.
 
-The same slots in `array_scaling.tail_array` accept `{"param": "<canonical>", "value": <bit-zero value>}`.
-Only parameters mapped to both CDF and the Spectre netlist are offered. Length and width are in metres.
+The slots in `array_scaling.tail_array` accept the same first and second settings as the tuning banks.
+Device parameters need CDF and Spectre mappings. A parallel CDF count can also be used to select a series
+split when the PDK has no series multiplier. Length and width are in metres.
 The automatic array uses identical series resistors and uniformly sized bypass switches. With an explicit
 edit, the generator handles the segment weight as follows:
 
-- Resistor `r`, `l` or `segments` uses one resistor per segment and multiplies the selected parameter by the weight.
+- Resistor `r`, `l` or `segments` multiplies the selected parameter by the segment weight. When the first
+  parameter reaches its limit and the second has parallel semantics, the bit uses a series chain of equal resistors.
+  The receipt labels this count as `series_copies`; each resistor keeps its device multiplier.
 - Resistor `w`, `m` or `parallel` applies the edit to every identical resistor in the original series chain.
 - Bypass switch `nf`, `nfin` or `m` multiplies the selected parameter by the segment weight. An edited switch on one
   side does not change the other side. Counts must be whole numbers, and devices must fit the binding's declared domain.
@@ -152,8 +162,8 @@ edit, the generator handles the segment weight as follows:
 Spectre and native export consume the same generated geometry. The Design page reports the unbypassed bit-zero
 resistor LSB and the total resistance of each side for codes 0–7. It uses the realized resistance parameter,
 a binding/CDF value adjusted for geometry and segment counts, or the binding's sheet model. Without those values
-it estimates from L/W and the segment counts using a generic 100 Ω/square. The code estimate includes the
-on-resistance of each active bypass switch in parallel with its segment. These values are sizing estimates.
+it estimates from L/W and the segment counts using a generic 100 Ω/square. Each code sums its selected
+resistor segments and code 0 is 0 Ω. Native simulation includes the bound MOS devices in the circuit.
 
 ## Capacitor kind
 

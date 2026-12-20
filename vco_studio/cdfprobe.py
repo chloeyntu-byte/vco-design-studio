@@ -196,7 +196,7 @@ def model_write(device):
 
 def request(role, device, parameters):
     """Build the same parameter names and values as a native instance write."""
-    if role not in _VALUE_NAMES or not all(device.get(key) for key in ('library', 'cell')):
+    if role not in (*_VALUE_NAMES, 'nmos', 'pmos') or not all(device.get(key) for key in ('library', 'cell')):
         return None
     writes = {}
     for key, value in pdkparams.netlist_values(device, parameters).items():
@@ -265,7 +265,7 @@ def workspace(binding):
     return binding.get('cds_lib') or workspace_of(binding)
 
 
-def probe_many(binding, cases, *, profile=None, runtime=None, cancel_event=None, lock='site'):
+def probe_many(binding, cases, *, profile=None, runtime=None, cancel_event=None, lock='site', sizing=None):
     """Batch distinct cases in one private scratch library, plus sizing perturbations."""
     cases = dict(cases)
     if not cases:
@@ -288,11 +288,12 @@ def probe_many(binding, cases, *, profile=None, runtime=None, cancel_event=None,
     for index, (req, device) in enumerate(cases.items()):
         params = dict(req.parameters)
         fields = pdkparams.cdf_parameters(device)
-        geometry = geometry_fields(device, fields)
-        # Old bindings may lack live metadata. Vary the geometry written by the caller;
-        # the returned live metadata decides whether that change is relevant.
-        value_inputs = value_fields(req.role, fields)
-        test_fields = geometry or [key for key in params if not fields or key in value_inputs]
+        test_fields = sorted((sizing or {}).get(req, ()))
+        if req.role in _VALUE_NAMES:
+            # Old bindings may lack live metadata. Use requested inputs to test for a responsive value.
+            geometry, values = geometry_fields(device, fields), value_fields(req.role, fields)
+            passive_fields = geometry or [key for key in params if not fields or key in values]
+            test_fields = list(dict.fromkeys([*passive_fields, *test_fields]))
         variations = [(str(index), None, params)]
         for variant in _variation(params, fields, test_fields):
             key = next((name for name, value in variant.items() if params.get(name) != value), None)
@@ -308,9 +309,102 @@ def probe_many(binding, cases, *, profile=None, runtime=None, cancel_event=None,
     pdk.run_skill(mapping, body, folder, profile, cancel_event=cancel_event,
                   lock=pdk.site_lock() if lock == 'site' else lock)
     rows = read_rows(out)
-    return {req: _verified(rows['probe', pairs[0][0]],
-                           [(rows['probe', label], key) for label, key, _ in pairs[1:]], cases[req])
-            for req, pairs in names.items()}
+    results = {}
+    for req, pairs in names.items():
+        row = rows['probe', pairs[0][0]]
+        variants = [(rows['probe', label], key) for label, key, _ in pairs[1:]]
+        result = _verified(row, variants, cases[req]) if req.role in _VALUE_NAMES else None
+        if req in (sizing or {}):
+            result = dict(result or {}, parameters=row['parameters'], callback_errors=row['callback_errors'],
+                          limits=observed_limits(row, variants, sizing[req]))
+        results[req] = result
+    return results
+
+
+def observed_limits(row, variants, names):
+    """A clipped value is a boundary when an outward perturbation reaches the same plateau."""
+    limits = {}
+    if row['callback_errors']:
+        return limits
+    for alternative, name in variants:
+        if name not in names or alternative['callback_errors']:
+            continue
+        pair = row['parameters'].get(name, {})
+        other = alternative['parameters'].get(name, {})
+        actual, requested, outward = (pdkparams._number(value) for value in
+                                      (pair.get('actual'), pair.get('requested'), other.get('requested')))
+        if None in (actual, requested, outward) or actual <= 0 or equal(actual, requested):
+            continue
+        if not equal(actual, other.get('actual')):
+            continue
+        if outward > requested > actual:
+            limits[name] = {'max': actual}
+        elif outward < requested < actual:
+            limits[name] = {'min': actual}
+    return limits
+
+
+def array_requests(graph, binding):
+    """Scratch requests for the actual native parameters of every array device."""
+    from .array_scaling import device_options, instances
+    for _, inst, info in instances(graph):
+        if inst.get('ideal'):
+            continue
+        device = binding['roles'].get(inst.get('binding_role') or inst['role'], {})
+        req = request(inst['role'], device, inst['parameters'])
+        if req is not None:
+            names = {name for name, _ in device_options(inst, binding, info['slot'], info['module']).values()}
+            yield req, device, names
+
+
+def array_cases(graph, binding):
+    cases, sizing = {}, {}
+    for req, device, names in array_requests(graph, binding):
+        cases[req] = device
+        sizing.setdefault(req, set()).update(names)
+    return cases, sizing
+
+
+def merge_limits(binding, results):
+    """Store bounds by master and actual CDF field, including module-specific device choices."""
+    from copy import deepcopy
+    learned = deepcopy(binding.get('cdf_limits', {}))
+    for req, result in results.items():
+        for name, bounds in (result or {}).get('limits', {}).items():
+            key = '/'.join((req.library, req.cell, req.view))
+            current = learned.setdefault(key, {}).setdefault(name, {})
+            if 'min' in bounds:
+                current['min'] = max(current.get('min', bounds['min']), bounds['min'])
+            if 'max' in bounds:
+                current['max'] = min(current.get('max', bounds['max']), bounds['max'])
+    return learned
+
+
+def preflight_arrays(graph, project, *, mapping, profile, runtime, cancel_event):
+    """Resolve observed limits in scratch OA before writing the real export."""
+    from .generator import make_graph
+    for _ in range(4):
+        binding = project['binding']
+        cases, sizing = array_cases(graph, binding)
+        if not cases:
+            return graph, project
+        results = probe_many(dict(binding, cds_lib=str(mapping)), cases, sizing=sizing, profile=profile,
+                             runtime=runtime, cancel_event=cancel_event)
+        limits = merge_limits(binding, results)
+        if limits != binding.get('cdf_limits', {}):
+            graph, project = make_graph(dict(project, binding=dict(binding, cdf_limits=limits)))
+            continue
+        for req in cases:
+            row = results[req]
+            if row['callback_errors']:
+                raise ValueError('%s/%s: array CDF callback failed: %s' %
+                                 (req.library, req.cell, ', '.join(row['callback_errors'])))
+            for key, pair in row['parameters'].items():
+                if not equal(pair['requested'], pair['actual']):
+                    raise ValueError('%s/%s: array CDF changed %s from %s to %s. No legal split was found.' %
+                                     (req.library, req.cell, key, pair['requested'], pair['actual']))
+        return graph, project
+    raise ValueError('Array CDF limits did not converge')
 
 
 def resolve_fields(binding, entries, profile, lock, cancel_event):
@@ -350,7 +444,7 @@ def value_for(inst, device, results):
         return None, None
     req = request(inst['role'], device, inst['parameters'])
     result = results.get(req)
-    if not result:
+    if not result or 'si' not in result:
         return None, None
     field, value = result['field'], result['si']
     parameters = result['parameters']

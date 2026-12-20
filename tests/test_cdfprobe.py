@@ -88,7 +88,9 @@ class CDFProbeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.object(pdk, 'run_skill', side_effect=batch), \
                 patch.object(pdk, 'site_lock', return_value=['lock-site']):
             results = cdfprobe.probe_many({'cds_lib': 'fixture-mapping'}, [(req, d)],
-                                         profile={'virtuoso': 'fixture-executable'}, runtime=temp)
+                                         profile={'virtuoso': 'fixture-executable'}, runtime=temp,
+                                         sizing={req: {'strip'}})
+        self.assertEqual(results[req]['limits'], {'strip': {'max': 6e-6}})
         self.assertEqual(results[req]['field'], 'calc')
         self.assertEqual(results[req]['verified_by'], 'strip')
         self.assertAlmostEqual(results[req]['si'] * 1e15, 9)

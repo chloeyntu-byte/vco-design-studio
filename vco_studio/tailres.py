@@ -16,7 +16,7 @@ Project option (absent = the old circuit, graph_hash unchanged)::
                "r_lsb_ohm_p": 8.0,             # PMOS side LSB (default r_lsb_ohm)
                "ron_frac": 0.8}                # bypass switch Ron (TT) as a fraction of r_lsb_ohm; one size for every bit
 
-Code k means k LSB units in series (R = k * r_lsb + the on-switches); code 0 bypasses every segment. Register `tail`
+Code k means k LSB units in series (R = k * r_lsb); code 0 bypasses every segment. Register `tail`
 (graph['registers'], registers.json) with pins TAIL_B2..B0 (v1: tail_B2..B0); a thermometer array has seven pins
 TAIL_B6..B0 driven with the decoded code (decoder outside the VCO, like the bank register bits).
 """
@@ -126,12 +126,12 @@ def bit_values(style, code):
     return [1 if code > j else 0 for j in range(2 ** BITS - 1)]
 
 
-def nominal_r(cfg, code, side='n', ron=0.0):
-    """Nominal series resistance of one side at a code (TT target, switches as `ron` each when on)."""
+def nominal_r(cfg, code, side='n'):
+    """Nominal resistor network resistance of one side at a code."""
     r = cfg['r_lsb_ohm_p'] if side == 'p' else cfg['r_lsb_ohm']
     segs = segments(cfg['style'])
     bits = bit_values(cfg['style'], code)
-    return sum(n * r if b else ron for n, b in zip(segs, bits))
+    return sum(n * r for n, b in zip(segs, bits) if b)
 
 
 def sides(family, variant):
@@ -204,10 +204,10 @@ def _cell(name, side, cfg, binding, res_role, sw_role, unit, bit_count, scaling)
     needs_ground = side == 'n' or any('ground' in modules.ties(roles[key]).values() for key in (res_role, sw_role))
     ports = ['S', 'R'] + pins + ['VDD'] + (['VSS'] if needs_ground else [])
     insts = []
-    res_edit = scaling.get('res')
+    res_edit = scaling.get('res', array_scaling.Setting())
     # An explicit series value can carry the binary weight on one device. Width and parallel counts
     # still use a series chain, keeping per-unit geometry and integer counts.
-    combine = res_edit and res_edit[0] in ('r', 'l', 'segments')
+    combine = res_edit.param in array_scaling.SERIES
     resistor = roles[res_role]
     limits, _ = resistors.domain(binding, resistor)
     fitted = resistor.get('resistance_model') and all(limits.get(key) and all(limits[key]) for key in ('l', 'w'))
@@ -216,17 +216,20 @@ def _cell(name, side, cfg, binding, res_role, sw_role, unit, bit_count, scaling)
     for k, n_units in enumerate(segs):
         bottom = 'R' if k == len(segs) - 1 else 'SEG%d' % (k + 1)
         a = top
+        sample = {'name': 'R%d_0' % k, 'role': 'res', 'parameters': dict(unit), 'layout_role': 'res_tail'}
+        if res_role != 'res':
+            sample['binding_role'] = res_role
+        edit = res_edit if res_edit.param else array_scaling.automatic_setting(
+            sample, binding, MODULE, 'res', ('l', 'r', 'segments', 'w', 'm'), res_edit.second)
         copies = 1 if combine else n_units
+        if edit:
+            copies *= array_scaling.set_unit(sample, binding, MODULE, 'res', edit, n_units if combine else 1, name, k)
+        elif 'r' in unit or fitted:
+            sample['r_ohm'] = r_lsb
         for j in range(copies):
             b = bottom if j == copies - 1 else 'SEG%d_%d' % (k, j + 1)
-            r = {'name': 'R%d_%d' % (k, j), 'role': 'res', 'nodes': {'p': a, 'n': b}, 'parameters': dict(unit),
-                 'position': [4.0 * k, 2.0 * j], 'layout_role': 'res_tail'}
-            if res_role != 'res':
-                r['binding_role'] = res_role
-            if res_edit:
-                array_scaling.set_unit(r, binding, MODULE, 'res', res_edit, n_units if combine else 1, name)
-            elif 'r' in unit or fitted:
-                r['r_ohm'] = r_lsb
+            r = dict(copy.deepcopy(sample), name='R%d_%d' % (k, j), nodes={'p': a, 'n': b},
+                     position=[4.0 * k, 2.0 * j])
             insts.append(r)
             a = b
         switch = {'name': 'MSW%d' % k, 'role': mos,
@@ -235,8 +238,11 @@ def _cell(name, side, cfg, binding, res_role, sw_role, unit, bit_count, scaling)
                   'parameters': dict(sw), 'position': [4.0 * k, -2.0], 'layout_role': 'tail_switch'}
         if sw_role != mos:
             switch['binding_role'] = sw_role
-        if sw_slot in scaling:
-            array_scaling.set_unit(switch, binding, MODULE, sw_slot, scaling[sw_slot], n_units, name)
+        sw_edit = scaling.get(sw_slot, array_scaling.Setting())
+        edit = sw_edit if sw_edit.param else array_scaling.automatic_setting(
+            switch, binding, MODULE, sw_slot, ('nf', 'nfin', 'w', 'm'), sw_edit.second)
+        if edit:
+            array_scaling.set_unit(switch, binding, MODULE, sw_slot, edit, n_units if sw_edit.param else 1, name, k)
         insts.append(switch)
         if side == 'n':
             insts.append({'name': 'I%d' % k, 'role': 'subckt', 'master': 'inv',
@@ -340,7 +346,6 @@ def estimate(graph, binding, pdk_results=None):
     result = {}
     for side, data in record['sides'].items():
         resistances = [0.0] * len(segments(record['style']))
-        bypass = [0.0] * len(resistances)
         sources, lsb_sources = set(), set()
         for inst in cells[data['cell']]['instances']:
             role = inst['role']
@@ -360,18 +365,10 @@ def estimate(graph, binding, pdk_results=None):
                     sources.add(source)
                     if bit == 0:
                         lsb_sources.add(source)
-            elif role in ('nmos', 'pmos'):
-                bit = int(inst['name'][3:])
-                params = inst['parameters']
-                mapping = device.get('netlist_parameter_map', device.get('parameter_map', {}))
-                width = params['w'] * (params['nf'] if 'nf' in mapping else 1) * (params['m'] if 'm' in mapping else 1)
-                ron = (binding.get('switch_ron_ohm_um') or {}).get(role) or RON_OHM_UM[None][role]
-                bypass[bit] = float(ron) / (width * 1e6)
         codes = []
         for code in range(2 ** BITS):
             bits = bit_values(record['style'], code)
-            series = [None if r is None else r if bit else r * ron / (r + ron)
-                      for r, ron, bit in zip(resistances, bypass, bits)]
+            series = [r for r, bit in zip(resistances, bits) if bit]
             codes.append(None if None in series else sum(series))
         result[side] = {'lsb_ohm': resistances[0], 'code_ohm': codes, 'sources': sorted(sources), 'lsb_sources': sorted(lsb_sources)}
     return result
@@ -549,42 +546,14 @@ def tb_lines(graph, level):
 #
 # Model (replacing an earlier exponential): for one design, supply and condition the
 # degenerated self-biased core draws P = P0(c) / (1 + hP R) and its loop gain follows the same form
-# G = G0(c) (1 + hP R)^-bG, with R the effective stack (segments in series plus the on bypass switches, NMOS + PMOS
+# G = G0(c) (1 + hP R)^-bG, with R the effective stack (selected series segments, NMOS + PMOS
 # side; stack_r), hP and bG shared by every main code of a condition, the intercepts interpolated linearly in the main
 # code between the measured codes. Two tail codes measured per main code fix it (fit).
 
 
-# effective on-switch resistance of a bypassed segment in LSB units per unit ron_frac (the switch is sized for
-# Ron = ron_frac x LSB with RON_OHM_UM). Generic default 1: the switch is at its sized Ron. A PDK whose measured stacks
-# differ states the ratio in the binding (calibration.tail_stage.ron_eff {TT, H1}); a cfg 'ron_eff' overrides it.
-RON_EFF = {None: {'TT': 1.0, 'H1': 1.0}}
-
-
-def ron_lsb(cfg, cond='TT'):
-    """Effective resistance of one on (bypass) switch in units of the LSB at a condition (TT | H1): ron_frac x the
-    ratio of RON_EFF for the PDK (cfg 'pdk'; 'ron_eff', a number or {TT, H1}, overrides the ratio)."""
-    frac = float(cfg.get('ron_frac') or DEFAULT_RON_FRAC)
-    eff = cfg.get('ron_eff')
-    if isinstance(eff, dict):
-        eff = eff.get(cond, eff.get('TT'))
-    if eff is None:
-        table = RON_EFF.get(cfg.get('pdk'), RON_EFF[None])
-        eff = table.get(cond, table['TT'])
-    return frac * float(eff)
-
-
 def stack_r(cfg, code, cond='TT'):
-    """Effective DC series resistance of the stack at a tail code: the segments in series plus the on (bypass)
-    switches (ron_lsb x LSB each), NMOS side plus, for a CMOS core, the PMOS side (cfg['sides'] = the structure's
-    attachment; default NMOS only). The model is fitted and evaluated on this axis: two codes with the same nominal
-    stack but different numbers of on switches are not equivalent."""
-    sides_ = cfg.get('sides') or ['n']
-    rho = ron_lsb(cfg, cond)
-    out = 0.0
-    for s_ in sides_:
-        r = float(cfg['r_lsb_ohm_p'] if s_ == 'p' else cfg['r_lsb_ohm'])
-        out += nominal_r(cfg, code, s_, ron=rho * r)
-    return out
+    """Sum the selected resistor segments across the attached sides."""
+    return sum(nominal_r(cfg, code, side) for side in cfg.get('sides') or ['n'])
 
 
 def _lin(pts):
@@ -683,7 +652,7 @@ def fit(rows, cfg):
         model['kP'] = ((math.log(1 + hp * hi) - math.log(1 + hp * lo)) / dr) if (hp and dr > 0) else None
         out[cond] = model
     return {'cond': out, 'shape': 'hyperbolic',
-            'cfg': {k: cfg.get(k) for k in ('style', 'r_lsb_ohm', 'r_lsb_ohm_p', 'sides', 'ron_frac', 'pdk', 'ron_eff')}}
+            'cfg': {k: cfg.get(k) for k in ('style', 'r_lsb_ohm', 'r_lsb_ohm_p', 'sides')}}
 
 
 def _interp(table, c):
@@ -909,7 +878,7 @@ CANDIDATES_KEPT = 12                 # choose: candidates kept in the record (be
 OBJECTIVE = ('fom: every code H1 >= need_at x (1 + RESERVE), band-center TT power <= spec; per '
              'code the best predicted FoM (-PN - 10 log P) where a PN model exists, else the largest feasible tail code; '
              'LSB: no conflict, worst-code FoM (0.1 dB ties), lower band-center power, smaller LSB change')
-R_LSB_MIN = 0.5                      # ohm: below this the switch Ron (0.8 x LSB) and the wiring dominate
+R_LSB_MIN = 0.5                      # ohm: lower bound for the sizing search
 EXTRAP_MARGIN = 0.03                 # select: the H1 margin grows by this per measured span beyond the measured top stack
                                      # (tunable method parameter: extrapolation is penalized, not forbidden)
 EXTRAP_TRUST = 1.25                  # choose: a top stack up to this x the measured one (+ the 0.05 ohm grid) is trusted
@@ -1022,7 +991,10 @@ def balance_lsbs(model, codes, cfg, need):
         if r_lim is None:
             continue
         for t in range(1, 2 ** BITS):
-            r = r_lim / stack_r(dict(full, r_lsb_ohm=1.0, r_lsb_ohm_p=ratio), t, 'H1')
+            per_lsb = stack_r(dict(full, r_lsb_ohm=1.0, r_lsb_ohm_p=ratio), t, 'H1')
+            if not per_lsb:
+                continue
+            r = r_lim / per_lsb
             for v in (math.floor(r / 0.05) * 0.05, math.ceil(r / 0.05) * 0.05):
                 if v >= R_LSB_MIN:
                     out.add(round(v, 4))

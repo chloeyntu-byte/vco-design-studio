@@ -122,8 +122,9 @@ class ArrayPanel:
 
     def load(self, project):
         scaling = array_scaling.options(project)
-        self.edits = {(module, slot): (param, format_number(value))
-                      for module, slots in scaling.items() for slot, (param, value) in slots.items()}
+        self.edits = {(module, slot): (setting.param, format_number(setting.value) if setting.param else '',
+                                       setting.second)
+                      for module, slots in scaling.items() for slot, setting in slots.items()}
         passive = ideal_passive.settings(project)
         self.manual_l = 'inductance_h' in passive
         self.quiet = True
@@ -149,10 +150,13 @@ class ArrayPanel:
             project.pop(key, None)
         if include_scaling and self.edits:
             edits = {}
-            for (module, slot), (param, value) in self.edits.items():
-                edits.setdefault(module, {})[slot] = {'param': param, 'value': value}
+            for (module, slot), (param, value, second) in self.edits.items():
+                setting = {'param': param, 'value': value} if param else {}
+                if second:
+                    setting['second'] = {'param': second}
+                edits.setdefault(module, {})[slot] = setting
             project['array_scaling'] = {
-                mod: {slot: {'param': param, 'value': value} for slot, (param, value) in slots.items()}
+                mod: {slot: setting.record() for slot, setting in slots.items()}
                 for mod, slots in array_scaling.options({'array_scaling': edits}).items()}
         if include_ideal:
             if self.manual_l:
@@ -190,6 +194,8 @@ class ArrayPanel:
         if self.probe_closing or not profile:
             return
         cases = dict(cdfprobe.requests_for_graph(graph, binding))
+        array_cases, sizing = cdfprobe.array_cases(graph, binding)
+        cases.update(array_cases)
         missing = {req: device for req, device in cases.items() if req not in self.probe_cache.values}
         if not missing or self.probe_job is not None:
             return
@@ -198,7 +204,8 @@ class ArrayPanel:
 
         def work():
             try:
-                values = cdfprobe.probe_many(binding, missing, profile=profile, runtime=runtime, cancel_event=cancel)
+                values = cdfprobe.probe_many(binding, missing, profile=profile, runtime=runtime, cancel_event=cancel,
+                                            sizing={req: sizing[req] for req in missing if req in sizing})
                 error = None
             except Exception as exc:
                 values = dict.fromkeys(missing)
@@ -219,7 +226,8 @@ class ArrayPanel:
         mapping = binding.get('cds_lib') or binding.get('workspace')
         profile = (pdk.virtuoso_profile(fallback=binding.get('profile'))
                    if mapping and pdk.workspace_mapping(mapping).is_file() else None)
-        identity = self.probe_cache.activate(binding, profile)
+        identity = self.probe_cache.activate({key: value for key, value in binding.items() if key != 'cdf_limits'},
+                                             profile)
         if identity != previous:
             self.analysis = (None, None)
         return profile, identity
@@ -236,6 +244,10 @@ class ArrayPanel:
         self.probe_job = None
         if identity == self.probe_cache.identity:
             self.probe_cache.values.update(values)
+            limits = cdfprobe.merge_limits(self.app.binding, values)
+            if limits != self.app.binding.get('cdf_limits', {}):
+                self.app.binding['cdf_limits'] = limits
+                self.app._changed()
             self.analysis = (None, None)
             if error:
                 self.app._log('WARN', 'PDK value probe: ' + error)
@@ -270,6 +282,36 @@ class ArrayPanel:
                 elif not text and slot == 'cap' and insts:
                     text = 'See array estimate'
             row['readback'].set(text)
+        summaries = {key: [] for key in self.rows}
+        for cell, inst, info in array_scaling.instances(graph):
+            key = info['module'], info['slot']
+            if key in summaries:
+                summaries[key].append((cell, inst, info))
+        for key, row in self.rows.items():
+            active = []
+            for cell, _, info in summaries[key]:
+                second = info.get('second', {})
+                if second.get('active'):
+                    label = ('%s bit' % cell['side'].upper() if cell.get('side') else 'Bit')
+                    line = '%s %d: %s=%s, %s=%s' % (
+                        label, info['bit'], info['param'], format_number(info['value']),
+                        second['param'], format_number(second['value']))
+                    if second.get('series_copies'):
+                        line += ' series copies'
+                    active.append(line)
+            if active:
+                note = '\n'.join(dict.fromkeys(active)) + '\nOther bits use the first parameter.'
+            elif not row['second_box'].cget('values'):
+                note = 'No second count parameter is mapped.'
+            else:
+                primary = self._primary(row)
+                known = any(info.get('limits_known') for _, _, info in summaries[key])
+                if not known and primary:
+                    actual = row['data'][3][primary][0]
+                    known = any(array_scaling.bounds(inst, binding, primary, actual) != (None, None)
+                                for _, inst, _ in summaries[key])
+                note = 'All bits use the first parameter.' if known else 'No known PDK limit for the first parameter.'
+            row['scaling_note'].set(note)
 
     def _estimate(self, project, realized=None):
         key = json.dumps(project, sort_keys=True)
@@ -360,8 +402,8 @@ class ArrayPanel:
                                                   for name, value in bit_zero[side].values()))
             code_values = ['%d: %s' % (code, '—' if value is None else '%.4g' % value)
                            for code, value in enumerate(values['code_ohm'])]
-            lines.extend('   '.join(code_values[start:start + 4]) for start in (0, 4))
-        lines.append('Code resistance in Ω with estimated switch on-resistance (%s).' %
+            lines.extend('   '.join(code_values[start:start + 2]) for start in range(0, len(code_values), 2))
+        lines.append('Resistor network codes in Ω (%s).' %
                      _source_label({source for values in bank.values() for source in values['sources']}))
         self.tail_note.set('\n'.join(lines))
         self.tail_detail.grid()
@@ -398,7 +440,7 @@ class ArrayPanel:
                     else:
                         description = 'Parallel copies'
                 default = choices.get(param)
-                rows[key] = (info['style'], default, description, choices)
+                rows[key] = (info['style'], default, description, choices, choices)
         tail = graph.get('tail_r')
         if tail:
             module = array_scaling.module_for('tail')
@@ -411,11 +453,13 @@ class ArrayPanel:
                     if slot == 'res':
                         default = next((choices[key] for key in ('r', 'l', 'w', 'segments', 'm', 'parallel')
                                         if key in choices), None)
-                        desc = 'Series copies; r, l or segments can carry bit weight'
+                        desc = 'Series copies'
                     else:
                         default = next(iter(choices.values()), None)
                         desc = 'Uniform in Auto; explicit sizing follows bit weight'
-                    rows[module, slot] = (tail['style'], default, desc, choices)
+                    secondary = array_scaling.device_options(inst, project['binding'], slot, module,
+                                                               series_copies=True)
+                    rows[module, slot] = (tail['style'], default, desc, choices, secondary)
         return rows
 
     def _show_rows(self, rows):
@@ -431,7 +475,7 @@ class ArrayPanel:
         for key, data in sorted(rows.items(), key=lambda entry: (
                    array_scaling.MODULES.index(entry[0][0]), array_scaling.SLOTS.index(entry[0][1]))):
             module, slot = key
-            style, default, description, choices = data
+            style, default, description, choices, _ = data
             if module != last_module:
                 label = {'array': 'Main', 'aux_array': 'Auxiliary', tailres.MODULE: 'Tail resistor array'}[module]
                 ttk.Label(self.devices, text=label + ' · ' + STYLE_LABELS.get(style, style),
@@ -441,7 +485,7 @@ class ArrayPanel:
             actual, unit = default or (description, '')
             auto = 'Auto · ' + actual
             labels = {name: param for param, (name, _) in choices.items()}
-            param, stored = self.edits.get(key, (None, ''))
+            param, stored, second = self.edits.get(key, (None, '', None))
             chosen = choices.get(param, (param, None))[0] if param else auto
             if chosen != auto and chosen not in labels:
                 labels[chosen] = param
@@ -455,15 +499,27 @@ class ArrayPanel:
             entry.grid(row=line, column=2, sticky='ew', padx=(4, 0))
             if not default and not param:
                 entry.configure(state='disabled')
-            self.rows[key] = {'data': data, 'selection': selection, 'value': value, 'auto': auto,
-                              'labels': labels, 'box': box, 'entry': entry}
+            row = self.rows[key] = {'data': data, 'selection': selection, 'value': value, 'auto': auto,
+                                     'labels': labels, 'box': box, 'entry': entry}
             box.bind('<<ComboboxSelected>>', lambda _event, key=key: self._select(key))
             value.trace_add('write', lambda *_, key=key: self._edit(key))
             line += 1
-            readback = self.rows[key]['readback'] = tk.StringVar()
+            ttk.Label(self.devices, text='Second').grid(row=line, column=0, sticky='w')
+            row['second_selection'] = tk.StringVar()
+            row['second_box'] = ttk.Combobox(self.devices, textvariable=row['second_selection'], width=13,
+                                             state='readonly')
+            row['second_box'].grid(row=line, column=1, columnspan=2, sticky='ew')
+            row['second_box'].bind('<<ComboboxSelected>>', lambda _event, key=key: self._select_second(key))
+            self._show_second(row, second)
+            line += 1
+            row['scaling_note'] = tk.StringVar()
+            ttk.Label(self.devices, textvariable=row['scaling_note'], style='Dim.TLabel', wraplength=300).grid(
+                row=line, column=0, columnspan=3, sticky='w')
+            line += 1
+            readback = row['readback'] = tk.StringVar()
             if slot in ('res', 'cap'):
                 ttk.Label(self.devices, textvariable=readback, style='Dim.TLabel', wraplength=300).grid(
-                    row=line, column=1, columnspan=2, sticky='w')
+                    row=line, column=0, columnspan=3, sticky='w')
                 line += 1
         styles = {item[0] for item in rows.values()}
         if styles == {'replicate'}:
@@ -476,11 +532,41 @@ class ArrayPanel:
             descriptions.append('Values are for bit 0')
             self.style_note.set('. '.join(dict.fromkeys(descriptions)) + '.')
 
+    @staticmethod
+    def _primary(row):
+        selected = row['selection'].get()
+        default = row['data'][1]
+        return row['labels'].get(default[0] if selected == row['auto'] and default else selected)
+
+    def _show_second(self, row, second):
+        primary = self._primary(row)
+        available = row['data'][4] if primary in array_scaling.SERIES else row['data'][3]
+        choices = array_scaling.second_choices(available, primary)
+        labels = row['second_labels'] = {name: param for param, (name, _) in choices.items()}
+        if second and second not in choices:
+            labels[row['data'][3].get(second, (second,))[0]] = second
+        row['second_box'].configure(values=list(labels), state='readonly' if labels else 'disabled')
+        row['second_selection'].set(next((name for name, param in labels.items() if param == second),
+                                         next(iter(labels), 'Unavailable')))
+
+    def _second(self, row):
+        return row['second_labels'].get(row['second_selection'].get())
+
+    def _select_second(self, key):
+        row = self.rows[key]
+        param = None if row['selection'].get() == row['auto'] else self._primary(row)
+        self.edits[key] = (param, row['value'].get() if param else '', self._second(row))
+        self.app._changed()
+
     def _select(self, key):
         row = self.rows[key]
-        _, default, _, choices = row['data']
+        _, default, _, choices, _ = row['data']
         selected = row['selection'].get()
         param = row['labels'].get(selected)
+        second = self.edits.get(key, (None, '', None))[2]
+        if second == self._primary(row):
+            second = None
+        self._show_second(row, second if selected != row['auto'] else None)
         self.quiet = True
         try:
             if selected == row['auto']:
@@ -490,7 +576,7 @@ class ArrayPanel:
             elif param in choices:
                 row['entry'].configure(state='normal')
                 row['value'].set(format_number(choices[param][1]))
-                self.edits[key] = (param, row['value'].get())
+                self.edits[key] = (param, row['value'].get(), self._second(row))
         finally:
             self.quiet = False
         self.app._changed()
@@ -506,5 +592,5 @@ class ArrayPanel:
             param = row['labels'][selected]
             row['selection'].set(selected)
         if param:
-            self.edits[key] = (param, row['value'].get())
+            self.edits[key] = (param, row['value'].get(), self._second(row))
             self.app._changed()

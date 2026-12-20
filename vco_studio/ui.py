@@ -1217,6 +1217,12 @@ class StudioApp:
                 failed = json.loads(records.read_text()) if records.is_file() else {}
                 return dict(result, native=failed, cancelled=cancel.is_set(),
                             native_error=str(error).splitlines()[0])
+            if receipt.get('resolved_design'):
+                resolved = Path(receipt['resolved_design'])
+                result.update(output=str(resolved), manifest=json.loads((resolved / 'manifest.json').read_text()))
+            learned = output / 'native' / 'resolved-binding.json'
+            if learned.is_file():
+                result['cdf_limits'] = json.loads(learned.read_text()).get('cdf_limits')
             return dict(result, native=receipt)
 
         self._start('Circuit generation' + (' / native build' if not reason else ''), work, self._generated)
@@ -1224,6 +1230,9 @@ class StudioApp:
     def _generated(self, result):
         self.generated_dir = Path(result['output'])
         self.generated_revision = result['revision']
+        if result.get('cdf_limits') and self.revision == result['revision']:
+            self.binding['cdf_limits'] = result['cdf_limits']
+            self.array_panel.schedule()
         self.handoff_panel.refresh()
         if (self.generated_dir / 'graph.json').exists():
             self._show_circuit(self.generated_dir)

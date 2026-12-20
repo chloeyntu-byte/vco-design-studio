@@ -372,7 +372,7 @@ def _scaled_banks(g,byname,graphs,styles,binding,aspect=None,sw_unit=None,scalin
             parallel_caps = []
             for x in cell['instances']:
                 vals=x['parameters']
-                if _modules.slot_for(array_scaling.module_for(reg), x['role']) in explicit:
+                if getattr(explicit.get(_modules.slot_for(array_scaling.module_for(reg), x['role'])), 'param', None):
                     continue
                 if x['role']=='cap' and style=='scaled' and f>1:
                     scale_cap_strip(vals,f,roles.get(_module_role(x,'cap'),{}) if not x.get('ideal') else {},fab,aspect)
@@ -805,7 +805,7 @@ def make_graph(project):
     # capacitor kind (docs/SCHEMATIC.md "Capacitor kind"): bank MIMs -> PDK MOM of the same modelled capacitance
     if wants_mom and fabrication:
         cells={reg:(rec if rec.get('cells') else {'style':rec['style'],'cells':['CT_R3U_'+reg] if 'CT_R3U_'+reg in byname else []}) for reg,rec in g['bank_style'].items()}
-        explicit_caps = {reg for reg in styles if 'cap' in scaling.get(array_scaling.module_for(reg), {})}
+        explicit_caps = {reg for reg in styles if getattr(scaling.get(array_scaling.module_for(reg), {}).get('cap'), 'param', None)}
         rec={};mom_banks(g,cells,p['binding'],styles,rec,unit=capacitor_unit(p),explicit_caps=explicit_caps);g['bank_caps']=rec['bank_caps']
     elif capacitor_unit(p) is not None:
         raise ValueError('capacitor_unit sets the MOM bank unit: it needs capacitor.array = mom (and a binding with fabrication.mom)')

@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.3.3
+
+- Choose a second count parameter for each tuning-array device. When an observed or declared PDK limit would
+  clip the first parameter, use the smallest exact split that fits both parameters. The Design page and the
+  native receipt show the affected bits. Native export checks the sizing in scratch before building the cells.
+- Tail resistor code values sum the selected resistor segments. Code 0 is 0 Ω in the resistor network.
+
 ## v1.3.2
 
 - Native export runs PDK CDF callbacks and records the requested and actual instance dimensions, R/C values, and

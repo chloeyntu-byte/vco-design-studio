@@ -186,8 +186,14 @@ records the geometry and an unverified value status.
 The Design page batches probes in a scratch library under the user runtime, using the same site lock as
 other Virtuoso workers. It caches results for the selected binding and instance sizing and shows an estimate
 while the probe runs or when Virtuoso or the value is unavailable. **PDK** identifies the CDF result.
-The capacitance calculation still treats the bank switches as shorts, and tail code resistance still uses
-estimated switch on-resistance.
+The capacitance calculation treats conducting bank switches as shorts. Tail code resistance sums its
+selected resistor segments.
+
+For tuning arrays, the probe looks for repeatable clamps and stores the observed bounds in the binding's
+`cdf_limits`. An executing native export probes the array in scratch, applies any discovered limits and repeats
+the readback before writing native cells. If sizing changes, the native receipt points to the regenerated
+`resolved_design` alongside the original circuit. A request still changed by the callbacks fails array
+verification. The receipt associates each array instance with its bit and any second-parameter split.
 
 ## 4. Supply comes from the binding
 

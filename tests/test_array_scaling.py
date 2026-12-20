@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from synthetic_topology import use_two_banks
-from vco_studio import array_scaling, catalog, generator, ideal_passive, native
+from vco_studio import array_scaling, catalog, cdfprobe, generator, ideal_passive, native
 from vco_studio.common import ROOT, read_json
 
 
@@ -96,8 +96,66 @@ class ArrayScalingTests(unittest.TestCase):
         deck = generator.emit_circuit(g, resolved['binding'])
         self.assertRegex(deck, r'demo_nmos .* ng=6 m=1 nfin=4\b')
         p['array_scaling']['array']['switch']['value'] = 3
-        with self.assertRaisesRegex(ValueError, 'fin count outside'):
+        graph, resolved = generator.make_graph(p)
+        high = device(bit_cell(graph, 2), 'nmos')
+        self.assertEqual(array_scaling.device_options(high, resolved['binding'], 'switch')['nfin'][1], 6)
+        self.assertEqual(high['parameters']['m'], 2)
+
+    def test_clamp_probe_rebuilds_using_smallest_multiplier_and_persists_bounds(self):
+        p = project(binding=fixture_binding())
+        p['array_scaling'] = {'array': {'cap': {'param': 'l', 'value': '2u', 'second': {'param': 'm'}}}}
+        g, resolved = generator.make_graph(p)
+
+        def synthetic(binding, cases, **_):
+            rows = {}
+            for case in cases:
+                params = {name: {'requested': value, 'actual': value} for name, value in case.parameters}
+                limits = {}
+                if case.role == 'cap' and float(params['l']['requested']) > 6.8e-6:
+                    params['l']['actual'] = '6.8u'
+                    limits['l'] = {'max': 6.8e-6}
+                rows[case] = {'parameters': params, 'callback_errors': [], 'limits': limits}
+            return rows
+
+        with patch.object(cdfprobe, 'probe_many', side_effect=synthetic) as probe:
+            graph, checked = cdfprobe.preflight_arrays(g, resolved, mapping='fake', profile={},
+                                                       runtime='fake', cancel_event=None)
+        self.assertEqual(probe.call_count, 2)
+        self.assertEqual(checked['binding']['cdf_limits']['example_devices/demo_cap/symbol'], {'l': {'max': 6.8e-6}})
+        for bit, (length, mult) in enumerate(((2e-6, 1), (4e-6, 1), (4e-6, 2))):
+            cap = device(bit_cell(graph, bit), 'cap')
+            self.assertAlmostEqual(cap['parameters']['l'], length)
+            self.assertEqual(cap['parameters']['m'], mult)
+            self.assertAlmostEqual(length * mult / 2e-6, 2**bit)
+        self.assertEqual(generator.make_graph(checked)[0], graph)
+
+    def test_integer_split_does_not_round_or_overrun_the_second_parameter(self):
+        p = project(binding=fixture_binding())
+        p['binding']['cdf_limits'] = {
+            'example_devices/demo_cap/symbol': {'Fingers': {'max': 5}, 'multiplier': {'max': 4}}}
+        p['array_scaling'] = {'array': {'cap': {'param': 'nf', 'value': 3}}}
+        graph, _ = generator.make_graph(p)
+        for bit, (fingers, mult) in enumerate(((3, 1), (3, 2), (4, 3))):
+            actual = device(bit_cell(graph, bit), 'cap')['parameters']
+            self.assertEqual((actual['nf'], actual['m']), (fingers, mult))
+            self.assertEqual(fingers * mult, 3 * 2**bit)
+        p['binding']['cdf_limits']['example_devices/demo_cap/symbol']['multiplier']['max'] = 2
+        with self.assertRaisesRegex(ValueError, 'no exact split'):
             generator.make_graph(p)
+
+    def test_aux_bias_resistance_uses_second_parameter_when_length_hits_minimum(self):
+        p = project(binding=fixture_binding())
+        p['registers']['aux'] = {'bits': 3, 'value': 0}
+        role = p['binding']['roles']['res']
+        role['limits'] = dict(role.get('limits', {}), l=[2e-6, None])
+        p['array_scaling'] = {'aux_array': {'res': {'param': 'l', 'value': '6u', 'second': {'param': 'm'}}}}
+        with ExitStack() as stack:
+            use_two_banks(stack)
+            graph, _ = generator.make_graph(p)
+        low = device(bit_cell(graph, 0, 'aux'), 'res')['parameters']
+        high = device(bit_cell(graph, 2, 'aux'), 'res')['parameters']
+        self.assertEqual(high['m'], 2 * low['m'])
+        self.assertAlmostEqual(high['l'] / high['m'], low['l'] / low['m'] / 4)
 
     def test_converted_mom_override_scales_fingers_and_receipt(self):
         binding = read_json(ROOT / 'data/pdk_bindings/demo_a.json')

@@ -1,3 +1,14 @@
+# VCO Design Studio v1.3.3
+
+- **Second tuning-array scaling parameter.** The Design page offers mapped count parameters for the main,
+  auxiliary and tail arrays. A known PDK limit triggers the smallest legal split and the affected bits show
+  both values. The native export verifies the requests against CDF readback and saves learned limits in
+  `resolved-binding.json`.
+- **Tail resistor codes.** Each code now reports the resistance of its selected series segments. A
+  length-limited resistor can use a series split to preserve its bit weight.
+
+Pairs with VCO TB Generator 1.2.1. See CHANGELOG.md.
+
 # VCO Design Studio v1.3.2
 
 - **Real R/C values after changing parameters.** The native export now runs the PDK's CDF callbacks (as the

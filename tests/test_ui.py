@@ -229,7 +229,9 @@ class ActualTkTests(unittest.TestCase):
         panel.q.set('18')
         collected = app.collect_project()
         self.assertNotIn('switch_device', collected)
-        self.assertEqual(collected['array_scaling']['array']['cap'], {'param': 'nf', 'value': 4})
+        self.assertEqual(cap['second_selection'].get(), 'multiplier')
+        self.assertEqual(collected['array_scaling']['array']['cap'],
+                         {'param': 'nf', 'value': 4, 'second': {'param': 'm'}})
         self.assertEqual(collected['ideal_passive'], {'inductance_h': 2e-9, 'q': 18})
         app.apply_project(collected)
         panel.refresh()
@@ -245,6 +247,9 @@ class ActualTkTests(unittest.TestCase):
         cap['box'].event_generate('<<ComboboxSelected>>')
         self.assertNotIn('array_scaling', app.collect_project())
         self.assertEqual(cap['selection'].get(), 'Auto · l')
+        cap['second_box'].set('Fingers')
+        cap['second_box'].event_generate('<<ComboboxSelected>>')
+        self.assertEqual(app.collect_project()['array_scaling']['array']['cap'], {'second': {'param': 'nf'}})
 
     def test_frozen_background_result_and_cancel(self):
         applied=[]
