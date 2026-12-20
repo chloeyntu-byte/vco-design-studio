@@ -1,3 +1,15 @@
+# VCO Design Studio v1.3.2
+
+- **Real R/C values after changing parameters.** The native export now runs the PDK's CDF callbacks (as the
+  Virtuoso edit form does), so capacitance and resistance fields follow the written geometry. Requested vs actual
+  values are recorded; when the PDK clamps a parameter to its limits the Studio says so and can adopt the value.
+- **PDK value probe.** The Design page asks Virtuoso in the background for the PDK's own capacitor LSB, all-on
+  capacitance and tail resistor values (cached); estimates are shown, marked as such, until it answers.
+- **Tail resistor array** (shown only when the project uses it): its own switch and resistor devices, editable
+  bit-zero sizing and per-bit scaling parameter, resistor LSB and the resistance of every code.
+
+Pairs with VCO TB Generator 1.2.1. See CHANGELOG.md.
+
 # VCO Design Studio v1.3.1
 
 Choose a work library once. The Studio recognizes its PDK and reads the terminal and CDF mappings in the

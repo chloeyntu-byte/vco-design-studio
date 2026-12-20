@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.3.2
 
 - Native export runs PDK CDF callbacks and records the requested and actual instance dimensions, R/C values, and
   callback errors. Review changed values in the Studio log and adopt them into the project when applicable.
