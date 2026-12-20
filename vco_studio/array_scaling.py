@@ -6,7 +6,9 @@ from . import fabrication, modules, pdkparams, resistors
 from .common import evaluate_expression
 
 SLOTS = ('switch', 'switch_p', 'cap', 'res')
-MODULES = ('array', 'aux_array')
+MODULES = ('array', 'aux_array', 'tail_array')
+TAIL_PARAMETERS = {'switch': ('nf', 'm', 'nfin'), 'switch_p': ('nf', 'm', 'nfin'),
+                   'res': ('r', 'w', 'l', 'm', 'segments', 'parallel')}
 COUNTS = {'m', 'nf', 'nv', 'nh', 'nfin', 'segments', 'parallel'}
 PARAMETERS = {
     'switch': ('m', 'nf', 'nfin', 'w', 'l'),
@@ -30,10 +32,10 @@ def options(project):
     """Project overrides indexed by module and slot, in canonical parameters and SI units."""
     raw = project.get('array_scaling', {})
     if not isinstance(raw, dict) or set(raw) - set(MODULES):
-        raise ValueError('array_scaling must map array or aux_array to device settings')
+        raise ValueError('array_scaling must map array, aux_array or tail_array to device settings')
     result = {}
     for module, slots in raw.items():
-        if not isinstance(slots, dict) or set(slots) - set(SLOTS):
+        if not isinstance(slots, dict) or set(slots) - set(TAIL_PARAMETERS if module == 'tail_array' else SLOTS):
             raise ValueError('Invalid array_scaling device slots for ' + module)
         for slot, setting in slots.items():
             path = 'array_scaling.' + module + '.' + slot
@@ -47,10 +49,10 @@ def options(project):
 
 
 def module_for(register):
-    return 'array' if register == 'main' else 'aux_array'
+    return {'main': 'array', 'tail': 'tail_array'}.get(register, 'aux_array')
 
 
-def device_options(inst, binding, slot):
+def device_options(inst, binding, slot, module=None):
     """Supported explicit sizing choices with actual CDF names and current bit-zero values."""
     values = inst['parameters']
     if inst.get('ideal'):
@@ -67,7 +69,7 @@ def device_options(inst, binding, slot):
     if fin:
         values = pdkparams.netlist_values(device, values)
     out = {}
-    for canonical in PARAMETERS[slot]:
+    for canonical in (TAIL_PARAMETERS if module == 'tail_array' else PARAMETERS)[slot]:
         key = fin_key if canonical == 'nfin' and fin else canonical
         actual = native.get(key) or (fin.get('parameter') if canonical == 'nfin' and fin else None)
         if not actual or (key not in net and not inst.get('ideal')):
@@ -90,6 +92,33 @@ def bank_cells(graph, register):
     return record.get('cells') or ['CT_R3U_' + register]
 
 
+def set_unit(inst, binding, module, slot, setting, factor, cell):
+    """Write one explicit sizing choice to the canonical graph shared by both exporters."""
+    param, unit = setting
+    path = 'array_scaling.' + module + '.' + slot
+    if param not in device_options(inst, binding, slot, module):
+        raise ValueError('%s: %s is not a mapped sizing parameter for %s' %
+                         (path, param, cell + '/' + inst['name']))
+    value = unit * factor
+    if param in COUNTS and (not value.is_integer() or (param in ('nv', 'nh') and int(value) % 2)):
+        raise ValueError(path + '.' + param + ' requires a positive ' +
+                         ('even integer' if param in ('nv', 'nh') else 'integer'))
+    if param in ('nv', 'nh') and fabrication.is_mom(inst):
+        limits = ((fabrication.rules(binding) or {}).get('mom') or {}).get('n_range')
+        if limits and not limits[0] <= value <= limits[1]:
+            raise ValueError(path + ': MOM finger count outside the declared range in ' + cell)
+    device = binding.get('roles', {}).get(inst.get('binding_role') or inst['role'], {})
+    fin = device.get('fin') if param == 'nfin' else None
+    vals = inst['parameters']
+    if fin:
+        if not fin.get('min', 1) <= value <= (fin.get('max') or math.inf):
+            raise ValueError(path + ': fin count outside the declared range in ' + cell)
+        vals['w'] = value * float(fin['w_per_fin'])
+    else:
+        vals[param] = int(value) if param in COUNTS else value
+    return device
+
+
 def apply(graph, binding, overrides, sw_unit):
     """Replace the automatic scaling for explicit slots, after the capacitor master is selected."""
     if not overrides:
@@ -107,30 +136,11 @@ def apply(graph, binding, overrides, sw_unit):
                 slot = modules.slot_for(module, inst['role'])
                 if slot not in slots:
                     continue
-                param, unit = slots[slot]
-                path = 'array_scaling.' + module + '.' + slot
-                if param not in device_options(inst, binding, slot):
-                    raise ValueError('%s: %s is not a mapped sizing parameter for %s' %
-                                     (path, param, name + '/' + inst['name']))
+                param, _ = slots[slot]
                 factor = 2 ** bit
                 inverse = slot == 'res' and param in ('r', 'l', 'segments')
-                value = unit / factor if inverse else unit * factor
-                device = binding.get('roles', {}).get(inst.get('binding_role') or inst['role'], {})
-                fin = device.get('fin') if param == 'nfin' else None
-                if param in COUNTS and (not value.is_integer() or (param in ('nv', 'nh') and int(value) % 2)):
-                    raise ValueError(path + '.' + param + ' requires a positive ' +
-                                     ('even integer' if param in ('nv', 'nh') else 'integer'))
-                if param in ('nv', 'nh') and fabrication.is_mom(inst):
-                    limits = ((fabrication.rules(binding) or {}).get('mom') or {}).get('n_range')
-                    if limits and not limits[0] <= value <= limits[1]:
-                        raise ValueError(path + ': MOM finger count outside the declared range in ' + name)
-                if fin and not fin.get('min', 1) <= value <= (fin.get('max') or math.inf):
-                    raise ValueError(path + ': fin count outside the declared range in ' + name)
+                device = set_unit(inst, binding, module, slot, slots[slot], 1 / factor if inverse else factor, name)
                 vals = inst['parameters']
-                if fin:
-                    vals['w'] = value * float(fin['w_per_fin'])
-                else:
-                    vals[param] = int(value) if param in COUNTS else value
                 if sw_unit and slot == 'switch' and not inst.get('ideal'):
                     split_switch(vals, sw_unit['nf_max'])
                 if slot == 'res':

@@ -50,7 +50,8 @@ MODULES = (
     {'id': 'bias', 'label': 'Bias / tail device', 'slots': (('nmos', 'nmos', 'nmos'), ('pmos', 'pmos', 'pmos'))},
     {'id': 'driver', 'label': 'Bank switch drivers', 'slots': (('nmos', 'nmos', 'nmos'), ('pmos', 'pmos', 'pmos'))},
     {'id': 'tail_array', 'label': 'Tail resistor array',
-     'slots': (('switch', 'nmos', 'switch'), ('switch_p', 'pmos', 'PMOS switch'), ('res', 'res', 'resistor'))},
+     'slots': (('switch', 'nmos', 'NMOS switch'), ('switch_p', 'pmos', 'PMOS switch'), ('res', 'res', 'resistor')),
+     'fallback': 'array', 'ui': True},
     {'id': 'fixed', 'label': 'Fixed capacitors', 'slots': (('cap', 'cap', 'capacitor'), ('res', 'res', 'resistor'))},
 )
 BY_ID = {m['id']: m for m in MODULES}
@@ -161,6 +162,13 @@ def effective(binding, module, slot):
     src, e = module_entry(binding, module, slot)
     if e is None:
         return role, base
+    if module == 'tail_array' and src == module:
+        parent_key, parent = effective(binding, 'array', slot)
+        if same_master(parent, e):
+            merged = dict(parent, **e)
+            if merged == parent:
+                return parent_key, parent
+            return '%s@%s' % (role, src), merged
     merged = dict(base, **e) if same_master(base, e) else dict(e)
     merged.setdefault('library', base.get('library'))
     merged.setdefault('view', 'symbol')
@@ -417,13 +425,14 @@ def global_roles(per_module):
     return out
 
 
-def module_overrides(per_module, aux_separate=False):
+def module_overrides(per_module, aux_separate=False, tail_separate=False, inherited=None):
     """{module: {slot: value}} of the choices that differ from what the module falls back to (the global roles, the
-    main array for the aux array)."""
+    main array for the aux and tail arrays)."""
     glob = global_roles(per_module)
     out = {}
+    separate = {'aux_array': aux_separate, 'tail_array': tail_separate}
     for m in MODULES:
-        if not m.get('ui') or (m['id'] == 'aux_array' and not aux_separate):
+        if not m.get('ui') or (m.get('fallback') and not separate[m['id']]):
             continue
         for slot in m.get('ui_slots') or [x[0] for x in m['slots']]:
             value = (per_module.get(m['id']) or {}).get(slot)
@@ -433,6 +442,7 @@ def module_overrides(per_module, aux_separate=False):
             parent = (per_module.get(fb) or {}).get(slot) if fb else None
             if parent is None:
                 parent = glob.get(slot_role(m['id'], slot))
+            parent = ((inherited or {}).get(m['id']) or {}).get(slot, parent)
             if value != parent:
                 out.setdefault(m['id'], {})[slot] = value
     return out

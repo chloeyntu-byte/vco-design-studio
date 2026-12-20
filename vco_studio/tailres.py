@@ -24,6 +24,9 @@ from __future__ import annotations
 
 import copy
 import math
+import re
+
+from . import array_scaling, modules, pdkparams, resistors
 
 BITS = 3
 STYLES = ('binary', 'thermometer')
@@ -39,6 +42,7 @@ DEFAULT_LINK_F = 2e-12   # source link capacitor of a structure that declares on
 NETS = {'n': 'SN', 'p': 'SP'}
 RESERVE = 0.05                       # select_fom: every evaluated code H1 >= need_at(R) x (1 + RESERVE): a method
                                      # parameter (cell tail_r_reserve overrides)
+MODULE = 'tail_array'
 ROLE = 'tail_resistor_bank'     # module role of TR_N / TR_P (layout placement key)
 
 
@@ -174,47 +178,196 @@ def _switch_geometry(total_w, role):
     return {'l': float((lim.get('l') or [6e-8])[0] or 6e-8), 'w': w, 'nf': float(nf), 'm': float(m)}
 
 
-def _cell(name, side, cfg, binding, res_role, unit, bit_count):
+def resistor_binding(binding, selection='auto'):
+    """Tail override, historical dedicated role, or the effective main resistor."""
+    roles = binding.get('roles') or {}
+    source, _ = modules.module_entry(binding, MODULE, 'res')
+    if source != MODULE and (selection == 'res_tail' or selection == 'auto' and 'res_tail' in roles):
+        return 'res_tail', roles.get('res_tail', {})
+    return modules.effective(binding, MODULE, 'res')
+
+
+def _cell(name, side, cfg, binding, res_role, sw_role, unit, bit_count, scaling):
     """One side's array subcircuit. Ports S (source node), R (rail), B<k> (MSB first), VDD (driver supply / PMOS
     bulk) and, for the NMOS side, VSS (switch bulk, inverter ground)."""
     roles = binding.get('roles', {})
     pdk = _pdk(binding)
     mos = 'nmos' if side == 'n' else 'pmos'
+    sw_slot = modules.slot_for(MODULE, mos)
     r_lsb = cfg['r_lsb_ohm_p'] if side == 'p' else cfg['r_lsb_ohm']
     ron = ((binding or {}).get('switch_ron_ohm_um') or {}).get(mos) if isinstance(binding, dict) else None
     w_um = cfg['switch_w_um'] or float(ron or RON_OHM_UM.get(pdk, RON_OHM_UM[None])[mos]) / (cfg['ron_frac'] * r_lsb)
     total_w = min(MAX_SWITCH_W, w_um * 1e-6)
-    sw = _switch_geometry(total_w, roles.get(mos, {}))
+    sw = _switch_geometry(total_w, roles[sw_role])
     segs = segments(cfg['style'])
     pins = ['B%d' % k for k in range(bit_count - 1, -1, -1)]
-    ports = ['S', 'R'] + pins + (['VDD', 'VSS'] if side == 'n' else ['VDD'])
+    needs_ground = side == 'n' or any('ground' in modules.ties(roles[key]).values() for key in (res_role, sw_role))
+    ports = ['S', 'R'] + pins + ['VDD'] + (['VSS'] if needs_ground else [])
     insts = []
+    res_edit = scaling.get('res')
+    # An explicit series value can carry the binary weight on one device. Width and parallel counts
+    # still use a series chain, keeping per-unit geometry and integer counts.
+    combine = res_edit and res_edit[0] in ('r', 'l', 'segments')
+    resistor = roles[res_role]
+    limits, _ = resistors.domain(binding, resistor)
+    fitted = resistor.get('resistance_model') and all(limits.get(key) and all(limits[key]) for key in ('l', 'w'))
     # chain from the source node S to the rail R; segment 0 (LSB) next to the source node, the MSB next to the rail
     top = 'S'
     for k, n_units in enumerate(segs):
         bottom = 'R' if k == len(segs) - 1 else 'SEG%d' % (k + 1)
         a = top
-        for j in range(n_units):
-            b = bottom if j == n_units - 1 else 'SEG%d_%d' % (k, j + 1)
-            r = {'name': 'R%d_%d' % (k, j), 'role': 'res', 'nodes': {'p': a, 'n': b}, 'parameters': copy.deepcopy(unit),
-                 'r_ohm': r_lsb, 'position': [4.0 * k, 2.0 * j], 'layout_role': 'res_tail'}
+        copies = 1 if combine else n_units
+        for j in range(copies):
+            b = bottom if j == copies - 1 else 'SEG%d_%d' % (k, j + 1)
+            r = {'name': 'R%d_%d' % (k, j), 'role': 'res', 'nodes': {'p': a, 'n': b}, 'parameters': dict(unit),
+                 'position': [4.0 * k, 2.0 * j], 'layout_role': 'res_tail'}
             if res_role != 'res':
                 r['binding_role'] = res_role
+            if res_edit:
+                array_scaling.set_unit(r, binding, MODULE, 'res', res_edit, n_units if combine else 1, name)
+            elif 'r' in unit or fitted:
+                r['r_ohm'] = r_lsb
             insts.append(r)
             a = b
+        switch = {'name': 'MSW%d' % k, 'role': mos,
+                  'nodes': {'d': top, 'g': 'SWG%d' % k if side == 'n' else 'B%d' % k,
+                            's': bottom, 'b': 'VSS' if side == 'n' else 'VDD'},
+                  'parameters': dict(sw), 'position': [4.0 * k, -2.0], 'layout_role': 'tail_switch'}
+        if sw_role != mos:
+            switch['binding_role'] = sw_role
+        if sw_slot in scaling:
+            array_scaling.set_unit(switch, binding, MODULE, sw_slot, scaling[sw_slot], n_units, name)
+        insts.append(switch)
         if side == 'n':
-            insts.append({'name': 'MSW%d' % k, 'role': 'nmos', 'nodes': {'d': top, 'g': 'SWG%d' % k, 's': bottom, 'b': 'VSS'},
-                          'parameters': dict(sw), 'position': [4.0 * k, -2.0], 'layout_role': 'tail_switch'})
             insts.append({'name': 'I%d' % k, 'role': 'subckt', 'master': 'inv',
                           'nodes': {'IN': 'B%d' % k, 'OUT': 'SWG%d' % k, 'VDD': 'VDD', 'VSS': 'VSS'}, 'parameters': {},
                           'position': [4.0 * k, -4.0]})
-        else:
-            # PMOS bypass: source toward the VDD rail; gate = the bit (bit 1 -> off -> segment in series)
-            insts.append({'name': 'MSW%d' % k, 'role': 'pmos', 'nodes': {'d': top, 'g': 'B%d' % k, 's': bottom, 'b': 'VDD'},
-                          'parameters': dict(sw), 'position': [4.0 * k, -2.0], 'layout_role': 'tail_switch'})
         top = bottom
     return {'name': name, 'ports': [{'name': p, 'direction': 'inputOutput'} for p in ports], 'parameters': {},
             'instances': insts, 'kind': ROLE, 'side': side}, {'total_w_um': total_w * 1e6, **sw}
+
+
+def _resistance_ohm(raw, units=''):
+    match = re.fullmatch(r'([+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s*([a-zΩωµμ]*)',
+                         str(raw).strip(), re.I)
+    if not match:
+        return None
+    number, suffix = match.groups()
+    suffix = suffix or str(units or '').strip()
+    if suffix.lower() in ('resistance', 'resistancemetric', 'nil'):
+        suffix = ''
+    suffix = re.sub(r'(ohms?|[Ωω])$', '', suffix, flags=re.I).strip()
+    prefix = {'': 1, 'm': 1e-3, 'u': 1e-6, 'µ': 1e-6, 'μ': 1e-6, 'n': 1e-9,
+              'k': 1e3, 'M': 1e6, 'meg': 1e6, 'g': 1e9}
+    value = float(number) * prefix.get(suffix, prefix.get(suffix.lower(), 0))
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def _alias(name):
+    return re.sub(r'[^a-z0-9]', '', str(name).lower())
+
+
+def binding_resistance(device):
+    """(ohms, CDF/binding field) of a declared resistor value, including read-only CDF fields."""
+    cdf = pdkparams.cdf_parameters(device)
+    sources = (device.get('seed_parameters', {}), device.get('netlist_defaults', {}),
+               device.get('defaults', {}), device, {name: info.get('default') for name, info in cdf.items()})
+    names = set().union(*(source.keys() for source in sources))
+    aliases = ('totalresistance', 'resistance', 'rval', 'r', 'res', 'rtot')
+    mapped = [device.get(key, {}).get('r') for key in ('parameter_map', 'netlist_parameter_map')]
+    ranked = [name for name in mapped if name in names]
+    ranked.extend(name for alias in aliases for name in sorted(names) if _alias(name) == alias)
+    ranked.extend(name for name, info in cdf.items() if _alias(info.get('prompt')) in aliases)
+    for name in dict.fromkeys(ranked):
+        units = cdf.get(name, {}).get('units')
+        for index, source in enumerate(sources):
+            value = _resistance_ohm(source.get(name), units if index else '')
+            if value is not None:
+                return value, name
+    return None, None
+
+
+def resistor_defaults(device):
+    """Canonical geometry available for transfer, taken from the binding and CDF."""
+    native = device.get('parameter_map', {})
+    net = device.get('netlist_parameter_map', native)
+    cdf = pdkparams.cdf_parameters(device)
+    result = {}
+    for key in ('l', 'w', 'm', 'mf', 'segments', 'parallel'):
+        if key not in net:
+            continue
+        actual = native.get(key)
+        default = cdf.get(actual, {}).get('default', device.get('defaults', {}).get(actual))
+        raw = (device.get('seed_parameters', {}).get(key)
+               or device.get('netlist_defaults', {}).get(net[key], default))
+        if raw is None and key in ('m', 'mf', 'segments', 'parallel'):
+            raw = 1
+        try:
+            result[key] = array_scaling.positive(raw, key)
+        except ValueError:
+            continue
+    return result
+
+
+def _resistor_value(inst, device):
+    params = inst['parameters']
+    if 'r' in params:
+        return resistors.value(params, device), 'Resistance parameter'
+    value, field = binding_resistance(device)
+    if value is not None:
+        reference = resistor_defaults(device)
+        def ratio(key):
+            return params.get(key, reference.get(key, 1)) / reference.get(key, params.get(key, 1))
+        return (value * ratio('l') * ratio('segments') /
+                (ratio('w') * ratio('m') * ratio('mf') * ratio('parallel'))), 'Binding/CDF ' + field
+    value = resistors.value(params, device)
+    if value is not None:
+        return value * params.get('segments', 1) / params.get('parallel', 1), 'Binding sheet model estimate'
+    if {'l', 'w'} <= params.keys():
+        squares = params['l'] / params['w'] * params.get('segments', 1)
+        strips = params.get('m', 1) * params.get('mf', 1) * params.get('parallel', 1)
+        return 100 * squares / strips, 'Rough sheet estimate (100 Ω/sq)'
+    return None, None
+
+
+def estimate(graph, binding):
+    """Per-side resistor LSB and series stack for codes 0–7, from the realized graph."""
+    record = graph.get('tail_r')
+    if not record:
+        return {}
+    cells = {cell['name']: cell for cell in graph['subcircuits']}
+    roles = binding['roles']
+    result = {}
+    for side, data in record['sides'].items():
+        resistances = [0.0] * len(segments(record['style']))
+        bypass = [0.0] * len(resistances)
+        sources = set()
+        for inst in cells[data['cell']]['instances']:
+            role = inst['role']
+            device = roles.get(inst.get('binding_role') or role, {})
+            if role == 'res':
+                bit = int(inst['name'].split('_', 1)[0][1:])
+                ohms, source = _resistor_value(inst, device)
+                if ohms is None:
+                    resistances[bit] = None
+                elif resistances[bit] is not None:
+                    resistances[bit] += ohms
+                    sources.add(source)
+            elif role in ('nmos', 'pmos'):
+                bit = int(inst['name'][3:])
+                params = inst['parameters']
+                mapping = device.get('netlist_parameter_map', device.get('parameter_map', {}))
+                width = params['w'] * (params['nf'] if 'nf' in mapping else 1) * (params['m'] if 'm' in mapping else 1)
+                ron = (binding.get('switch_ron_ohm_um') or {}).get(role) or RON_OHM_UM[None][role]
+                bypass[bit] = float(ron) / (width * 1e6)
+        codes = []
+        for code in range(2 ** BITS):
+            bits = bit_values(record['style'], code)
+            series = [None if r is None else r if bit else r * ron / (r + ron)
+                      for r, ron, bit in zip(resistances, bypass, bits)]
+            codes.append(None if None in series else sum(series))
+        result[side] = {'lsb_ohm': resistances[0], 'code_ohm': codes, 'sources': sorted(sources)}
+    return result
 
 
 def unit_geometry(binding, r_lsb, role_name):
@@ -223,17 +376,19 @@ def unit_geometry(binding, r_lsb, role_name):
     resistance model, then parallel strips (m) only when a single strip at the widest width is below the length or
     squares domain (a high-sheet-resistance `res` role needs a low-sheet `res_tail` role for a few-ohm LSB). Bindings
     with an r parameter (e.g. analogLib) get the value itself."""
-    from . import resistors
     role = binding.get('roles', {}).get(role_name, {})
     mapping = role.get('netlist_parameter_map', role.get('parameter_map', {}))
     model = role.get('resistance_model')
-    if 'r' in mapping or not model:
-        return {'r': float(r_lsb)}
+    defaults = resistor_defaults(role)
+    if 'r' in mapping:
+        return {'r': float(r_lsb), 'm': 1} if 'm' in mapping else {'r': float(r_lsb)}
     limits, squares = resistors.domain(binding, role)
+    if not model or not all(limits.get(key) and all(limits[key]) for key in ('l', 'w')):
+        return defaults
     grid = float(model.get('grid_m') or 5e-9)
     (lmin, lmax), (wmin, wmax) = limits['l'], limits['w']
     sq = squares or [0, float('inf')]
-    for m in range(1, 4097):
+    for m in range(1, 4097 if 'm' in mapping else 2):
         target = float(r_lsb) * m
         w = math.floor(wmax / grid + 1e-9) * grid
         while w >= wmin * (1 - 1e-9):
@@ -242,7 +397,13 @@ def unit_geometry(binding, r_lsb, role_name):
                 (w - float(model.get('dw_m', 0))) / float(model['sheet_ohm'])
             l = round(l / grid) * grid
             if lmin * (1 - 1e-9) <= l <= lmax * (1 + 1e-9) and sq[0] * (1 - 1e-9) <= l / w <= sq[1] * (1 + 1e-9):
-                return {'l': l, 'w': w, 'm': float(m), 'mf': 1}
+                unit = dict(defaults, l=l, w=w)
+                for count in ('mf', 'segments', 'parallel'):
+                    if count in mapping:
+                        unit[count] = 1
+                if 'm' in mapping:
+                    unit['m'] = float(m)
+                return unit
             if l > lmax:
                 w -= max(grid, 0.1 * w)           # narrower strip for a longer one is never needed here
                 continue
@@ -250,25 +411,34 @@ def unit_geometry(binding, r_lsb, role_name):
     raise ValueError('tail_r: no legal %s geometry for %.4g ohm' % (role_name, r_lsb))
 
 
-def apply(g, p, par, bit_name):
+def apply(g, p, par, bit_name, scaling=None):
     """Insert the array into the electrical graph `g` (after naming and the bank supply): new subcircuits TR_N / TR_P,
     top instances RTAIL_N / RTAIL_P (generated: placed beside the paper plan), the code register `tail` and its pins. Returns the receipt (g['tail_r'])."""
     cfg = config(p)
+    scaling = scaling or {}
     if cfg is None:
+        if scaling:
+            raise ValueError('No tail array for array_scaling.tail_array')
         return None
     attach = sides(p['family'], p['variant'])
+    missing = set(scaling) - ({'res'} | {'switch' if side == 'n' else 'switch_p' for side in attach})
+    if missing:
+        raise ValueError('No tail array device for ' + ', '.join(sorted(missing)))
     binding = p['binding']
-    roles = binding.get('roles', {})
-    res_role = cfg['resistor']
-    if res_role == 'auto':
-        res_role = 'res_tail' if 'res_tail' in roles else 'res'
-    if res_role not in roles:
+    derived = dict(binding.get('roles', {}))
+    res_role, rb = resistor_binding(binding, cfg['resistor'])
+    switch_roles = {}
+    for side in attach:
+        key, device = modules.effective(binding, MODULE, 'switch' if side == 'n' else 'switch_p')
+        switch_roles[side] = key
+        if not device.get('model'):
+            raise ValueError('Tail resistor array switch is not resolved: ' + key)
+        derived[key] = device
+    if not rb.get('model'):
         from .pdkreg import BindingIncomplete
-        raise BindingIncomplete('tail_r.resistor %s: the PDK binding has no such role (capability resistor.tail: add '
-                                'roles.res_tail or a PDK roles.res with model, netlist map and resistance_model, or '
-                                'generate without the tail array: launch autosize --no-tail-r / project without tail_r; '
-                                'docs/NEW_PDK.md)' % res_role)
-    rb = roles[res_role]
+        raise BindingIncomplete('Tail resistor array resistor is not resolved: ' + res_role)
+    derived[res_role] = rb
+    p['binding'] = binding = dict(binding, roles=derived)
     if rb.get('library') == 'analogLib' or rb.get('model') in ('resistor', None):
         # never silent: the array is the ideal resistor of the binding
         g.setdefault('notes', []).append('tail_r: the binding has no PDK resistor (capability resistor.tail); the tail '
@@ -297,14 +467,20 @@ def apply(g, p, par, bit_name):
         r_lsb = cfg['r_lsb_ohm_p'] if side == 'p' else cfg['r_lsb_ohm']
         unit = unit_geometry(binding, r_lsb, res_role)
         cname = 'TR_' + side.upper()
-        cell, sw = _cell(cname, side, cfg, binding, res_role, unit, bit_count)
+        cell, sw = _cell(cname, side, cfg, binding, res_role, switch_roles[side], unit, bit_count, scaling)
         new_subs.append(cell)
         nodes = {'S': net, 'R': rail, 'VDD': vdd_logic if side == 'n' else 'VDD'}
         nodes.update({'B%d' % k: bit_name('tail', k, g) for k in range(bit_count)})
-        if side == 'n':
+        if any(port['name'] == 'VSS' for port in cell['ports']):
             nodes['VSS'] = 'VSS'
         new_top.append({'name': 'RTAIL_' + side.upper(), 'role': 'subckt', 'master': cname, 'nodes': nodes,
                         'parameters': {}, 'generated': True, 'position': [0, 0], 'layout_role': ROLE})
+        if 'res' in scaling:
+            unit = dict(cell['instances'][0]['parameters'])
+        sw_inst = next(inst for inst in cell['instances'] if inst['name'] == 'MSW0')
+        if modules.slot_for(MODULE, sw_inst['role']) in scaling:
+            sw = dict(sw_inst['parameters'])
+            sw['total_w_um'] = sw['w'] * sw['nf'] * sw['m'] * 1e6
         record['sides'][side] = {'net': net, 'rail': rail, 'moved': moved, 'cell': cname, 'r_lsb_ohm': r_lsb,
                                  'r_nominal_ohm': nominal_r(cfg, code, side), 'switch': sw,
                                  'units': sum(segments(cfg['style'])), 'unit': unit}

@@ -48,6 +48,12 @@ construction's sizing rules. Switch masters are selected under **Device binding*
 directly below shows the calculated differential inductance and winding Q. **Recompute L** restores the estimate at
 the displayed design frequency. See [project fields and estimate assumptions](SCHEMATIC.md#array-sizing-and-ideal-passives).
 
+With `tail_r` enabled, **Tuning array units** also shows **Tail resistor array**. The bypass MOS and resistor rows
+show the actual CDF names and bit-zero values. Select a parameter or edit its value to set the sizing explicitly.
+The tail section reports the resistor LSB and estimated resistance for all eight codes, per side. The estimate
+labels its resistance source, including when it uses a generic sheet-resistance assumption.
+See [tail weighting and estimates](SCHEMATIC.md#tail-resistor-array).
+
 The **Device binding** page, top to bottom:
 
 - **Work library** — select a workspace mapping and one of its libraries. The Studio reads the attachment
@@ -56,7 +62,8 @@ The **Device binding** page, top to bottom:
 - **Registered PDK** — use the chooser inside **Library and PDK detection** to override automatic selection.
 - **Devices by module** — the device library (default: the technology library) and view (default `symbol`), then one
   group per circuit module: **gm core** (nmos, pmos), **Main capacitor array** (switch, capacitor, bias resistor),
-  **Aux capacitor array** (same as the main array until **separate** is ticked), **Inductor / transformer** (the ideal
+  **Aux capacitor array** (same as the main array until **separate** is ticked), **Tail resistor array** (only with
+  `tail_r` enabled; choose **separate** to edit its bypass switches and resistor), **Inductor / transformer** (the ideal
   analogLib inductor, fixed; structures in **Passive structures…**). Each row is a cell of the device library (type
   `lib/cell` for another library); a MOS row has a Vt list with the threshold-voltage tiers that exist in the library
   for that cell, and choosing one switches the cell to the same name with that tier. Ideal C / R are analogLib, fixed.

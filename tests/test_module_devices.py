@@ -333,7 +333,9 @@ class DeviceRowsUI(unittest.TestCase):
         rows.fill(modules.guess(cells))
         self.assertEqual(set(rows.rows), {('gm', 'nmos'), ('gm', 'pmos'), ('array', 'switch'), ('array', 'cap'),
                                           ('array', 'res'), ('aux_array', 'switch'), ('aux_array', 'cap'),
-                                          ('aux_array', 'res')})
+                                          ('aux_array', 'res'), ('tail_array', 'switch'),
+                                          ('tail_array', 'switch_p'), ('tail_array', 'res')})
+        self.assertFalse(rows.groups['tail_array']['frame'].winfo_manager())
         self.assertIn('analogLib/ind (fixed)', rows.ind_label.cget('text'))
         self.assertEqual(sorted(rows.rows[('gm', 'nmos')]['vtbox'].cget('values')), ['hvt', 'lvt', 'svt', 'ulvt'])
         self.assertEqual(rows.set_vt(('array', 'switch'), 'svt'), 'n_svt_x_rf')

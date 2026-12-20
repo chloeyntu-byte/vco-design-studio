@@ -125,6 +125,36 @@ another name. The Design tab displays the name of the actual CDF property.
   initializes Q to 15. A generated project without these keys uses the template's parameters.
   Extracted and fitted passive models use their own model parameters.
 
+## Tail resistor array
+
+On a structure with a declared tail attachment, set `tail_r` to enable the series array. For example, use
+`"tail_r": {"r_lsb_ohm": 8, "style": "binary"}` on Murphy CMOS to create `TR_N` and `TR_P`.
+Both sides follow register `tail`. A binary array has three segments with weights 1, 2 and 4. A thermometer
+array has seven segments of weight 1 and uses a decoded control input for each segment.
+
+The bypass switches inherit the main capacitor array's NMOS and PMOS masters. A three-terminal resistor's
+substrate connects to VSS on either side. The NMOS gate inverter uses the shared driver cell, and any structure
+source-link capacitor is outside the array. By default the tail resistor inherits the main array resistor.
+An existing dedicated `roles.res_tail` still takes precedence with `tail_r.resistor: "auto"`. To choose separate
+masters, set the applicable slots `switch`, `switch_p` and `res` under `binding.module_roles.tail_array`.
+The independent resistor choice takes precedence over the legacy dedicated role.
+
+The same slots in `array_scaling.tail_array` accept `{"param": "<canonical>", "value": <bit-zero value>}`.
+Only parameters mapped to both CDF and the Spectre netlist are offered. Length and width are in metres.
+The automatic array uses identical series resistors and uniformly sized bypass switches. With an explicit
+edit, the generator handles the segment weight as follows:
+
+- Resistor `r`, `l` or `segments` uses one resistor per segment and multiplies the selected parameter by the weight.
+- Resistor `w`, `m` or `parallel` applies the edit to every identical resistor in the original series chain.
+- Bypass switch `nf`, `nfin` or `m` multiplies the selected parameter by the segment weight. An edited switch on one
+  side does not change the other side. Counts must be whole numbers, and devices must fit the binding's declared domain.
+
+Spectre and native export consume the same generated geometry. The Design page reports the unbypassed bit-zero
+resistor LSB and the total resistance of each side for codes 0–7. It uses the realized resistance parameter,
+a binding/CDF value adjusted for geometry and segment counts, or the binding's sheet model. Without those values
+it estimates from L/W and the segment counts using a generic 100 Ω/square. The code estimate includes the
+on-resistance of each active bypass switch in parallel with its segment. These values are sizing estimates.
+
 ## Capacitor kind
 
 Project option `capacitor`: `"mom"` | `"mim"` for every capacitor, or `{"array": k, "fixed": k, "decap": k}` (a

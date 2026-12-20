@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Bind the tail resistor array's bypass switches and resistor independently. Edit its bit-zero sizing and
+  per-bit scaling from the Design page, and see the estimated resistor LSB and all eight code resistances
+  for each tail side.
+
 ## v1.3.1
 
 - Choosing a work library recognizes and locks its PDK. A background scan registers technology libraries from the

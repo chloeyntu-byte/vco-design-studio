@@ -684,13 +684,31 @@ def cache_resolution(path, previous, binding, *, edited_rows=False):
     return False
 
 
-def resolve_devices(rec, binding, selections, profile, cancel_event=None):
+def resolve_devices(rec, binding, selections, profile, cancel_event=None, tail_slots=()):
     from . import modules, pdk
     mapping = Path(rec['cds_lib'])
     live = pdk.resolve_binding(rec['workspace'] if mapping.name == 'cds.lib' else mapping, selections,
                                model_includes=binding.get('model_includes') or [], profile=profile,
                                lock=pdk.site_lock(), cancel_event=cancel_event)
     live['roles']['ind'] = copy.deepcopy(modules.IDEAL_IND)
+    if 'res_tail' in binding.get('roles', {}):
+        live['roles']['res_tail'] = copy.deepcopy(binding['roles']['res_tail'])
+    previous = binding.get('module_roles') or {}
+    main_switch = (previous.get('array') or {}).get('switch_p')
+    if main_switch:
+        live.setdefault('module_roles', {}).setdefault('array', {})['switch_p'] = copy.deepcopy(main_switch)
+    tail = (live.get('module_roles') or {}).get('tail_array', {})
+    for old_slot, entry in (previous.get('tail_array') or {}).items():
+        slot = modules.slot_for('tail_array', old_slot) or old_slot
+        if slot not in tail_slots:
+            tail[slot] = copy.deepcopy(entry)
+        elif slot in tail and modules.same_master(entry, tail[slot]):
+            # Manual CDF resolution refreshes terminal/parameter data while retaining engineering constraints.
+            for field in ('cdl', 'fin', 'geometry_policy', 'limits', 'native_derived', 'resistance_model', 'squares'):
+                if field in entry and not tail[slot].get(field):
+                    tail[slot][field] = copy.deepcopy(entry[field])
+    if tail:
+        live.setdefault('module_roles', {})['tail_array'] = tail
     live.update({k: binding[k] for k in ('pdk', 'technology', 'name') if k in binding})
     return live
 

@@ -1,0 +1,216 @@
+"""Device selection, sizing and DC resistance estimates for the generated tail array."""
+
+import fixture_env  # noqa: F401 - use only the shipped synthetic binding
+import os
+from copy import deepcopy
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from vco_studio import array_scaling, catalog, generator, native, tailres
+from vco_studio.common import ROOT, read_json
+
+
+def binding():
+    return read_json(ROOT / 'data/pdk_bindings/demo_a.json')
+
+
+def project(devices=None, style='binary'):
+    p = catalog.default_project('murphy', 'cmos', devices or binding())
+    p['tail_r'] = {'r_lsb_ohm': 8, 'r_lsb_ohm_p': 10, 'style': style}
+    return p
+
+
+def separate_binding():
+    devices = binding()
+    nmos, pmos, res = (deepcopy(devices['roles'][key]) for key in ('nmos', 'pmos', 'res'))
+    nmos.update(cell='n_lvt_tail', model='demo_tail_nmos')
+    nmos['parameter_map']['m'] = 'Multiplicity'
+    pmos.update(cell='p_lvt_tail', model='demo_tail_pmos')
+    res.update(cell='res_tail_3t', model='demo_tail_res', bulk_terminal='SUB')
+    res['terminals']['b'] = 'SUB'
+    res['netlist_terminal_order'].append('b')
+    res['parameter_map'].update(l='StripLength', segments='SeriesSegments')
+    res['netlist_parameter_map']['segments'] = 'nseg'
+    devices['module_roles'] = {'tail_array': {'switch': nmos, 'switch_p': pmos, 'res': res}}
+    return devices
+
+
+def cells(graph):
+    return {cell['side']: {inst['name']: inst for inst in cell['instances']}
+            for cell in graph['subcircuits'] if cell.get('kind') == tailres.ROLE}
+
+
+class TailArrayTests(unittest.TestCase):
+    def test_module_inheritance_legacy_role_and_terminal_wiring(self):
+        b = separate_binding()
+        tail = b['module_roles'].pop('tail_array')
+        b['module_roles']['array'] = {'switch': tail['switch'], 'switch_p': tail['switch_p']}
+        b['roles']['res_tail'] = dict(tail['res'], cell='legacy_3t')
+        g, _ = generator.make_graph(project(b))
+        self.assertEqual(cells(g)['n']['MSW0']['binding_role'], 'nmos@array')
+        self.assertEqual(cells(g)['p']['MSW0']['binding_role'], 'pmos@array')
+        self.assertEqual(cells(g)['n']['R0_0']['binding_role'], 'res_tail')
+        self.assertEqual(cells(g)['n']['R0_0']['nodes']['b'], 'VSS')
+        self.assertEqual(cells(g)['p']['R0_0']['nodes']['b'], 'VSS')
+        b['module_roles']['tail_array'] = {'res': tail['res']}
+        g, resolved = generator.make_graph(project(b))
+        self.assertEqual(cells(g)['n']['R0_0']['binding_role'], 'res@tail_array')
+        self.assertNotIn('res@tail_array', b['roles'])
+        self.assertEqual(resolved['binding']['roles']['res@tail_array']['cell'], 'res_tail_3t')
+        b['module_roles']['tail_array']['res'] = dict(tail['res'], terminals={'p': 'P', 'n': 'N'},
+                                                     bulk_terminal=None, netlist_terminal_order=['p', 'n'])
+        g, _ = generator.make_graph(project(b))
+        self.assertNotIn('b', cells(g)['p']['R0_0']['nodes'])
+
+    def test_cdf_resolver_accepts_both_resistor_terminal_counts(self):
+        from test_module_devices import resolve
+
+        for master, has_bulk in (('rpoly_x', False), ('rpoly_x_3t', True)):
+            with self.subTest(master=master):
+                b = resolve({'res@tail_array': master, 'switch@tail_array': 'n_lvt_x_rf'})
+                slots = b['module_roles']['tail_array']
+                self.assertEqual(b['unresolved'], [])
+                self.assertEqual('b' in slots['res']['terminals'], has_bulk)
+                self.assertEqual(slots['switch']['cell'], 'n_lvt_x_rf')
+
+    def test_explicit_bit_weights_change_netlist_and_native(self):
+        p = project(separate_binding())
+        p['array_scaling'] = {'tail_array': {'switch': {'param': 'm', 'value': 2},
+                                             'res': {'param': 'l', 'value': '3u'}}}
+        g, resolved = generator.make_graph(p)
+        self.assertEqual(array_scaling.module_for('tail'), 'tail_array')
+        for side, instances in cells(g).items():
+            self.assertEqual([instances['R%d_0' % bit]['parameters']['l'] for bit in range(3)],
+                             [3e-6, 6e-6, 12e-6])
+            self.assertNotIn('R2_3', instances)
+            if side == 'n':
+                self.assertEqual([instances['MSW%d' % bit]['parameters']['m'] for bit in range(3)], [2, 4, 8])
+        self.assertEqual(resolved['binding']['roles']['res@tail_array']['parameter_map']['l'], 'StripLength')
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            base = dict(p)
+            base.pop('array_scaling')
+            generator.generate(base, output / 'base')
+            generator.generate(p, output / 'edited')
+            before = (output / 'base/circuit.scs').read_text()
+            deck = (output / 'edited/circuit.scs').read_text()
+            self.assertNotEqual(before, deck)
+            self.assertRegex(deck, r'R2_0 .* demo_tail_res .*l=1.2e-05')
+            self.assertRegex(deck, r'MSW2 .* demo_tail_nmos .*m=8\b')
+            self.assertRegex(deck, r'MSW2 .* demo_tail_pmos ')
+            receipt = native.export_generated(output / 'edited', {'library': 'example_output', 'cell': 'vco'},
+                                              output / 'native')
+            self.assertEqual(receipt['status'], 'prepared')
+            skill = (output / 'native/build.il').read_text()
+            self.assertIn('dbReplaceProp(i "StripLength" "string" "1.2e-05")', skill)
+            self.assertIn('dbReplaceProp(i "Multiplicity" "string" "8")', skill)
+            connections = read_json(output / 'native/expected-connectivity.json')
+            self.assertIn(['vco_TR_N', 'R0_0', 'SUB', 'VSS'], connections)
+            self.assertIn(['vco_TR_P', 'R0_0', 'SUB', 'VSS'], connections)
+
+    def test_series_segments_thermometer_and_parallel_unit_edits(self):
+        p = project(separate_binding(), style='thermometer')
+        p['array_scaling'] = {'tail_array': {'res': {'param': 'segments', 'value': 2},
+                                             'switch_p': {'param': 'nf', 'value': 3}}}
+        g, resolved = generator.make_graph(p)
+        self.assertEqual(cells(g)['p']['MSW6']['parameters']['nf'], 3)
+        self.assertEqual(cells(g)['p']['R6_0']['parameters']['segments'], 2)
+        self.assertRegex(generator.emit_circuit(g, resolved['binding']), r'R6_0 .* nseg=2\b')
+        p['tail_r']['style'] = 'binary'
+        g, _ = generator.make_graph(p)
+        self.assertEqual(cells(g)['p']['MSW2']['parameters']['nf'], 12)
+        self.assertEqual(cells(g)['p']['R2_0']['parameters']['segments'], 8)
+        for param, value in (('w', 15e-6), ('m', 3)):
+            p['array_scaling']['tail_array']['res'] = {'param': param, 'value': value}
+            g, _ = generator.make_graph(p)
+            self.assertEqual(cells(g)['p']['R2_3']['parameters'][param], value)
+        p.pop('tail_r')
+        with self.assertRaisesRegex(ValueError, 'No tail array'):
+            generator.make_graph(p)
+
+    def test_class_b_test_attachment_scales_value_parameter(self):
+        p = catalog.default_project('class_b', 'nmos', binding(), naming='v1')
+        p['tail_r'] = {'r_lsb_ohm': 8}
+        p['binding']['module_roles'] = {'tail_array': {'res': {
+            'library': 'analogLib', 'cell': 'res', 'model': 'resistor',
+            'terminals': {'p': 'PLUS', 'n': 'MINUS'}, 'netlist_terminal_order': ['p', 'n'],
+            'parameter_map': {'r': 'r'},
+        }}}
+        p['array_scaling'] = {'tail_array': {'res': {'param': 'r', 'value': 9}}}
+        variant = catalog.get_variant('class_b', 'nmos')
+        variant['design_recipe']['tail_r'] = {'n': {'terminals': ['MN1.s', 'MN2.s']}}
+        with patch.object(catalog, 'get_variant', return_value=variant):
+            graph, resolved = generator.make_graph(p)
+        deck = generator.emit_circuit(graph, resolved['binding'])
+        self.assertRegex(deck, r'R2_0 .* resistor r=36\b')
+        self.assertEqual(tailres.estimate(graph, resolved['binding'])['n']['code_ohm'][7], 63)
+
+    def test_cdf_value_and_sheet_fallback_follow_realized_geometry(self):
+        for field in ('r', 'res', 'resistance', 'rval', 'R', 'Resistance', 'total resistance', 'readback'):
+            cdf = {field: {'default': '1.2 kΩ', 'prompt': 'Total resistance'}}
+            self.assertEqual(tailres.binding_resistance({'cdf': cdf}), (1200, field))
+        b = separate_binding()
+        res = b['module_roles']['tail_array']['res']
+        res.pop('resistance_model')
+        res['cdf'] = {'displayValue': {'default': '12', 'units': 'ohms', 'prompt': 'Total resistance'}}
+        p = project(b)
+        p['array_scaling'] = {'tail_array': {'res': {'param': 'segments', 'value': 2}}}
+        g, resolved = generator.make_graph(p)
+        estimate = tailres.estimate(g, resolved['binding'])
+        self.assertEqual(estimate['n']['lsb_ohm'], 24)
+        self.assertEqual(estimate['n']['code_ohm'][7], 168)
+        self.assertLess(0, estimate['n']['code_ohm'][0])
+        self.assertLess(estimate['n']['code_ohm'][0], estimate['n']['code_ohm'][1])
+        res.pop('cdf')
+        g, resolved = generator.make_graph(p)
+        estimate = tailres.estimate(g, resolved['binding'])
+        self.assertEqual(estimate['p']['lsb_ohm'], 200)
+        self.assertEqual(estimate['p']['code_ohm'][7], 1400)
+        self.assertIn('Rough sheet estimate', estimate['p']['sources'][0])
+
+
+@unittest.skipUnless(os.environ.get('DISPLAY'), 'Requires actual X11 display')
+class TailArrayUI(unittest.TestCase):
+    def test_device_visibility_vt_and_sizing_round_trip(self):
+        import tkinter as tk
+        from vco_studio.ui import StudioApp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = tk.Tk()
+            try:
+                p = project(separate_binding())
+                app = StudioApp(root, project=p, runtime=Path(tmp) / 'runtime')
+                root.update_idletasks()
+                panel = app.device_rows
+                self.assertTrue(panel.groups['tail_array']['frame'].winfo_manager())
+                self.assertTrue(panel.tail_separate.get())
+                panel.set_cells(['n_lvt_tail', 'n_svt_tail', 'p_lvt_tail'])
+                self.assertEqual(panel.set_vt(('tail_array', 'switch'), 'svt'), 'n_svt_tail')
+                self.assertEqual(panel.selections()['switch@tail_array']['cell'], 'n_svt_tail')
+                panel.tail_separate.set(False)
+                panel._toggle_devices('tail_array')
+                self.assertFalse(any(key.endswith('@tail_array') for key in panel.selections()))
+                app.apply_project(p)
+                app.array_panel.refresh()
+                row = app.array_panel.rows['tail_array', 'res']
+                self.assertIn('StripLength', row['box'].cget('values'))
+                row['selection'].set('StripLength')
+                app.array_panel._select(('tail_array', 'res'))
+                row['value'].set('3u')
+                app.array_panel.refresh()
+                saved = app.collect_project()
+                self.assertEqual(saved['array_scaling']['tail_array']['res'], {'param': 'l', 'value': 3e-6})
+                self.assertIn('LSB 1 Ω', app.array_panel.tail_note.get())
+                self.assertIn('7:', app.array_panel.tail_note.get())
+                app.apply_project(saved)
+                app.array_panel.refresh()
+                self.assertEqual(app.array_panel.rows['tail_array', 'res']['selection'].get(), 'StripLength')
+                app.apply_project(catalog.default_project('class_b', 'nmos', binding()))
+                app.array_panel.refresh()
+                self.assertFalse(panel.groups['tail_array']['frame'].winfo_manager())
+                self.assertFalse(any(key[0] == 'tail_array' for key in app.array_panel.rows))
+                self.assertFalse(app.array_panel.tail_detail.winfo_manager())
+            finally:
+                root.destroy()

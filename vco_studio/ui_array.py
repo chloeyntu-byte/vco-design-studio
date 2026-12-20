@@ -4,7 +4,7 @@ import json
 import tkinter as tk
 from tkinter import ttk
 
-from . import array_scaling, generator, ideal_passive, modules
+from . import array_scaling, generator, ideal_passive, modules, tailres
 from .common import format_number
 
 
@@ -47,6 +47,7 @@ class ArrayPanel:
         self.l_h = tk.StringVar()
         self.q = tk.StringVar(value=str(ideal_passive.DEFAULT_Q))
         self.cap_note = tk.StringVar()
+        self.tail_note = tk.StringVar()
 
         array = ttk.LabelFrame(parent, text='Tuning array units', padding=8)
         array.pack(fill='x', pady=4)
@@ -71,8 +72,11 @@ class ArrayPanel:
         self.style_note = tk.StringVar()
         ttk.Label(array, textvariable=self.style_note, wraplength=318, style='Dim.TLabel').grid(
             row=6, column=0, columnspan=2, sticky='ew')
+        self.tail_detail = ttk.Label(array, textvariable=self.tail_note, wraplength=318, style='Dim.TLabel')
+        self.tail_detail.grid(row=7, column=0, columnspan=2, sticky='ew', pady=(4, 0))
+        self.tail_detail.grid_remove()
         ttk.Label(array, textvariable=self.cap_note, wraplength=318, style='Dim.TLabel').grid(
-            row=7, column=0, columnspan=2, sticky='ew', pady=(4, 0))
+            row=8, column=0, columnspan=2, sticky='ew', pady=(4, 0))
 
         passive = ttk.LabelFrame(parent, text='Ideal passive configuration', padding=8)
         passive.pack(fill='x', pady=4)
@@ -151,7 +155,7 @@ class ArrayPanel:
         # Use the canonical bank subcircuit and pin names for both naming versions.
         return generator.make_graph(dict(project, naming='v1'))
 
-    def _estimate(self, project):
+    def _estimate(self, project, realized=None):
         key = json.dumps(project, sort_keys=True)
         if key == self.analysis[0]:
             return self.analysis[1]
@@ -159,7 +163,7 @@ class ArrayPanel:
         if project.get('array_scaling'):
             base = {k: value for k, value in project.items() if k != 'array_scaling'}
             reference, _, _ = self._baseline(base)
-            graph, resolved = self._graph(project)
+            graph, resolved = realized or self._graph(project)
         else:
             graph, resolved, _ = self._baseline(project)
         result = ideal_passive.estimate(graph, resolved, reference)
@@ -175,6 +179,7 @@ class ArrayPanel:
 
     def refresh(self):
         self.cancel_refresh()
+        self.tail_detail.grid_remove()
         if not self.app.binding.get('roles'):
             self._show_rows({})
             self.style_note.set('')
@@ -182,15 +187,20 @@ class ArrayPanel:
             return
         try:
             project = self.app.collect_project(include_ideal=False, include_scaling=False)
-            _, _, rows = self._baseline(project)
+            base_graph, base_project, rows = self._baseline(project)
             self._show_rows(rows)
         except (ValueError, KeyError, OSError, ArithmeticError) as error:
             self.cap_note.set('Array preview unavailable. ' + str(error))
             return
         try:
             self.collect(project, include_ideal=False)
-            estimate = self._estimate(project)
+            graph, resolved = self._graph(project) if project.get('array_scaling') else (base_graph, base_project)
+            self._show_tail(graph, resolved['binding'])
+            estimate = self._estimate(project, (graph, resolved))
         except (ValueError, KeyError, OSError, ArithmeticError) as error:
+            if base_graph.get('tail_r') and not self.tail_detail.winfo_manager():
+                self.tail_note.set('Tail estimate unavailable. ' + str(error))
+                self.tail_detail.grid()
             self.cap_note.set('Capacitance estimate unavailable. ' + str(error))
             if not self.manual_l:
                 self._show_l('')
@@ -206,6 +216,33 @@ class ArrayPanel:
                      (' + '.join(parts), estimate['total_f'] * 1e15, estimate['frequency_hz'] / 1e9))
         lines.append('Arrays off the tank (e.g. tail node) are not counted; active-device parasitics are excluded.')
         self.cap_note.set('\n'.join(lines))
+
+    def _show_tail(self, graph, binding):
+        bank = tailres.estimate(graph, binding)
+        if not bank:
+            return
+        lines = []
+        sides = graph['tail_r']['sides']
+        cells = {cell['name']: cell for cell in graph['subcircuits']}
+        bit_zero = {side: array_scaling.device_options(
+            cells[data['cell']]['instances'][0], binding, 'res', tailres.MODULE) for side, data in sides.items()}
+        different_units = len(bit_zero) > 1 and bit_zero['n'] != bit_zero['p']
+        for side, values in bank.items():
+            lsb = values['lsb_ohm']
+            label = side.upper()
+            if lsb is None:
+                lines.append(label + ' side · resistance unavailable')
+                continue
+            lines.append('%s side · LSB %.4g Ω (%s)' % (label, lsb, ', '.join(values['sources'])))
+            if different_units:
+                lines.append('Bit 0: ' + ', '.join('%s=%s' % (name, format_number(value))
+                                                  for name, value in bit_zero[side].values()))
+            code_values = ['%d: %s' % (code, '—' if value is None else '%.4g' % value)
+                           for code, value in enumerate(values['code_ohm'])]
+            lines.extend('   '.join(code_values[start:start + 4]) for start in (0, 4))
+        lines.append('Code resistance in Ω, estimated with switch on-resistance.')
+        self.tail_note.set('\n'.join(lines))
+        self.tail_detail.grid()
 
     def _show_l(self, value):
         self.quiet = True
@@ -240,6 +277,23 @@ class ArrayPanel:
                         description = 'Parallel copies'
                 default = choices.get(param)
                 rows[key] = (info['style'], default, description, choices)
+        tail = graph.get('tail_r')
+        if tail:
+            module = array_scaling.module_for('tail')
+            for data in tail['sides'].values():
+                for inst in parts[data['cell']]['instances']:
+                    slot = modules.slot_for(module, inst['role'])
+                    if slot is None or (module, slot) in rows:
+                        continue
+                    choices = array_scaling.device_options(inst, project['binding'], slot, module)
+                    if slot == 'res':
+                        default = next((choices[key] for key in ('r', 'l', 'w', 'segments', 'm', 'parallel')
+                                        if key in choices), None)
+                        desc = 'Series copies; r, l or segments can carry bit weight'
+                    else:
+                        default = next(iter(choices.values()), None)
+                        desc = 'Uniform in Auto; explicit sizing follows bit weight'
+                    rows[module, slot] = (tail['style'], default, desc, choices)
         return rows
 
     def _show_rows(self, rows):
@@ -257,7 +311,7 @@ class ArrayPanel:
             module, slot = key
             style, default, description, choices = data
             if module != last_module:
-                label = 'Main' if module == 'array' else 'Auxiliary'
+                label = {'array': 'Main', 'aux_array': 'Auxiliary', tailres.MODULE: 'Tail resistor array'}[module]
                 ttk.Label(self.devices, text=label + ' · ' + STYLE_LABELS.get(style, style),
                           style='Dim.TLabel').grid(row=line, column=0, columnspan=3, sticky='w', pady=(3, 0))
                 line += 1
@@ -271,7 +325,8 @@ class ArrayPanel:
                 labels[chosen] = param
             selection = tk.StringVar(value=chosen)
             value = tk.StringVar(value=stored if param else format_number(unit))
-            ttk.Label(self.devices, text=SLOT_LABELS[slot]).grid(row=line, column=0, sticky='w', padx=(0, 4))
+            label = 'Tail resistor' if module == tailres.MODULE and slot == 'res' else SLOT_LABELS[slot]
+            ttk.Label(self.devices, text=label).grid(row=line, column=0, sticky='w', padx=(0, 4))
             box = ttk.Combobox(self.devices, textvariable=selection, values=[auto, *labels], width=13, state='readonly')
             box.grid(row=line, column=1, sticky='ew')
             entry = ttk.Entry(self.devices, textvariable=value, width=9)
@@ -287,10 +342,12 @@ class ArrayPanel:
         if styles == {'replicate'}:
             self.style_note.set('Bit k uses 2^k identical units. Values are per device.')
         else:
-            descriptions = [SLOT_LABELS[key[1]] + ': ' + row[2].lower()
-                            for key, row in rows.items() if row[0] != 'replicate']
-            details = '. '.join(dict.fromkeys(descriptions))
-            self.style_note.set(details + '. Values are for bit 0.')
+            descriptions = [SLOT_LABELS[key[1]] + ': ' + row[2].lower() for key, row in rows.items()
+                            if row[0] != 'replicate' and key[0] != tailres.MODULE]
+            if (tailres.MODULE, 'res') in rows:
+                descriptions.append('Tail: series copies and uniform switches in Auto')
+            descriptions.append('Values are for bit 0')
+            self.style_note.set('. '.join(dict.fromkeys(descriptions)) + '.')
 
     def _select(self, key):
         row = self.rows[key]

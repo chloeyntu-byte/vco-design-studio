@@ -736,13 +736,16 @@
             "r",
             "res",
             "resistance",
-            "rtot"
+            "rval",
+            "rtot",
+            "totalresistance"
           ],
           "regex": [
-            "^r(es(istance)?|tot)?$"
+            "^r(es(istance)?|tot|val)?$"
           ],
           "prompt": [
-            "resistance"
+            "resistance",
+            "total resistance"
           ],
           "unit": [
             "resistance"

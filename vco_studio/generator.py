@@ -809,6 +809,7 @@ def make_graph(project):
         rec={};mom_banks(g,cells,p['binding'],styles,rec,unit=capacitor_unit(p),explicit_caps=explicit_caps);g['bank_caps']=rec['bank_caps']
     elif capacitor_unit(p) is not None:
         raise ValueError('capacitor_unit sets the MOM bank unit: it needs capacitor.array = mom (and a binding with fabrication.mom)')
+    tail_scaling = scaling.pop('tail_array', {})
     array_scaling.apply(g,p['binding'],scaling,sw_unit)
     ideal_passive.apply(g,p)
     _bank_switch_and_supply(p,g,graphs,par,migration)
@@ -825,7 +826,7 @@ def make_graph(project):
         g['hierarchy'] = 'split'
     # switched tail-resistor array of a self-biased core (tailres.py; absent option = the old circuit and graph_hash)
     from . import tailres
-    tailres.apply(g,p,par,naming.bit_name)
+    tailres.apply(g,p,par,naming.bit_name,tail_scaling)
     g['migration']=migration
     # manufacturable devices (fabrication.py): ideal fixed caps -> PDK MIM, optional DECAP module, PDK grid snap;
     # one set of numbers for the Spectre netlist, the native schematic / CDL and the layout (docs/SCHEMATIC.md)

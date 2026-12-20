@@ -6,7 +6,7 @@ library. docs/BINDINGS.md "Devices by module"."""
 import tkinter as tk
 from tkinter import ttk
 
-from . import modules
+from . import modules, tailres
 from . import fieldwork_tk as fw
 
 FIXED_IND = 'ideal: analogLib/ind (fixed) · structure: Passive structures…'
@@ -23,6 +23,10 @@ class DevicePanel:
         self.library = tk.StringVar()
         self.view = tk.StringVar(value='symbol')
         self.aux_separate = tk.BooleanVar(value=False)
+        self.tail_separate = tk.BooleanVar(value=False)
+        self.separate = {'aux_array': self.aux_separate, tailres.MODULE: self.tail_separate}
+        self.tail_sides = set()
+        self.tail_resistor = 'auto'
         self._quiet = False
         head = ttk.Frame(self.frame)
         head.pack(fill='x')
@@ -41,13 +45,14 @@ class DevicePanel:
             if not m.get('ui'):
                 continue
             self._group(m)
-        ind = ttk.Frame(self.frame)
+        ind = self.ind = ttk.Frame(self.frame)
         ind.pack(fill='x', pady=(6, 0))
         ttk.Label(ind, text='Inductor / transformer', style='Section.TLabel').pack(anchor='w')
         self.ind_label = ttk.Label(ind, text=FIXED_IND, wraplength=300, foreground=fw.DIM)
         self.ind_label.pack(anchor='w', padx=(10, 0))
         ttk.Label(self.frame, text=FIXED_RC, wraplength=300, foreground=fw.DIM).pack(anchor='w', pady=(4, 0))
         self._show_aux()
+        self.set_tail({}, {})
 
     # ------------------------------------------------------------------ layout
     def _group(self, m):
@@ -58,20 +63,27 @@ class DevicePanel:
         ttk.Label(title, text=m['label'], style='Section.TLabel').pack(side='left')
         body = ttk.Frame(box)
         body.pack(fill='x', padx=(10, 0))
-        self.groups[m['id']] = {'frame': box, 'body': body}
+        module = m['id']
+        self.groups[module] = {'frame': box, 'body': body}
         if m.get('fallback'):
             # the check box first: packed after the note it was pushed out of the narrow side panel
-            ttk.Checkbutton(title, text='separate', variable=self.aux_separate,
-                            command=self._aux_toggled).pack(side='right')
-            self.groups[m['id']]['same'] = ttk.Label(title, text='· same as main array', foreground=fw.DIM)
-            self.groups[m['id']]['same'].pack(side='left', padx=4)
+            ttk.Checkbutton(title, text='separate', variable=self.separate[module],
+                            command=lambda: self._toggle_devices(module)).pack(side='right')
+            same = ttk.Label(title, text='· same as main array', foreground=fw.DIM)
+            if module == tailres.MODULE:
+                same.pack(anchor='w')
+            else:
+                same.pack(side='left', padx=4)
+            self.groups[module]['same'] = same
         labels = {s: lab for s, _r, lab in m['slots']}
         for i, slot in enumerate(m.get('ui_slots') or [s for s, _r, _l in m['slots']]):
-            ttk.Label(body, text=labels[slot]).grid(row=i, column=0, sticky='w', pady=2)
+            label = ttk.Label(body, text=labels[slot])
+            label.grid(row=i, column=0, sticky='w', pady=2)
             var = tk.StringVar()
             cbox = ttk.Combobox(body, textvariable=var, width=18)
             cbox.grid(row=i, column=1, sticky='ew', padx=4, pady=2)
-            row = {'cell': var, 'box': cbox, 'vt': None, 'vtbox': None, 'role': modules.slot_role(m['id'], slot)}
+            row = {'cell': var, 'box': cbox, 'vt': None, 'vtbox': None, 'role': modules.slot_role(m['id'], slot),
+                   'label': label}
             if row['role'] in ('nmos', 'pmos'):
                 vt = tk.StringVar()
                 vbox = ttk.Combobox(body, textvariable=vt, width=5, state='readonly')
@@ -82,27 +94,67 @@ class DevicePanel:
             self.rows[(m['id'], slot)] = row
         body.columnconfigure(1, weight=1)
 
-    def _show_aux(self):
-        g = self.groups.get('aux_array')
-        if not g:
-            return
-        if self.aux_separate.get():
+    def set_tail(self, attachment, config):
+        self.tail_sides = {side for side in ('n', 'p') if config and not attachment.get('refused') and side in attachment}
+        self.tail_resistor = config.get('resistor', 'auto') if isinstance(config, dict) else 'auto'
+        group = self.groups[tailres.MODULE]
+        if self.tail_sides:
+            group['frame'].pack(fill='x', pady=(6, 0), before=self.ind)
+            for side, slot in (('n', 'switch'), ('p', 'switch_p')):
+                row = self.rows[(tailres.MODULE, slot)]
+                for key in ('label', 'box', 'vtbox'):
+                    if side in self.tail_sides:
+                        row[key].grid()
+                    else:
+                        row[key].grid_remove()
+        else:
+            group['frame'].pack_forget()
+        self._show_devices(tailres.MODULE)
+
+    def _show_devices(self, module):
+        g = self.groups[module]
+        if self.separate[module].get():
             g['same'].configure(text='· own devices')
             g['body'].pack(fill='x', padx=(10, 0))
         else:
-            g['same'].configure(text='· same as main array')
+            text = '· same as main array'
+            if module == tailres.MODULE:
+                key, _ = tailres.resistor_binding(self.app.binding, self.tail_resistor)
+                if key == 'res_tail':
+                    text = '· main switches, dedicated resistor'
+            g['same'].configure(text=text)
             g['body'].pack_forget()
 
+    def _show_aux(self):
+        self._show_devices('aux_array')
+
     def _aux_toggled(self):
-        if self.aux_separate.get():
+        self._toggle_devices('aux_array')
+
+    def _toggle_devices(self, module):
+        if self.separate[module].get():
             self._quiet = True
             try:
-                for slot in ('switch', 'cap', 'res'):
-                    if ('aux_array', slot) in self.rows and not self.rows[('aux_array', slot)]['cell'].get():
-                        self.rows[('aux_array', slot)]['cell'].set(self.rows[('array', slot)]['cell'].get())
+                for (m, slot), row in self.rows.items():
+                    if m != module:
+                        continue
+                    # An unseparated tail follows the current main rows.
+                    parent = self.rows.get(('array', slot)) or self.rows.get(('gm', modules.slot_role(module, slot)))
+                    if module == tailres.MODULE and slot == 'res':
+                        key, device = tailres.resistor_binding(self.app.binding, self.tail_resistor)
+                        if key == 'res_tail':
+                            row['cell'].set(self._text(device))
+                            continue
+                    if module == tailres.MODULE and slot == 'switch_p':
+                        source, device = modules.module_entry(self.app.binding, 'array', slot)
+                        if source:
+                            row['cell'].set(self._text(device))
+                            continue
+                    if parent and (module == tailres.MODULE or not row['cell'].get()):
+                        row['cell'].set(parent['cell'].get())
             finally:
                 self._quiet = False
-        self._show_aux()
+        self._show_devices(module)
         self._dirty()
 
     # ------------------------------------------------------------------ values
@@ -166,12 +218,14 @@ class DevicePanel:
         try:
             for row in self.rows.values():
                 row['cell'].set('')
-            self.aux_separate.set(False)
+            for flag in self.separate.values():
+                flag.set(False)
         finally:
             self._quiet = False
         self._show_aux()
+        self._show_devices(tailres.MODULE)
 
-    def fill(self, per_module, library=None, aux_separate=None):
+    def fill(self, per_module, library=None, aux_separate=None, tail_separate=None):
         """Set the rows from {module: {slot: cell | {library, cell, view}}} (a missing aux array = the main array)."""
         self._quiet = True
         try:
@@ -179,14 +233,17 @@ class DevicePanel:
                 self.library.set(library)
             for (module, slot), row in self.rows.items():
                 value = (per_module.get(module) or {}).get(slot)
-                if value is None and module == 'aux_array':
+                if value is None and module in self.separate:
                     value = (per_module.get('array') or {}).get(slot)
                 row['cell'].set(self._text(value))
             if aux_separate is not None:
                 self.aux_separate.set(bool(aux_separate))
+            if tail_separate is not None:
+                self.tail_separate.set(bool(tail_separate))
         finally:
             self._quiet = False
         self._show_aux()
+        self._show_devices(tailres.MODULE)
 
     def _text(self, value):
         if not value:
@@ -211,8 +268,11 @@ class DevicePanel:
         finally:
             self._quiet = False
         per = {m: {s: e for s, e in slots.items() if e.get('cell')} for m, slots in modules.choices(binding).items()}
-        aux = bool(((binding.get('module_roles') or {}).get('aux_array')))
-        self.fill(per, aux_separate=aux)
+        own = binding.get('module_roles') or {}
+        key, device = tailres.resistor_binding(binding, self.tail_resistor)
+        if key == 'res_tail' and device:
+            per[tailres.MODULE]['res'] = device
+        self.fill(per, aux_separate=bool(own.get('aux_array')), tail_separate=bool(own.get(tailres.MODULE)))
 
     def selection(self, key):
         """{library, cell, view} of a row, or None when empty."""
@@ -232,7 +292,20 @@ class DevicePanel:
         ideal analogLib inductor."""
         per = self.per_module()
         out = dict(modules.global_roles(per))
-        for module, slots in modules.module_overrides(per, self.aux_separate.get()).items():
+        inherited = {}
+        # The legacy dedicated resistor and an explicit main PMOS switch may be absent from the main rows.
+        key, device = tailres.resistor_binding({'roles': self.app.binding.get('roles', {})}, self.tail_resistor)
+        if key == 'res_tail':
+            inherited['res'] = {k: device.get(k, 'symbol' if k == 'view' else '') for k in ('library', 'cell', 'view')}
+        source, device = modules.module_entry(self.app.binding, 'array', 'switch_p')
+        if source:
+            inherited['switch_p'] = {k: device.get(k, 'symbol' if k == 'view' else '') for k in ('library', 'cell', 'view')}
+        for module, slots in modules.module_overrides(
+                per, self.aux_separate.get(), bool(self.tail_sides) and self.tail_separate.get(),
+                {tailres.MODULE: inherited}).items():
             for slot, sel in slots.items():
+                if module == tailres.MODULE and ((slot == 'switch' and 'n' not in self.tail_sides)
+                                                or (slot == 'switch_p' and 'p' not in self.tail_sides)):
+                    continue
                 out['%s@%s' % (slot, module)] = sel
         return out

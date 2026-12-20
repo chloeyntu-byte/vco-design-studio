@@ -406,8 +406,14 @@ class StudioApp:
         if not self._loading:
             self.revision += 1
             self._schedule_circuit(300)     # the draft graph follows the inputs (debounced; Redraw redraws now)
+            if hasattr(self, 'device_rows'):
+                self._update_tail_devices()
             if hasattr(self, 'array_panel'):
                 self.array_panel.schedule()
+
+    def _update_tail_devices(self):
+        attachment = (self.current_variant.get('design_recipe') or {}).get('tail_r') or {}
+        self.device_rows.set_tail(attachment, self.extra_project.get('tail_r'))
 
     def _models_changed(self, _event=None):
         if self.model_text.edit_modified():
@@ -454,6 +460,7 @@ class StudioApp:
         if selection:
             self.extra_project['magnetics'] = copy.deepcopy(selection)
         else:
+            self.extra_project.pop('tail_r', None)
             self.extra_project.pop('magnetics', None)
         self._update_passive_summary()
         self._changed()
@@ -787,6 +794,7 @@ class StudioApp:
             self.bank_style.set(BANK_STYLE_PER_REGISTER if isinstance(style, dict) else style or LEGACY_BANK_STYLE)
             for key, var in self.array_vars.items():
                 var.set(str(switch.get(key, cap.get(key, ''))))
+            self._update_tail_devices()
             self._apply_binding(project.get('binding', self.binding))
             if 'vdd' not in project.get('parameters', {}) and 'vdd' in self.extra_parameters:
                 vdd = self._binding_vdd()
@@ -909,9 +917,11 @@ class StudioApp:
         if not roles:
             self._error(ValueError('Choose at least one device before resolving CDF'))
             return
+        tail_sides = self.device_rows.tail_sides
+        tail_slots = {'res'} | {'switch' if side == 'n' else 'switch_p' for side in tail_sides} if tail_sides else ()
         self._start('Resolve terminals and CDF',
                     lambda cancel, log: worklib.resolve_devices(rec, dict(self.binding, model_includes=includes),
-                                                               roles, pdk.load_profile(), cancel),
+                                                               roles, pdk.load_profile(), cancel, tail_slots),
                     self._resolved_binding)
 
     def _resolved_binding(self, binding):
