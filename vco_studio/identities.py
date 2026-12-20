@@ -26,7 +26,7 @@ from .fabrication import identity_view
 _HOST_FIELDS = {'workspace', 'cds_lib', 'profile', 'identity', 'pdk', 'limits_source', 'provenance', 'qualification',
                 'status', 'unresolved', 'name', 'technology'}
 _ROLE_HOST_FIELDS = {'provenance', 'note', 'notes', 'source',
-                     'oppoint_device'}   # what the testbench saves (operating point path), never the design
+                     'oppoint_device', 'cdf_value'}
 
 
 def _is_program_model(path):

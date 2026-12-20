@@ -102,7 +102,7 @@ def _shorts(pairs):
     return root
 
 
-def _cell_capacitance(cell, devices, binding, cap_param):
+def _cell_capacitance(cell, devices, binding, cap_param, pdk_results=None):
     """Two-terminal equivalent with MOS channels shorted and bias resistor loading omitted."""
     import numpy as np
 
@@ -114,25 +114,30 @@ def _cell_capacitance(cell, devices, binding, cap_param):
     for inst in cell['instances']:
         if inst['role'] != 'cap':
             continue
-        vals = inst['parameters']
-        nominal, source = _cap_model(inst, binding)
-        reference = devices.get(inst['name'], devices.get(re.sub(r'_P\d+$', '', inst['name']), inst))
-        if cap_param == 'nf' and 'nf' in vals and not fabrication.native_capacitor(binding):
-            # A mapped count can be independent of the dimensions in the geometric estimate.
-            default = array_scaling.device_options(reference, binding, 'cap').get('nf', ('', vals['nf']))
-            nominal *= vals['nf'] / default[1]
+        from .cdfprobe import value_for
         device = binding.get('roles', {}).get(inst.get('binding_role') or inst['role'], {})
-        value, name = (None, None) if inst.get('ideal') else binding_capacitance(device)
-        if value is not None and 'c' not in vals:
-            ref, _ = _cap_model(reference, binding)
-            ratio = nominal / ref * reference['parameters'].get('m', 1)
-            nominal, source = value * ratio, 'Binding/CDF ' + name
-        elif 'c' in vals and not inst.get('ideal'):
-            cdf_name = device.get('parameter_map', {}).get('c')
-            if cdf_name:
-                source = 'Binding/CDF ' + cdf_name
-        elif source is None:
-            raise ValueError('No capacitance value or model for ' + inst['name'])
+        nominal, field = value_for(inst, device, pdk_results)
+        if field:
+            source = 'PDK ' + field
+        else:
+            vals = inst['parameters']
+            nominal, source = _cap_model(inst, binding)
+            reference = devices.get(inst['name'], devices.get(re.sub(r'_P\d+$', '', inst['name']), inst))
+            if cap_param == 'nf' and 'nf' in vals and not fabrication.native_capacitor(binding):
+                # A mapped count can be independent of the dimensions in the geometric estimate.
+                default = array_scaling.device_options(reference, binding, 'cap').get('nf', ('', vals['nf']))
+                nominal *= vals['nf'] / default[1]
+            value, name = (None, None) if inst.get('ideal') else binding_capacitance(device)
+            if value is not None and 'c' not in vals:
+                ref, _ = _cap_model(reference, binding)
+                ratio = nominal / ref * reference['parameters'].get('m', 1)
+                nominal, source = value * ratio, 'Binding/CDF ' + name
+            elif 'c' in vals and not inst.get('ideal'):
+                cdf_name = device.get('parameter_map', {}).get('c')
+                if cdf_name:
+                    source = 'Binding/CDF ' + cdf_name
+            elif source is None:
+                raise ValueError('No capacitance value or model for ' + inst['name'])
         a, b = root(inst['nodes']['p']), root(inst['nodes']['n'])
         if a != b:
             edges.append((a, b, nominal))
@@ -159,7 +164,7 @@ def frequency_hz(project):
     return 1e9 * array_scaling.positive(project['parameters']['frequency_guess_ghz'], 'Frequency guess (GHz)')
 
 
-def estimate(graph, project, reference=None):
+def estimate(graph, project, reference=None, pdk_results=None):
     """Per-bank LSB, all-on capacitance and LC seed from a graph with canonical names."""
     byname = {cell['name']: cell for cell in graph['subcircuits']}
     reference = reference or graph
@@ -174,14 +179,15 @@ def estimate(graph, project, reference=None):
         bank = byname['CT_R3_' + reg]
         counts = Counter(i['master'] for i in bank['instances'])
         cap_param, _ = overrides.get(array_scaling.module_for(reg), {}).get('cap', (None, None))
-        caps = [_cell_capacitance(byname[name], devices, binding, cap_param) for name in names]
+        caps = [_cell_capacitance(byname[name], devices, binding, cap_param, pdk_results) for name in names]
         banks[reg] = {'lsb_f': caps[0][0], 'sources': sorted(caps[0][1]),
+                      'all_on_sources': sorted(set().union(*(sources for _, sources in caps))),
                       'all_on_f': sum(counts[name] * cap for name, (cap, _) in zip(names, caps))}
     fixed = float(project.get('parameters', {}).get('fixed_parasitic_c_f',
                   (project.get('spec') or {}).get('fixed_parasitic_c_f', 0)))
     if not math.isfinite(fixed) or fixed < 0:
         raise ValueError('fixed_parasitic_c_f must be finite and nonnegative')
-    tank, fixed_caps = _tank_capacitance(graph, banks)
+    tank, fixed_caps = _tank_capacitance(graph, banks, binding, pdk_results)
     total = tank + fixed
     if not total > 0:
         raise ValueError('No tuning bank capacitance')
@@ -193,7 +199,7 @@ def estimate(graph, project, reference=None):
 _AC_GROUND = re.compile(r'^(VSS|VDD|VDDB|GND|gnd!|0|vdd!|vss!)$|^(VDD|VSS)_?\w*$', re.I)
 
 
-def _tank_capacitance(graph, banks):
+def _tank_capacitance(graph, banks, binding, pdk_results):
     """Differential capacitance across the main bank's P/N nets with every bank fully on: banks and fixed top-level
     capacitors are lumped between their nets, supplies are one AC ground, other nets float. Banks that do not load
     the main tank (e.g. a tail-node array) drop out by themselves."""
@@ -207,8 +213,14 @@ def _tank_capacitance(graph, banks):
         master = str(inst.get('master') or '')
         if master.startswith('CT_R3_') and master[6:] in banks:
             edges.append((net(inst['nodes']['P']), net(inst['nodes']['N']), banks[master[6:]]['all_on_f']))
-        elif inst['role'] == 'cap' and 'c' in inst.get('parameters', {}):
-            value = float(inst['parameters']['c']) * float(inst['parameters'].get('m', 1))
+        elif inst['role'] == 'cap':
+            from .cdfprobe import value_for
+            device = binding.get('roles', {}).get(inst.get('binding_role') or inst['role'], {})
+            value, _ = value_for(inst, device, pdk_results)
+            if value is None:
+                if 'c' not in inst['parameters']:
+                    continue
+                value = float(inst['parameters']['c']) * float(inst['parameters'].get('m', 1))
             a, b = net(inst['nodes']['p']), net(inst['nodes']['n'])
             edges.append((a, b, value))
             if {a, b} <= {net(p), net(n), 'AC_GND'} and a != b:

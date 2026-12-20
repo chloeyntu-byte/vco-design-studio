@@ -690,6 +690,10 @@ def resolve_devices(rec, binding, selections, profile, cancel_event=None, tail_s
     live = pdk.resolve_binding(rec['workspace'] if mapping.name == 'cds.lib' else mapping, selections,
                                model_includes=binding.get('model_includes') or [], profile=profile,
                                lock=pdk.site_lock(), cancel_event=cancel_event)
+    for key, entry in modules.entries(live):
+        old = modules.entry(binding, key)
+        if modules.same_master(old, entry) and old.get('native_derived'):
+            entry['native_derived'] = copy.deepcopy(old['native_derived'])
     live['roles']['ind'] = copy.deepcopy(modules.IDEAL_IND)
     if 'res_tail' in binding.get('roles', {}):
         live['roles']['res_tail'] = copy.deepcopy(binding['roles']['res_tail'])

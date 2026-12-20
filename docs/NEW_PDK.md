@@ -167,6 +167,28 @@ becomes fins:
 write `nfin` (fins per finger) and `nf` (fingers) and no width. A FinFET master without this rule stays unresolved
 with a message that says what to add. Roles without `fin` are untouched: their netlists are byte-identical to before.
 
+### CDF callbacks and value fields
+
+Native export writes parameters on the OA instance and runs the CDF form initialization, callbacks for the
+written parameters in CDF order, and the form completion procedure. The PDK can round or clamp geometry.
+The native receipt's `cdf_readback` lists requested and actual parameters, the R/C value field and its readback,
+and any failed callbacks for each PDK instance. Review `PDK limit` warnings in the Studio log. After adopting
+numeric corrections, generate again to apply them to the circuit files and native views. Adopted values are
+scoped to the matching source instance, device master, parameter mapping, and original request.
+The binding's `native_derived` rules apply to masters without callbacks.
+
+**Resolve terminals and CDF** records the observed CDF geometry names and the verified value field in each
+passive role's `cdf_value`. Identification uses CDF names, units and prompts. The scratch probe checks that
+perturbing the geometry changes the reported value. A device with a directly writable R/C value and no
+geometry can be verified by perturbing that value. If the PDK does not return a responsive field, the role
+records the geometry and an unverified value status.
+
+The Design page batches probes in a scratch library under the user runtime, using the same site lock as
+other Virtuoso workers. It caches results for the selected binding and instance sizing and shows an estimate
+while the probe runs or when Virtuoso or the value is unavailable. **PDK** identifies the CDF result.
+The capacitance calculation still treats the bank switches as shorts, and tail code resistance still uses
+estimated switch on-resistance.
+
 ## 4. Supply comes from the binding
 
 `pdkreg.supply(binding)` returns `nominal` (`vdd_nominal`), `max` (`vdd_max`), `default` (`pdk.vdd_default`, else

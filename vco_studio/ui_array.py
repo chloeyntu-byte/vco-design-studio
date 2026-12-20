@@ -1,10 +1,12 @@
 """Design controls for tuning bank sizing and ideal tank passives."""
 
 import json
+import queue
+import threading
 import tkinter as tk
 from tkinter import ttk
 
-from . import array_scaling, generator, ideal_passive, modules, tailres
+from . import array_scaling, cdfprobe, generator, ideal_passive, modules, pdk, tailres
 from .common import format_number
 
 
@@ -33,6 +35,17 @@ def _summary(slot, style, inst):
     return 'c', 'Capacitance'
 
 
+def _device_value(slot, value):
+    return '%.4g fF' % (value * 1e15) if slot == 'cap' else '%.4g Ω' % value
+
+
+def _source_label(sources):
+    pdk_sources = sorted(source for source in sources if source.startswith('PDK '))
+    if pdk_sources and len(pdk_sources) == len(sources):
+        return ' / '.join(pdk_sources)
+    return 'estimate' + (' · ' + ' / '.join(sorted(sources)) if sources else '')
+
+
 class ArrayPanel:
     def __init__(self, app, parent):
         self.app = app
@@ -42,6 +55,12 @@ class ArrayPanel:
         self.rows = {}
         self.baseline = (None, None, None, None)
         self.analysis = (None, None)
+        self.probe_cache = cdfprobe.ProbeCache()
+        self.probe_job = None
+        self.probe_poll = None
+        self.probe_cancel = None
+        self.probe_events = queue.SimpleQueue()
+        self.probe_closing = False
         self.manual_l = False
         self.style = tk.StringVar()
         self.l_h = tk.StringVar()
@@ -68,6 +87,7 @@ class ArrayPanel:
             ttk.Entry(array, textvariable=var, width=9).grid(row=row, column=1, sticky='e', padx=(4, 0))
             var.trace_add('write', lambda *_: app._changed())
         self.devices = ttk.Frame(array)
+        self.devices.bind('<Destroy>', lambda _event: self.stop_probes())
         self.devices.grid(row=5, column=0, columnspan=2, sticky='ew', pady=(4, 0))
         self.style_note = tk.StringVar()
         ttk.Label(array, textvariable=self.style_note, wraplength=318, style='Dim.TLabel').grid(
@@ -75,7 +95,7 @@ class ArrayPanel:
         self.tail_detail = ttk.Label(array, textvariable=self.tail_note, wraplength=318, style='Dim.TLabel')
         self.tail_detail.grid(row=7, column=0, columnspan=2, sticky='ew', pady=(4, 0))
         self.tail_detail.grid_remove()
-        ttk.Label(array, textvariable=self.cap_note, wraplength=318, style='Dim.TLabel').grid(
+        ttk.Label(array, textvariable=self.cap_note, wraplength=300, style='Dim.TLabel').grid(
             row=8, column=0, columnspan=2, sticky='ew', pady=(4, 0))
 
         passive = ttk.LabelFrame(parent, text='Ideal passive configuration', padding=8)
@@ -155,6 +175,102 @@ class ArrayPanel:
         # Use the canonical bank subcircuit and pin names for both naming versions.
         return generator.make_graph(dict(project, naming='v1'))
 
+    def stop_probes(self):
+        self.probe_closing = True
+        self.cancel_refresh()
+        if self.probe_poll is not None:
+            self.app.root.after_cancel(self.probe_poll)
+            self.probe_poll = None
+        if self.probe_cancel:
+            self.probe_cancel.set()
+        return self.probe_job is None or not self.probe_job.is_alive()
+
+    def _probe(self, graph, binding):
+        profile, identity = self._probe_profile(binding)
+        if self.probe_closing or not profile:
+            return
+        cases = dict(cdfprobe.requests_for_graph(graph, binding))
+        missing = {req: device for req, device in cases.items() if req not in self.probe_cache.values}
+        if not missing or self.probe_job is not None:
+            return
+        self.probe_cancel = cancel = threading.Event()
+        runtime = self.app.runtime / 'cdf-probe'
+
+        def work():
+            try:
+                values = cdfprobe.probe_many(binding, missing, profile=profile, runtime=runtime, cancel_event=cancel)
+                error = None
+            except Exception as exc:
+                values = dict.fromkeys(missing)
+                error = str(exc).splitlines()[0]
+            self.probe_events.put((identity, values, error))
+
+        self.probe_job = threading.Thread(target=work, name='vco-cdf-probe', daemon=True)
+        self.probe_job.start()
+        self.probe_poll = self.app.root.after(100, self._poll_probe)
+
+    def _probe_binding(self, project, binding):
+        library = project.get('work_library') or {}
+        mapping = library.get('cds_lib') or cdfprobe.workspace(binding) or project.get('workspace')
+        return dict(binding, cds_lib=str(pdk.workspace_mapping(mapping))) if mapping else binding
+
+    def _probe_profile(self, binding):
+        previous = self.probe_cache.identity
+        mapping = binding.get('cds_lib') or binding.get('workspace')
+        profile = (pdk.virtuoso_profile(fallback=binding.get('profile'))
+                   if mapping and pdk.workspace_mapping(mapping).is_file() else None)
+        identity = self.probe_cache.activate(binding, profile)
+        if identity != previous:
+            self.analysis = (None, None)
+        return profile, identity
+
+    def _poll_probe(self):
+        self.probe_poll = None
+        if self.probe_closing:
+            return
+        try:
+            identity, values, error = self.probe_events.get_nowait()
+        except queue.Empty:
+            self.probe_poll = self.app.root.after(100, self._poll_probe)
+            return
+        self.probe_job = None
+        if identity == self.probe_cache.identity:
+            self.probe_cache.values.update(values)
+            self.analysis = (None, None)
+            if error:
+                self.app._log('WARN', 'PDK value probe: ' + error)
+        self.schedule()
+
+    def _device_values(self, graph, binding):
+        cells = {cell['name']: cell for cell in graph['subcircuits']}
+        groups = {array_scaling.module_for(reg): cells[array_scaling.bank_cells(graph, reg)[0]]['instances']
+                  for reg in graph['bank_style']}
+        tail = (graph.get('tail_r') or {}).get('sides', {})
+        if tail:
+            groups[tailres.MODULE] = [inst for side in tail.values() for inst in cells[side['cell']]['instances']
+                                      if inst['name'].startswith('R0_')]
+        for (module, slot), row in self.rows.items():
+            text = ''
+            if slot in ('cap', 'res'):
+                insts = [inst for inst in groups.get(module, []) if inst['role'] == slot]
+                readings, estimates = [], []
+                for inst in insts:
+                    device = binding['roles'].get(inst.get('binding_role') or inst['role'], {})
+                    value, field = cdfprobe.value_for(inst, device, self.probe_cache.values)
+                    if field:
+                        readings.append('%s %s' % (field, _device_value(slot, value)))
+                    elif slot == 'res':
+                        nominal, _ = tailres._resistor_value(inst, device)
+                        if nominal is not None:
+                            estimates.append(_device_value(slot, nominal))
+                if readings:
+                    text = 'PDK ' + ', '.join(dict.fromkeys(readings))
+                if estimates:
+                    text += (' · ' if text else '') + ', '.join(dict.fromkeys(estimates)) + ' (estimate)'
+                elif not text and slot == 'cap' and insts:
+                    text = 'See array estimate'
+            row['readback'].set(text)
+
     def _estimate(self, project, realized=None):
         key = json.dumps(project, sort_keys=True)
         if key == self.analysis[0]:
@@ -166,7 +282,8 @@ class ArrayPanel:
             graph, resolved = realized or self._graph(project)
         else:
             graph, resolved, _ = self._baseline(project)
-        result = ideal_passive.estimate(graph, resolved, reference)
+        self._probe_profile(self._probe_binding(resolved, resolved['binding']))
+        result = ideal_passive.estimate(graph, resolved, reference, self.probe_cache.values)
         self.analysis = (key, result)
         return result
 
@@ -195,6 +312,8 @@ class ArrayPanel:
         try:
             self.collect(project, include_ideal=False)
             graph, resolved = self._graph(project) if project.get('array_scaling') else (base_graph, base_project)
+            self._probe(graph, self._probe_binding(resolved, resolved['binding']))
+            self._device_values(graph, resolved['binding'])
             self._show_tail(graph, resolved['binding'])
             estimate = self._estimate(project, (graph, resolved))
         except (ValueError, KeyError, OSError, ArithmeticError) as error:
@@ -207,7 +326,9 @@ class ArrayPanel:
             return
         if not self.manual_l:
             self._show_l(_nh(estimate['inductance_h']))
-        lines = ['%s LSB %.3g fF (%s)' % (name.capitalize(), bank['lsb_f'] * 1e15, ', '.join(bank['sources']))
+        lines = ['%s LSB %.3g fF (%s)\nAll on %.3g fF (%s)' %
+                 (name.capitalize(), bank['lsb_f'] * 1e15, _source_label(bank['sources']),
+                  bank['all_on_f'] * 1e15, _source_label(bank['all_on_sources']))
                  for name, bank in estimate['banks'].items()]
         fixed = estimate.get('fixed_caps_f') or {}
         parts = ['arrays'] + (['fixed ' + ', '.join(sorted(fixed))] if fixed else []) + \
@@ -218,7 +339,7 @@ class ArrayPanel:
         self.cap_note.set('\n'.join(lines))
 
     def _show_tail(self, graph, binding):
-        bank = tailres.estimate(graph, binding)
+        bank = tailres.estimate(graph, binding, self.probe_cache.values)
         if not bank:
             return
         lines = []
@@ -233,14 +354,15 @@ class ArrayPanel:
             if lsb is None:
                 lines.append(label + ' side · resistance unavailable')
                 continue
-            lines.append('%s side · LSB %.4g Ω (%s)' % (label, lsb, ', '.join(values['sources'])))
+            lines.append('%s side · LSB %.4g Ω (%s)' % (label, lsb, _source_label(values['lsb_sources'])))
             if different_units:
                 lines.append('Bit 0: ' + ', '.join('%s=%s' % (name, format_number(value))
                                                   for name, value in bit_zero[side].values()))
             code_values = ['%d: %s' % (code, '—' if value is None else '%.4g' % value)
                            for code, value in enumerate(values['code_ohm'])]
             lines.extend('   '.join(code_values[start:start + 4]) for start in (0, 4))
-        lines.append('Code resistance in Ω, estimated with switch on-resistance.')
+        lines.append('Code resistance in Ω with estimated switch on-resistance (%s).' %
+                     _source_label({source for values in bank.values() for source in values['sources']}))
         self.tail_note.set('\n'.join(lines))
         self.tail_detail.grid()
 
@@ -338,6 +460,11 @@ class ArrayPanel:
             box.bind('<<ComboboxSelected>>', lambda _event, key=key: self._select(key))
             value.trace_add('write', lambda *_, key=key: self._edit(key))
             line += 1
+            readback = self.rows[key]['readback'] = tk.StringVar()
+            if slot in ('res', 'cap'):
+                ttk.Label(self.devices, textvariable=readback, style='Dim.TLabel', wraplength=300).grid(
+                    row=line, column=1, columnspan=2, sticky='w')
+                line += 1
         styles = {item[0] for item in rows.values()}
         if styles == {'replicate'}:
             self.style_note.set('Bit k uses 2^k identical units. Values are per device.')

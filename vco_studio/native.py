@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from . import bank_device, pdkparams
+from . import bank_device, cdfprobe, pdkparams
 from .pdk import NativeWorkerError, ROOT, sq, run_skill, load_profile, inspect_masters, workspace_mapping
 
 IDEAL = {
@@ -24,20 +24,8 @@ IDEAL = {
 }
 
 
-def _model_prop(b):
-    """SKILL that sets an instance's CDF 'model' to the binding's model when the master's CDF default differs
-    (e.g. a MIM master whose CDF default model is a shielded variant while the binding and netlist use another).
-    Empty when not needed."""
-    cdf = b.get('provenance', {}).get('metadata', {}).get('cdf', {}) or {}
-    default = (cdf.get('model') or {}).get('default') if isinstance(cdf.get('model'), dict) else None
-    model = b.get('model')
-    if 'model' in cdf and model and default != model:
-        return 'dbReplaceProp(i "model" "string" %s)\n' % sq(model)
-    return ''
-
-
 def _derived_props(inst, b):
-    """SKILL for CDF fields the PDK callbacks derive from the written parameters (dbReplaceProp runs no callback):
+    """Fallback SKILL for masters without CDF callbacks:
     binding role 'native_derived' = {field: {'copy': param} | {'from': param, 'map': {value: text}} |
     {'product': [params]}}. Examples: a poly resistor's sumL/sumW (auCdl writes l/w from them), a MIM 'capacitor' text
     from mimflag, a MOS totalW = wr*nr."""
@@ -119,6 +107,43 @@ def _native_value(value, params):
     return value
 
 
+def _instance_writes(inst, device, parent_parameters, cell):
+    direct = inst['role'] == 'subckt' or inst.get('ideal') or inst['role'] in ('mutual', 'vsource', 'isource')
+    values = inst.get('parameters', {})
+    if not direct:
+        values = pdkparams.netlist_values(device, values)
+    writes = {}
+    for key, value in values.items():
+        actual = cdfprobe.actual_name(device, key)
+        if actual is None:
+            raise ValueError('Unmapped parameter %s for %s (%s)' % (key, inst['name'], device['cell']))
+        writes[actual] = _native_value(value, parent_parameters)
+    if direct:
+        return ''.join('dbReplaceProp(i %s "string" %s)\n' % (sq(name), sq(value))
+                       for name, value in writes.items())
+    writes.update(cdfprobe.model_write(device))
+    return cdfprobe.write_sequence(inst['role'], writes, cell, inst['name'],
+                                   fallback=_derived_props(inst, device))
+
+
+def _cdf_receipt(folder, graph, binding, mapping, receipt):
+    devices = {}
+    for g in _graphs(graph):
+        for inst in g['instances']:
+            if inst.get('ideal') or inst['role'] in ('subckt', 'mutual', 'vsource', 'isource'):
+                continue
+            device = role_binding(inst, binding)
+            source = inst.get('provenance', {}).get('cdf_source', [g['name'], inst['name']])
+            actual = {cdfprobe.actual_name(device, key): key for key in inst['parameters']}
+            # A synthesized fin count does not have a direct inverse to the requested finger width.
+            devices[mapping[g['name']], inst['name']] = device, source, actual
+    rows, warnings = cdfprobe.receipt(Path(folder) / 'cdf-readback.tsv', devices)
+    receipt['cdf_readback'] = rows
+    if warnings:
+        receipt['warnings'] = warnings
+    return {(row['cell'], row['instance']): row for row in rows}
+
+
 def build_script(graph, binding, target, folder):
     from .schematic_bus import drawing_graph, is_bus
 
@@ -128,7 +153,9 @@ def build_script(graph, binding, target, folder):
     mapping = {g['name']:(top if g is graph else top+'__'+_name(g['name'])) for g in graphs}
     libpath, existing = _target_library(target, folder)
     body = (ROOT/'native/helpers.il').read_text()
+    body += cdfprobe.helpers()
     body += _library_header(lib, libpath, list(mapping.values()), existing, target.get('overwrite'))
+    body += 'cdfOut=outfile(%s)\n' % sq(Path(folder) / 'cdf-readback.tsv')
     expected = []
     for g in graphs:
         cell = mapping[g['name']]
@@ -160,19 +187,7 @@ def build_script(graph, binding, target, folder):
                 net='gnd!' if net=='0' else net
                 body += 'vcoStub(cv i %s %s %s)\n' % (sq(actual),sq(net),'0.0625' if is_bus(net) else '0.0')
                 expected.append([cell,inst['name'],actual,net])
-            values=inst.get('parameters',{}) if inst['role']=='subckt' or inst.get('ideal') else pdkparams.netlist_values(b,inst.get('parameters',{}))
-            for key,value in values.items():
-                actual=b.get('parameter_map',{}).get(key)
-                if actual is None and key in b.get('provenance',{}).get('metadata',{}).get('cdf',{}):
-                    actual=key
-                if actual is None:
-                    # Never silently ignore a sizing/physical parameter.
-                    raise ValueError('Unmapped parameter '+key+' for '+inst['name']+' ('+b['cell']+')')
-                value=_native_value(value,g.get('parameters',{}) if g is not graph else {})
-                body += 'dbReplaceProp(i %s "string" %s)\n' % (sq(actual),sq(value))
-            if inst['role']!='subckt':
-                body += _model_prop(b)
-                if not inst.get('ideal'):body += _derived_props(inst,b)
+            body += _instance_writes(inst, b, g.get('parameters', {}) if g is not graph else {}, cell)
         for index,p in enumerate(g.get('ports',[])):
             direction=p.get('direction','inputOutput')
             if direction not in ('input','output','inputOutput'):
@@ -193,7 +208,7 @@ def build_script(graph, binding, target, folder):
                 _name(key)
                 body += 'cdfCreateParam(cdf ?name %s ?type "string" ?defValue %s ?parseAsCEL "yes" ?parseAsNumber "yes")\n' % (sq(key),sq(value))
             body += 'cdfSaveCDF(cdf)\n'
-    body += 'o=outfile(%s)\n' % sq(Path(folder)/'connectivity.tsv')
+    body += 'close(cdfOut)\no=outfile(%s)\n' % sq(Path(folder)/'connectivity.tsv')
     for g in graphs:
         cell=mapping[g['name']]
         body += 'cv=dbOpenCellViewByType(%s %s "schematic" "" "r")\nunless(cv error("Reopen failed"))\nforeach(inst cv~>instances foreach(it inst~>instTerms fprintf(o "NET\\t%%s\\t%%s\\t%%s\\t%%s\\n" %s inst~>name it~>name it~>net~>name)))\nforeach(term cv~>terminals fprintf(o "PORT\\t%%s\\t%%s\\t%%s\\n" %s term~>name term~>direction))\ndbClose(cv)\ncv=dbOpenCellViewByType(%s %s "symbol" "" "r")\nforeach(term cv~>terminals fprintf(o "SYMBOL\\t%%s\\t%%s\\t%%s\\n" %s term~>name term~>direction))\ndbClose(cv)\n' % (sq(lib),sq(cell),sq(cell),sq(cell),sq(lib),sq(cell),sq(cell))
@@ -261,6 +276,7 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None)
     try:
         Path(libpath).parent.mkdir(parents=True,exist_ok=True)
         receipt['build']=run_skill(workspace,body,folder/'build-worker',profile,cancel_event=cancel_event,timeout=600)
+        cdf_actual = _cdf_receipt(folder, drawing_graph(graph), binding, mapping, receipt)
         receipt['readback']=_verify_readback(folder,expected,drawing_graph(graph),mapping)
         listing, main_netlist = _netlist_layout(folder / 'netlist-worker', 'schematic', graph, binding,
                                                 target, libpath, profile, cancel_event)
@@ -271,7 +287,7 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None)
         if not files:
             raise RuntimeError('Native netlister returned without a readable netlist')
         receipt['netlists']=[{'path':str(p),'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in files]
-        receipt['netlist_verification']=verify_netlist(main_netlist,graph,binding,mapping)
+        receipt['netlist_verification']=verify_netlist(main_netlist,graph,binding,mapping,cdf_actual=cdf_actual)
         receipt['status']='verified'
         receipt['profile']=profile
         receipt['workspace_entry']=prepare_workspace(receipt,profile,folder/'workspace')
@@ -283,7 +299,7 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None)
     return receipt
 
 
-def verify_netlist(path, graph, binding, mapping, names=None, model_overrides=False):
+def verify_netlist(path, graph, binding, mapping, names=None, model_overrides=False, cdf_actual=None):
     """Compare native emitted devices, ordered nets, models and explicit values."""
     from .schematic import _evaluate, _resolve_env
     from .schematic_bus import electrical_graph, netlist_member
@@ -314,6 +330,7 @@ def verify_netlist(path, graph, binding, mapping, names=None, model_overrides=Fa
         from .names_table import cell_nets
         name_sets = cell_nets(names)
     total=0
+    cdf_actual = cdf_actual or {}
     top_env = _resolve_env(graph.get('parameters', {}), {})
     for g in _graphs(graph):
         cell=mapping[g['name']]
@@ -367,10 +384,23 @@ def verify_netlist(path, graph, binding, mapping, names=None, model_overrides=Fa
                 if wrapped:
                     param_map = wrapper.get('parameter_map', {})
                 transfer = pdkparams.netlist_values(b, bank_device.netlist_parameters(inst))
-                params={param_map.get(k,k):v for k,v in transfer.items()}
-                if wrapped and wrapper.get('resistance_parameter') and b.get('resistance_model') and {'l','w'} <= set(transfer):
-                    from .resistors import sheet_resistance
-                    params[wrapper['resistance_parameter']] = sheet_resistance(float(transfer['l']), float(transfer['w']), b['resistance_model'])
+                read = cdf_actual.get((cell, inst['name']), {})
+                changes = read.get('parameters', {})
+                params = {}
+                for key, value in transfer.items():
+                    change = changes.get(cdfprobe.actual_name(b, key), {})
+                    if change.get('changed') and change['actual'] is not None:
+                        value = change['actual']
+                    params[param_map.get(key, key)] = value
+                if wrapped and wrapper.get('resistance_parameter'):
+                    key = wrapper['resistance_parameter']
+                    cdf_name = wrapper.get('resistance_cdf') or key
+                    derived = read.get('derived_values', {}).get(cdf_name)
+                    if derived is not None and not read.get('callback_errors'):
+                        params[key] = derived
+                    elif b.get('resistance_model') and {'l','w'} <= set(transfer):
+                        from .resistors import sheet_resistance
+                        params[key] = sheet_resistance(float(transfer['l']), float(transfer['w']), b['resistance_model'])
             wanted=['0' if v=='gnd!' else v for v in wanted]
             if a['model']!=model or a['nets']!=wanted:
                 raise RuntimeError('Native netlist model/nets mismatch '+cell+'/'+inst['name']+': '+str(a))
@@ -382,7 +412,7 @@ def verify_netlist(path, graph, binding, mapping, names=None, model_overrides=Fa
                     lhs=_evaluate(rendered, actual_scope);rhs=_evaluate(value, scope)
                     equal=abs(lhs-rhs)<=max(abs(rhs)*1e-9,1e-30)
                 except (ValueError,TypeError,KeyError,SyntaxError):
-                    equal=str(value)==rendered
+                    equal=cdfprobe.equal(value, rendered)
                 if not equal:
                     raise RuntimeError('Native netlist parameter differs '+cell+'/'+inst['name']+'/'+key+': '+str(value)+' -> '+rendered)
             total+=1
@@ -969,7 +999,9 @@ def build_script_layout(packaged, layout, binding, target, folder):
     mapping = {g['name']: (top if g is packaged else top + '_' + _name(g['name'])) for g in graphs}
     libpath, existing = _target_library(target, folder)
     body = (ROOT / 'native/helpers.il').read_text()
+    body += cdfprobe.helpers()
     body += _library_header(lib, libpath, list(mapping.values()), existing, target.get('overwrite'))
+    body += 'cdfOut=outfile(%s)\n' % sq(Path(folder) / 'cdf-readback.tsv')
     body += 'iopinMaster=dbOpenCellViewByType("basic" "iopin" "symbol" "" "r")\n'
     expected = []
     # symbols first (any order: symbols reference no masters)
@@ -1005,20 +1037,7 @@ def build_script_layout(packaged, layout, binding, target, folder):
                 sq(b['library']), sq(b['cell']), sq(b.get('view', 'symbol')), sq(inst['name']), _pt(item['xy']), sq(item.get('orient', 'R0')))
             for key, net in nodes.items():
                 expected.append([cell, inst['name'], b['terminals'][key], 'gnd!' if net == '0' else net])
-            values = (inst.get('parameters', {}) if inst['role'] == 'subckt' or inst.get('ideal')
-                      else pdkparams.netlist_values(b, inst.get('parameters', {})))
-            for key, value in values.items():
-                actual = b.get('parameter_map', {}).get(key)
-                if actual is None and key in b.get('provenance', {}).get('metadata', {}).get('cdf', {}):
-                    actual = key
-                if actual is None:
-                    raise ValueError('Unmapped parameter ' + key + ' for ' + inst['name'] + ' (' + b['cell'] + ')')
-                value = _native_value(value, g.get('parameters', {}) if g is not packaged else {})
-                body += 'dbReplaceProp(i %s "string" %s)\n' % (sq(actual), sq(value))
-            if inst['role'] != 'subckt':
-                body += _model_prop(b)
-                if not inst.get('ideal'):
-                    body += _derived_props(inst, b)
+            body += _instance_writes(inst, b, g.get('parameters', {}) if g is not packaged else {}, cell)
         segs = []
         for w in lay['wires']:
             for a, c in zip(w['pts'], w['pts'][1:]):
@@ -1067,7 +1086,7 @@ def build_script_layout(packaged, layout, binding, target, folder):
                 _name(key)
                 body += 'cdfCreateParam(cdf ?name %s ?type "string" ?defValue %s ?parseAsCEL "yes" ?parseAsNumber "yes")\n' % (sq(key), sq(value))
             body += 'cdfSaveCDF(cdf)\n'
-    body += 'o=outfile(%s)\n' % sq(Path(folder) / 'connectivity.tsv')
+    body += 'close(cdfOut)\no=outfile(%s)\n' % sq(Path(folder) / 'connectivity.tsv')
     for g in graphs:
         cell = mapping[g['name']]
         view = 'schematic_ideal' if 'flux_inductor' in g or g.get('kind') == 'passive_top' else 'schematic'
@@ -1641,6 +1660,7 @@ def _export_layout(prep, target, folder, execute, cancel_event):
         Path(libpath).parent.mkdir(parents=True, exist_ok=True)
         receipt['build'] = run_skill(workspace, body, folder / 'build-worker', profile, cancel_event=cancel_event, timeout=900)
         from .schematic_bus import drawing_graph
+        cdf_actual = _cdf_receipt(folder, drawing_graph(packaged), binding, mapping, receipt)
         receipt['readback'] = _verify_readback(folder, expected, drawing_graph(packaged), mapping)
         rows = (folder / 'connectivity.tsv').read_text().splitlines()
         markers = [row for row in rows if row.startswith('MARKER\t')]
@@ -1795,7 +1815,7 @@ def _export_layout(prep, target, folder, execute, cancel_event):
                     _require_views(main_netlist, selected, flux_cells)
                 receipt['netlisting'] = listing
                 receipt['netlist_verification'] = verify_netlist(main_netlist, packaged, binding, mapping, names,
-                                                                 model_overrides=bool(prep.get('split')))
+                                                                 model_overrides=bool(prep.get('split')), cdf_actual=cdf_actual)
         if names['naming'] == 'v2' and any(r.get('cdl') for r in binding['roles'].values()):
             source_mapping = Path(receipt['netlisting']['folder']) / 'cds.lib'
             aucdl = _export_aucdl(folder / 'aucdl-worker', source_mapping, binding, packaged, names,
@@ -2029,6 +2049,10 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
             if decap is not None and decap != delivered_decap:
                 raise ValueError('Layout DECAP receipt differs from interface.active.decap')
             decap = delivered_decap
+        for cell in _graphs(graph):
+            for inst in cell['instances']:
+                provenance = inst.setdefault('provenance', {})
+                provenance['cdf_source'] = [cell['name'], inst['name']]
         prep = prepare(fam, var, graph=graph, binding=binding, magnetic_requests=requests, decap=decap,
                        split_interface=interface, logical_split_cell=target['cell'] if logical_split else None)
         if prep['split']:

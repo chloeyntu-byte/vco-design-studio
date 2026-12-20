@@ -741,7 +741,7 @@ def format_report(rep):
 # (limits from the model domain, cdl, resistance_model, native_derived, geometry_policy, notes) and is kept
 LIVE_ROLE_FIELDS = ('library', 'cell', 'view', 'model', 'terminals', 'netlist_terminal_order', 'parameter_map',
                     'netlist_parameter_map', 'netlist_defaults', 'defaults', 'provenance', 'bulk_terminal',
-                    'extra_terminals')
+                    'extra_terminals', 'cdf_value')
 # taken from the live CDF only when the base has none (a base seed value, e.g. the 12 kohm bias resistor, is engineered)
 LIVE_ROLE_DEFAULTS = ('seed_parameters', 'limits')
 

@@ -330,7 +330,7 @@ def _resistor_value(inst, device):
     return None, None
 
 
-def estimate(graph, binding):
+def estimate(graph, binding, pdk_results=None):
     """Per-side resistor LSB and series stack for codes 0–7, from the realized graph."""
     record = graph.get('tail_r')
     if not record:
@@ -341,18 +341,25 @@ def estimate(graph, binding):
     for side, data in record['sides'].items():
         resistances = [0.0] * len(segments(record['style']))
         bypass = [0.0] * len(resistances)
-        sources = set()
+        sources, lsb_sources = set(), set()
         for inst in cells[data['cell']]['instances']:
             role = inst['role']
             device = roles.get(inst.get('binding_role') or role, {})
             if role == 'res':
                 bit = int(inst['name'].split('_', 1)[0][1:])
-                ohms, source = _resistor_value(inst, device)
+                from .cdfprobe import value_for
+                ohms, field = value_for(inst, device, pdk_results)
+                if field:
+                    source = 'PDK ' + field
+                else:
+                    ohms, source = _resistor_value(inst, device)
                 if ohms is None:
                     resistances[bit] = None
                 elif resistances[bit] is not None:
                     resistances[bit] += ohms
                     sources.add(source)
+                    if bit == 0:
+                        lsb_sources.add(source)
             elif role in ('nmos', 'pmos'):
                 bit = int(inst['name'][3:])
                 params = inst['parameters']
@@ -366,7 +373,7 @@ def estimate(graph, binding):
             series = [None if r is None else r if bit else r * ron / (r + ron)
                       for r, ron, bit in zip(resistances, bypass, bits)]
             codes.append(None if None in series else sum(series))
-        result[side] = {'lsb_ohm': resistances[0], 'code_ohm': codes, 'sources': sorted(sources)}
+        result[side] = {'lsb_ohm': resistances[0], 'code_ohm': codes, 'sources': sorted(sources), 'lsb_sources': sorted(lsb_sources)}
     return result
 
 

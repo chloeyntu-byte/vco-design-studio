@@ -287,7 +287,7 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
     to ``module_roles``. Each master is read once however many keys use it. A 3-terminal capacitor or resistor records
     its substrate pin as ``bulk_terminal``; a MOS with more than four terminals records ``extra_terminals`` and stays
     unresolved until the user confirms them (modules.confirm_extra)."""
-    from . import modules
+    from . import cdfprobe, modules
     profile = load_profile(profile)
     unique, first = {}, {}
     for role, selection in roles.items():
@@ -299,6 +299,7 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
     metadata = inspect_masters(workspace, unique, profile, lock=lock, **options)
     mapping = workspace_mapping(workspace)
     result = {'schema':'vco.binding.v1', 'name':name, 'workspace':str(mapping.parent), 'cds_lib':str(mapping), 'technology':None, 'model_includes':model_includes or [], 'roles':{}, 'unresolved':[], 'profile':profile}
+    passive_entries = []
     for role, selection in roles.items():
         info = metadata[first[(selection.get('library'), selection.get('cell'), selection.get('view', 'symbol'))]]
         kind = modules.base_role(role)
@@ -397,6 +398,8 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
             if value is not None and str(value).strip() and not (isinstance(value,str) and ('Par(' in value or value in ('t','nil'))):
                 netdefaults[key]=value
         entry = dict(selection, view=selection.get('view','symbol'), model=model, terminals=terminals, netlist_terminal_order=netorder, seed_parameters=seed, netlist_defaults=netdefaults, parameter_map=parameter_map, netlist_parameter_map=netmap, defaults={key:value['default'] for key,value in params.items() if value['default'] is not None}, limits={}, provenance={'source':'live OA master / effective cell CDF', 'metadata':info}, parameter_recognition={'kind': rec['kind'], 'finfet': finfet, 'params': {k: {x: v[x] for x in ('cdf', 'netlist', 'confidence', 'confirm')} for k, v in rec['params'].items()}, 'review': review})
+        if kind in ('res', 'res_tail', 'cap'):
+            passive_entries.append(('cap' if kind == 'cap' else 'res', entry))
         if bulk:
             entry['bulk_terminal'] = bulk          # wired to the ground of the device's cell (modules.tie_terminals)
         if extra:
@@ -406,6 +409,7 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
             result.setdefault('module_roles', {}).setdefault(module, {})[slot] = entry
         else:
             result['roles'][role] = entry
+    cdfprobe.resolve_fields(result, passive_entries, profile, lock or 'site', cancel_event)
     _apply_profiles(result, model_includes is None)
     result['status'] = 'unresolved' if result['unresolved'] else 'resolved'
     result['identity'] = hashlib.sha256(json.dumps(result,sort_keys=True).encode()).hexdigest()

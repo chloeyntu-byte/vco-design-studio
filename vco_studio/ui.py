@@ -1213,7 +1213,10 @@ class StudioApp:
                 return dict(result, cancelled=True)
             except Exception as error:  # noqa: BLE001 - the generated files are already usable
                 log(str(error))
-                return dict(result, cancelled=cancel.is_set(), native_error=str(error).splitlines()[0])
+                records = output / 'native' / 'native-receipt.json'
+                failed = json.loads(records.read_text()) if records.is_file() else {}
+                return dict(result, native=failed, cancelled=cancel.is_set(),
+                            native_error=str(error).splitlines()[0])
             return dict(result, native=receipt)
 
         self._start('Circuit generation' + (' / native build' if not reason else ''), work, self._generated)
@@ -1226,6 +1229,9 @@ class StudioApp:
             self._show_circuit(self.generated_dir)
         self._set_text(self.artifacts, json.dumps(result, ensure_ascii=False, indent=2))
         self._log('INFO', 'Outputs: ' + str(self.generated_dir))
+        receipt = result.get('native', {})
+        for warning in receipt.get('warnings', ()):
+            self._log('WARN', warning)
         if result.get('cancelled'):
             self.status.set('Cancelled remaining stages; generated files retained')
         elif result.get('native_skipped'):
@@ -1236,6 +1242,28 @@ class StudioApp:
             self.status.set('Native connectivity and netlist verified; performance unqualified')
         else:
             self.status.set('Circuit files generated · inspect the native build receipt')
+
+        if not result.get('cancelled'):
+            from .cdfprobe import adoptable, equal
+            edits = adoptable(receipt.get('cdf_readback', []))
+            if edits:
+                count = sum(len(item['parameters']) for item in edits.values())
+                if messagebox.askyesno(
+                        'Adopt PDK values',
+                        'Use %d PDK-adjusted numeric values in the current project? See the log for details. '
+                        'Generate again to export the updated design.' % count, parent=self.root):
+                    overrides = self.extra_project.setdefault('cdf_parameter_overrides', {})
+                    for path, record in edits.items():
+                        old = overrides.get(path, {})
+                        if old.get('master') == record['master']:
+                            for key, pair in record['parameters'].items():
+                                previous = old['parameters'].get(key, {})
+                                if previous and equal(previous['actual'], pair['requested']):
+                                    pair['requested'] = previous['requested']
+                            record['parameters'] = dict(old['parameters'], **record['parameters'])
+                        overrides[path] = record
+                    self._changed()
+                    self.status.set('PDK values adopted · generate the updated design')
 
     def run_tool(self, tool):
         if tool == 'tbgen':
@@ -1405,6 +1433,9 @@ class StudioApp:
                         self.status.set('Cancelled; task returned' if self.cancel_event.is_set() else 'Task returned; inspect its receipt')
                         if revision != self.revision:
                             self._log('WARN', 'Inputs changed while running; receipt retained without applying stale results.')
+                            if isinstance(result, dict):
+                                for warning in result.get('native', {}).get('warnings', ()):
+                                    self._log('WARN', warning)
                             self._set_text(self.artifacts, json.dumps(result, ensure_ascii=False, indent=2))
                         else:
                             try:
@@ -1505,6 +1536,9 @@ class StudioApp:
         if self.busy:
             self.cancel()
             self._log('WARN', 'Wait for cancellation before closing.')
+            return
+        if not self.array_panel.stop_probes():
+            self.root.after(100, self.close)
             return
         self.root.destroy()
 

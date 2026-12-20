@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Native export runs PDK CDF callbacks and records the requested and actual instance dimensions, R/C values, and
+  callback errors. Review changed values in the Studio log and adopt them into the project when applicable.
+- The Design page uses background PDK value probes for tuning capacitor LSB and all-on capacitance, tail
+  resistor codes, and device parameter previews. Values stay marked as estimates while a probe is unavailable.
+
 - Bind the tail resistor array's bypass switches and resistor independently. Edit its bit-zero sizing and
   per-bit scaling from the Design page, and see the estimated resistor LSB and all eight code resistances
   for each tail side.

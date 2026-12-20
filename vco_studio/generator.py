@@ -834,6 +834,9 @@ def make_graph(project):
     resistors.record_geometry_targets(g,p['binding'])
     g['fabrication']=_fabricate(g,p,p['binding'])
     bank_device.add_cdf_geometry(g, p['binding'])
+    if p.get('cdf_parameter_overrides'):
+        from .cdfprobe import apply_adopted
+        apply_adopted(g, p['binding'], p['cdf_parameter_overrides'])
     # terminals a device has and the template does not wire: a 3-terminal passive's substrate on its cell's ground,
     # confirmed extra MOS terminals (modules.tie_terminals); nothing for 2-terminal passives and 4-terminal MOS
     _modules.tie_terminals(g,p['binding'])
