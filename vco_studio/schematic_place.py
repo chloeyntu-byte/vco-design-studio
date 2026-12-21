@@ -314,11 +314,14 @@ def place(cell, binding, geo, shapes, role, masters, floating=()):
         lay['instances'].append(item)
         for term, point in item['pins'].items():
             if (name, term) not in floating:
-                reach = bbox
-                if role == 'active_top' and inst['role'] == 'cap':
-                    # a fixed capacitor across the axis: its net names sit clear of the symbol body
-                    reach = (bbox[0] - .5, bbox[1], bbox[2] + .5, bbox[3])
-                sites[str(inst['nodes'][term])].append((point, _pin_escapes(point, reach), name))
+                escapes = _pin_escapes(point, bbox)
+                if role == 'active_top' and inst['role'] == 'cap' and term in ('p', 'n'):
+                    # a fixed capacitor across the axis: straight out sideways, its net name clear of the body
+                    other = item['pins']['n' if term == 'p' else 'p']
+                    out = (sch.snap(bbox[0] - .8125), point[1]) if point[0] < other[0] else \
+                        (sch.snap(bbox[2] + .8125), point[1])
+                    escapes = [out] + escapes
+                sites[str(inst['nodes'][term])].append((point, escapes, name))
 
     left = min([b[0] for b in boxes.values()] or [0]) - 3
     right = max([b[2] for b in boxes.values()] or [0]) + 3
