@@ -48,9 +48,12 @@ Device binding page, **Work library** panel:
 - Once the PDK is locked, the Studio discovers the libraries and cells of the workspace in the background (a
   read-only Virtuoso batch, no busy state) and fills the device rows' library and cell lists; nothing to click. The
   result is cached per PDK and `cds.lib` in `~/.vco-design-studio/device-discovery/` (`VCO_USER_STATE`), so later
-  windows use it at once. **Re-discover devices of the workspace** (folded **Library and PDK detection**) runs it
-  again, for example after adding cells to a library. A failed discovery is a log line; the rows keep the
-  technology library's own cells.
+  windows, and a reopened project whose PDK is locked, use it at once. The cache holds while the effective library
+  mapping is unchanged (`cds.lib`, every file of its INCLUDE chain and the libraries they resolve to); an edit of
+  any of them discovers again. **Re-discover devices of the workspace** (folded **Library and PDK detection**) runs
+  it again, for example after adding cells to a library; clicks while it runs attach to the running discovery. The
+  wait for the site `sim_lock_command` is bounded, and closing the window stops the discovery and its Virtuoso
+  child. A failed discovery is a log line; the rows keep the technology library's own cells.
 - The work-library summary and status bar show progress and review items. A file picker opens for missing models.
   The folded **Registered PDK** chooser can override the match after confirmation.
 

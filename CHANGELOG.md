@@ -5,6 +5,13 @@
 - Device discovery runs by itself once the work library locks the PDK: a read-only Virtuoso batch in the background
   fills the device rows' library and cell lists, cached per PDK and `cds.lib` (`~/.vco-design-studio/device-discovery/`).
   The button, in the folded Library and PDK detection section, is now **Re-discover devices of the workspace**.
+  One background worker per PDK and `cds.lib`: repeated clicks attach to the running one, a discovery for another
+  work library cancels the earlier one, at most two live at once, and the wait for the site `sim_lock_command` is
+  bounded (15 min). Closing the window cancels it and kills the Virtuoso child's process group (also at interpreter
+  exit), so no background Virtuoso outlives the Studio. Reopening a project whose PDK is locked starts the discovery
+  too. The cache is valid only while the effective library mapping is unchanged: a fingerprint of `cds.lib` and every
+  file of its INCLUDE chain (contents, size, mtime) and the libraries they resolve to, so an in-place edit of
+  `cds.lib` discovers again.
 - Symbol / schematic consistency after every native build: for every generated cell the symbol terminals equal the
   pins of each schematic view (names, directions, bus widths) and every instance connects every terminal of its
   master to an existing net of the right width (Virtuoso readback of `cv~>terminals` / `instTerms`). A mismatch fails

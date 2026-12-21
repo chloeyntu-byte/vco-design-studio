@@ -24,6 +24,7 @@ Technology attachment, two readers (both recorded, docs/WORK_LIBRARY.md):
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import re
@@ -1187,6 +1188,50 @@ def _write(path, value):
 DISCOVERY_SCHEMA = 'vco.device-discovery.v1'
 
 
+def mapping_fingerprint(cds_lib):
+    """Fingerprint of the effective library mapping of a workspace: every file of the cds.lib INCLUDE / SOFTINCLUDE
+    chain (path, size, mtime and content hash; a missing or unreadable file counts as such) and the libraries it
+    resolves to (name, path, present). An in-place edit of any file of the chain, or a library folder appearing or
+    disappearing, changes it."""
+    digest = hashlib.sha256()
+    seen = set()
+
+    def walk(path, depth):
+        path = Path(os.path.expandvars(str(path))).expanduser()
+        try:
+            key = path.resolve()
+        except OSError:
+            key = path
+        if key in seen or depth > 20:
+            return
+        seen.add(key)
+        try:
+            st = key.stat()
+            data = key.read_bytes()
+        except OSError as error:
+            digest.update(('FILE\t%s\tmissing:%s\n' % (key, getattr(error, 'errno', ''))).encode())
+            return
+        digest.update(('FILE\t%s\t%d\t%d\t%s\n' % (key, st.st_size, st.st_mtime_ns,
+                                                     hashlib.sha256(data).hexdigest())).encode())
+        for raw in data.decode(errors='replace').splitlines():
+            line = raw.split('#', 1)[0].strip()
+            try:
+                words = shlex.split(line) if line and not line.startswith('--') else []
+            except ValueError:
+                continue
+            if len(words) >= 2 and words[0].upper() in ('INCLUDE', 'SOFTINCLUDE'):
+                inc = Path(os.path.expandvars(words[1])).expanduser()
+                walk(inc if inc.is_absolute() else key.parent / inc, depth + 1)
+    walk(cds_lib, 0)
+    try:
+        entries = cds_entries(cds_lib)
+    except ValueError as error:
+        entries = [{'name': None, 'path': str(error), 'exists': False}]
+    for e in entries:
+        digest.update(('LIB\t%s\t%s\t%s\n' % (e.get('name'), e.get('path'), bool(e.get('exists')))).encode())
+    return digest.hexdigest()
+
+
 def discovery_cache(rec):
     """Cache file of the device discovery of a work library's PDK and workspace mapping (one per PDK and cds.lib)."""
     import hashlib
@@ -1197,28 +1242,33 @@ def discovery_cache(rec):
 
 
 def cached_discovery(rec):
-    """The cached discovery ({'libraries': [...], ...}) of ``rec``'s PDK and cds.lib, or None."""
+    """The cached discovery ({'libraries': [...], ...}) of ``rec``'s PDK and cds.lib, or None when there is none or
+    it is stale: the effective library mapping (``mapping_fingerprint``) changed since it was taken."""
     try:
         data = json.loads(discovery_cache(rec).read_text())
     except (OSError, ValueError):
         return None
     if data.get('schema') != DISCOVERY_SCHEMA or data.get('cds_lib') != str(Path(rec['cds_lib']).resolve()):
         return None
+    if data.get('fingerprint') != mapping_fingerprint(rec['cds_lib']):
+        return None
     return data
 
 
-def discover_devices(rec, profile=None, lock=None, refresh=False):
+def discover_devices(rec, profile=None, lock=None, refresh=False, cancel_event=None, lock_timeout=None):
     """Libraries / cells / views of the work library's workspace (``pdk.discover``, a read-only Virtuoso batch),
-    once per PDK and cds.lib: a cached result is returned unless ``refresh``. Returns the discovery with
+    once per PDK and effective library mapping: a cached result is returned unless ``refresh`` or the mapping changed.
+    ``cancel_event`` / ``lock_timeout`` go to the Virtuoso child (``pdk.run_skill``). Returns the discovery with
     ``cached: True|False``."""
     from . import pdk
     if not refresh:
         hit = cached_discovery(rec)
         if hit is not None:
             return dict(hit, cached=True)
-    found = pdk.discover(rec['cds_lib'], profile, lock=lock)
+    fingerprint = mapping_fingerprint(rec['cds_lib'])      # taken before: an edit during the run makes it stale
+    found = pdk.discover(rec['cds_lib'], profile, lock=lock, cancel_event=cancel_event, lock_timeout=lock_timeout)
     data = {'schema': DISCOVERY_SCHEMA, 'pdk': rec.get('pdk'), 'cds_lib': str(Path(rec['cds_lib']).resolve()),
-            'workspace': found.get('workspace'), 'libraries': found.get('libraries', [])}
+            'fingerprint': fingerprint, 'workspace': found.get('workspace'), 'libraries': found.get('libraries', [])}
     path = discovery_cache(rec)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

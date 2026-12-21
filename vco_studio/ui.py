@@ -1792,6 +1792,7 @@ class StudioApp:
             self.root.after(200, self.terminate, deadline)
             return
         self._log('INFO', 'Closing on SIGTERM')
+        self.worklib.stop_discovery()
         self.root.destroy()
 
     def close(self):
@@ -1802,6 +1803,7 @@ class StudioApp:
         if not self.array_panel.stop_probes():
             self.root.after(100, self.close)
             return
+        self.worklib.stop_discovery()          # no background Virtuoso outlives the window
         self.root.destroy()
 
 

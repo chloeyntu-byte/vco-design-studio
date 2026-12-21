@@ -4,6 +4,7 @@ Machine paths belong in a selected runtime profile. No PDK files or invoking
 workspace are written. Every worker owns a new isolated cds.lib and process group.
 """
 from __future__ import annotations
+import atexit
 import copy
 import hashlib
 import json
@@ -13,6 +14,7 @@ import re
 import shlex
 import signal
 import subprocess
+import threading
 import time
 import uuid
 
@@ -98,16 +100,59 @@ def site_lock(library=None):
     return _site_lock(library)
 
 
+_CHILDREN = set()                   # process groups of run_skill children still running (pid == pgid)
+_CHILDREN_LOCK = threading.Lock()
+
+
+def _kill_group(pid, sig):
+    try:
+        os.killpg(pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def reap_children(grace=5.0):
+    """Terminate the process group of every run_skill child that is still running (the lock wrapper, the batch
+    Virtuoso and whatever it started): SIGTERM, then SIGKILL after ``grace`` seconds. Called when the Studio closes
+    and at interpreter exit, so no background Virtuoso outlives the window. Returns the number of groups signalled."""
+    with _CHILDREN_LOCK:
+        procs = list(_CHILDREN)
+    for proc in procs:
+        _kill_group(proc.pid, signal.SIGTERM)
+    deadline = time.monotonic() + grace
+    for proc in procs:
+        try:
+            proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            _kill_group(proc.pid, signal.SIGKILL)
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+        with _CHILDREN_LOCK:
+            _CHILDREN.discard(proc)
+    return len(procs)
+
+
+atexit.register(reap_children)
+
+
+class LockTimeout(TimeoutError):
+    """The site sim_lock_command did not grant the lock within ``lock_timeout``."""
+
+
 def workspace_mapping(workspace):
     path = Path(workspace).resolve()
     return path / 'cds.lib' if path.is_dir() else path
 
 
-def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=None, ocean=False, lock=None):
+def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=None, ocean=False, lock=None,
+              lock_timeout=None):
     """Run a SKILL body in a batch Virtuoso of the native runtime profile. ``lock``: an argv prefix (the site
     ``sim_lock_command``) the Virtuoso child runs under; the timeout then counts from the moment the lock is held (the
-    child writes ``started`` first), not while it waits in the queue. Inside a ``runner.site_locked`` block that
-    already holds the lock the child runs directly."""
+    child writes ``started`` first), not while it waits in the queue; ``lock_timeout`` (seconds, None: no limit) bounds
+    that wait (LockTimeout). Inside a ``runner.site_locked`` block that already holds the lock the child runs directly.
+    The child runs in its own process group, which is killed on cancel, timeout, error or interpreter exit."""
     from .runner import held_lock
     if lock and held_lock():
         lock = None
@@ -146,26 +191,34 @@ def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=N
     lines.append('exec ' + shlex.join(cmd))
     wrapper = folder / 'child.sh'
     wrapper.write_text('\n'.join(lines) + '\n')
-    started = time.time()
+    started = queued = time.time()
     with (folder / 'stdout.log').open('w') as log:
         proc = subprocess.Popen((list(lock) if lock else []) + ['/bin/bash', str(wrapper)], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        with _CHILDREN_LOCK:
+            _CHILDREN.add(proc)
         try:
             while proc.poll() is None:
                 if cancel_event is not None and cancel_event.is_set():
                     raise RuntimeError('Native worker cancelled')
                 if lock and not marker.exists():
                     started = time.time()          # still waiting for the lock: the timeout has not started
+                    if lock_timeout is not None and started - queued > lock_timeout:
+                        raise LockTimeout('Timed out after %d s waiting for the site sim_lock_command (%s)'
+                                          % (lock_timeout, ' '.join(lock)))
                 elif time.time() - started > timeout:
                     raise TimeoutError('Native worker timeout')
                 time.sleep(.15)
         except BaseException:
-            os.killpg(proc.pid, signal.SIGTERM)
+            _kill_group(proc.pid, signal.SIGTERM)
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
+                _kill_group(proc.pid, signal.SIGKILL)
                 proc.wait()
             raise
+        finally:
+            with _CHILDREN_LOCK:
+                _CHILDREN.discard(proc)
     if proc.returncode or not done.exists():
         tail = (folder / 'stdout.log').read_text(errors='replace')[-5000:]
         raise NativeWorkerError(folder, proc.returncode, tail)
@@ -181,12 +234,12 @@ def _folder(profile, prefix):
     return root / (prefix + '_' + uuid.uuid4().hex[:12])
 
 
-def discover(workspace, profile=None, lock=None):
+def discover(workspace, profile=None, lock=None, cancel_event=None, lock_timeout=None):
     profile = load_profile(profile)
     folder = _folder(profile, 'discover')
     out = folder / 'libraries.tsv'
     body = 'o=outfile(%s)\nforeach(lib ddGetLibList()\n fprintf(o "LIB\\t%%s\\t%%s\\n" lib~>name lib~>readPath)\n foreach(cell lib~>cells foreach(view cell~>views fprintf(o "VIEW\\t%%s\\t%%s\\t%%s\\n" lib~>name cell~>name view~>name)))\n)\nclose(o)' % sq(out)
-    receipt = run_skill(workspace, body, folder, profile, lock=lock)
+    receipt = run_skill(workspace, body, folder, profile, lock=lock, cancel_event=cancel_event, lock_timeout=lock_timeout)
     libs = {}
     for line in out.read_text().splitlines():
         p = line.split('\t')

@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import threading
+import time
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -25,6 +26,7 @@ class WorkLibPanel:
         self.libs = []
         self.registration = self.detection_status = None
         self.discovering = None         # (pdk, cds.lib) of a background device discovery in flight
+        self.discovery_workers = []     # [{'key', 'thread', 'cancel'}]: background discoveries still running
         self.cds_lib = tk.StringVar()
         self.library = tk.StringVar()
         # {library} of the site sim_lock_command follows the selected work library in every native call
@@ -269,20 +271,42 @@ class WorkLibPanel:
         rec = self.record
         return (rec.get('pdk'), str(Path(rec['cds_lib']).resolve())) if rec and rec.get('pdk') and rec.get('cds_lib') else None
 
+    MAX_DISCOVERY_WORKERS = 2           # running + still-cancelling background discoveries of this window
+    DISCOVERY_LOCK_TIMEOUT = 900        # seconds a background discovery may wait for the site sim_lock_command
+
+    def _live_discoveries(self):
+        self.discovery_workers = [w for w in self.discovery_workers if w['thread'].is_alive()]
+        return self.discovery_workers
+
     def auto_discover(self, refresh=False):
         """Devices of the workspace for the device rows, right after the PDK is locked: the cached discovery of this
-        PDK and cds.lib at once, else a read-only Virtuoso batch in the background (no busy state, no dialog). The
-        Re-discover button (Library and PDK detection) runs it again with ``refresh``."""
+        PDK and library mapping at once, else a read-only Virtuoso batch in the background (no busy state, no
+        dialog). The Re-discover button (Library and PDK detection) runs it again with ``refresh``. One worker per
+        PDK and cds.lib: a request while it runs attaches to it; workers of another key are cancelled; at most
+        MAX_DISCOVERY_WORKERS live at once; the wait for the site lock is bounded by DISCOVERY_LOCK_TIMEOUT."""
         from . import pdk, worklib
         key = self.discovery_key()
-        if key is None or (self.discovering == key and not refresh):
+        if key is None:
             return False
         app = self.app
+        live = self._live_discoveries()
+        if any(w['key'] == key and not w['cancel'].is_set() for w in live):
+            self.discovering = key
+            if refresh:
+                app._log('INFO', 'Device discovery of PDK %s is already running; its result will be used' % key[0])
+            return True
+        for worker in live:
+            worker['cancel'].set()                     # another work library / PDK now: its result is not used
+        self.discovering = None
         if not refresh:
             hit = worklib.cached_discovery(self.record)
             if hit is not None:
                 self._discovered(key, dict(hit, cached=True), None)
                 return True
+        if len(live) >= self.MAX_DISCOVERY_WORKERS:
+            app._log('WARN', 'Device discovery not started: %d earlier discoveries are still stopping; try again '
+                             'in a moment' % len(live))
+            return False
         profile = pdk.virtuoso_profile()
         if profile is None:
             if refresh:
@@ -290,18 +314,37 @@ class WorkLibPanel:
             return False
         profile.setdefault('runtime_root', str(app.runtime / 'native'))
         rec, events, lock = dict(self.record), app.events, pdk.site_lock()
+        cancel, timeout = threading.Event(), self.DISCOVERY_LOCK_TIMEOUT
         self.discovering = key
         app._log('INFO', 'Discovering the devices of the workspace in the background (PDK %s)' % key[0])
 
         def run():
             try:
-                found, error = worklib.discover_devices(rec, profile, lock=lock, refresh=refresh), None
+                found, error = worklib.discover_devices(rec, profile, lock=lock, refresh=refresh, cancel_event=cancel,
+                                                        lock_timeout=timeout), None
             except Exception as exc:  # noqa: BLE001 - reported in the log, the device rows keep the static list
                 found, error = None, str(exc).splitlines()[0] if str(exc) else type(exc).__name__
-            events.put(('discovery', None, (key, found, error)))
+            if not cancel.is_set():
+                events.put(('discovery', None, (key, found, error)))
 
-        threading.Thread(target=run, name='vco-device-discovery', daemon=True).start()
+        thread = threading.Thread(target=run, name='vco-device-discovery', daemon=True)
+        self.discovery_workers.append({'key': key, 'thread': thread, 'cancel': cancel})
+        thread.start()
         return True
+
+    def stop_discovery(self, timeout=8.0):
+        """Cancel every background discovery and wait (up to ``timeout`` s) for its Virtuoso child to be killed; then
+        reap any child process group still running. Called when the window closes. True when all workers ended."""
+        from . import pdk
+        workers = list(self.discovery_workers)
+        for worker in workers:
+            worker['cancel'].set()
+        deadline = time.monotonic() + timeout
+        for worker in workers:
+            worker['thread'].join(max(0.0, deadline - time.monotonic()))
+        pdk.reap_children()
+        self.discovering = None
+        return not self._live_discoveries()
 
     def _discovered(self, key, found, error):
         """Apply a discovery to the device rows when it still belongs to the selected work library's PDK."""
@@ -397,6 +440,10 @@ class WorkLibPanel:
         except Exception:  # noqa: BLE001 - a moved workspace: the record is still shown
             pass
         self._refresh()
+        if self.record.get('locked') and Path(wl['cds_lib']).is_file():
+            # a reopened project whose PDK is already locked: the device rows get the workspace's devices as after
+            # a fresh lock (the cached discovery when the library mapping is unchanged, else a background run)
+            self.auto_discover()
 
     def export_target(self, cell):
         """(target dict, conflicts) for an export of ``cell`` into the work library, or (None, [])."""
