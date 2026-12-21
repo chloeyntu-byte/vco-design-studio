@@ -471,9 +471,9 @@ class ArrayPanel:
             failed.extend((result or {}).get('callback_errors') or [])
         lines = []
         if changes:
-            lines.append('⚠ PDK changed ' + ', '.join(dict.fromkeys(changes)) + ' (warning; the PDK value is used)')
+            lines.append('Warning: PDK changed ' + ', '.join(dict.fromkeys(changes)) + ' (the PDK value is used)')
         if failed:
-            lines.append('⚠ PDK callback failed: ' + ', '.join(dict.fromkeys(failed)))
+            lines.append('Warning: PDK callback failed: ' + ', '.join(dict.fromkeys(failed)))
         return '\n'.join(lines)
 
     def _estimate(self, project, realized=None):

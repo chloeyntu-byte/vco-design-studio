@@ -303,7 +303,7 @@ class PdkChangeWarningTests(unittest.TestCase):
         text = ArrayPanel._pdk_changes(fake, members, resolved['binding'])
         # the scaling parameter keeps its warning; a non-scaling value the PDK sets (a MOS length) is used silently
         self.assertIn('%s 7 → 6' % first, text)
-        self.assertIn('warning', text)
+        self.assertIn('Warning', text)
         self.assertNotIn('l 60n', text)
         self.assertNotIn('w 5u', text)
         fake.probe_cache.values = {req: {'parameters': {'l': {'requested': '60n', 'actual': '180n'}},
