@@ -36,6 +36,15 @@ def _summary(slot, style, inst):
     return 'c', 'Capacitance'
 
 
+def _ff(farad):
+    farad = float(farad)
+    return '%.3g pF' % (farad * 1e12) if abs(farad) >= 1e-12 else '%.3g fF' % (farad * 1e15)
+
+
+def _ohm(ohm):
+    return '%.3g Ω' % float(ohm)
+
+
 def _device_value(slot, value):
     return '%.4g fF' % (value * 1e15) if slot == 'cap' else '%.4g Ω' % value
 
@@ -56,13 +65,76 @@ def explicit_note(edits):
             'array construction (replicate / scaled). Choose Auto to let the construction decide.' % ', '.join(explicit))
 
 
+class Section:
+    """One collapsible sub-module of the Design tab: a header line ([+] / [-], name, key numbers on the right; the
+    whole line toggles) and a body shown only when expanded. Collapsed by default."""
+
+    def __init__(self, parent, title):
+        self.title = title
+        self.frame = ttk.Frame(parent)
+        self.frame.pack(fill='x', pady=(2, 0))
+        self.frame.columnconfigure(1, weight=1)
+        self.is_open = False
+        self.button = ttk.Label(self.frame, text='[+] ' + title, cursor='hand2')
+        self.button.grid(row=0, column=0, sticky='w', pady=2)
+        self.summary = tk.StringVar()
+        self.summary_label = ttk.Label(self.frame, textvariable=self.summary, style='Dim.TLabel', anchor='e',
+                                       justify='right', wraplength=220, cursor='hand2')
+        self.summary_label.grid(row=0, column=1, sticky='e', padx=(6, 0))
+        for widget in (self.button, self.summary_label):
+            widget.bind('<Button-1>', lambda _e: self.toggle())
+        self.body = ttk.Frame(self.frame, padding=(12, 2, 0, 6))
+        self.shown = True
+
+    def toggle(self, open_=None):
+        self.is_open = (not self.is_open) if open_ is None else bool(open_)
+        self.button.configure(text=('[-] ' if self.is_open else '[+] ') + self.title)
+        if self.is_open:
+            self.body.grid(row=1, column=0, columnspan=2, sticky='ew')
+        else:
+            self.body.grid_remove()
+
+    def show(self, visible, before=None):
+        if visible and not self.shown:
+            self.frame.pack(fill='x', pady=(2, 0), **({'before': before} if before is not None else {}))
+        elif not visible and self.shown:
+            self.frame.pack_forget()
+        self.shown = visible
+
+
+MODULE_TITLES = {'gm': 'gm core', 'array': 'Main array', 'aux_array': 'Aux array',
+                 tailres.MODULE: 'Tail R array', 'passive': 'Inductor'}
+MODULE_NAMES = {'gm': 'gm core', 'array': 'Main capacitor array', 'aux_array': 'Aux capacitor array',
+                tailres.MODULE: 'Tail resistor array'}
+GM_LABELS = {'nmos': 'NMOS', 'pmos': 'PMOS'}
+
+
+def device_label(module, slot):
+    if module == 'gm':
+        return GM_LABELS.get(slot, slot)
+    if module == tailres.MODULE and slot == 'res':
+        return 'Tail resistor'
+    return SLOT_LABELS.get(slot, slot)
+
+
 class ArrayPanel:
+    """The Design tab's circuit modules as collapsible sections (gm core, main / aux capacitor array, tail resistor
+    array, inductor / ideal passives). A collapsed header shows the key numbers (C_LSB / C_total, R_LSB / R_total,
+    L / Q); an expanded one lists the module's bound devices, one line each, with a Settings… button that opens the
+    device settings dialog (ui_device_settings.py: first / second scaling parameter, every CDF parameter)."""
+
     def __init__(self, app, parent):
+        from . import device_params
         self.app = app
         self.pending = None
         self.quiet = False
         self.edits = {}
+        self.fixed = {}                     # device_params settings {module: {slot: {cdf name: value}}}
         self.rows = {}
+        self.gm_rows = {}
+        self.dialogs = {}
+        self.realized = (None, None)
+        self.members = {}
         self.baseline = (None, None, None, None)
         self.analysis = (None, None)
         self.probe_cache = cdfprobe.ProbeCache()
@@ -77,15 +149,30 @@ class ArrayPanel:
         self.q = tk.StringVar(value=str(ideal_passive.DEFAULT_Q))
         self.cap_note = tk.StringVar()
         self.tail_note = tk.StringVar()
+        self._device_params = device_params
 
-        array = ttk.LabelFrame(parent, text='Tuning array units', padding=8)
-        array.pack(fill='x', pady=4)
+        box = ttk.LabelFrame(parent, text='Circuit modules', padding=(6, 4))
+        box.pack(fill='x', pady=4)
+        self.box = box
+        self.sections = {key: Section(box, title) for key, title in MODULE_TITLES.items()}
+        self.module_devices = {}
+        for key in ('gm', 'array', 'aux_array', tailres.MODULE):
+            frame = ttk.Frame(self.sections[key].body)
+            frame.pack(fill='x')
+            frame.columnconfigure(1, weight=1)
+            self.module_devices[key] = frame
+        self.devices = self.module_devices['array']
+        self.devices.bind('<Destroy>', lambda _event: self.stop_probes())
+
+        # main array: the construction (shared by every tuning bank) and its estimate notes
+        array = ttk.Frame(self.sections['array'].body)
+        array.pack(fill='x', pady=(4, 0))
         array.columnconfigure(0, weight=1)
-        ttk.Label(array, text='Array construction').grid(row=0, column=0, columnspan=2, sticky='w')
+        ttk.Label(array, text='Array construction (all banks)').grid(row=0, column=0, columnspan=2, sticky='w')
         styles = [STYLE_LABELS.get(style, style) for style in generator.BANK_STYLES]
-        box = ttk.Combobox(array, textvariable=self.style, values=styles, state='readonly', width=16)
-        box.grid(row=1, column=0, columnspan=2, sticky='ew', pady=(2, 4))
-        box.bind('<<ComboboxSelected>>', lambda _event: app.bank_style.set(self.style.get().replace('-', '_')))
+        combo = ttk.Combobox(array, textvariable=self.style, values=styles, state='readonly', width=16)
+        combo.grid(row=1, column=0, columnspan=2, sticky='ew', pady=(2, 4))
+        combo.bind('<<ComboboxSelected>>', lambda _event: app.bank_style.set(self.style.get().replace('-', '_')))
         app.bank_style.trace_add('write', self._style_changed)
         self.mom_fields = []
         for row, (key, label) in enumerate([
@@ -100,32 +187,46 @@ class ArrayPanel:
             if key in ('nh', 'aspect'):
                 self.mom_fields.extend(widgets)
             var.trace_add('write', lambda *_: app._changed())
-        self.devices = ttk.Frame(array)
-        self.devices.bind('<Destroy>', lambda _event: self.stop_probes())
-        self.devices.grid(row=5, column=0, columnspan=2, sticky='ew', pady=(4, 0))
         self.style_note = tk.StringVar()
-        ttk.Label(array, textvariable=self.style_note, wraplength=318, style='Dim.TLabel').grid(
+        ttk.Label(array, textvariable=self.style_note, wraplength=290, style='Dim.TLabel').grid(
             row=6, column=0, columnspan=2, sticky='ew')
-        self.tail_detail = ttk.Label(array, textvariable=self.tail_note, wraplength=318, style='Dim.TLabel')
-        self.tail_detail.grid(row=7, column=0, columnspan=2, sticky='ew', pady=(4, 0))
-        self.tail_detail.grid_remove()
-        ttk.Label(array, textvariable=self.cap_note, wraplength=300, style='Dim.TLabel').grid(
+        ttk.Label(array, textvariable=self.cap_note, wraplength=290, style='Dim.TLabel').grid(
             row=8, column=0, columnspan=2, sticky='ew', pady=(4, 0))
         self.explicit_note = tk.StringVar()
-        ttk.Label(array, textvariable=self.explicit_note, wraplength=300, style='Dim.TLabel').grid(
+        ttk.Label(array, textvariable=self.explicit_note, wraplength=290, style='Dim.TLabel').grid(
             row=9, column=0, columnspan=2, sticky='ew', pady=(4, 0))
+        self.aux_note = tk.StringVar()
+        ttk.Label(self.sections['aux_array'].body, textvariable=self.aux_note, wraplength=290,
+                  style='Dim.TLabel').pack(fill='x', pady=(4, 0))
+        self.tail_detail = ttk.Label(self.sections[tailres.MODULE].body, textvariable=self.tail_note, wraplength=290,
+                                     style='Dim.TLabel')
+        self.tail_detail.pack(fill='x', pady=(4, 0))
+        self.tail_detail.pack_forget()
 
-        passive = ttk.LabelFrame(parent, text='Ideal passive configuration', padding=8)
-        passive.pack(fill='x', pady=4)
+        # inductor / ideal passive configuration
+        passive = ttk.Frame(self.sections['passive'].body)
+        passive.pack(fill='x')
         passive.columnconfigure(0, weight=1)
         ttk.Label(passive, text='Differential L (nH)').grid(row=0, column=0, sticky='w')
-        ttk.Entry(passive, textvariable=self.l_h, width=21).grid(row=0, column=1, sticky='ew', padx=(4, 0))
+        ttk.Entry(passive, textvariable=self.l_h, width=12).grid(row=0, column=1, sticky='ew', padx=(4, 0))
         ttk.Label(passive, text='Winding Q').grid(row=1, column=0, sticky='w', pady=3)
         ttk.Entry(passive, textvariable=self.q, width=8).grid(row=1, column=1, sticky='w', padx=(4, 0))
         ttk.Button(passive, text='Recompute L', command=self.recompute, style='Primary.TButton').grid(
             row=2, column=0, columnspan=2, sticky='ew', pady=(4, 0))
+        ttk.Label(passive, text='Ideal analogLib inductor; magnetic structures: Passive structures…', wraplength=290,
+                  style='Dim.TLabel').grid(row=3, column=0, columnspan=2, sticky='w', pady=(4, 0))
         self.l_h.trace_add('write', self._set_manual)
         self.q.trace_add('write', lambda *_: app._changed())
+        self.l_h.trace_add('write', lambda *_: self._passive_summary())
+        self.q.trace_add('write', lambda *_: self._passive_summary())
+        self.sections['aux_array'].show(False)
+        self.sections[tailres.MODULE].show(False, before=self.sections['passive'].frame)
+        self._passive_summary()
+
+    def _passive_summary(self):
+        l_nh, q = self.l_h.get().strip(), self.q.get().strip()
+        self.sections['passive'].summary.set(
+            ('L %s nH' % l_nh if l_nh else 'L —') + (' · Q %s' % q if q else ''))
 
     def _style_changed(self, *_):
         style = self.app.bank_style.get()
@@ -142,6 +243,7 @@ class ArrayPanel:
         self.edits = {(module, slot): (setting.param, format_number(setting.value) if setting.param else '',
                                        setting.second)
                       for module, slots in scaling.items() for slot, setting in slots.items()}
+        self.fixed = self._device_params.settings(project)
         passive = ideal_passive.settings(project)
         self.manual_l = 'inductance_h' in passive
         self.quiet = True
@@ -157,6 +259,7 @@ class ArrayPanel:
         """Forget the sizing edits of one module (the tail array when tail_r is switched off)."""
         for key in [k for k in self.edits if k[0] == module]:
             self.edits.pop(key, None)
+        self.fixed.pop(module, None)
         self.schedule()
 
     def cancel_refresh(self):
@@ -169,8 +272,14 @@ class ArrayPanel:
         self.pending = self.app.root.after(300, self.refresh)
 
     def collect(self, project, include_ideal=True, include_scaling=True):
-        for key in ('array_scaling', 'ideal_passive'):
+        for key in ('array_scaling', 'ideal_passive', self._device_params.KEY):
             project.pop(key, None)
+        # fixed device parameters (device settings dialog): every bit of a module gets them (device_params.py)
+        for module, slots in self.fixed.items():
+            if module == tailres.MODULE and not project.get('tail_r'):
+                continue
+            for slot, values in slots.items():
+                self._device_params.store(project, module, slot, values)
         if include_scaling and self.edits:
             edits = {}
             for (module, slot), (param, value, second) in self.edits.items():
@@ -326,10 +435,10 @@ class ArrayPanel:
                     active.append(line)
             if active:
                 note = '\n'.join(dict.fromkeys(active)) + '\nOther bits use the first parameter.'
-            elif not row['second_box'].cget('values'):
+            elif not self.second_options(key):
                 note = 'No second count parameter is mapped.'
             else:
-                primary = self._primary(row)
+                primary = self.primary(key)
                 known = any(info.get('limits_known') for _, _, info in summaries[key])
                 if not known and primary:
                     actual = row['data'][3][primary][0]
@@ -339,7 +448,9 @@ class ArrayPanel:
             row['scaling_note'].set(note)
             warning = self._pdk_changes(summaries[key], binding)
             row['pdk_note'].set(warning)
-            row['pdk_label'].grid() if warning else row['pdk_label'].grid_remove()
+            self._line(key)
+        for dialog in list(self.dialogs.values()):
+            dialog.refresh_scaling()
 
     def _pdk_changes(self, members, binding):
         """Warning text of the parameters the PDK's CDF callbacks changed on this row's devices (probe readback:
@@ -387,15 +498,19 @@ class ArrayPanel:
 
     def refresh(self):
         self.cancel_refresh()
-        self.tail_detail.grid_remove()
+        self.tail_detail.pack_forget()
         if not self.app.binding.get('roles'):
             self._show_rows({})
+            self._show_gm(None, None)
+            for key in ('array', 'aux_array', tailres.MODULE):
+                self.sections[key].summary.set('no binding')
             self.style_note.set('')
             self.cap_note.set('Load a device binding to see unit parameters and capacitance.')
             return
         try:
             project = self.app.collect_project(include_ideal=False, include_scaling=False)
             base_graph, base_project, rows = self._baseline(project)
+            self._show_sections(base_graph)
             self._show_rows(rows)
             self._show_mom_fields(fabrication.uses_mom(base_graph))
             self.explicit_note.set(explicit_note(self.edits))
@@ -405,6 +520,9 @@ class ArrayPanel:
         try:
             self.collect(project, include_ideal=False)
             graph, resolved = self._graph(project) if project.get('array_scaling') else (base_graph, base_project)
+            self.realized = (graph, resolved)
+            self.members = self._device_params.members(graph)
+            self._show_gm(graph, resolved['binding'])
             self._probe(graph, self._probe_binding(resolved, resolved['binding']))
             self._device_values(graph, resolved['binding'])
             self._show_tail(graph, resolved['binding'])
@@ -412,7 +530,7 @@ class ArrayPanel:
         except (ValueError, KeyError, OSError, ArithmeticError) as error:
             if base_graph.get('tail_r') and not self.tail_detail.winfo_manager():
                 self.tail_note.set('Tail estimate unavailable. ' + str(error))
-                self.tail_detail.grid()
+                self.tail_detail.pack(fill='x', pady=(4, 0))
             # the edit that breaks (which bit, which limit) is named; the preview keeps the array without the edit
             note = 'Edit not applied: ' + str(error)
             try:
@@ -435,6 +553,11 @@ class ArrayPanel:
     def _show_estimate(self, estimate, note=None):
         if not self.manual_l:
             self._show_l(_nh(estimate['inductance_h']))
+        for name, bank in estimate['banks'].items():
+            module = array_scaling.module_for(name)
+            if module in self.sections:
+                self.sections[module].summary.set('C_LSB %s · C_total %s' % (
+                    _ff(bank['lsb_f']), _ff(bank['all_on_f'])))
         lines = ([note] if note else []) + ['%s LSB %.3g fF (%s)\nAll on %.3g fF (%s)' %
                  (name.capitalize(), bank['lsb_f'] * 1e15, _source_label(bank['sources']),
                   bank['all_on_f'] * 1e15, _source_label(bank['all_on_sources']))
@@ -473,7 +596,12 @@ class ArrayPanel:
         lines.append('Resistor network codes in Ω (%s).' %
                      _source_label({source for values in bank.values() for source in values['sources']}))
         self.tail_note.set('\n'.join(lines))
-        self.tail_detail.grid()
+        self.tail_detail.pack(fill='x', pady=(4, 0))
+        first = bank.get('n') or next(iter(bank.values()))
+        if first.get('lsb_ohm') is not None:
+            total = next((v for v in reversed(first['code_ohm']) if v is not None), None)
+            self.sections[tailres.MODULE].summary.set(
+                'R_LSB %s · R_total %s' % (_ohm(first['lsb_ohm']), _ohm(total) if total is not None else '—'))
 
     def _show_l(self, value):
         self.quiet = True
@@ -537,71 +665,51 @@ class ArrayPanel:
             else:
                 widget.grid_remove()
 
+    def _show_sections(self, graph):
+        """Aux and tail sections only when the structure has them (an aux register, an enabled tail array)."""
+        aux = any(array_scaling.module_for(reg) == 'aux_array' for reg in graph.get('bank_style', {}))
+        self.sections['aux_array'].show(aux, before=self.sections['passive'].frame)
+        self.sections[tailres.MODULE].show(bool(graph.get('tail_r')), before=self.sections['passive'].frame)
+
+    def _device_line(self, module, key, label, row):
+        """One device line in a module body: role and cell, the summary below, and Settings… on the right."""
+        frame = self.module_devices[module]
+        line = len(frame.grid_slaves(column=0))
+        ttk.Label(frame, text=label).grid(row=line, column=0, sticky='nw', padx=(0, 6), pady=(3, 0))
+        ttk.Label(frame, textvariable=row['cell'], style='Dim.TLabel', wraplength=150).grid(
+            row=line, column=1, sticky='w', pady=(3, 0))
+        button = ttk.Button(frame, text='Settings…', width=9, command=lambda k=key: self.open_settings(k))
+        button.grid(row=line, column=2, sticky='e', pady=(3, 0))
+        ttk.Label(frame, textvariable=row['line'], style='Dim.TLabel', wraplength=265, justify='left').grid(
+            row=line + 1, column=0, columnspan=3, sticky='w', padx=(8, 0))
+        row['button'] = button
+
+    def _cell_text(self, key, binding):
+        members = self.members.get(key) or []
+        if not members or binding is None:
+            return ''
+        inst = members[0][1]
+        device = self._device_params.device_of(inst, binding)
+        return device.get('cell', '') or ''
+
     def _show_rows(self, rows):
         if {key: row['data'] for key, row in self.rows.items()} != rows:
-            for child in self.devices.winfo_children():
-                child.destroy()
+            for key, dialog in list(self.dialogs.items()):
+                if key in self.rows:
+                    dialog.close()          # its scaling choices belong to the old construction
+            for module in ('array', 'aux_array', tailres.MODULE):
+                for child in self.module_devices[module].winfo_children():
+                    child.destroy()
             self.rows.clear()
         if self.rows or not rows:
             return
-        self.devices.columnconfigure(1, weight=1)
-        last_module = None
-        line = 0
         for key, data in sorted(rows.items(), key=lambda entry: (
                    array_scaling.MODULES.index(entry[0][0]), array_scaling.SLOTS.index(entry[0][1]))):
             module, slot = key
-            style, default, description, choices, _ = data
-            if module != last_module:
-                label = {'array': 'Main', 'aux_array': 'Auxiliary', tailres.MODULE: 'Tail resistor array'}[module]
-                ttk.Label(self.devices, text=label + ' · ' + STYLE_LABELS.get(style, style),
-                          style='Dim.TLabel').grid(row=line, column=0, columnspan=3, sticky='w', pady=(3, 0))
-                line += 1
-                last_module = module
-            actual, unit = default or (description, '')
-            auto = 'Auto · ' + actual
-            labels = {name: param for param, (name, _) in choices.items()}
-            param, stored, second = self.edits.get(key, (None, '', None))
-            chosen = choices.get(param, (param, None))[0] if param else auto
-            if chosen != auto and chosen not in labels:
-                labels[chosen] = param
-            selection = tk.StringVar(value=chosen)
-            value = tk.StringVar(value=stored if param else si_text(unit))
-            label = 'Tail resistor' if module == tailres.MODULE and slot == 'res' else SLOT_LABELS[slot]
-            ttk.Label(self.devices, text=label).grid(row=line, column=0, sticky='w', padx=(0, 4))
-            box = ttk.Combobox(self.devices, textvariable=selection, values=[auto, *labels], width=13, state='readonly')
-            box.grid(row=line, column=1, sticky='ew')
-            entry = ttk.Entry(self.devices, textvariable=value, width=9)
-            entry.grid(row=line, column=2, sticky='ew', padx=(4, 0))
-            if not default and not param:
-                entry.configure(state='disabled')
-            row = self.rows[key] = {'data': data, 'selection': selection, 'value': value, 'auto': auto,
-                                     'labels': labels, 'box': box, 'entry': entry}
-            box.bind('<<ComboboxSelected>>', lambda _event, key=key: self._select(key))
-            value.trace_add('write', lambda *_, key=key: self._edit(key))
-            line += 1
-            ttk.Label(self.devices, text='Second').grid(row=line, column=0, sticky='w')
-            row['second_selection'] = tk.StringVar()
-            row['second_box'] = ttk.Combobox(self.devices, textvariable=row['second_selection'], width=13,
-                                             state='readonly')
-            row['second_box'].grid(row=line, column=1, columnspan=2, sticky='ew')
-            row['second_box'].bind('<<ComboboxSelected>>', lambda _event, key=key: self._select_second(key))
-            self._show_second(row, second)
-            line += 1
-            row['scaling_note'] = tk.StringVar()
-            ttk.Label(self.devices, textvariable=row['scaling_note'], style='Dim.TLabel', wraplength=300).grid(
-                row=line, column=0, columnspan=3, sticky='w')
-            line += 1
-            row['pdk_note'] = tk.StringVar()
-            warn = ttk.Label(self.devices, textvariable=row['pdk_note'], foreground=fw.WARN, wraplength=300)
-            warn.grid(row=line, column=0, columnspan=3, sticky='w')
-            warn.grid_remove()
-            row['pdk_label'] = warn
-            line += 1
-            readback = row['readback'] = tk.StringVar()
-            if slot in ('res', 'cap'):
-                ttk.Label(self.devices, textvariable=readback, style='Dim.TLabel', wraplength=300).grid(
-                    row=line, column=0, columnspan=3, sticky='w')
-                line += 1
+            row = self.rows[key] = {'data': data, 'readback': tk.StringVar(), 'scaling_note': tk.StringVar(),
+                                    'pdk_note': tk.StringVar(), 'line': tk.StringVar(), 'cell': tk.StringVar()}
+            self._device_line(module, key, device_label(module, slot), row)
+            self._line(key)
         styles = {item[0] for item in rows.values()}
         if styles == {'replicate'}:
             self.style_note.set('Bit k uses 2^k identical units. Values are per device.')
@@ -613,65 +721,107 @@ class ArrayPanel:
             descriptions.append('Values are for bit 0')
             self.style_note.set('. '.join(dict.fromkeys(descriptions)) + '.')
 
-    @staticmethod
-    def _primary(row):
-        selected = row['selection'].get()
-        default = row['data'][1]
-        return row['labels'].get(default[0] if selected == row['auto'] and default else selected)
+    def _show_gm(self, graph, binding):
+        """gm core lines (NMOS / PMOS of the core) and the header's W / L."""
+        frame = self.module_devices['gm']
+        keys = sorted(key for key in (self.members if graph is not None else {}) if key[0] == 'gm')
+        if sorted(self.gm_rows) != keys:
+            for child in frame.winfo_children():
+                child.destroy()
+            self.gm_rows = {}
+            for key in keys:
+                row = self.gm_rows[key] = {'line': tk.StringVar(), 'cell': tk.StringVar()}
+                self._device_line('gm', key, device_label(*key), row)
+        parts = []
+        for key, row in self.gm_rows.items():
+            inst = self.members[key][0][1]
+            p = inst['parameters']
+            try:
+                total = float(p.get('w', 0)) * float(p.get('nf', 1)) * float(p.get('m', 1))
+                size = 'W %s · L %s' % (si_text(total), si_text(p['l'])) if total and 'l' in p else ''
+            except (TypeError, ValueError):
+                size = ''
+            fixed = (self.fixed.get('gm') or {}).get(key[1]) or {}
+            row['cell'].set(self._cell_text(key, binding))
+            row['line'].set(', '.join('%s=%s' % (k, si_text(p[k])) for k in ('w', 'l', 'nf', 'm') if k in p) +
+                            ('\nFixed: ' + ', '.join('%s=%s' % kv for kv in fixed.items()) if fixed else ''))
+            if size:
+                parts.append('%s %s' % (GM_LABELS.get(key[1], key[1]), size))
+        self.sections['gm'].summary.set(' · '.join(parts[:1]) if parts else ('no binding' if graph is None else ''))
 
-    def _show_second(self, row, second):
-        primary = self._primary(row)
-        available = row['data'][4] if primary in array_scaling.SERIES else row['data'][3]
-        choices = array_scaling.second_choices(available, primary)
-        labels = row['second_labels'] = {name: param for param, (name, _) in choices.items()}
-        if second and second not in choices:
-            labels[row['data'][3].get(second, (second,))[0]] = second
-        row['second_box'].configure(values=list(labels), state='readonly' if labels else 'disabled')
-        row['second_selection'].set(next((name for name, param in labels.items() if param == second),
-                                         next(iter(labels), 'Unavailable')))
-
-    def _second(self, row):
-        return row['second_labels'].get(row['second_selection'].get())
-
-    def _select_second(self, key):
-        row = self.rows[key]
-        param = None if row['selection'].get() == row['auto'] else self._primary(row)
-        self.edits[key] = (param, row['value'].get() if param else '', self._second(row))
-        self.app._changed()
-
-    def _select(self, key):
-        row = self.rows[key]
-        _, default, _, choices, _ = row['data']
-        selected = row['selection'].get()
-        param = row['labels'].get(selected)
-        second = self.edits.get(key, (None, '', None))[2]
-        if second == self._primary(row):
-            second = None
-        self._show_second(row, second if selected != row['auto'] else None)
-        self.quiet = True
-        try:
-            if selected == row['auto']:
-                self.edits.pop(key, None)
-                row['entry'].configure(state='normal' if default else 'disabled')
-                row['value'].set(si_text(default[1]) if default else '')
-            elif param in choices:
-                row['entry'].configure(state='normal')
-                row['value'].set(si_text(choices[param][1]))
-                self.edits[key] = (param, row['value'].get(), self._second(row))
-        finally:
-            self.quiet = False
-        self.app._changed()
-
-    def _edit(self, key):
-        if self.quiet:
+    def _line(self, key):
+        """Summary of one array device: the first / second scaling parameter, the PDK value, fixed parameters."""
+        row = self.rows.get(key)
+        if row is None:
             return
-        row = self.rows[key]
-        selected = row['selection'].get()
-        param = row['labels'].get(selected)
-        if selected == row['auto'] and row['data'][1]:
-            selected = row['data'][1][0]
-            param = row['labels'][selected]
-            row['selection'].set(selected)
+        data = row['data']
+        primary = self.primary(key)
+        label = (data[3].get(primary) or (primary,))[0] if primary else None
+        auto = key not in self.edits or not self.edits[key][0]
+        first = ('first %s%s' % (label, ' (Auto)' if auto else '=' + str(self.edits[key][1]))) if label else 'Auto'
+        second = self.second(key)
+        parts = [first] + (['second %s' % data[4].get(second, data[3].get(second, (second,)))[0]] if second else [])
+        if row['readback'].get():
+            parts.append(row['readback'].get())
+        text = ' · '.join(parts)
+        fixed = (self.fixed.get(key[0]) or {}).get(key[1]) or {}
+        if fixed:
+            text += '\nFixed: ' + ', '.join('%s=%s' % kv for kv in fixed.items())
+        if row['pdk_note'].get():
+            text += '\n' + row['pdk_note'].get()
+        row['line'].set(text)
+        row['cell'].set(self._cell_text(key, (self.realized[1] or {}).get('binding')))
+
+    # ------------------------------------------------------------------ scaling choice of one device (dialog API)
+    def primary(self, key):
+        """Canonical first parameter of an array device: the explicit choice, else the Auto default."""
+        param = self.edits.get(key, (None, '', None))[0]
         if param:
-            self.edits[key] = (param, row['value'].get(), self._second(row))
-            self.app._changed()
+            return param
+        data = self.rows[key]['data'] if key in self.rows else None
+        if not data or not data[1]:
+            return None
+        return next((canon for canon, (actual, _) in data[3].items() if actual == data[1][0]), None)
+
+    def second_options(self, key, primary=None):
+        data = self.rows[key]['data']
+        primary = primary or self.primary(key)
+        available = data[4] if primary in array_scaling.SERIES else data[3]
+        return array_scaling.second_choices(available, primary)
+
+    def second(self, key):
+        """Canonical second parameter: the explicit choice, else the first mapped count (as the generator)."""
+        chosen = self.edits.get(key, (None, '', None))[2]
+        return chosen or next(iter(self.second_options(key)), None) if key in self.rows else chosen
+
+    def set_scaling(self, key, param, value, second):
+        """Store a device's scaling choice: ``param`` None = Auto (with an optional second)."""
+        if param is None and not second:
+            self.edits.pop(key, None)
+        else:
+            self.edits[key] = (param, value if param else '', second)
+        self.app._changed()
+
+    def set_fixed(self, module, slot, values):
+        """Store a device's fixed CDF parameters ({} removes them) and redraw."""
+        if values:
+            self.fixed.setdefault(module, {})[slot] = dict(values)
+        else:
+            (self.fixed.get(module) or {}).pop(slot, None)
+            if module in self.fixed and not self.fixed[module]:
+                self.fixed.pop(module)
+        self.app._changed()
+
+    def open_settings(self, key):
+        """The device settings dialog of one device (one window per device)."""
+        from .ui_device_settings import DeviceSettingsDialog
+        dialog = self.dialogs.get(key)
+        if dialog is not None and dialog.alive():
+            dialog.top.lift()
+            return dialog
+        try:
+            dialog = self.dialogs[key] = DeviceSettingsDialog(self, key)
+        except (ValueError, KeyError) as error:
+            self.app._error(error)
+            return None
+        return dialog

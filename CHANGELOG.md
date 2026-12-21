@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- Design tab: the circuit modules (gm core, main / aux capacitor array, tail resistor array when enabled, inductor /
+  ideal passives) are collapsible sections, all collapsed by default. Each header shows the module's key numbers
+  (C_LSB / C_total, R_LSB / R_total, L / Q, the gm W / L); an expanded module lists its bound devices, one line each
+  (role, cell, first / second scaling parameter, PDK value, fixed parameters) with **Settings…**.
+- Device settings dialog (one window per device): the first and second binary-scaling parameter, and every CDF
+  parameter of the bound master (prompt, units, the value written for bit 0, editable). The PDK's CDF callbacks run
+  on the edited values in the background when a workspace is attached; the dialog shows the PDK's values and any
+  clamp as a warning and never blocks. Edited fields are stored per module and device in the new project key
+  `device_parameters` and applied by the generator, the Studio netlist and the native export to every bit; the
+  per-bit scaling parameters stay the scaling's. Projects without the key are unchanged.
+- The tail resistor array's ideal LSB field (`tail_r.r_lsb_ohm`) is no longer on the Design tab (the array uses PDK
+  devices); the value stays in the project file and `launch project-edit --set tail_r.r_lsb_ohm=...`.
+- A boolean CDF field is written as a boolean property and a `TRUE` / `FALSE` readback equals a written `t` / `nil`.
+
 ## v1.3.5
 
 - Model discovery searches the `models` / `model` folders up to five levels deep in a preferred order (Spectre

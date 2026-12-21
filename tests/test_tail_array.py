@@ -328,12 +328,15 @@ class TailArrayUI(unittest.TestCase):
                 self.assertFalse(any(key.endswith('@tail_array') for key in panel.selections()))
                 app.apply_project(p)
                 app.array_panel.refresh()
-                row = app.array_panel.rows['tail_array', 'res']
-                self.assertIn('StripLength', row['box'].cget('values'))
-                row['selection'].set('StripLength')
-                app.array_panel._select(('tail_array', 'res'))
-                row['value'].set('3u')
+                self.assertTrue(app.array_panel.sections['tail_array'].shown)
+                dialog = app.array_panel.open_settings(('tail_array', 'res'))
+                self.assertIn('StripLength', dialog.first_box.cget('values'))
+                dialog.first_var.set('StripLength')
+                dialog._first_chosen()
+                dialog.value_var.set('3u')
+                dialog.ok()
                 app.array_panel.refresh()
+                self.assertIn('R_LSB 1 Ω', app.array_panel.sections['tail_array'].summary.get())
                 saved = app.collect_project()
                 self.assertEqual(saved['array_scaling']['tail_array']['res'],
                                  {'param': 'l', 'value': 3e-6, 'second': {'param': 'm'}})
@@ -342,12 +345,15 @@ class TailArrayUI(unittest.TestCase):
                 self.assertIn('Resistor network codes in Ω', app.array_panel.tail_note.get())
                 app.apply_project(saved)
                 app.array_panel.refresh()
-                self.assertEqual(app.array_panel.rows['tail_array', 'res']['selection'].get(), 'StripLength')
+                dialog = app.array_panel.open_settings(('tail_array', 'res'))
+                self.assertEqual(dialog.first_var.get(), 'StripLength')
+                dialog.cancel()
                 app.apply_project(catalog.default_project('class_b', 'nmos', binding()))
                 app.array_panel.refresh()
                 self.assertFalse(panel.groups['tail_array']['frame'].winfo_manager())
                 self.assertFalse(any(key[0] == 'tail_array' for key in app.array_panel.rows))
                 self.assertFalse(app.array_panel.tail_detail.winfo_manager())
+                self.assertFalse(app.array_panel.sections['tail_array'].shown)
             finally:
                 root.destroy()
 
@@ -361,26 +367,29 @@ class TailArrayUI(unittest.TestCase):
                 p = catalog.default_project('murphy', 'nmos', binding())
                 app = StudioApp(root, project=p, runtime=Path(tmp) / 'runtime')
                 root.update_idletasks()
-                on, lsb, style = app.tail_vars
+                on, style = app.tail_vars       # no ideal LSB field on the Design tab (PDK devices)
                 self.assertFalse(on.get())
                 on.set(True)
-                lsb.set('12')
                 style.set('thermometer')
-                self.assertEqual(app.collect_project()['tail_r'], {'r_lsb_ohm': 12.0, 'style': 'thermometer'})
+                self.assertEqual(app.collect_project()['tail_r'],
+                                 {'r_lsb_ohm': tailres.DEFAULT_R_LSB_OHM, 'style': 'thermometer'})
                 self.assertTrue(app.device_rows.groups['tail_array']['frame'].winfo_manager())
                 app.set_magnetics({})        # Passive structures dialog OK with the defaults
                 self.assertIn('tail_r', app.collect_project())
                 app.array_panel.edits[('tail_array', 'res')] = ('l', '3u', None)
+                app.array_panel.fixed['tail_array'] = {'res': {'mismatchflag': '1'}}
                 self.assertIn('tail_array', app.collect_project()['array_scaling'])
+                self.assertIn('tail_array', app.collect_project()['device_parameters'])
                 on.set(False)
                 saved = app.collect_project()
                 self.assertNotIn('tail_r', saved)
                 self.assertNotIn('tail_array', saved.get('array_scaling', {}))
+                self.assertNotIn('device_parameters', saved)
                 generator.make_graph(saved)
                 on.set(True)
                 app.apply_project(dict(saved, tail_r={'r_lsb_ohm': 7, 'style': 'binary'}))
                 self.assertTrue(app.tail_vars[0].get())
-                self.assertEqual(app.tail_vars[1].get(), '7')
+                self.assertEqual(app.collect_project()['tail_r']['r_lsb_ohm'], 7)   # kept from the project file
                 app.apply_project(catalog.default_project('class_b', 'tail', binding()))
                 self.assertIsNone(app.tail_vars)
             finally:
@@ -410,12 +419,14 @@ class ClassBTailUI(unittest.TestCase):
                 self.assertIn(('tail_array', 'res'), app.array_panel.rows)
                 self.assertIn(('tail_array', 'switch'), app.array_panel.rows)
                 self.assertNotIn(('tail_array', 'switch_p'), app.array_panel.rows)
-                row = app.array_panel.rows['tail_array', 'res']
-                self.assertGreater(len(row['box'].cget('values')), 1)          # Auto + the CDF names
-                switch = app.array_panel.rows['tail_array', 'switch']
+                row = app.array_panel.open_settings(('tail_array', 'res'))
+                self.assertGreater(len(row.first_box.cget('values')), 1)       # Auto + the CDF names
+                row.cancel()
+                switch = app.array_panel.open_settings(('tail_array', 'switch'))
                 names = binding()['roles']['nmos']['parameter_map']
                 for key in ('nf', 'm', 'w', 'l'):                                # like the capacitor array switch
-                    self.assertIn(names[key], switch['box'].cget('values'))
+                    self.assertIn(names[key], switch.first_box.cget('values'))
+                switch.cancel()
                 on.set(False)
                 root.update_idletasks()
                 self.assertNotIn('tail_overlay', app.topology.spec)

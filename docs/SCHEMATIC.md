@@ -132,11 +132,39 @@ another name. The Design tab displays the name of the actual CDF property.
   initializes Q to 15. A generated project without these keys uses the template's parameters.
   Extracted and fitted passive models use their own model parameters.
 
+### Fixed device parameters
+
+`device_parameters` holds, per circuit module and device, CDF parameters the designer fixed in the Design tab's
+device settings dialog. Keys are the actual CDF names of the bound master; values are CDF text, numbers or booleans
+(for a boolean CDF field).
+
+```json
+{
+  "device_parameters": {
+    "array": {"switch": {"l": "60n", "sd": "200n"}, "cap": {"lay": "7"}},
+    "gm": {"nmos": {"lr": "120n", "grRing": false}}
+  }
+}
+```
+
+- Modules and slots: `gm` (`nmos`, `pmos`), `array` and `aux_array` (`switch`, `switch_p`, `cap`, `res`),
+  `tail_array` (`switch`, `switch_p`, `res`; dropped with `tail_r`).
+- The generator applies them after the array construction, the explicit sizing (`array_scaling`) and the tail
+  array, to every realized instance of the module and slot, so every bit gets the same value. Binary scaling changes
+  only the first and second sizing parameters per bit; those (and any parameter whose value differs between the
+  realized bits) stay the scaling's, and a fixed value for one of them is reported in the graph notes.
+- A CDF name the binding maps to a canonical parameter replaces that value (netlist and OA). Any other name is written
+  to the OA as is and to the Studio netlist when the CDF's simulation info lists it (`instParameters`); a boolean is
+  OA only. The PDK's callbacks may still change a value at export: it is adopted like any other non-scaling
+  parameter (`cdf_parameter_overrides`), never blocking.
+- A project without the key generates the same graph and hashes as before.
+
 ## Tail resistor array
 
 On a structure with a declared tail attachment, set `tail_r` to enable the series array. For example, use
 `"tail_r": {"r_lsb_ohm": 8, "style": "binary"}` on Murphy CMOS to create `TR_N` and `TR_P`.
-The Design page has a **Tail resistor array** checkbox with LSB and style fields under **Tuning controls**; from
+The Design page has a **Tail resistor array** checkbox with a style field under **Tuning controls** (the array uses
+PDK devices; the ideal LSB `r_lsb_ohm` is a project / CLI value, a new array starts at 10 Ω); from
 the command line use `launch project-edit P --output P2 --set tail_r=on` (LSB 10 Ω, edit it with
 `--set tail_r.r_lsb_ohm=12`, `--set tail_r.style=thermometer`), or `--set 'tail_r={"r_lsb_ohm": 8}'`.
 `--set tail_r=off` (or unticking the checkbox) removes the array and its sizing `array_scaling.tail_array`.

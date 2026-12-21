@@ -838,6 +838,11 @@ def make_graph(project):
     # switched tail-resistor array of a self-biased core (tailres.py; absent option = the old circuit and graph_hash)
     from . import tailres
     tailres.apply(g,p,par,naming.bit_name,tail_scaling)
+    # fixed CDF parameters per module / device (device_params.py; Design tab device settings): every bit gets them,
+    # the per-bit scaling parameters stay the scaling's. Absent key = unchanged graph.
+    if p.get('device_parameters'):
+        from . import device_params
+        device_params.apply(g,p['binding'],p)
     g['migration']=migration
     # manufacturable devices (fabrication.py): ideal fixed caps -> PDK MIM, optional DECAP module, PDK grid snap;
     # one set of numbers for the Spectre netlist, the native schematic / CDL and the layout (docs/SCHEMATIC.md)
@@ -940,6 +945,9 @@ def emit_circuit(graph,binding):
                 for key,val in transfer.items():
                     if key in mapping:outparams[mapping[key]]=val
                     elif key in b.get('passthrough_parameters',[]):outparams[key]=val
+                if inst.get('cdf_fixed'):
+                    from .device_params import netlist_fixed
+                    for key,val in netlist_fixed(inst,b).items():outparams.setdefault(key,val)
                 if model==inst.get('source_model') and b.get('geometry_policy')!='target_seed':
                     for key in ['sigma','mismatchflag','mimflag','mf']:
                         if key in p:outparams[mapping.get(key,key)]=p[key]
