@@ -37,12 +37,32 @@ def _overlap(a, b):
     return max(a[0], b[0]) < min(a[2], b[2]) and max(a[1], b[1]) < min(a[3], b[3])
 
 
+def _leg(net):
+    """-1 for a P-leg net (OUTP, UP, DP, SP, LP, ...), +1 for its N-leg partner, 0 otherwise."""
+    base = str(net).split('__', 1)[0]
+    if base in ('VDD', 'VSS', 'VDDB', '0'):
+        return 0
+    return -1 if base.endswith('P') else (1 if base.endswith('N') else 0)
+
+
 def _orientation(inst, role, pins, box):
     name = inst['name']
     if role == 'tail_unit' and {'IN', 'OUT'} <= pins.keys():
         ends = {'IN': 'top', 'OUT': 'bottom'}
     elif role == 'tail_unit' and {'g', 's', 'd'} <= pins.keys():
         ends = {'g': 'top', 'd': 'left', 's': 'right'}
+    elif role == 'active_top' and inst['role'] == 'cap' and {'p', 'n'} <= pins.keys():
+        # a fixed capacitor lies across the axis: the P-leg net on the left, the N-leg net on the right
+        legs = [_leg(inst['nodes'][t]) for t in ('p', 'n')]
+        west, east = ('n', 'p') if legs[0] > legs[1] else ('p', 'n')
+
+        def across(orient):
+            # judged on the pins themselves: an ideal capacitor's outline can be just its two pins
+            (wx, wy), (ex, ey) = (sch.orient_point(orient, *pins[t]) for t in (west, east))
+            rest = [sch.orient_point(orient, *xy)[1] for t, xy in pins.items() if t not in ('p', 'n')]
+            return wx >= ex, abs(wy - ey), -sum(wy - y for y in rest), sch.ORIENTS.index(orient)
+
+        return min(sch.ORIENTS, key=across)
     elif role == 'gm' and 'g' in pins:
         ends = {'g': 'right' if inst['nodes'].get('d') in ('DP', 'OUTP') else 'left'}
         ends['d'] = 'top' if inst['role'] == 'nmos' else 'bottom'
@@ -250,6 +270,9 @@ def place(cell, binding, geo, shapes, role, masters, floating=()):
     if role == 'cap_unit':
         from .schematic_unit import cap_unit
         return cap_unit(cell, binding, geo, shapes)
+    if role == 'tail_unit' and any(inst['name'].startswith('MSW') for inst in cell['instances']):
+        from .schematic_unit import tail_unit
+        return tail_unit(cell, binding, geo, shapes)
     places = slots(cell['instances'], role, masters)
     items = []
     for inst in cell['instances']:
@@ -310,7 +333,7 @@ def place(cell, binding, geo, shapes, role, masters, floating=()):
                 terminals = sites.get(net, [])
                 closest = sorted(terminals, key=lambda t: t[0][0], reverse=side == 'right')
                 active_rows[net] = closest[0][0][1] if closest else top
-            side_ports.sort(key=lambda p: -active_rows[p['name']])
+            side_ports.sort(key=lambda p: (-active_rows[p['name']], _leg(p['name'])))
             previous = top + .5
             for p in side_ports:
                 net = p['name']
