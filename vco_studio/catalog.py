@@ -115,7 +115,7 @@ def default_project(family, variant=None, binding=None, spec=None, naming='v2'):
         if vdd is not None and params.get('vdd') != vdd:
             params['vdd'] = float(vdd)
             inherited.append('vdd')
-            if any(port['name'] == 'VDC' for port in v['graph']['ports']):
+            if any('VDC' in inst['nodes'].values() for inst in v['graph']['instances']):     # a device uses the bias
                 out_notes.append('vdc (bias) kept from the template; it sets the current: retune it for the power target, or start from `launch seed`')
         temp = (spec or {}).get('temp_c', 27)
         if params.get('temp_c') != temp:

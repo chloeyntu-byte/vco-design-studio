@@ -28,5 +28,8 @@ TOP. Its cell `ports` and net rows use the expanded electrical names, and cell `
 terminals.
 
 Schematic pins sit in separate columns. Circuit wires carry a same-name label for each connected pin, including
-supplies. A declared unused terminal, such as the optional VDC terminal on some variants, has no circuit wire.
+supplies. A top-level port that no device uses is removed from the cell: the bias input VDC exists only for a
+structure whose devices use it (a tail or top current source, a gate bias). Class-B NMOS, Murphy, Lim, Du and Hegazi
+voltage have no VDC pin in the symbol, netlist, OA view or TB request, and the Studio's own `tb.scs` has no bias
+source for them.
 The same drawing rules apply to Circuit graph.

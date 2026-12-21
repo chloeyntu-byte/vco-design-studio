@@ -587,6 +587,17 @@ def _core_total(vals,par,role_binding):
     if wmax and vals['w']>wmax*(1+1e-12) and 'nf' in vals:
         total=vals['w']*vals['nf'];nf=math.ceil(total/wmax);vals['nf']=float(nf);vals['w']=total/nf
 
+def drop_unused_ports(graph):
+    """Remove top-level ports that no instance uses: the bias input VDC exists only for a structure whose devices
+    use it (a tail / top current source, a gate bias); otherwise the symbol, netlist, OA and the TB request have no
+    VDC pin (decided from the graph, not by structure). Returns the removed port names (graph['removed_ports'])."""
+    used={n for inst in graph['instances'] for n in inst['nodes'].values()}
+    removed=[q['name'] for q in graph['ports'] if q['name'] not in used]
+    if removed:
+        graph['ports']=[q for q in graph['ports'] if q['name'] in used]
+        graph['removed_ports']=removed
+    return removed
+
 def make_graph(project):
     p=resolve_project(project);v=get_variant(p['family'],p['variant']);g=copy.deepcopy(v['graph']);par=p['parameters']
     for key in ['L_scale','core_width_scale','bank_cap_scale','aux_cap_scale','loss_scale','k_scale']:
@@ -840,6 +851,7 @@ def make_graph(project):
     # terminals a device has and the template does not wire: a 3-terminal passive's substrate on its cell's ground,
     # confirmed extra MOS terminals (modules.tie_terminals); nothing for 2-terminal passives and 4-terminal MOS
     _modules.tie_terminals(g,p['binding'])
+    drop_unused_ports(g)
     g['parameters']=copy.deepcopy(par);g['binding_identity']=binding_identity(p['binding'],g);g['notes']+=['Reference dimensions are a seed; any migration/scaling invalidates prior performance and LUT qualification.']
     return g,p
 
@@ -939,8 +951,11 @@ def emit_tb(graph,project):
     if type(save_startup) is not bool:raise ValueError('simulation.save_startup_waveform must be a boolean')
     saveinit='yes' if save_startup else 'no'
     lines=['simulator lang=spectre','global 0','include "models.scs"','include "circuit.scs"','parameters VDD='+format_number(vdd)+' VDC='+format_number(vdc),
-           'VDD_SRC (VDD 0) vsource dc=VDD','VBIAS_SRC (VDC 0) vsource dc=VDC']
-    saved=['OUTP','OUTN','VDD_SRC:p','VBIAS_SRC:p'];pinmap={'VSS':'0'};level='VDD'
+           'VDD_SRC (VDD 0) vsource dc=VDD']
+    saved=['OUTP','OUTN','VDD_SRC:p'];pinmap={'VSS':'0'};level='VDD'
+    if any(x['name']=='VDC' for x in graph['ports']):
+        # the bias source only for a structure with a VDC pin (drop_unused_ports)
+        lines.append('VBIAS_SRC (VDC 0) vsource dc=VDC');saved.append('VBIAS_SRC:p')
     if any(x['name']=='VDDB' for x in graph['ports']):
         # separate bank logic supply (bank_logic_vdd): drivers and register bits at VDDB
         lines+=['parameters VDDB='+format_number(float(p['vdd_bank'])),'VDDB_SRC (VDDB 0) vsource dc=VDDB'];saved.append('VDDB_SRC:p');level='VDDB'

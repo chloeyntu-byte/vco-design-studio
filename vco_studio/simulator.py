@@ -28,7 +28,8 @@ def _bit_level(p,currents):
 
 def parse_result(run_dir,project):
     run=Path(run_dir);fd=psf_values(run/'psf/hb.fd.pss_hb');dc=min(fd,key=lambda x:abs(x['freq']));fund=min((x for x in fd if x['freq']>0),key=lambda x:x['freq']);f=fund['freq'];amp=abs(fund['OUTP']-fund['OUTN'])
-    p=project['parameters'];sources={'VDD_SRC:p':float(p['vdd']),'VBIAS_SRC:p':float(p['vdc'])}
+    p=project['parameters'];sources={'VDD_SRC:p':float(p['vdd'])}
+    if 'VBIAS_SRC:p' in dc:sources['VBIAS_SRC:p']=float(p['vdc'])     # absent: the DUT has no VDC pin
     level=_bit_level(p,dc)
     for reg,c in project['registers'].items():
         for b in range(c['bits']):sources['V_'+reg+'_'+str(b)+':p']=level*((c['value']>>b)&1)

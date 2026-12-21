@@ -78,7 +78,7 @@
     "schematic/cmos.ui.json": "6211564e8749e7ccdf4c73024aeb8df1be7d468d0156a28bd9165504feaa8015",
     "schematic/nmos.json": "b8a11086cef49fc688281db82a667fa364ecb511eb12f174c0c54f727d65232d",
     "schematic/nmos.ui.json": "ea9c96543e9a34504a2b513ef50b51580e983fcd49ec127066828a21477880ae",
-    "selftest.json": "506ba139266447d7e7b904bbfe0ad272dd2d24697d4493cfc8b913731f61345a",
+    "selftest.json": "be6f8795c5f861a139dd50472790ad95184846c8bb8a9e6535f8a480edc1dfd9",
     "topologies/cmos.json": "869f9cbb26c4eb619ee5a1d2f3e97391ab0177584da98a674ba04c93ec419535",
     "topologies/nmos.json": "e359840181d04b555f5d0e7acb573509f4a0ab25e041fc213469223953b1f694"
   }

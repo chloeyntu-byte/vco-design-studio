@@ -7,11 +7,11 @@
    "variant": "nmos",
    "binding": "demo_a",
    "expect": {
-    "graph_hash": "28147dad5840fee4dbfc2257ff9175672c8fc9b914b0eff9d95e6fdee75c886f",
-    "physical_identity": "0e1a23050423163a3aa5f4116059a8a7c98ee8024edbd819c9fdbf971294a108",
+    "graph_hash": "58e0a0790e0099773349321f72c6386029000b7dfa356d6fb9a2ce340f744edf",
+    "physical_identity": "7b207889d9b7311f3e7b7a95362bbd3c085a5c568feb2b7c3d86853ee0712745",
     "netlist_sha256": {
-     "circuit.scs": "f96b8f3c15421491723798820bf68b377b9927e6a3e8734e665dc3bc6f2b1a94",
-     "tb.scs": "ab30ce9bf260207fea7e9755497c61719e88e9a2dc0ae330cb6f0531aa340a42"
+     "circuit.scs": "3a6488b4dc61e9563866a756707f57224d7aea02c59d1f27aa042a4cc7bac635",
+     "tb.scs": "5d309d7f630e7481cb6dff30e4be29ca701abe0e31dac9cc0d2e457f9e8b88f1"
     }
    }
   },
