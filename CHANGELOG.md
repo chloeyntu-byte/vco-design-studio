@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.3.4
 
 - Callback-derived totals: a master whose CDF netlists a total (total width from fingers x finger width, total
   multiplier from m x array counts) under the per-unit Spectre name is sized by the per-unit field; the netlist and the
@@ -38,6 +38,17 @@
 - Ask about replacing work-library cells only after every check has passed, and list only the cells the build
   writes. A failed build restores the previous cells and removes partly written ones. After a regenerate, list
   the cells the design no longer uses and offer to move them out of the library.
+- Replacing work-library cells is transactional: each successful move is recorded and a failed move restores only
+  the cells already moved; a rollback after a failed preparation leaves untouched cells in place.
+- Cells offered for removal come only from the generated-cell record of the previous verified build
+  (`.vco-studio-generated.json` in the library); hand-made cells named like the design are never offered, and
+  references are checked again on disk right before the move.
+- EM import trusts port names only from the file itself or from a sidecar tied to it (its name on the EMX command
+  line); an unrelated `emx.log` no longer orders the columns.
+- An EM run whose command line leaves the GND_PGS / GND_RING pin of a switched-on PGS / ring floating is imported
+  as reference only (protocol mismatch) and cannot be enabled or accepted.
+- Resolve terminals and CDF keeps one source per Spectre field: a user-confirmed mapping wins over a derived total
+  of the same field, and the log names each conflict it resolved.
 - Comboboxes change with the mouse wheel only while focused; the wheel scrolls the panel otherwise.
 - Hide the MOM finger and aspect fields when the array capacitor is a MIM, and state that explicit unit sizing
   overrides the array construction.

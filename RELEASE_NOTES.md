@@ -1,3 +1,23 @@
+# VCO Design Studio v1.3.4
+
+- **Callback-derived totals.** Devices whose CDF netlists a total (fingers x finger width, m x array counts) are
+  sized by the per-unit field; the netlist carries the product. Resolve keeps your confirmed mappings, fin rules,
+  limits, override file and separate aux / tail devices, with one source per Spectre field.
+- **Second sizing parameter, robust.** Capacitor counts can be the second parameter; splits land on the
+  manufacturing grid and keep every bit exact; only verified PDK limits are stored.
+- **Tail resistor array** checkbox in Tuning controls (structures with a tail attach point) and
+  `project-edit --set tail_r=...`.
+- **Passive structures without geometry.** The dialog keeps structure, port layout, PGS / ring and centre taps;
+  sizes are set in Flux, and the Flux hand-off carries no geometry. EM import reads the file's port names, refuses
+  contradicting declarations and keeps a run with floating shield grounds for reference only.
+- **VDC pin only where a bias is used** (tail / top current source, gate bias); **positive FoM** in Measure HB.
+- **Safer work-library writes.** The Studio asks only after every check and only for the cells it writes; a failed
+  build restores the library; unused cells of the previous generation are offered for removal after a re-check.
+- Finds VCO TB Generator in versioned sibling folders, `{library}` in the site lock everywhere, wheel-safe
+  comboboxes, run products under the runtime folder, SIGTERM closes the Studio.
+
+Pairs with VCO TB Generator 1.2.2 and Flux Studio 1.3.3. See CHANGELOG.md.
+
 # VCO Design Studio v1.3.3
 
 - **Second tuning-array scaling parameter.** The Design page offers mapped count parameters for the main,
