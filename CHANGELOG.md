@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Callback-derived totals: a master whose CDF netlists a total (total width from fingers x finger width, total
+  multiplier from m x array counts) under the per-unit Spectre name is sized by the per-unit field; the netlist and the
+  native netlist check carry the product (`derived_parameters`). Bindings resolved earlier are repaired on use.
+- Capacitor count parameters (`m`, array counts) can be the second sizing parameter. Splits land on the
+  manufacturing grid and keep every bit exact; MOS fingers on an even-only step keep the total width. The array
+  probe stores only verified limits, reads the manufacturing grid, finger parity and tied fields, and accepts a
+  length the CDF only snapped to the grid.
+- Resolve terminals and CDF keeps confirmed mapping edits, fin rules, declared limits, the user override file and the
+  separate aux / tail device choices.
+- The array preview names the bit and limit an edit breaks and keeps the preview without the edit.
+
 ## v1.3.3
 
 - Choose a second count parameter for each tuning-array device. When an observed or declared PDK limit would

@@ -274,6 +274,24 @@ class DevicePanel:
             per[tailres.MODULE]['res'] = device
         self.fill(per, aux_separate=bool(own.get('aux_array')), tail_separate=bool(own.get(tailres.MODULE)))
 
+    def separations(self):
+        """{module: separate flag} of the modules that can have their own devices."""
+        return {module: flag.get() for module, flag in self.separate.items()}
+
+    def restore_separations(self, flags):
+        """Set the separate flags back (after a binding reload) without touching the device rows."""
+        if not flags:
+            return
+        self._quiet = True
+        try:
+            for module, value in flags.items():
+                if module in self.separate and value:
+                    self.separate[module].set(True)
+        finally:
+            self._quiet = False
+        self._show_aux()
+        self._show_devices(tailres.MODULE)
+
     def selection(self, key):
         """{library, cell, view} of a row, or None when empty."""
         text = self.rows[key]['cell'].get().strip()

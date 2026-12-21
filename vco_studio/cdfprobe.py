@@ -220,13 +220,38 @@ def requests_for_graph(graph, binding):
                 yield req, device
 
 
-def _variation(base, fields, names):
+def _variation(base, fields, names, counts=()):
+    """Perturbations of each sizing field: x2 and x0.5 (range plateaus); a count field (``counts``) with an integer
+    value also +1 and -1 (the parity of the values the PDK takes)."""
     for name in names:
         raw = base.get(name, fields.get(name, {}).get('default'))
         value = pdkparams._number(raw)
         if value is not None and value > 0:
             for factor in (2, 0.5):
                 yield dict(base, **{name: format_number(value * factor)})
+            if name in counts and float(value).is_integer():
+                for delta in (1, -1):
+                    if value + delta >= 1:
+                        yield dict(base, **{name: format_number(value + delta)})
+
+
+def read_grid(path):
+    """{library: manufacturing grid in metres} from the GRID lines of a probe (the technology's mfgGridResolution,
+    user units of micrometres)."""
+    out = {}
+    for line in Path(path).read_text().splitlines():
+        tag, *values = line.split('\t')
+        if tag == 'GRID' and len(values) == 2:
+            value = pdkparams._number(_scalar(values[1]))
+            if value and value > 0:
+                out[values[0]] = value * 1e-6
+    return out
+
+
+def _grid_skill(library):
+    lib = pdk.sq(library)
+    return ('when(car(errset(vcoTf=techGetTechFile(ddGetObj(%s)) nil)) && vcoTf\n'
+            '  fprintf(cdfOut "GRID\\t%%s\\t%%L\\n" %s techGetMfgGridResolution(vcoTf)))\n' % (lib, lib))
 
 
 def _verified(row, variants, device):
@@ -285,17 +310,21 @@ def probe_many(binding, cases, *, profile=None, runtime=None, cancel_event=None,
         'unless(cv error("Cannot open scratch CDF schematic"))\n'
         'cdfOut=outfile(%s)\n') % (pdk.sq(lib), pdk.sq(folder / 'oa'), pdk.sq(lib), pdk.sq(out))
     names = {}
+    if sizing:
+        for library in sorted({req.library for req in cases}):
+            body += _grid_skill(library)
     for index, (req, device) in enumerate(cases.items()):
         params = dict(req.parameters)
         fields = pdkparams.cdf_parameters(device)
         test_fields = sorted((sizing or {}).get(req, ()))
+        counts = _count_fields(device)
         if req.role in _VALUE_NAMES:
             # Old bindings may lack live metadata. Use requested inputs to test for a responsive value.
             geometry, values = geometry_fields(device, fields), value_fields(req.role, fields)
             passive_fields = geometry or [key for key in params if not fields or key in values]
             test_fields = list(dict.fromkeys([*passive_fields, *test_fields]))
         variations = [(str(index), None, params)]
-        for variant in _variation(params, fields, test_fields):
+        for variant in _variation(params, fields, test_fields, counts if sizing else ()):
             key = next((name for name, value in variant.items() if params.get(name) != value), None)
             if key:
                 variations.append(('%d_%d' % (index, len(variations)), key, variant))
@@ -309,6 +338,7 @@ def probe_many(binding, cases, *, profile=None, runtime=None, cancel_event=None,
     pdk.run_skill(mapping, body, folder, profile, cancel_event=cancel_event,
                   lock=pdk.site_lock() if lock == 'site' else lock)
     rows = read_rows(out)
+    grids = read_grid(out) if sizing else {}
     results = {}
     for req, pairs in names.items():
         row = rows['probe', pairs[0][0]]
@@ -316,18 +346,83 @@ def probe_many(binding, cases, *, profile=None, runtime=None, cancel_event=None,
         result = _verified(row, variants, cases[req]) if req.role in _VALUE_NAMES else None
         if req in (sizing or {}):
             result = dict(result or {}, parameters=row['parameters'], callback_errors=row['callback_errors'],
-                          limits=observed_limits(row, variants, sizing[req]))
+                          limits=observed_limits(row, variants, sizing[req]),
+                          dependent=dependent_fields(row, variants),
+                          derived=sorted(derived_fields(row, variants)),
+                          accepted=accepted_values([row, *(r for r, _ in variants)]))
+            if grids.get(req.library):
+                result['mfg_grid'] = grids[req.library]
         results[req] = result
     return results
 
 
+def _count_fields(device):
+    """CDF names of a device's count parameters (fingers, multipliers, array counts)."""
+    from .array_scaling import COUNTS
+    return {actual for key, actual in (device.get('parameter_map') or {}).items() if key in COUNTS}
+
+
+def dependent_fields(row, variants):
+    """{field: [fields whose change moved it]}: a written field whose read value changes when only another field is
+    perturbed is computed by a PDK callback (a total width from the fingers, a length tied to the width); it is not a
+    sizing input and its clipped value is not a range limit."""
+    out = {}
+    if row['callback_errors']:
+        return out
+    for alternative, key in variants:
+        if alternative['callback_errors']:
+            continue
+        for name, pair in row['parameters'].items():
+            other = alternative['parameters'].get(name, {})
+            if name == key or not equal(pair.get('requested'), other.get('requested')):
+                continue
+            if not equal(pair.get('actual'), other.get('actual')):
+                out.setdefault(name, [])
+                if key not in out[name]:
+                    out[name].append(key)
+    return out
+
+
+def derived_fields(row, variants):
+    """The dependent fields (dependent_fields) that move with every perturbation of some other field: a callback
+    total (width from the fingers), not a one-sided tie (a length raised to a larger width). Only these lose their
+    range limits."""
+    moved = dependent_fields(row, variants)
+    out = set()
+    for name, movers in moved.items():
+        for mover in movers:
+            alts = [a for a, key in variants if key == mover and not a['callback_errors']]
+            pair = row['parameters'].get(name, {})
+            if alts and all(not equal(pair.get('actual'), a['parameters'].get(name, {}).get('actual'))
+                            for a in alts if equal(pair.get('requested'), a['parameters'].get(name, {}).get('requested'))):
+                out.add(name)
+    return out
+
+
+def accepted_values(rows):
+    """{field: [values the CDF kept as written]} over probe rows."""
+    out = {}
+    for row in rows:
+        if row['callback_errors']:
+            continue
+        for name, pair in row['parameters'].items():
+            value = pdkparams._number(pair.get('requested'))
+            if value is not None and equal(pair.get('actual'), pair.get('requested')):
+                out.setdefault(name, []).append(value)
+    return out
+
+
 def observed_limits(row, variants, names):
-    """A clipped value is a boundary when an outward perturbation reaches the same plateau."""
+    """A clipped value is a boundary when an outward perturbation reaches the same plateau, unless the field is
+    computed from another one (dependent_fields) or the clipped value is just another written field's value (a
+    coupling such as length >= width, not a bound). A count field that keeps every even neighbour and changes every
+    odd one takes even values only (``step`` 2)."""
     limits = {}
     if row['callback_errors']:
         return limits
+    dependent = derived_fields(row, variants)
     for alternative, name in variants:
-        if name not in names or alternative['callback_errors']:
+        if name not in names or name in dependent or alternative['callback_errors']:
             continue
         pair = row['parameters'].get(name, {})
         other = alternative['parameters'].get(name, {})
@@ -337,10 +432,28 @@ def observed_limits(row, variants, names):
             continue
         if not equal(actual, other.get('actual')):
             continue
+        if any(key != name and equal(pair.get('actual'), value.get('requested'))
+               for key, value in row['parameters'].items()):
+            continue
         if outward > requested > actual:
             limits[name] = {'max': actual}
         elif outward < requested < actual:
             limits[name] = {'min': actual}
+    for name in names:
+        if name in dependent:
+            continue
+        samples = [(r['parameters'].get(name, {}), r) for r in [row, *(a for a, key in variants if key == name)]]
+        centre = pdkparams._number(row['parameters'].get(name, {}).get('requested'))
+        parity = {}
+        for pair, r in samples:
+            value = pdkparams._number(pair.get('requested'))
+            # the request and its +-1 neighbours (a x2 / x0.5 perturbation can meet a range limit instead)
+            if r['callback_errors'] or value is None or centre is None or not float(value).is_integer() \
+                    or abs(value - centre) > 1:
+                continue
+            parity.setdefault(int(value) % 2, []).append(equal(pair.get('actual'), pair.get('requested')))
+        if parity.get(0) and parity.get(1) and all(parity[0]) and not any(parity[1]):
+            limits.setdefault(name, {})['step'] = 2
     return limits
 
 
@@ -366,9 +479,24 @@ def array_cases(graph, binding):
 
 
 def merge_limits(binding, results):
-    """Store bounds by master and actual CDF field, including module-specific device choices."""
+    """Store bounds by master and actual CDF field, including module-specific device choices. Only verified bounds
+    are kept: a bound that another probe of the same master contradicts (a value the CDF kept outside it, or a
+    minimum above the maximum) is dropped, as is any stored bound on a field found to be derived. The technology's
+    manufacturing grid is stored as ``_grid``."""
     from copy import deepcopy
     learned = deepcopy(binding.get('cdf_limits', {}))
+    accepted, dependent = {}, {}
+    for req, result in results.items():
+        key = '/'.join((req.library, req.cell, req.view))
+        for name, values in (result or {}).get('accepted', {}).items():
+            accepted.setdefault(key, {}).setdefault(name, []).extend(values)
+        for name, movers in (result or {}).get('dependent', {}).items():
+            if name in (result or {}).get('derived', ()):
+                dependent.setdefault(key, set()).add(name)
+            ties = learned.setdefault(key, {}).setdefault('_ties', {})
+            ties[name] = sorted(set(ties.get(name, [])) | set(movers))
+        if (result or {}).get('mfg_grid'):
+            learned.setdefault(key, {})['_grid'] = {'mfg': result['mfg_grid']}
     for req, result in results.items():
         for name, bounds in (result or {}).get('limits', {}).items():
             key = '/'.join((req.library, req.cell, req.view))
@@ -377,6 +505,29 @@ def merge_limits(binding, results):
                 current['min'] = max(current.get('min', bounds['min']), bounds['min'])
             if 'max' in bounds:
                 current['max'] = min(current.get('max', bounds['max']), bounds['max'])
+            if 'step' in bounds:
+                current['step'] = bounds['step']
+    for key, fields in list(learned.items()):
+        for name in list(fields):
+            if name.startswith('_'):
+                continue
+            current = fields[name]
+            seen = accepted.get(key, {}).get(name, ())
+            if name in dependent.get(key, ()):
+                current = {}
+            if 'min' in current and any(v < current['min'] * (1 - 1e-9) for v in seen):
+                current.pop('min')
+            if 'max' in current and any(v > current['max'] * (1 + 1e-9) for v in seen):
+                current.pop('max')
+            if 'min' in current and 'max' in current and current['min'] > current['max'] * (1 + 1e-9):
+                current.pop('min')
+                current.pop('max')
+            if current:
+                fields[name] = current
+            else:
+                fields.pop(name)
+        if not fields:
+            learned.pop(key)
     return learned
 
 
@@ -399,12 +550,39 @@ def preflight_arrays(graph, project, *, mapping, profile, runtime, cancel_event)
             if row['callback_errors']:
                 raise ValueError('%s/%s: array CDF callback failed: %s' %
                                  (req.library, req.cell, ', '.join(row['callback_errors'])))
+            device = cases[req]
             for key, pair in row['parameters'].items():
-                if not equal(pair['requested'], pair['actual']):
-                    raise ValueError('%s/%s: array CDF changed %s from %s to %s. No legal split was found.' %
-                                     (req.library, req.cell, key, pair['requested'], pair['actual']))
+                if equal(pair['requested'], pair['actual']) or snapped(binding, device, key, pair):
+                    continue
+                moved = row.get('dependent', {}).get(key)
+                if moved:
+                    raise ValueError('%s/%s: the PDK callback ties CDF field %s to %s (it changed from %s to %s when '
+                                     'only %s changed): a derived total is not a sizing input (map the canonical '
+                                     'parameter to the editable field on the Device parameter mapping page); a coupled '
+                                     'length (length >= width) needs the larger value on %s.' %
+                                     (req.library, req.cell, key, ', '.join(moved), pair['requested'], pair['actual'],
+                                      ', '.join(moved), key))
+                raise ValueError('%s/%s: array CDF changed %s from %s to %s. No legal split was found.' %
+                                 (req.library, req.cell, key, pair['requested'], pair['actual']))
         return graph, project
     raise ValueError('Array CDF limits did not converge')
+
+
+def snapped(binding, device, name, pair):
+    """Did the CDF only snap a length to the manufacturing grid? Within half a grid step of the request (the grid
+    the probe read; 2.5 nm and 0.1 % when it is unknown). Counts and other fields never count as snapped."""
+    from .array_scaling import LENGTHS
+    canonical = next((key for key, actual in (device.get('parameter_map') or {}).items() if actual == name), name)
+    if canonical not in LENGTHS:
+        return False
+    a, r = pdkparams._number(pair.get('actual')), pdkparams._number(pair.get('requested'))
+    if a is None or r is None or r <= 0:
+        return False
+    master = '/'.join((device.get('library', ''), device.get('cell', ''), device.get('view', 'symbol')))
+    grid = ((binding.get('cdf_limits') or {}).get(master, {}).get('_grid') or {}).get('mfg')
+    if grid:
+        return abs(a - r) <= grid / 2 * (1 + 1e-6)
+    return abs(a - r) <= 2.5e-9 and abs(a - r) <= 1e-3 * r
 
 
 def resolve_fields(binding, entries, profile, lock, cancel_event):

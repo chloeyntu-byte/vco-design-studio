@@ -156,8 +156,10 @@ def _cdf_receipt(folder, graph, binding, mapping, receipt, source_graph=None):
     receipt['array_sizing'] = [dict(row['array_sizing'], source=row['source'])
                                for row in rows if 'array_sizing' in row]
     for row in rows:
+        device = devices[row['cell'], row['instance']][0]
         if 'array_sizing' in row and (row['callback_errors'] or any(
-                pair['changed'] for pair in row['parameters'].values())):
+                pair['changed'] and not cdfprobe.snapped(binding, device, name, pair)
+                for name, pair in row['parameters'].items())):
             raise ValueError('Array CDF readback differs at %s/%s; see the native receipt.' %
                              (row['cell'], row['instance']))
     return {(row['cell'], row['instance']): row for row in rows}
@@ -402,13 +404,19 @@ def verify_netlist(path, graph, binding, mapping, names=None, model_overrides=Fa
                 param_map=b.get('netlist_parameter_map',{}) if not inst.get('ideal') and inst['role'] not in ('mutual','vsource','isource') else {}
                 if wrapped:
                     param_map = wrapper.get('parameter_map', {})
-                transfer = pdkparams.netlist_values(b, bank_device.netlist_parameters(inst))
                 read = cdf_actual.get((cell, inst['name']), {})
                 changes = read.get('parameters', {})
+                # the values the CDF kept (readback), then the netlist form (a derived total = product of them)
+                kept = dict(inst.get('parameters', {}))
+                for key in list(kept):
+                    change = changes.get(cdfprobe.actual_name(b, key), {})
+                    if change.get('changed') and change['actual'] is not None:
+                        kept[key] = change['actual']
+                transfer = pdkparams.netlist_values(b, bank_device.netlist_parameters(inst, b, kept))
                 params = {}
                 for key, value in transfer.items():
                     change = changes.get(cdfprobe.actual_name(b, key), {})
-                    if change.get('changed') and change['actual'] is not None:
+                    if key not in kept and change.get('changed') and change['actual'] is not None:
                         value = change['actual']
                     params[param_map.get(key, key)] = value
                 if wrapped and wrapper.get('resistance_parameter'):

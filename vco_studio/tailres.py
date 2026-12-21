@@ -162,7 +162,7 @@ def _pdk(binding):
     return None
 
 
-def _switch_geometry(total_w, role):
+def _switch_geometry(total_w, role, grid=None):
     lim = role.get('limits') or {}
     whi = (lim.get('w') or [None, None])[1] or SWITCH_FINGER_W
     nfhi = int((lim.get('nf') or [None, 32])[1] or 32)
@@ -172,6 +172,9 @@ def _switch_geometry(total_w, role):
     m = int(math.ceil(fingers / nfhi))
     nf = max(nflo, int(math.ceil(fingers / m)))
     w = total_w / (nf * m)
+    # the finger width on the manufacturing grid (whole nanometres when it is unknown): the CDF keeps it as written
+    g = grid or array_scaling.NANOMETRE
+    w = round(round(w / g) * g, 15)
     wlo = (lim.get('w') or [None, None])[0]
     if wlo and w < wlo:
         w = wlo
@@ -198,7 +201,9 @@ def _cell(name, side, cfg, binding, res_role, sw_role, unit, bit_count, scaling)
     ron = ((binding or {}).get('switch_ron_ohm_um') or {}).get(mos) if isinstance(binding, dict) else None
     w_um = cfg['switch_w_um'] or float(ron or RON_OHM_UM.get(pdk, RON_OHM_UM[None])[mos]) / (cfg['ron_frac'] * r_lsb)
     total_w = min(MAX_SWITCH_W, w_um * 1e-6)
-    sw = _switch_geometry(total_w, roles[sw_role])
+    sw_device = roles[sw_role]
+    grid = ((binding.get('cdf_limits') or {}).get(array_scaling.master_key(sw_device) or '', {}).get('_grid') or {}).get('mfg')
+    sw = _switch_geometry(total_w, sw_device, grid)
     segs = segments(cfg['style'])
     pins = ['B%d' % k for k in range(bit_count - 1, -1, -1)]
     needs_ground = side == 'n' or any('ground' in modules.ties(roles[key]).values() for key in (res_role, sw_role))

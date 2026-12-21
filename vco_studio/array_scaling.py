@@ -13,11 +13,11 @@ MODULES = ('array', 'aux_array', 'tail_array')
 TAIL_PARAMETERS = {'switch': ('nf', 'm', 'nfin'), 'switch_p': ('nf', 'm', 'nfin'),
                    'res': ('r', 'w', 'l', 'm', 'segments', 'parallel', 'mf')}
 SERIES = {'r', 'l', 'segments'}
-COUNTS = {'m', 'nf', 'nv', 'nh', 'nfin', 'segments', 'parallel', 'mf'}
+COUNTS = {'m', 'nf', 'nv', 'nh', 'nfin', 'segments', 'parallel', 'mf', 'nx', 'ny'}
 PARAMETERS = {
     'switch': ('m', 'nf', 'nfin', 'w', 'l'),
     'switch_p': ('m', 'nf', 'nfin', 'w', 'l'),
-    'cap': ('m', 'nf', 'nh', 'nv', 'l', 'w', 'c', 's'),
+    'cap': ('m', 'nx', 'ny', 'nf', 'nh', 'nv', 'l', 'w', 'c', 's'),
     'res': ('m', 'w', 'r', 'l', 'parallel', 'segments', 'mf'),
 }
 
@@ -97,7 +97,8 @@ def device_options(inst, binding, slot, module=None, *, series_copies=False):
         key = fin_key if canonical == 'nfin' and fin else canonical
         actual = native.get(key) or (fin.get('parameter') if canonical == 'nfin' and fin else None)
         copy_count = series_copies and module == 'tail_array' and slot == 'res' and key in ('m', 'mf', 'parallel')
-        if not actual or (key not in net and not inst.get('ideal') and not copy_count):
+        if not actual or (key not in net and not pdkparams.netlisted(device, key) and not inst.get('ideal')
+                          and not copy_count):
             continue
         raw = values.get(key, device.get('seed_parameters', {}).get(key))
         if raw is None:
@@ -118,7 +119,7 @@ def bank_cells(graph, register):
 
 
 def second_choices(choices, primary):
-    return {key: choices[key] for key in ('m', 'segments', 'parallel', 'mf', 'nf', 'nfin', 'nh', 'nv')
+    return {key: choices[key] for key in ('m', 'nx', 'ny', 'segments', 'parallel', 'mf', 'nf', 'nfin', 'nh', 'nv')
             if key in choices and key != primary and choices[key][0] != choices.get(primary, (None,))[0]}
 
 
@@ -143,8 +144,51 @@ def bounds(inst, binding, param, actual):
     low = max((float(evaluate_expression(lo)) for lo, _ in ranges if lo is not None), default=None)
     high = min((positive(hi, actual) for _, hi in ranges if hi is not None), default=None)
     if low is not None and (not math.isfinite(low) or low < 0 or (high is not None and low > high * (1 + 1e-9))):
-        raise ValueError('Inconsistent array limits for ' + actual)
+        raise ValueError('Inconsistent array limits for %s (%s %s, canonical %s): minimum %s above maximum %s; '
+                         'check the Device parameter mapping row (a callback-derived total mapped as a sizing input '
+                         'reads back contradictory limits)' % (actual, device.get('cell', inst['role']),
+                                                                inst.get('binding_role') or inst['role'], param,
+                                                                _fmt(low), '-' if high is None else _fmt(high)))
     return low, high
+
+
+LENGTHS = {'l', 'w', 's'}
+# no PDK draws below one nanometre: a split unit that is not a whole number of nanometres is never on a grid
+NANOMETRE = 1e-9
+
+
+def _observed(inst, binding, actual):
+    device = binding.get('roles', {}).get(inst.get('binding_role') or inst['role'], {})
+    return binding.get('cdf_limits', {}).get(master_key(device), {}), device
+
+
+def length_grid(inst, binding, param, actual):
+    """Manufacturing grid of a length parameter: the binding's fabrication grid of the role, else the technology
+    grid the CDF probe read (cdf_limits[master]['_grid']), else None."""
+    if param not in LENGTHS:
+        return None
+    observed, _ = _observed(inst, binding, actual)
+    rule = (((binding.get('fabrication') or {}).get('grid') or {}).get(inst.get('binding_role') or inst['role'])
+            or {}).get(param) or {}
+    grid = rule.get('grid') if isinstance(rule, dict) else None
+    grid = grid or (observed.get('_grid') or {}).get('mfg')
+    return float(grid) if grid else None
+
+
+def count_step(inst, binding, param, actual):
+    """Step of a count parameter: 2 for MOM finger counts and for a count the CDF probe found to take even values
+    only (cdf_limits[master][field]['step']), else 1."""
+    if param not in COUNTS:
+        return 1
+    if param in ('nv', 'nh'):
+        return 2
+    observed, _ = _observed(inst, binding, actual)
+    return int((observed.get(actual) or {}).get('step') or 1)
+
+
+def on_grid(value, grid=None):
+    n = value / (grid or NANOMETRE)
+    return abs(n - round(n)) <= 1e-6 * max(1.0, abs(n))
 
 
 def _in_range(value, limits):
@@ -152,16 +196,19 @@ def _in_range(value, limits):
     return (low is None or value >= low * (1 - 1e-9)) and (high is None or value <= high * (1 + 1e-9))
 
 
-def _valid_count(param, value):
+def _valid_count(param, value, step=None):
     if param not in COUNTS:
         return True
-    step = 2 if param in ('nv', 'nh') else 1
+    step = step or (2 if param in ('nv', 'nh') else 1)
     count = round(value)
     return count > 0 and count % step == 0 and math.isclose(value, count, rel_tol=1e-12, abs_tol=1e-12)
 
 
-def _split(target, param, limits, second, base, second_limits, divide, copies):
-    """Choose the smallest integral multiplier that preserves the target and both count grids."""
+def _split(target, param, limits, second, base, second_limits, divide, copies, *, step=None, second_step=None,
+           grid=None):
+    """Choose the smallest integral multiplier that preserves the target and both count grids. A length unit lands
+    on the manufacturing grid (``grid``; whole nanometres when it is unknown) when some multiplier allows it: the
+    smallest such multiplier wins over a smaller one whose unit is off the grid."""
     low, high = limits
     low2, high2 = second_limits
     if copies and not _in_range(base, second_limits):
@@ -175,28 +222,34 @@ def _split(target, param, limits, second, base, second_limits, divide, copies):
         last = min(last, high2 / base if high2 else math.inf)
     first = max(2, math.ceil(first - 1e-9))
     if param in COUNTS and divide:
-        if not _valid_count(param, target):
+        if not _valid_count(param, target, step):
             return None
-        count = round(target) // (2 if param in ('nv', 'nh') else 1)
+        count = round(target) // (step or (2 if param in ('nv', 'nh') else 1))
         divisors = {part for k in range(1, math.isqrt(count) + 1) if count % k == 0 for part in (k, count // k)}
-        factors = (k for k in sorted(divisors) if first <= k <= last + 1e-9)
+        factors = [k for k in sorted(divisors) if first <= k <= last + 1e-9]
     else:
         # Unit counts are integral. Only a possible half-integer inverse target or even grid needs extra candidates.
         if param in COUNTS and not divide:
             # The inverse array weight is a power of two. Reduce the fractional part before choosing the multiple.
-            grid = 2 if param in ('nv', 'nh') else 1
-            step = (Fraction(target).limit_denominator(2**24) / grid).denominator
+            unit = step or (2 if param in ('nv', 'nh') else 1)
+            stride = (Fraction(target).limit_denominator(2**24) / unit).denominator
         else:
-            step = 1
-        start = (first + step - 1) // step * step
-        end = min(last, start + step)
-        factors = range(start, math.floor(end + 1e-9) + 1, step)
+            stride = 1
+        start = (first + stride - 1) // stride * stride
+        # lengths: look further for a multiplier whose unit lands on the grid (an exact bit on a legal geometry)
+        span = 64 * stride if param in LENGTHS else stride
+        end = min(last, start + span)
+        factors = range(start, math.floor(end + 1e-9) + 1, stride)
+    fallback = None
     for count in factors:
         value = target / count if divide else target * count
-        if (_valid_count(param, value) and _in_range(value, limits)
-                and (copies or (_valid_count(second, base * count) and _in_range(base * count, second_limits)))):
-            return value, count
-    return None
+        if (_valid_count(param, value, step) and _in_range(value, limits)
+                and (copies or (_valid_count(second, base * count, second_step)
+                                and _in_range(base * count, second_limits)))):
+            if param not in LENGTHS or on_grid(value, grid):
+                return value, count
+            fallback = fallback or (value, count)
+    return fallback
 
 
 def _write(inst, device, param, value):
@@ -226,34 +279,52 @@ def set_unit(inst, binding, module, slot, setting, factor, cell, bit=0, *, switc
     if param == 'nf' and switch_max:
         limits = limits[0], min(limits[1] or math.inf, switch_max)
     low, high = limits
+    step = count_step(inst, binding, param, actual)
     if not _valid_count(param, unit):
         requirement = 'an even integer' if param in ('nv', 'nh') else 'an integer'
         raise ValueError(path + ': bit-zero ' + actual + ' requires ' + requirement)
-    domain = (max(low or 0, 2 if param in ('nv', 'nh') else 1), high) if param in COUNTS else limits
+    domain = (max(low or 0, step if param in COUNTS else 1), high) if param in COUNTS else limits
     requested = unit * factor
-    value, count, copies = requested, 1, 1
-    if not _in_range(value, domain):
+    value, count, copies, traded = requested, 1, 1, None
+    if not _in_range(value, domain) or not _valid_count(param, value, step):
+        second_name_ = second_options.get(second, (None,))[0] if second else None
         if second is None:
-            raise ValueError(path + ': ' + actual + ' outside the declared range and no second parameter is mapped')
+            raise ValueError('%s: bit %d %s=%s %s and no second parameter is mapped' % (
+                path, bit, actual, _fmt(value), _breaks(value, domain, step)))
         # A resistor multiplier is parallel. A length-limited series array needs real series copies
         # when the chosen count, as a device parameter, would move the resistance in the wrong direction.
         opposite = slot == 'res' and ((param in SERIES) != (second in SERIES))
         series_copies = module == 'tail_array' and slot == 'res' and param in SERIES and opposite
-        split = _split(requested, param, domain, second, base, bounds(inst, binding, second, second_name),
-                       divide=not opposite or series_copies, copies=series_copies)
+        second_limits = bounds(inst, binding, second, second_name)
+        split = _split(requested, param, domain, second, base, second_limits,
+                       divide=not opposite or series_copies, copies=series_copies, step=step,
+                       second_step=count_step(inst, binding, second, second_name),
+                       grid=length_grid(inst, binding, param, actual))
+        if slot.startswith('switch') and param == 'nf' and not series_copies:
+            # a MOS switch keeps its total width: fingers on the PDK's finger step, the finger width absorbs the
+            # rest. Used when no exact split exists, or when it needs a larger multiplier than the trade.
+            trade = _trade_width(inst, binding, device, requested, domain, step, second, base, second_limits)
+            if trade and (split is None or step > 1 and trade['count'] < split[1]):
+                traded, split = trade, (trade['nf'], trade['count'])
         if split is None:
-            raise ValueError(path + ': no exact split for ' + actual + ' within the declared range using ' + second_name)
+            raise ValueError('%s: bit %d %s=%s %s and no exact split using %s (%s)' % (
+                path, bit, actual, _fmt(requested), _breaks(requested, domain, step), second_name_,
+                _limit_text(second_limits)))
         value, count = split
         if series_copies:
             copies = count
         else:
             _write(inst, device, second, base * count)
-    if not _valid_count(param, value):
+        if traded:
+            inst['parameters']['w'] = traded['w']
+    if not _valid_count(param, value, step):
         raise ValueError(path + ': ' + actual + ' requires a positive ' +
-                         ('even integer' if param in ('nv', 'nh') else 'integer'))
+                         ('even integer' if param in ('nv', 'nh') or step == 2 else 'integer'))
     _write(inst, device, param, value)
     record = {'module': module, 'slot': slot, 'bit': bit, 'param': actual, 'value': inst['parameters'].get(param, value),
               'requested': requested, 'limits_known': any(limit is not None for limit in limits)}
+    if traded:
+        record['width_traded'] = {'w': traded['w'], 'total_w': traded['total_w']}
     if second:
         record['second'] = {'param': second_name, 'value': base * count if copies == 1 else count,
                             'active': count > 1}
@@ -261,6 +332,76 @@ def set_unit(inst, binding, module, slot, setting, factor, cell, bit=0, *, switc
             record['second']['series_copies'] = count
     inst.setdefault('provenance', {})['array_sizing'] = record
     return copies
+
+
+def _fmt(value):
+    return '%.6g' % value
+
+
+def _limit_text(limits):
+    low, high = limits
+    return 'known range %s..%s' % ('-' if low is None else _fmt(low), '-' if high is None else _fmt(high))
+
+
+def _breaks(value, limits, step=1):
+    low, high = limits
+    if high is not None and value > high * (1 + 1e-9):
+        return 'is above the PDK maximum %s' % _fmt(high)
+    if low is not None and value < low * (1 - 1e-9):
+        return 'is below the PDK minimum %s' % _fmt(low)
+    if step and step > 1:
+        return 'is not a multiple of %d' % step
+    return 'is not a legal value'
+
+
+def _trade_width(inst, binding, device, requested, domain, step, second, base, second_limits):
+    """Fingers x multiplier for a MOS whose finger count has no exact legal split: the smallest multiplier, then
+    the finger count on the PDK step closest to the request, with the finger width carrying the exact total width
+    (snapped to the length grid; the total moves by less than one grid step per finger)."""
+    p = inst['parameters']
+    if 'w' not in p or second is None:
+        return None
+    total = float(p['w']) * requested * float(base or 1)
+    wl = bounds(inst, binding, 'w', (device.get('parameter_map') or {}).get('w', 'w'))
+    grid = length_grid(inst, binding, 'w', (device.get('parameter_map') or {}).get('w', 'w')) or NANOMETRE
+    low, high = domain
+    low2, high2 = second_limits
+    for count in range(1, 4097):
+        m = (base or 1) * count
+        if (low2 and m < low2) or (high2 and m > high2) or not _valid_count(second, m):
+            continue
+        best = None
+        hi = int(high) if high else int(math.ceil(requested)) + step
+        for nf in range(max(step, int(low or 1)), hi + 1):
+            if nf % step:
+                continue
+            w = round(total / (nf * m) / grid) * grid
+            if w <= 0 or not _in_range(w, wl):
+                continue
+            key = (abs(nf * count - requested), nf)
+            if best is None or key < best[0]:
+                best = (key, nf, w)
+        if best:
+            _, nf, w = best
+            return {'nf': nf, 'count': count, 'w': w, 'total_w': w * nf * m}
+    return None
+
+
+def order_plates(inst, binding):
+    """A plate capacitor whose CDF raises its length to its width (the probe found the length tied to the width,
+    cdf_limits[master]['_ties']) gets the larger plate side as its length: the same area and perimeter, so the same
+    capacitance, and the CDF keeps both values."""
+    p = inst['parameters']
+    if inst.get('ideal') or not {'l', 'w'} <= set(p):
+        return
+    observed, device = _observed(inst, binding, None)
+    pm = device.get('parameter_map') or {}
+    ties = observed.get('_ties') or {}
+    if pm.get('w') in ties.get(pm.get('l'), ()) and p['w'] > p['l']:
+        p['l'], p['w'] = p['w'], p['l']
+        record = sizing(inst)
+        if record:
+            record['plates_swapped'] = True
 
 
 def sizing(inst):
@@ -291,7 +432,8 @@ def automatic_setting(inst, binding, module, slot, candidates, second):
     for param in candidates:
         if param in choices:
             name, value = choices[param]
-            if not _in_range(value, bounds(inst, binding, param, name)):
+            if not _in_range(value, bounds(inst, binding, param, name)) or \
+                    not _valid_count(param, value, count_step(inst, binding, param, name)):
                 return Setting(param, value, second)
     return None
 
@@ -331,6 +473,8 @@ def apply(graph, binding, overrides, sw_unit):
                 set_unit(inst, binding, module, slot, setting, factor, name, bit,
                          switch_max=sw_unit['nf_max'] if sw_unit and slot == 'switch' else None)
                 vals = inst['parameters']
+                if slot == 'cap':
+                    order_plates(inst, binding)
                 if sw_unit and slot == 'switch' and not inst.get('ideal') and setting.param != 'nf':
                     split_switch(vals, sw_unit['nf_max'])
                 device = binding.get('roles', {}).get(inst.get('binding_role') or inst['role'], {})

@@ -919,15 +919,24 @@ class StudioApp:
             return
         tail_sides = self.device_rows.tail_sides
         tail_slots = {'res'} | {'switch' if side == 'n' else 'switch_p' for side in tail_sides} if tail_sides else ()
+        from .pdkreg import binding_pdk_id, canonical
+        pid = binding_pdk_id(self.binding)[0] if self.binding.get('roles') else None
+        overrides = (self.override_dir(), canonical(pid) or pid) if pid else None
+        self._resolve_choices = self.device_rows.separations()
         self._start('Resolve terminals and CDF',
                     lambda cancel, log: worklib.resolve_devices(rec, dict(self.binding, model_includes=includes),
-                                                               roles, pdk.load_profile(), cancel, tail_slots),
+                                                               roles, pdk.load_profile(), cancel, tail_slots,
+                                                               overrides),
                     self._resolved_binding)
 
     def _resolved_binding(self, binding):
         binding = self._confirm_extra_terminals(binding)
+        if binding.get('parameter_overrides'):
+            self._log('INFO', 'Resolve: applied the user parameter-mapping override %s' % binding['parameter_overrides'])
         if not self.worklib.adopt_resolved(binding) and self.worklib.confirm_binding_change(binding):
             self._apply_binding(binding)
+        # the per-module device choices (a separate aux / tail array) stay as the user set them
+        self.device_rows.restore_separations(getattr(self, '_resolve_choices', None))
 
     def _confirm_extra_terminals(self, b):
         """A MOS master with more terminals than D G S B (a 6-terminal RF device): its extra terminals are not mapped

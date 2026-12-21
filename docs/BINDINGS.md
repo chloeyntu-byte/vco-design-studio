@@ -89,8 +89,11 @@ The tuning-array probe records repeatable CDF limits under the master and the ac
 }
 ```
 
-Values are in SI units or dimensionless counts. Each field may contain `min`, `max`, or both.
-A probe identifies a boundary when an out-of-range request and a farther request return the same value.
+Values are in SI units or dimensionless counts. Each field may contain `min`, `max`, or both, and a count field
+`step` (2: even values only). `_grid` `{"mfg": <m>}` is the technology's manufacturing grid and `_ties`
+`{field: [fields]}` lists fields the callbacks move together.
+A probe identifies a boundary when an out-of-range request and a farther request return the same value, the field
+is not tied to another one, and no other probe of the master kept a value beyond it.
 Save the device binding from Studio to reuse those bounds, or use the native output's `resolved-binding.json`.
 The same master limits apply when a module selects that master through an inherited role or an override.
 

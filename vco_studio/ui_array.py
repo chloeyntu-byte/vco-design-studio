@@ -362,13 +362,26 @@ class ArrayPanel:
             if base_graph.get('tail_r') and not self.tail_detail.winfo_manager():
                 self.tail_note.set('Tail estimate unavailable. ' + str(error))
                 self.tail_detail.grid()
-            self.cap_note.set('Capacitance estimate unavailable. ' + str(error))
-            if not self.manual_l:
-                self._show_l('')
+            # the edit that breaks (which bit, which limit) is named; the preview keeps the array without the edit
+            note = 'Edit not applied: ' + str(error)
+            try:
+                plain = {k: v for k, v in project.items() if k != 'array_scaling'}
+                estimate = self._estimate(plain) if project.get('array_scaling') else None
+            except (ValueError, KeyError, OSError, ArithmeticError):
+                estimate = None
+            if estimate is None:
+                self.cap_note.set('Capacitance estimate unavailable. ' + str(error))
+                if not self.manual_l:
+                    self._show_l('')
+                return
+            self._show_estimate(estimate, note + '\nPreview without the edit:')
             return
+        self._show_estimate(estimate)
+
+    def _show_estimate(self, estimate, note=None):
         if not self.manual_l:
             self._show_l(_nh(estimate['inductance_h']))
-        lines = ['%s LSB %.3g fF (%s)\nAll on %.3g fF (%s)' %
+        lines = ([note] if note else []) + ['%s LSB %.3g fF (%s)\nAll on %.3g fF (%s)' %
                  (name.capitalize(), bank['lsb_f'] * 1e15, _source_label(bank['sources']),
                   bank['all_on_f'] * 1e15, _source_label(bank['all_on_sources']))
                  for name, bank in estimate['banks'].items()]

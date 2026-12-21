@@ -96,6 +96,10 @@ def netlist_names(b):
     out = {n: n for n in inst}
     for left, right in zip(props[::2], props[1::2]):
         if left in inst or not inst:
+            if right != left and out.get(left) == left:
+                # the netlister takes instance parameter ``left`` from CDF ``right``: the CDF field named ``left``
+                # (if any) is not what the netlist carries
+                del out[left]
             out[right] = left
     return out
 
@@ -224,6 +228,137 @@ def required(kind, finfet=False):
     """Canonical parameters a role needs for sizing (finfet: w comes from nfin through the role's fin rule)."""
     return {'mos': ('l', 'nf', 'nfin', 'm') if finfet else ('l', 'w', 'nf', 'm'),
             'mom': (), 'mim': (), 'res': ()}.get(kind, ())
+
+
+# ------------------------------------------------------------------------------------------------ derived totals
+# A PDK callback can compute an aggregate field from the per-unit fields the user edits (MOS total width = finger
+# width x fingers; a capacitor's total multiplier = m x array columns x rows), and the CDF simInfo can netlist that
+# aggregate under the instance name of the per-unit value (propMapping ``w wf``: Spectre ``w`` is the total width).
+# The Studio then sizes the per-unit field (canonical ``w`` / ``m``) and writes the netlist value as the product
+# (``derived_parameters``); it never writes the derived field itself.
+DERIVED = {'mos': {'w': ('total_w', ('w', 'nf'))},
+           'mim': {'mf': ('mf', ('m', 'nx', 'ny')), 'm': ('mf', ('m', 'nx', 'ny'))},
+           'mom': {'mf': ('mf', ('m',)), 'm': ('mf', ('m',))},
+           'res': {'mf': ('mf', ('m',)), 'm': ('mf', ('m',))}}
+
+
+def is_total(name, info=None):
+    """Does a CDF field report an aggregate (its name or prompt says total / sum)?"""
+    text = re.sub(r'[_()]', ' ', ('%s %s' % (name, (info or {}).get('prompt') or '')).lower())
+    return bool(re.search(r'(?<![a-z])(total|sum)', text))
+
+
+def _per_unit(kind, canonical, cdf, exclude):
+    """The editable per-unit CDF field of ``canonical``: an exact alias that is not an aggregate."""
+    names = [n.lower() for n in (_load(str(TABLE))['kinds'][kind]['params'].get(canonical) or {}).get('names') or ()]
+    hits = [n for n in cdf if n.lower() in names and n not in exclude and not is_total(n, cdf[n])]
+    hits.sort(key=lambda n: names.index(n.lower()))
+    return hits[0] if hits else None
+
+
+def split_derived(kind, cdf, parameter_map, netlist_map, netlisted_from=None):
+    """Re-map a canonical parameter the CDF netlists from a derived total (see DERIVED). ``netlisted_from`` is
+    {cdf field: Spectre name} (netlist_names): a canonical whose Spectre name is fed by a total field is derived
+    even when it is mapped to the per-unit field. Returns (parameter_map, netlist_map, derived_parameters); the maps
+    are unchanged when nothing is derived."""
+    rules = DERIVED.get(kind) or {}
+    pm, nm, derived = dict(parameter_map), dict(netlist_map), {}
+    feeds = {}
+    for field, net in (netlisted_from or {}).items():
+        feeds.setdefault(net, field)
+    for canonical, (total, product) in rules.items():
+        source = pm.get(canonical)
+        feed = feeds.get(nm.get(canonical))
+        if feed and feed != source and feed in cdf and is_total(feed, cdf[feed]):
+            source = feed
+        if not source or canonical not in nm or source not in cdf or not is_total(source, cdf[source]):
+            continue
+        base = product[0]
+        unit = _per_unit(kind, base, cdf, {source})
+        if unit is None:
+            continue
+        netname = nm.pop(canonical)
+        if canonical != base:
+            pm.pop(canonical, None)
+        pm[base] = unit
+        pm[total] = source
+        nm.pop(base, None)
+        nm[total] = netname
+        for count in product[1:]:
+            if count not in pm:
+                hit = _per_unit(kind, count, cdf, {source})
+                if hit:
+                    pm[count] = hit
+        derived[total] = {'cdf': source, 'netlist': netname, 'product': [k for k in product if k in pm]}
+    return pm, nm, derived
+
+
+def derived_sources(b):
+    """Canonical parameters that reach the netlist through a derived total of role ``b``."""
+    return {k for rule in ((b or {}).get('derived_parameters') or {}).values() for k in rule.get('product', ())}
+
+
+def netlisted(b, key):
+    """Is canonical ``key`` of role ``b`` in the netlist (directly or through a derived total)?"""
+    nm = (b or {}).get('netlist_parameter_map', (b or {}).get('parameter_map', {})) or {}
+    return key in nm or key in derived_sources(b)
+
+
+def derived_values(b, values):
+    """Netlist values of role ``b``: each derived total is the product of its sources (a missing count is 1); a
+    source that is not netlisted itself is dropped. Unchanged for a role without ``derived_parameters``."""
+    rules = (b or {}).get('derived_parameters') or {}
+    if not rules:
+        return values
+    nm = (b or {}).get('netlist_parameter_map') or {}
+    out = dict(values)
+    for total, rule in rules.items():
+        product = rule.get('product') or ()
+        if not product or product[0] not in values:
+            continue
+        x = 1.0
+        for key in product:
+            raw = values.get(key, 1)
+            x *= float(_number(raw) if not isinstance(raw, (int, float)) else raw)
+        out[total] = int(round(x)) if total != 'total_w' and float(x).is_integer() else x
+    for key in derived_sources(b):
+        if key not in nm:
+            out.pop(key, None)
+    return out
+
+
+def repair_derived(binding):
+    """A binding whose roles still map a canonical parameter to a derived total (resolved before derived totals
+    were recognized) with the per-unit field re-mapped; user-confirmed mappings are kept. Returns the same object
+    when nothing changes."""
+    from .modules import entries
+    if not isinstance(binding, dict):
+        return binding
+    out = None
+    for role, b in entries(binding):
+        if b.get('derived_parameters') or b.get('fin'):
+            continue
+        kind = role_kind(role, b)
+        cdf = cdf_parameters(b)
+        if not kind or not cdf:
+            continue
+        pm, nm, derived = split_derived(kind, cdf, b.get('parameter_map') or {}, b.get('netlist_parameter_map') or {},
+                                        netlist_names(b))
+        confirmed = b.get('parameter_confirmed') or {}
+        own = b.get('parameter_map') or {}
+        # a user who confirmed a canonical parameter on the total field itself keeps that mapping
+        if not derived or any(confirmed.get(k) and own.get(k) == r['cdf'] and k != total
+                              for total, r in derived.items() for k in own):
+            continue
+        if out is None:
+            import copy as _copy
+            out = _copy.deepcopy(binding)
+        from .modules import entry
+        e = entry(out, role)
+        e['parameter_map'], e['netlist_parameter_map'], e['derived_parameters'] = pm, nm, derived
+        for key in derived:
+            (e.get('seed_parameters') or {}).pop(key, None)
+    return binding if out is None else out
 
 
 # ------------------------------------------------------------------------------------------------ netlist values

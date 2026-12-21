@@ -373,17 +373,24 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
                 if hit['netlist'] and key not in netmap:
                     netmap[key] = hit['netlist']
         finfet = rec['finfet']
+        derived = {}
+        if not finfet:
+            # a canonical value the CDF netlists from a callback-derived total (propMapping ``w wf``, ``mf total_m``):
+            # size the per-unit field, netlist the product (pdkparams.DERIVED)
+            parameter_map, netmap, derived = pdkparams.split_derived(rec['kind'], params, parameter_map, netmap,
+                                                                        pdkparams.netlist_names(info))
+        netlisted = set(netmap) | {k for rule in derived.values() for k in rule['product']}
         required = pdkparams.required('mos', finfet) if kind in ('nmos','pmos') else ()
         for key in required:
-            if key not in netmap:
+            if key not in netlisted:
                 result['unresolved'].append({'role':role,'reason':'No verified canonical sizing mapping for '+key})
-        if finfet and not isinstance(selection.get('fin'), dict) and 'w' not in netmap:
+        if finfet and not isinstance(selection.get('fin'), dict) and 'w' not in netlisted:
             result['unresolved'].append({'role':role,'reason':'FinFET master: fins (nfin -> %s) and fingers (nf -> %s) are '
                                          'separate; give roles.%s.fin {"parameter": "nfin", "w_per_fin": <m>} (effective '
                                          'width per fin from the PDK) so w becomes fins' % (parameter_map.get('nfin'), parameter_map.get('nf'), role)})
-        if kind=='cap' and not ('c' in netmap or 'l' in netmap and ('w' in netmap or 'nf' in netmap)):
+        if kind=='cap' and not ('c' in netlisted or 'l' in netlisted and ('w' in netlisted or 'nf' in netlisted)):
             result['unresolved'].append({'role':role,'reason':'No verified capacitance/geometry parameter mapping'})
-        if kind=='res' and not ('r' in netmap or 'l' in netmap and 'w' in netmap):
+        if kind=='res' and not ('r' in netlisted or 'l' in netlisted and 'w' in netlisted):
             result['unresolved'].append({'role':role,'reason':'No verified resistance/geometry parameter mapping'})
         inverse = {actual:key for key,actual in terminals.items()}
         netorder = [inverse[pin] for pin in sim.get('termOrder',[]) if pin in inverse]
@@ -391,7 +398,7 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
         # netlist leaves it out, the native schematic still wires it to ground
         if len(netorder) != len(terminals) and not (bulk and netorder and set(terminals) - set(netorder) == {'b'}):
             result['unresolved'].append({'role':role,'reason':'CDF Spectre termOrder does not cover canonical terminals'})
-        seed = {key:params[actual]['default'] for key,actual in parameter_map.items() if actual in params and params[actual]['default'] is not None and key in ('l','w','nf','m','layer','mimflag','mf','r','c') and key in netmap}
+        seed = {key:params[actual]['default'] for key,actual in parameter_map.items() if actual in params and params[actual]['default'] is not None and key in ('l','w','nf','m','layer','mimflag','mf','r','c') and key in netlisted and key not in derived}
         netdefaults = {}
         for key in net_params:
             value=params.get(key,{}).get('default')
@@ -400,6 +407,8 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
         entry = dict(selection, view=selection.get('view','symbol'), model=model, terminals=terminals, netlist_terminal_order=netorder, seed_parameters=seed, netlist_defaults=netdefaults, parameter_map=parameter_map, netlist_parameter_map=netmap, defaults={key:value['default'] for key,value in params.items() if value['default'] is not None}, limits={}, provenance={'source':'live OA master / effective cell CDF', 'metadata':info}, parameter_recognition={'kind': rec['kind'], 'finfet': finfet, 'params': {k: {x: v[x] for x in ('cdf', 'netlist', 'confidence', 'confirm')} for k, v in rec['params'].items()}, 'review': review})
         if kind in ('res', 'res_tail', 'cap'):
             passive_entries.append(('cap' if kind == 'cap' else 'res', entry))
+        if derived:
+            entry['derived_parameters'] = derived
         if bulk:
             entry['bulk_terminal'] = bulk          # wired to the ground of the device's cell (modules.tie_terminals)
         if extra:

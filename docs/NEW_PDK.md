@@ -131,7 +131,7 @@ kind, and a plausible default range.
 |---|---|
 | mos | `l`, `w` (width of one finger), `total_w` (derived), `nf` (gate fingers), `nfin` (fins per finger, FinFET), `m` |
 | mom | `l` (finger length), `nf` (finger count), `nv` / `nh` (two-direction finger counts), `w`, `s`, `stm` / `spm` (lowest / highest finger metal), `layers`, `c`, `m` |
-| mim | `l`, `w`, `c`, `nf`, `layer`, `m` |
+| mim | `l`, `w`, `c`, `nf`, `layer`, `m`, `nx` / `ny` (array counts) |
 | res | `l`, `w` (segment), `segments` (series), `parallel`, `r`, `m` |
 
 Scoring: an exact candidate name scores highest, a name pattern less; a prompt confirms. The prompt's head noun
@@ -151,6 +151,25 @@ netlist (Spectre) name and where it comes from (`binding`, `found` = recognized 
 confirmed. **Save binding** writes the edits into the binding; **Save as user override** writes them to
 `<runtime>/pdk-param-overrides/<pdk>.json`, which is applied every time that registered PDK is loaded. The circuit
 graph names the source of the mapping (the binding, or the override file).
+
+#### Derived totals
+
+A PDK callback can compute an aggregate field from the fields the user edits: a MOS total width (finger width x
+fingers), a capacitor's total multiplier (`m` x array counts). When the CDF `simInfo` netlists that aggregate under the
+name of the per-unit value (`propMapping` `w <total field>`: the Spectre `w` is the total width), the field's name or
+prompt says *total* / *sum*, and the master has an editable per-unit field, the role maps the canonical parameter to
+the per-unit field (`w` -> the finger width, `m` -> the multiplier) and records the aggregate in
+`derived_parameters`:
+
+```json
+"derived_parameters": {"total_w": {"cdf": "<total field>", "netlist": "w", "product": ["w", "nf"]}}
+```
+
+The Studio never writes the derived field: the native schematic writes the per-unit fields and the callback fills
+the total; the Spectre netlist (and the native netlist check) carries the product. Bindings resolved before this rule
+are repaired when a design is made, unless the user confirmed the canonical parameter on the total field. The array
+probe also detects such fields at run time: a written field whose read value moves when only another field changes is
+reported as tied to that field and never yields a range limit.
 
 #### FinFET: fins and fingers are separate
 
@@ -194,6 +213,17 @@ For tuning arrays, the probe looks for repeatable clamps and stores the observed
 the readback before writing native cells. If sizing changes, the native receipt points to the regenerated
 `resolved_design` alongside the original circuit. A request still changed by the callbacks fails array
 verification. The receipt associates each array instance with its bit and any second-parameter split.
+
+Only verified bounds are stored: a bound that another probe of the same master contradicts (a value kept outside it,
+or a minimum above the maximum) is dropped, and a field tied to another one (a total that follows the fingers, a plate
+length raised to the width) yields no bound. The probe also reads the technology's manufacturing grid (`_grid`), the
+parity of count fields (`step` 2 when only even values are kept) and the ties between fields (`_ties`). A split
+then prefers the smallest multiplier whose unit lands on the grid (whole nanometres when it is unknown), so every bit
+stays exact; a MOS whose finger count has no exact split on the finger step keeps its total width with the finger
+width carrying the remainder; a plate capacitor whose length is tied to its width gets the larger side as length.
+A length the CDF only snapped to the grid (within half a step) is accepted and the native netlist check uses the
+read value. **Resolve terminals and CDF** keeps confirmed mapping edits of the same master, a fin rule, declared
+limits, the user override file of the PDK and the separate aux / tail device choices.
 
 ## 4. Supply comes from the binding
 

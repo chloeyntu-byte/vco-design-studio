@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from unittest import mock
 import time
 import tkinter as tk
 import unittest
@@ -250,6 +251,33 @@ class ActualTkTests(unittest.TestCase):
         cap['second_box'].set('Fingers')
         cap['second_box'].event_generate('<<ComboboxSelected>>')
         self.assertEqual(app.collect_project()['array_scaling']['array']['cap'], {'second': {'param': 'nf'}})
+
+    def test_array_edit_over_limit_names_the_bit_and_keeps_preview(self):
+        from test_array_scaling import fixture_binding
+        from vco_studio import array_scaling
+        app = self.app
+        p = catalog.default_project('class_b', 'nmos', fixture_binding())
+        app.apply_project(p)
+        panel = app.array_panel
+        panel.refresh()
+        self.assertIn('Main LSB', panel.cap_note.get())
+        real = array_scaling.set_unit
+
+        def limited(inst, binding, module, slot, setting, factor, cell, bit=0, **kw):
+            if bit == 3 and slot == 'cap':
+                raise ValueError('array_scaling.array.cap (%s/C3): bit 3 l=0.00012 is above the PDK maximum 0.0001 '
+                                 'and no second parameter is mapped' % cell)
+            return real(inst, binding, module, slot, setting, factor, cell, bit, **kw)
+        cap = panel.rows[('array', 'cap')]
+        cap['box'].set('Fingers')
+        cap['box'].event_generate('<<ComboboxSelected>>')
+        with mock.patch.object(array_scaling, 'set_unit', limited):
+            panel.refresh()
+        note = panel.cap_note.get()
+        self.assertIn('Edit not applied', note)
+        self.assertIn('bit 3', note)
+        self.assertIn('Preview without the edit', note)
+        self.assertIn('Main LSB', note)
 
     def test_frozen_background_result_and_cancel(self):
         applied=[]

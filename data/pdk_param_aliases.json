@@ -616,6 +616,56 @@
             100000
           ],
           "meaning": "multiplier"
+        },
+        "nx": {
+          "names": [
+            "nx",
+            "aryx",
+            "arrayx",
+            "array_x",
+            "ncols",
+            "xcount"
+          ],
+          "regex": [
+            "^(ary|array)_?x$"
+          ],
+          "prompt": [
+            "arrayx",
+            "array x",
+            "columns"
+          ],
+          "unit": [],
+          "value": "int",
+          "range": [
+            1,
+            10000
+          ],
+          "meaning": "array count along x (parallel copies)"
+        },
+        "ny": {
+          "names": [
+            "ny",
+            "aryy",
+            "arrayy",
+            "array_y",
+            "nrows",
+            "ycount"
+          ],
+          "regex": [
+            "^(ary|array)_?y$"
+          ],
+          "prompt": [
+            "arrayy",
+            "array y",
+            "rows"
+          ],
+          "unit": [],
+          "value": "int",
+          "range": [
+            1,
+            10000
+          ],
+          "meaning": "array count along y (parallel copies)"
         }
       }
     },

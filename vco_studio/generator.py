@@ -613,7 +613,7 @@ def make_graph(project):
         record=next(x for x in g['registers'] if x['name']==reg);record.update(bits=bits,default=value,pins_msb_first=[reg+'_'+n for n in pins])
     # per-module devices (binding module_roles, modules.py): instances of an overridden module get their derived
     # binding role before migration and scaling; a binding without module_roles is untouched
-    p['binding']=_modules.assign(g,p['binding'])
+    p['binding']=_modules.assign(g,pdkparams.repair_derived(p['binding']))
     migration=[]
     from .catalog import resolve_binding_ref, DEFAULT_BINDING
     source_binding=expand_model_paths(read_json(resolve_binding_ref(DEFAULT_BINDING)))
@@ -633,7 +633,7 @@ def make_graph(project):
                 # Canonical geometry is resolved once; UI/native/netlist see the same migrated devices.
                 if inst['role'] in ['cap','res']:
                     after={k:evaluate_expression(v) for k,v in seed.items()}
-                    if 'm' in before and 'm' in binding.get('netlist_parameter_map',{}):after['m']=before['m']
+                    if 'm' in before and pdkparams.netlisted(binding,'m'):after['m']=before['m']
                     # a resistor whose value is part of the circuit (Du RREJ) declares it per device (r_ohm):
                     # a binding without the source PDK resistor gets that value, not its seed
                     if inst['role']=='res' and inst.get('r_ohm') is not None and 'r' in binding.get('netlist_parameter_map',{}):after['r']=float(inst['r_ohm'])
@@ -915,7 +915,7 @@ def emit_circuit(graph,binding):
                 b=binding['roles'][inst.get('binding_role') or role];model=inst.get('model_override') or b['model'];order=b.get('netlist_terminal_order',list(nodes))
                 mapping=b.get('netlist_parameter_map',b.get('parameter_map',{}));outparams=copy.deepcopy(b.get('netlist_defaults',b.get('defaults',{})))
                 # Geometry of a different capacitor/resistor model must use its characterized target seed.
-                transfer=pdkparams.netlist_values(b,bank_device.netlist_parameters(inst))  # FinFET fin rule only
+                transfer=pdkparams.netlist_values(b,bank_device.netlist_parameters(inst,b))  # FinFET fin rule, derived totals
                 for key,val in transfer.items():
                     if key in mapping:outparams[mapping[key]]=val
                     elif key in b.get('passthrough_parameters',[]):outparams[key]=val

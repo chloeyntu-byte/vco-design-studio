@@ -684,16 +684,55 @@ def cache_resolution(path, previous, binding, *, edited_rows=False):
     return False
 
 
-def resolve_devices(rec, binding, selections, profile, cancel_event=None, tail_slots=()):
+# what the user decided on a device entry; a fresh CDF read of the same master keeps it
+USER_MAPPING = ('fin', 'limits')
+
+
+def keep_user_mapping(entry, old):
+    """Carry the user's edits of one device entry (same master) into its fresh resolution: the confirmed
+    canonical -> CDF / Spectre mappings of the mapping table, a fin rule and declared limits."""
+    confirmed = old.get('parameter_confirmed') or {}
+    for canonical, ok in confirmed.items():
+        if not ok:
+            continue
+        for key in ('parameter_map', 'netlist_parameter_map'):
+            if canonical in (old.get(key) or {}):
+                entry.setdefault(key, {})[canonical] = old[key][canonical]
+            elif canonical in (entry.get(key) or {}):
+                entry[key].pop(canonical)
+        entry.setdefault('parameter_confirmed', {})[canonical] = True
+        # a mapping the user set replaces a derived total the resolution found for the same field
+        for total, rule in list((entry.get('derived_parameters') or {}).items()):
+            if (old.get('parameter_map') or {}).get(canonical) == rule['cdf'] and canonical != total:
+                entry['derived_parameters'].pop(total)
+                entry['parameter_map'].pop(total, None)
+                entry.get('netlist_parameter_map', {}).pop(total, None)
+        if entry.get('derived_parameters') == {}:
+            entry.pop('derived_parameters')
+    for key in USER_MAPPING:
+        if old.get(key) and not entry.get(key):
+            entry[key] = copy.deepcopy(old[key])
+
+
+def resolve_devices(rec, binding, selections, profile, cancel_event=None, tail_slots=(), overrides=None):
+    """Resolve the selected masters (pdk.resolve_binding) and merge the user's decisions into the result: mapping
+    edits of the same master (keep_user_mapping), the user override file of the PDK (pdkparams.apply_overrides,
+    ``overrides`` = (folder, pdk id)) and the module devices that were not re-read."""
     from . import modules, pdk
     mapping = Path(rec['cds_lib'])
     live = pdk.resolve_binding(rec['workspace'] if mapping.name == 'cds.lib' else mapping, selections,
                                model_includes=binding.get('model_includes') or [], profile=profile,
                                lock=pdk.site_lock(), cancel_event=cancel_event)
+    if overrides and overrides[0] and overrides[1]:
+        # the saved override file first; the edits of this session (confirmed rows) on top of it
+        from . import pdkparams
+        live, _ = pdkparams.apply_overrides(live, *overrides)
     for key, entry in modules.entries(live):
         old = modules.entry(binding, key)
         if modules.same_master(old, entry) and old.get('native_derived'):
             entry['native_derived'] = copy.deepcopy(old['native_derived'])
+        if modules.same_master(old, entry):
+            keep_user_mapping(entry, old)
     live['roles']['ind'] = copy.deepcopy(modules.IDEAL_IND)
     if 'res_tail' in binding.get('roles', {}):
         live['roles']['res_tail'] = copy.deepcopy(binding['roles']['res_tail'])
@@ -713,6 +752,11 @@ def resolve_devices(rec, binding, selections, profile, cancel_event=None, tail_s
                     tail[slot][field] = copy.deepcopy(entry[field])
     if tail:
         live.setdefault('module_roles', {})['tail_array'] = tail
+    for key in ('aux_array',):
+        # a separate aux array whose devices were not re-read keeps its own entries
+        for slot, entry in ((previous.get(key) or {}).items()):
+            if '%s@%s' % (slot, key) not in selections and slot not in ((live.get('module_roles') or {}).get(key) or {}):
+                live.setdefault('module_roles', {}).setdefault(key, {})[slot] = copy.deepcopy(entry)
     live.update({k: binding[k] for k in ('pdk', 'technology', 'name') if k in binding})
     return live
 

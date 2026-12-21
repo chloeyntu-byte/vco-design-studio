@@ -112,9 +112,15 @@ def add_cdf_geometry(graph, binding=None):
                 p['nr' + suffix] = spacing / (2 * nf * w)
 
 
-def netlist_parameters(inst):
-    p = inst.get('parameters', {})
+def netlist_parameters(inst, b=None, values=None):
+    """Spectre instance values of a device (canonical names): the bank switch macro's total width, or the derived
+    totals of a role that netlists one (pdkparams.derived_values). ``values`` replaces the instance parameters (the
+    CDF readback of a native export)."""
+    p = inst.get('parameters', {}) if values is None else values
     if inst.get('binding_role') != ROLE:
+        if b and b.get('derived_parameters'):
+            from .pdkparams import derived_values
+            return derived_values(b, p)
         return p
     values = {key: value for key, value in p.items() if key != 'w'}
     values['total_w'] = p['w'] * p['nf']
