@@ -252,6 +252,56 @@ def _split(target, param, limits, second, base, second_limits, divide, copies, *
     return fallback
 
 
+def _legal_near(value, param, domain, step=None, grid=None):
+    """Legal values next to ``value``: clamped into ``domain``; a count on its step (floor and ceiling); a length on
+    its manufacturing grid (floor and ceiling)."""
+    low, high = domain
+    v = value
+    if high is not None:
+        v = min(v, high)
+    if low is not None:
+        v = max(v, low)
+    if param in COUNTS:
+        unit = step or (2 if param in ('nv', 'nh') else 1)
+        out = []
+        for k in (math.floor(v / unit + 1e-9), math.ceil(v / unit - 1e-9)):
+            n = k * unit
+            if n >= unit and _in_range(n, domain):
+                out.append(n)
+        if not out and high is not None and high >= unit:
+            out.append(math.floor(high / unit + 1e-9) * unit)
+        return list(dict.fromkeys(out))
+    if param in LENGTHS and grid:
+        out = [g for g in (math.floor(v / grid + 1e-9) * grid, math.ceil(v / grid - 1e-9) * grid)
+               if g > 0 and _in_range(g, domain)]
+        return list(dict.fromkeys(out)) or ([v] if v > 0 else [])
+    return [v] if v > 0 else []
+
+
+def _closest(requested, param, domain, second, base, second_limits, divide, copies, *, step=None, second_step=None,
+             grid=None):
+    """(value, count, relative weight error) of the legal split nearest the request when no exact one exists: the
+    smallest error over the second parameter's legal multipliers (count 1 only without a second parameter), the
+    smaller multiplier on a tie. None when no legal value exists at all."""
+    best = None
+    counts = range(1, 4097) if second is not None else (1,)
+    for count in counts:
+        if second is not None and not copies and count > 1:
+            m = (base or 1) * count
+            if not _valid_count(second, m, second_step) or not _in_range(m, second_limits):
+                continue
+        ideal = requested / count if divide else requested * count
+        for value in _legal_near(ideal, param, domain, step, grid):
+            effective = value * count if divide else value / count
+            error = effective / requested - 1
+            key = (round(abs(error), 12), count)
+            if best is None or key < best[0]:
+                best = (key, value, count, error)
+        if best is not None and best[0][0] == 0:
+            break
+    return None if best is None else (best[1], best[2], best[3])
+
+
 def _write(inst, device, param, value):
     fin = device.get('fin') if param == 'nfin' else None
     if fin:
@@ -286,37 +336,60 @@ def set_unit(inst, binding, module, slot, setting, factor, cell, bit=0, *, switc
     domain = (max(low or 0, step if param in COUNTS else 1), high) if param in COUNTS else limits
     requested = unit * factor
     value, count, copies, traded = requested, 1, 1, None
+    warning, weight_error = None, None
     if not _in_range(value, domain) or not _valid_count(param, value, step):
         second_name_ = second_options.get(second, (None,))[0] if second else None
         if second is None:
-            raise ValueError('%s: bit %d %s=%s %s and no second parameter is mapped' % (
-                path, bit, actual, _fmt(value), _breaks(value, domain, step)))
-        # A resistor multiplier is parallel. A length-limited series array needs real series copies
-        # when the chosen count, as a device parameter, would move the resistance in the wrong direction.
-        opposite = slot == 'res' and ((param in SERIES) != (second in SERIES))
-        series_copies = module == 'tail_array' and slot == 'res' and param in SERIES and opposite
-        second_limits = bounds(inst, binding, second, second_name)
-        split = _split(requested, param, domain, second, base, second_limits,
-                       divide=not opposite or series_copies, copies=series_copies, step=step,
-                       second_step=count_step(inst, binding, second, second_name),
-                       grid=length_grid(inst, binding, param, actual))
-        if slot.startswith('switch') and param == 'nf' and not series_copies:
-            # a MOS switch keeps its total width: fingers on the PDK's finger step, the finger width absorbs the
-            # rest. Used when no exact split exists, or when it needs a larger multiplier than the trade.
-            trade = _trade_width(inst, binding, device, requested, domain, step, second, base, second_limits)
-            if trade and (split is None or step > 1 and trade['count'] < split[1]):
-                traded, split = trade, (trade['nf'], trade['count'])
-        if split is None:
-            raise ValueError('%s: bit %d %s=%s %s and no exact split using %s (%s)' % (
-                path, bit, actual, _fmt(requested), _breaks(requested, domain, step), second_name_,
-                _limit_text(second_limits)))
-        value, count = split
-        if series_copies:
-            copies = count
+            near = _closest(requested, param, domain, None, None, (None, None), divide=True, copies=False,
+                            step=step, grid=length_grid(inst, binding, param, actual))
+            if near is None:
+                raise ValueError('%s: bit %d %s=%s %s and no second parameter is mapped' % (
+                    path, bit, actual, _fmt(value), _breaks(value, domain, step)))
+            weight_error = near[2]
+            warning = ('%s: bit %d %s=%s %s and no second parameter is mapped; closest legal %s=%s, bit weight '
+                       'error %+.3g %%' % (path, bit, actual, _fmt(value), _breaks(value, domain, step), actual,
+                                          _fmt(near[0]), 100 * weight_error))
+            value = near[0]
         else:
-            _write(inst, device, second, base * count)
-        if traded:
-            inst['parameters']['w'] = traded['w']
+            # A resistor multiplier is parallel. A length-limited series array needs real series copies
+            # when the chosen count, as a device parameter, would move the resistance in the wrong direction.
+            opposite = slot == 'res' and ((param in SERIES) != (second in SERIES))
+            series_copies = module == 'tail_array' and slot == 'res' and param in SERIES and opposite
+            second_limits = bounds(inst, binding, second, second_name)
+            split = _split(requested, param, domain, second, base, second_limits,
+                           divide=not opposite or series_copies, copies=series_copies, step=step,
+                           second_step=count_step(inst, binding, second, second_name),
+                           grid=length_grid(inst, binding, param, actual))
+            if slot.startswith('switch') and param == 'nf' and not series_copies:
+                # a MOS switch keeps its total width: fingers on the PDK's finger step, the finger width absorbs the
+                # rest. Used when no exact split exists, or when it needs a larger multiplier than the trade.
+                trade = _trade_width(inst, binding, device, requested, domain, step, second, base, second_limits)
+                if trade and (split is None or step > 1 and trade['count'] < split[1]):
+                    traded, split = trade, (trade['nf'], trade['count'])
+            if split is None:
+                # PDK limits never block: the closest legal split, with its bit-weight error recorded and warned
+                near = _closest(requested, param, domain, second, base, second_limits,
+                                divide=not opposite or series_copies, copies=series_copies, step=step,
+                                second_step=count_step(inst, binding, second, second_name),
+                                grid=length_grid(inst, binding, param, actual))
+                if near is None:
+                    raise ValueError('%s: bit %d %s=%s %s and no legal value using %s (%s)' % (
+                        path, bit, actual, _fmt(requested), _breaks(requested, domain, step), second_name_,
+                        _limit_text(second_limits)))
+                value, count, weight_error = near
+                warning = ('%s: bit %d %s=%s %s and no exact split using %s (%s); closest legal split %s=%s x %s=%s, '
+                           'bit weight error %+.3g %%' % (path, bit, actual, _fmt(requested),
+                                                         _breaks(requested, domain, step), second_name_,
+                                                         _limit_text(second_limits), actual, _fmt(value), second_name_,
+                                                         _fmt(count), 100 * weight_error))
+                split = value, count
+            value, count = split
+            if series_copies:
+                copies = count
+            else:
+                _write(inst, device, second, base * count)
+            if traded:
+                inst['parameters']['w'] = traded['w']
     if not _valid_count(param, value, step):
         raise ValueError(path + ': ' + actual + ' requires a positive ' +
                          ('even integer' if param in ('nv', 'nh') or step == 2 else 'integer'))
@@ -330,6 +403,9 @@ def set_unit(inst, binding, module, slot, setting, factor, cell, bit=0, *, switc
                             'active': count > 1}
         if copies > 1:
             record['second']['series_copies'] = count
+    if warning:
+        record['warning'] = warning
+        record['weight_error_rel'] = weight_error
     inst.setdefault('provenance', {})['array_sizing'] = record
     return copies
 

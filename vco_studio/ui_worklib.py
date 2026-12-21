@@ -224,8 +224,13 @@ class WorkLibPanel:
         if 'live' in result:
             binding = app._confirm_extra_terminals(binding)
         if pdkreg.entry(rec['pdk'])['source'] != 'core' and worklib.missing_models(binding):
-            app.status.set(worklib.MISSING_MODEL)
-            binding = app._choose_model(binding)
+            restored = worklib.restore_models(binding)
+            if restored is not binding:
+                app._log('INFO', 'Using the model files chosen earlier for PDK ' + rec['pdk'])
+                binding = restored
+            else:
+                app.status.set(worklib.MISSING_MODEL)
+                binding = app._choose_model(binding)
             if worklib.missing_models(binding):
                 self.detection_status = worklib.MISSING_MODEL
             elif 'live' not in result:

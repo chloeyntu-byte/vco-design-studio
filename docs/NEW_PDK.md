@@ -114,10 +114,18 @@ suffix, RF first; a resistor prefers `3t`. The aux array starts as the main arra
 tiers that exist for the same cell name.
 
 Model discovery follows the technology library's real path and looks for sectioned `.scs` and `.lib` decks
-near it, including `models`, `model`, `spectre` and `hspice` directories. It prefers `tt` and uses nominal
-sections matching CDF device models when it can identify them. Legacy Studio example includes in the user registry
-are replaced when a PDK model is found. The original is kept as `<binding>.json.bak-YYYYMMDD-HHMMSS`.
-Choose a model in the file picker if discovery cannot resolve it.
+in the `models`, `model`, `spectre` and `hspice` directories of that folder and its parents, up to five levels deep.
+Files are read in a preferred order within a time and file-count budget (no fixed cut of the file list): Spectre
+folders first, the newest dated or versioned folder (`2025_12_10`, `20251210`, `v1.2`), entry files (`toplevel*`,
+`top*`, `*_top*`, then names containing the technology's name), `.scs` before `.lib`, hspice-only folders last. A
+nominal section (`tt`, a `tt` token such as `tt_lib`, `typical`, `nom`) is preferred, with the nominal sections
+matching CDF device models when they can be identified. An entry file that defines no section and only includes
+sectioned decks (`include "deck.scs" section=tt`, the include resolved from the entry file's folder) counts with the
+sections it references; the binding then lists each included deck with its nominal section, so corners still derive
+from the deck. Legacy Studio example includes in the user registry are replaced when a PDK model is found. The
+original is kept as `<binding>.json.bak-YYYYMMDD-HHMMSS`. Choose a model in the file picker if discovery cannot
+resolve it: the choice is remembered per PDK (`model-choices.json` next to the user binding folder) and reused for
+every later binding of that PDK until one of its files is no longer readable.
 
 ### Parameter recognition
 
@@ -210,9 +218,22 @@ selected resistor segments.
 
 For tuning arrays, the probe looks for repeatable clamps and stores the observed bounds in the binding's
 `cdf_limits`. An executing native export probes the array in scratch, applies any discovered limits and repeats
-the readback before writing native cells. If sizing changes, the native receipt points to the regenerated
-`resolved_design` alongside the original circuit. A request still changed by the callbacks fails array
-verification. The receipt associates each array instance with its bit and any second-parameter split.
+the readback before writing native cells; the other PDK devices (gm core, bias, buffers) are probed as written in the
+same scratch run. If sizing changes, the native receipt points to the regenerated
+`resolved_design` alongside the original circuit. PDK callbacks never block generation or the native export: a
+value a callback still changes is adopted as the PDK's value. A parameter that is not one of the split's scaling
+parameters (a MOS length the PDK allows only at its own value) is adopted silently apart from a log warning; a scaling
+value the split could not keep is adopted with its bit-weight error; a callback that fails on a MOS length takes the
+CDF default length. The adopted values are written to the project's `cdf_parameter_overrides` (the Studio keeps them,
+so the next Studio netlist matches the OA) and listed in the receipt's `warnings` and `cdf_parameter_overrides`. A
+change seen only in the final readback is kept in the OA and reported (`pdk_changed`, `weight_error_rel`); the native
+netlist check compares against the values the CDF kept. The receipt associates each array instance with its bit and
+any second-parameter split. **Adopt PDK values** still offers the readback changes of the other devices.
+
+When no exact split exists (a second parameter at its limit, or none mapped), the closest legal split is used: the
+bit's `array_sizing` record carries `warning` and `weight_error_rel`, the validation warnings and the Tuning array
+note name the bit and its error. Values written to CDF fields are clean SI text (`60n`, `4.04u`), compared with a
+relative tolerance.
 
 Only verified bounds are stored: a bound that another probe of the same master contradicts (a value kept outside it,
 or a minimum above the maximum) is dropped, and a field tied to another one (a total that follows the fingers, a plate

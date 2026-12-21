@@ -10,8 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from synthetic_topology import use_two_banks
-from vco_studio import array_scaling, catalog, cdfprobe, generator, ideal_passive, native
-from vco_studio.common import ROOT, read_json
+from vco_studio import array_scaling, catalog, cdfprobe, generator, ideal_passive, native, pdkparams
+from vco_studio.common import ROOT, read_json, si_text
 
 
 def fixture_binding():
@@ -111,7 +111,7 @@ class ArrayScalingTests(unittest.TestCase):
             for case in cases:
                 params = {name: {'requested': value, 'actual': value} for name, value in case.parameters}
                 limits = {}
-                if case.role == 'cap' and float(params['l']['requested']) > 6.8e-6:
+                if case.role == 'cap' and pdkparams._number(params['l']['requested']) > 6.8e-6:
                     params['l']['actual'] = '6.8u'
                     limits['l'] = {'max': 6.8e-6}
                 rows[case] = {'parameters': params, 'callback_errors': [], 'limits': limits}
@@ -139,9 +139,16 @@ class ArrayScalingTests(unittest.TestCase):
             actual = device(bit_cell(graph, bit), 'cap')['parameters']
             self.assertEqual((actual['nf'], actual['m']), (fingers, mult))
             self.assertEqual(fingers * mult, 3 * 2**bit)
+        # no exact split: the closest legal one (5 fingers x 2) with its bit-weight error, a warning, no failure
         p['binding']['cdf_limits']['example_devices/demo_cap/symbol']['multiplier']['max'] = 2
-        with self.assertRaisesRegex(ValueError, 'no exact split'):
-            generator.make_graph(p)
+        graph, _ = generator.make_graph(p)
+        top = device(bit_cell(graph, 2), 'cap')
+        self.assertEqual((top['parameters']['nf'], top['parameters']['m']), (5, 2))
+        record = top['provenance']['array_sizing']
+        self.assertAlmostEqual(record['weight_error_rel'], 10 / 12 - 1)
+        self.assertIn('no exact split', record['warning'])
+        self.assertIn('bit weight error -16.7 %', record['warning'])
+        self.assertIn(record['warning'], generator.validate_graph(graph, p['binding'])['warnings'])
 
     def test_aux_bias_resistance_uses_second_parameter_when_length_hits_minimum(self):
         p = project(binding=fixture_binding())
@@ -301,6 +308,6 @@ class IdealPassiveTests(unittest.TestCase):
                     native.export_generated(generated, {'library': 'example_output', 'cell': 'vco'}, output)
                     skill = (output / 'build.il').read_text()
                 self.assertIn('dbOpenCellViewByType("analogLib" "ind"', skill)
-                self.assertIn('dbReplaceProp(i "l" "string" "%s")' % l_h, skill)
-                self.assertIn('dbReplaceProp(i "r" "string" "%s")' % rs, skill)
-                self.assertIn('dbReplaceProp(i "r" "string" "%s")' % rp, skill)
+                self.assertIn('dbReplaceProp(i "l" "string" "%s")' % si_text(l_h), skill)
+                self.assertIn('dbReplaceProp(i "r" "string" "%s")' % si_text(rs), skill)
+                self.assertIn('dbReplaceProp(i "r" "string" "%s")' % si_text(rp), skill)

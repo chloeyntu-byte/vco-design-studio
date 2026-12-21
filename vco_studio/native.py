@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 from . import bank_device, cdfprobe, cellguard, pdkparams
+from .common import si_text
 from .pdk import NativeWorkerError, ROOT, sq, run_skill, load_profile, inspect_masters, workspace_mapping
 
 IDEAL = {
@@ -99,7 +100,7 @@ def _graphs(graph):
 
 
 def _native_value(value, params):
-    value = str(value)
+    value = si_text(value)
     # Parent parameters are explicit inherited OA expressions.
     if params:
         pattern = r'\b('+'|'.join(re.escape(k) for k in sorted(params,key=len,reverse=True))+r')\b'
@@ -157,11 +158,28 @@ def _cdf_receipt(folder, graph, binding, mapping, receipt, source_graph=None):
                                for row in rows if 'array_sizing' in row]
     for row in rows:
         device = devices[row['cell'], row['instance']][0]
+        # PDK callbacks never block the build: the OA keeps the PDK's values, the netlist check compares against
+        # them, and the receipt names the array bits they moved (with the bit-weight error of a scaling value)
         if 'array_sizing' in row and (row['callback_errors'] or any(
                 pair['changed'] and not cdfprobe.snapped(binding, device, name, pair)
                 for name, pair in row['parameters'].items())):
-            raise ValueError('Array CDF readback differs at %s/%s; see the native receipt.' %
-                             (row['cell'], row['instance']))
+            changed = {name: pair for name, pair in row['parameters'].items()
+                       if pair['changed'] and not cdfprobe.snapped(binding, device, name, pair)}
+            sizing_param = row['array_sizing'].get('param')
+            for name, pair in changed.items():
+                if name == sizing_param:
+                    error = cdfprobe._weight_error(row['array_sizing'], pair.get('canonical'),
+                                                   pair['requested'], pair['actual'])
+                    if error is not None:
+                        pair['weight_error_rel'] = error
+            row['pdk_changed'] = sorted(changed)
+            receipt.setdefault('warnings', []).append(
+                'Array CDF readback differs at %s/%s (%s); the PDK values are kept, see the native receipt' %
+                (row['cell'], row['instance'], ', '.join('%s %s -> %s%s' % (
+                    name, pair['requested'], pair['actual'],
+                    ' (bit weight error %+.3g %%)' % (100 * pair['weight_error_rel'])
+                    if 'weight_error_rel' in pair else '') for name, pair in sorted(changed.items()))
+                 or 'callback: ' + ', '.join(row['callback_errors'])))
     return {(row['cell'], row['instance']): row for row in rows}
 
 
@@ -433,6 +451,11 @@ def verify_netlist(path, graph, binding, mapping, names=None, model_overrides=Fa
                 transfer = pdkparams.netlist_values(b, bank_device.netlist_parameters(inst, b, kept))
                 params = {}
                 for key, value in transfer.items():
+                    # the Studio netlist writes only mapped (or passthrough) fields: an unmapped canonical value such
+                    # as a layer choice whose Spectre field another canonical owns is not a netlist parameter
+                    if (param_map and not wrapped and key not in param_map
+                            and key not in b.get('passthrough_parameters', [])):
+                        continue
                     change = changes.get(cdfprobe.actual_name(b, key), {})
                     if key not in kept and change.get('changed') and change['actual'] is not None:
                         value = change['actual']
@@ -2027,20 +2050,21 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
     binding = json.loads((generated / 'binding.json').read_text())
     project = json.loads((generated / 'project.json').read_text())
     adjusted = None
+    preflight_notes = []
     if execute:
         from .common import electrical_hash, write_json
         from .generator import generate
         from .pdkreg import workspace_of
 
         mapping = target.get('workspace') or cdfprobe.workspace(binding) or workspace_of(binding)
-        if mapping and cdfprobe.array_cases(graph, binding)[0]:
+        if mapping and (cdfprobe.array_cases(graph, binding)[0] or cdfprobe.device_cases(graph, binding)):
             out = Path(output_dir).resolve()
             profile = load_profile(target.get('profile'), fallback=binding.get('profile'))
             try:
                 revised, resolved = cdfprobe.preflight_arrays(graph, dict(project, binding=binding),
                                                               mapping=mapping, profile=profile,
                                                               runtime=out / 'cdf-preflight',
-                                                              cancel_event=cancel_event)
+                                                              cancel_event=cancel_event, warnings=preflight_notes)
             except (ValueError, OSError, RuntimeError) as error:
                 write_json(out / 'native-receipt.json', {'status': 'failed', 'stage': 'array CDF preflight',
                                                         'error': str(error)})
@@ -2182,8 +2206,14 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
     if over and isinstance(res, dict) and res.get('hierarchy_mode') != 'split':
         res.setdefault('warnings', []).append('%d instance(s) simulated with program-built models; native schematic uses '
                                               'the PDK device (MODEL_OVERRIDES.txt)' % len(over))
+    if isinstance(res, dict) and preflight_notes:
+        res.setdefault('warnings', []).extend(preflight_notes)
     if adjusted is not None:
         res['resolved_design'] = str(adjusted)
+        if project.get('cdf_parameter_overrides'):
+            # the PDK values the preflight adopted: the project of the resolved design carries them
+            res['cdf_parameter_overrides'] = project['cdf_parameter_overrides']
+    if isinstance(res, dict) and (adjusted is not None or preflight_notes):
         write_json(Path(output_dir) / 'native-receipt.json', res)
     return res
 

@@ -104,7 +104,7 @@ class TailArrayTests(unittest.TestCase):
                                               output / 'native')
             self.assertEqual(receipt['status'], 'prepared')
             skill = (output / 'native/build.il').read_text()
-            self.assertIn('dbReplaceProp(i "StripLength" "string" "1.2e-05")', skill)
+            self.assertIn('dbReplaceProp(i "StripLength" "string" "12u")', skill)
             self.assertIn('dbReplaceProp(i "Multiplicity" "string" "8")', skill)
             connections = read_json(output / 'native/expected-connectivity.json')
             self.assertIn(['vco_TR_N', 'R0_0', 'SUB', 'VSS'], connections)

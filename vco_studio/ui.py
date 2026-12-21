@@ -975,14 +975,19 @@ class StudioApp:
         if not path:
             return binding
         try:
-            include = worklib.model_include(path)
+            chosen = worklib.model_includes_for(path)
         except (OSError, ValueError) as error:
             self._log('WARN', str(error))
             self.status.set(worklib.MISSING_MODEL)
             return binding
         kept = [x for x in binding.get('model_includes', [])
                 if not worklib.studio_model(x.get('path')) and not worklib.missing_models({'model_includes': [x]})]
-        return worklib.with_models(binding, kept if include in kept else kept + [include])
+        includes = kept + [x for x in chosen if x not in kept]
+        # asked once per PDK: the choice is reused while its files stay readable
+        if worklib.remember_models(binding, includes):
+            self._log('INFO', 'Model choice saved for this PDK: ' + ', '.join(
+                x['path'] + (' section=' + x['section'] if x.get('section') else '') for x in includes))
+        return worklib.with_models(binding, includes)
 
     def _persist_model_selection(self, path, binding, previous=None):
         from . import pdkreg, worklib
@@ -1271,6 +1276,7 @@ class StudioApp:
             pid = pdkreg.binding_pdk_id(binding)[0]
             if (pdkreg.entry(pid) or {}).get('source') != 'core':
                 binding = worklib.repair_models(binding, (self.worklib.record or {}).get('cds_lib'))
+                binding = worklib.restore_models(binding)
             if worklib.missing_models(binding):
                 self.status.set(worklib.MISSING_MODEL)
                 chosen = self._choose_model(binding)
@@ -1396,6 +1402,17 @@ class StudioApp:
         receipt = result.get('native', {})
         for warning in receipt.get('warnings', ()):
             self._log('WARN', warning)
+        adopted = receipt.get('cdf_parameter_overrides')
+        if adopted and self.revision == result['revision'] and not result.get('cancelled'):
+            # the PDK values the native preflight adopted (a MOS length the PDK allows only at its own value, a
+            # scaling value it clamped) stay in the project, so the next Studio netlist is the OA's
+            if self.extra_project.get('cdf_parameter_overrides') != adopted:
+                self.extra_project['cdf_parameter_overrides'] = copy.deepcopy(adopted)
+                self._changed()
+                self.generated_revision = self.revision
+            count = sum(len(item.get('parameters', {})) for item in adopted.values())
+            self._log('WARN', 'PDK values used for %d parameter(s); recorded in the project '
+                              '(cdf_parameter_overrides)' % count)
         if result.get('cancelled'):
             self.status.set('Cancelled remaining stages; generated files retained')
         elif result.get('native_skipped'):
@@ -1403,7 +1420,8 @@ class StudioApp:
         elif result.get('native_error'):
             self.status.set('Circuit files generated · native build failed: ' + result['native_error'])
         elif result.get('native', {}).get('status') == 'verified':
-            self.status.set('Native connectivity and netlist verified; performance unqualified')
+            self.status.set('Native connectivity and netlist verified; performance unqualified' +
+                            (' · PDK adjusted values, see the log' if receipt.get('warnings') else ''))
         else:
             self.status.set('Circuit files generated · inspect the native build receipt')
 

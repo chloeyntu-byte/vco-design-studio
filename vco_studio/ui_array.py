@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import array_scaling, cdfprobe, fabrication, generator, ideal_passive, modules, pdk, tailres
-from .common import format_number
+from .common import format_number, si_text
 
 
 def _nh(henry):
@@ -318,8 +318,8 @@ class ArrayPanel:
                 if second.get('active'):
                     label = ('%s bit' % cell['side'].upper() if cell.get('side') else 'Bit')
                     line = '%s %d: %s=%s, %s=%s' % (
-                        label, info['bit'], info['param'], format_number(info['value']),
-                        second['param'], format_number(second['value']))
+                        label, info['bit'], info['param'], si_text(info['value']),
+                        second['param'], si_text(second['value']))
                     if second.get('series_copies'):
                         line += ' series copies'
                     active.append(line)
@@ -402,7 +402,10 @@ class ArrayPanel:
                 return
             self._show_estimate(estimate, note + '\nPreview without the edit:')
             return
-        self._show_estimate(estimate)
+        # bits the PDK limits allow only approximately: the closest legal split and its bit-weight error
+        approximate = ['Approximate bit: ' + info['warning'].split(': ', 1)[-1]
+                       for _, _, info in array_scaling.instances(graph) if info.get('warning')]
+        self._show_estimate(estimate, '\n'.join(dict.fromkeys(approximate)) or None)
 
     def _show_estimate(self, estimate, note=None):
         if not self.manual_l:
@@ -437,7 +440,7 @@ class ArrayPanel:
                 continue
             lines.append('%s side · LSB %.4g Ω (%s)' % (label, lsb, _source_label(values['lsb_sources'])))
             if different_units:
-                lines.append('Bit 0: ' + ', '.join('%s=%s' % (name, format_number(value))
+                lines.append('Bit 0: ' + ', '.join('%s=%s' % (name, si_text(value))
                                                   for name, value in bit_zero[side].values()))
             code_values = ['%d: %s' % (code, '—' if value is None else '%.4g' % value)
                            for code, value in enumerate(values['code_ohm'])]
@@ -537,7 +540,7 @@ class ArrayPanel:
             if chosen != auto and chosen not in labels:
                 labels[chosen] = param
             selection = tk.StringVar(value=chosen)
-            value = tk.StringVar(value=stored if param else format_number(unit))
+            value = tk.StringVar(value=stored if param else si_text(unit))
             label = 'Tail resistor' if module == tailres.MODULE and slot == 'res' else SLOT_LABELS[slot]
             ttk.Label(self.devices, text=label).grid(row=line, column=0, sticky='w', padx=(0, 4))
             box = ttk.Combobox(self.devices, textvariable=selection, values=[auto, *labels], width=13, state='readonly')
@@ -619,10 +622,10 @@ class ArrayPanel:
             if selected == row['auto']:
                 self.edits.pop(key, None)
                 row['entry'].configure(state='normal' if default else 'disabled')
-                row['value'].set(format_number(default[1]) if default else '')
+                row['value'].set(si_text(default[1]) if default else '')
             elif param in choices:
                 row['entry'].configure(state='normal')
-                row['value'].set(format_number(choices[param][1]))
+                row['value'].set(si_text(choices[param][1]))
                 self.edits[key] = (param, row['value'].get(), self._second(row))
         finally:
             self.quiet = False

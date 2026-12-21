@@ -292,6 +292,37 @@ class AutoOnboardingUI(unittest.TestCase):
         self.assertEqual(json.loads(path.read_text())['model_includes'], [{'path': str(model), 'section': 'tt'}])
         self.assertEqual(len(list(path.parent.glob(path.name + '.bak-*'))), 1)
 
+    def test_model_choice_is_not_asked_again_for_the_same_pdk(self):
+        from vco_studio import pdk
+        self.wait_for(lambda: (pdkreg.USER_DIR / 'test_process.json').is_file())
+        path = pdkreg.USER_DIR / 'test_process.json'
+        model = self.t / 'chosen_model.scs'
+        model.write_text('section tt\nendsection tt\n')
+        bad = json.loads(path.read_text())
+        bad['model_includes'] = [{'path': '@repo/examples/placeholder.scs'}]
+        path.write_text(json.dumps(bad))
+        with mock.patch.object(pdk, 'virtuoso_profile', return_value=None), \
+                mock.patch('tkinter.messagebox.showinfo'), \
+                mock.patch('tkinter.filedialog.askopenfilename', return_value=str(model)) as pick:
+            self.app.worklib.choose_library('MY_VCO_LIB')
+            self.wait_for(lambda: not self.app.busy)
+            pick.assert_called_once()
+            # the binding loses its model again (another window, a reset registry file): the choice is reused
+            path.write_text(json.dumps(bad))
+            pdkreg.reset_cache()
+            pick.reset_mock()
+            self.app.worklib.choose_library('MY_VCO_LIB')
+            self.wait_for(lambda: not self.app.busy)
+            pick.assert_not_called()
+            self.assertIn(str(model), self.app.model_text.get('1.0', 'end'))
+            # an unreadable choice is asked again
+            model.unlink()
+            path.write_text(json.dumps(bad))
+            pdkreg.reset_cache()
+            self.app.worklib.choose_library('MY_VCO_LIB')
+            self.wait_for(lambda: not self.app.busy)
+            pick.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()

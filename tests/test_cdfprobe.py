@@ -114,3 +114,19 @@ class CDFProbeTests(unittest.TestCase):
             path.write_text('// Cell name: Probe\nI0 (n p) fixture_model length=6u\n')
             with self.assertRaisesRegex(RuntimeError, 'model/nets mismatch'):
                 native.verify_netlist(path, graph, {'roles': {'cap': d}}, {'probe': 'Probe'}, cdf_actual=actual)
+
+    def test_native_netlist_skips_unmapped_canonical_values_like_the_studio_netlist(self):
+        # 'layer' has no Spectre field of its own (the netlist map gives 'lay' to another canonical): the Studio
+        # netlist does not write it, so the native check does not expect it either
+        d = dict(device(), model='fixture_model', terminals={'p': 'P', 'n': 'N'},
+                 netlist_parameter_map={'l': 'length', 'lay': 'lay'})
+        graph = {'name': 'probe', 'ports': [], 'instances': [
+            {'name': 'I0', 'role': 'cap', 'nodes': {'p': 'p', 'n': 'n'}, 'parameters': {'l': 6e-6, 'layer': 7.0}}]}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'netlist'
+            path.write_text('// Cell name: Probe\nI0 (p n) fixture_model length=6u lay=7\n')
+            result = native.verify_netlist(path, graph, {'roles': {'cap': d}}, {'probe': 'Probe'})
+            self.assertTrue(result['models_nodes_parameters_match'])
+            path.write_text('// Cell name: Probe\nI0 (p n) fixture_model lay=7\n')
+            with self.assertRaisesRegex(RuntimeError, 'dropped parameter .*length'):
+                native.verify_netlist(path, graph, {'roles': {'cap': d}}, {'probe': 'Probe'})

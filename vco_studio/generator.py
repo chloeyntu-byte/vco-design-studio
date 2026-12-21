@@ -896,6 +896,15 @@ def validate_graph(graph,binding):
                     if p['ind1'] not in inds or p['ind2'] not in inds:continue
                     a,b=order.index(p['ind1']),order.index(p['ind2']);mat[a,b]=mat[b,a]=p['coupling']
             if np.linalg.eigvalsh(mat).min()<-1e-10:errors.append(sub['name']+': nonphysical mutual-inductance matrix')
+    # array bits the PDK limits allow only approximately (array_scaling: closest legal split, never a failure)
+    for sub in children+[graph]:
+        for inst in sub['instances']:
+            rec=(inst.get('provenance') or {}).get('array_sizing') or {}
+            if rec.get('warning'):warnings.append(rec['warning'])
+            for row in (inst.get('provenance') or {}).get('pdk_adopted') or ():
+                warnings.append('%s/%s: PDK value %s=%s adopted (requested %s)%s'%(
+                    sub['name'],inst['name'],row['cdf'],row['actual'],row['requested'],
+                    ' - '+row['reason'] if row.get('reason') else ''))
     resistors_checked=resistors.audit(graph,binding)
     errors.extend(row['path']+': '+error for row in resistors_checked for error in row['errors'])
     return {'valid':not errors,'errors':errors,'warnings':warnings,'resistors':resistors_checked,

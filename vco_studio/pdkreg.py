@@ -200,6 +200,7 @@ def registry():
 def reset_cache():
     _registry.cache_clear()
     _sections.cache_clear()
+    _wrapper.cache_clear()
     _sha.cache_clear()
 
 
@@ -396,10 +397,74 @@ def file_sha256(path):
     return _sha(str(p.resolve()), st.st_size, st.st_mtime_ns)
 
 
-def model_sections(path):
+_INCLUDE_SECTION = re.compile(r'^\s*\.?(?:include|lib)\s+["\']?([^"\'\s]+)["\']?\s+section\s*=\s*([A-Za-z0-9_.-]+)',
+                              re.I)
+
+
+def _strip_comments(text):
+    text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+    return [line for line in text.splitlines() if not re.match(r'\s*(?://|\*|\$|;)', line)]
+
+
+@functools.lru_cache(maxsize=64)
+def _wrapper(path, size, mtime):
+    """((included file, section), ...) of the active ``include "file" section=NAME`` lines of an entry file whose
+    included file exists (relative paths from the entry file's folder, as Spectre resolves them)."""
+    with open(path, 'r', errors='replace') as f:
+        lines = _strip_comments(f.read())
+    out = []
+    for line in lines:
+        m = _INCLUDE_SECTION.match(line)
+        if not m:
+            continue
+        target = Path(m.group(1)).expanduser()
+        target = target if target.is_absolute() else Path(path).parent / target
+        try:
+            if target.is_file():
+                out.append((str(target.resolve()), m.group(2)))
+        except OSError:
+            continue
+    return tuple(dict.fromkeys(out))
+
+
+def wrapper_includes(path):
+    """[(included file, section)] of an entry (wrapper) file that defines no section itself and only includes
+    sectioned model files (``include "deck.scs" section=tt``); [] for a sectioned deck or a plain file."""
     p = Path(path)
     st = p.stat()
-    return _sections(str(p.resolve()), st.st_size, st.st_mtime_ns)
+    key = str(p.resolve()), st.st_size, st.st_mtime_ns
+    if _sections(*key):
+        return []
+    return list(_wrapper(*key))
+
+
+NOMINAL_SECTIONS = ('tt', 'typical', 'typ', 'nom', 'nominal', 'tm', 'mos_tt')
+
+
+def nominal_section(sections):
+    """The nominal (typical) section of a set of section names: tt, then a name with a tt token (tt_lib,
+    rf_tt), then typical / nom / nominal, else None."""
+    names = sorted(sections, key=lambda s: (len(s), s))
+    for want in NOMINAL_SECTIONS:
+        hit = next((x for x in names if x.lower() == want), None)
+        if hit:
+            return hit
+    hit = next((x for x in names if re.search(r'(?:^|[_-])tt(?:$|[_-])', x, re.I)), None)
+    if hit:
+        return hit
+    return next((x for x in names if re.search(r'(?:^|[_-])(?:typ|typical|nom|nominal)(?:$|[_-])', x, re.I)), None)
+
+
+def model_sections(path):
+    """Sections a model file offers: the sections it defines, else (an entry file that only includes sectioned
+    files) the sections it references."""
+    p = Path(path)
+    st = p.stat()
+    key = str(p.resolve()), st.st_size, st.st_mtime_ns
+    own = _sections(*key)
+    if own:
+        return own
+    return frozenset(section for _, section in _wrapper(*key))
 
 
 def _resolve_model_path(path):

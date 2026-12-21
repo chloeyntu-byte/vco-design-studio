@@ -76,7 +76,7 @@ class DerivedTotalTests(unittest.TestCase):
         self.assertAlmostEqual(values['total_w'], 15.6e-6)
         self.assertNotIn('w', values)
         writes = cdfprobe.request('nmos', e, {'l': 6e-8, 'w': 2.6e-6, 'nf': 6, 'm': 1}).parameters
-        self.assertEqual(dict(writes), {'l': '6e-08', 'w': '2.6e-06', 'fingers': '6', 'simM': '1'})
+        self.assertEqual(dict(writes), {'l': '60n', 'w': '2.6u', 'fingers': '6', 'simM': '1'})
         self.assertTrue(pdkparams.netlisted(e, 'w'))
 
     def test_mim_total_multiplier_is_derived_and_counts_are_second_choices(self):
@@ -210,15 +210,20 @@ class SecondParameterTests(unittest.TestCase):
         self.assertAlmostEqual(p['l'] * p['m'], 1.6e-4)
         self.assertTrue(array_scaling.on_grid(p['l']))
         self.assertLessEqual(p['l'], 3e-5)
-        # without a second parameter the message names the bit and the limit
+        # without a second parameter the bit is clamped to the PDK maximum: a warning names the bit, the limit and
+        # the bit-weight error; generation continues
         b['roles']['cap']['parameter_map'].pop('nx')
-        with self.assertRaisesRegex(ValueError, r'bit 3 lt=0.00016 is above the PDK maximum 3e-05'):
-            inst = {'name': 'C3', 'role': 'cap', 'parameters': {'l': 1e-5, 'w': 1e-5}}
-            b2 = copy.deepcopy(b)
-            b2['roles']['cap']['derived_parameters'] = {}
-            b2['roles']['cap']['parameter_map'] = {'l': 'lt', 'w': 'wt'}
-            b2['roles']['cap']['netlist_parameter_map'] = {'l': 'lt', 'w': 'wt'}
-            array_scaling.set_unit(inst, b2, 'array', 'cap', array_scaling.Setting('l', 2e-5), 8, 'CT_R3B3_main', 3)
+        inst = {'name': 'C3', 'role': 'cap', 'parameters': {'l': 1e-5, 'w': 1e-5}}
+        b2 = copy.deepcopy(b)
+        b2['roles']['cap']['derived_parameters'] = {}
+        b2['roles']['cap']['parameter_map'] = {'l': 'lt', 'w': 'wt'}
+        b2['roles']['cap']['netlist_parameter_map'] = {'l': 'lt', 'w': 'wt'}
+        array_scaling.set_unit(inst, b2, 'array', 'cap', array_scaling.Setting('l', 2e-5), 8, 'CT_R3B3_main', 3)
+        self.assertAlmostEqual(inst['parameters']['l'], 3e-5)
+        record = inst['provenance']['array_sizing']
+        self.assertRegex(record['warning'], r'bit 3 lt=0.00016 is above the PDK maximum 3e-05 and no second '
+                                            r'parameter is mapped; closest legal lt=3e-05, bit weight error -81.2 %')
+        self.assertAlmostEqual(record['weight_error_rel'], 3e-5 / 1.6e-4 - 1)
 
     def test_switch_fingers_on_even_step_keep_total_width(self):
         b = resolve('switch@array', total_width_mos())

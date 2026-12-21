@@ -367,63 +367,203 @@ def guess_roles(cells):
     return global_roles(guess(cells))
 
 
+MODEL_FOLDERS = ('models', 'model', 'spectre', 'hspice')
+MODEL_SEARCH_DEPTH = 5
+MODEL_WALK_BUDGET = (60000, 4.0)    # directory entries, seconds of listing per model folder
+MODEL_READ_BUDGET = (400, 6.0)      # files opened, seconds of reading over the whole search
+_VERSION_DATE = re.compile(r'(?<!\d)((?:19|20)\d{2})[_.-]?(0[1-9]|1[0-2])[_.-]?(0[1-9]|[12]\d|3[01])(?!\d)')
+_VERSION_NUMBER = re.compile(r'^(?:v|ver|version|rev|r)?[_.-]?(\d+(?:[._]\d+)*)$', re.I)
+
+
+def _model_files(root, depth, budget):
+    """Model-like files (.scs / .lib) under ``root`` up to ``depth`` folders deep, breadth first (shallow files
+    first), within ``budget`` = (directory entries, seconds)."""
+    import time
+    entries_left, seconds = budget
+    deadline = time.monotonic() + seconds
+    out, level = [], [Path(root)]
+    for _ in range(depth + 1):
+        nxt = []
+        for d in level:
+            try:
+                listing = list(os.scandir(str(d)))
+            except OSError:
+                continue
+            entries_left -= len(listing)
+            for e in listing:
+                try:
+                    if e.name.startswith('.'):
+                        continue
+                    if e.is_file():
+                        if os.path.splitext(e.name)[1].lower() in ('.scs', '.lib'):
+                            out.append(Path(e.path))
+                    elif e.is_dir():
+                        nxt.append(Path(e.path))
+                except OSError:
+                    continue
+            if entries_left <= 0 or time.monotonic() > deadline:
+                return out
+        level = nxt
+        if not level:
+            break
+    return out
+
+
+def _version_of(parts):
+    """Sort key of the newest version folder in a path: a date (YYYY_MM_DD, YYYYMMDD, YYYY-MM-DD) or a version
+    (v1.2, 2_0); () when the path has none. Larger is newer."""
+    best = ()
+    for part in parts:
+        m = _VERSION_DATE.search(part)
+        if m:
+            key = (2,) + tuple(int(x) for x in m.groups())
+        else:
+            m = _VERSION_NUMBER.match(part)
+            if not m or not re.search(r'[._]|^[vV]', part):
+                continue
+            key = (1,) + tuple(int(x) for x in re.split(r'[._]', m.group(1)))
+        best = max(best, key)
+    return best
+
+
+def _entry_name(stem, tech):
+    """0 for an entry file name (toplevel*, top*, *_top*), 1 for a name with the technology's name, else 2."""
+    s = stem.lower()
+    if s.startswith(('toplevel', 'top')) or '_top' in s or '-top' in s:
+        return 0
+    return 1 if tech and len(tech) >= 3 and tech in re.sub(r'[^a-z0-9]', '', s) else 2
+
+
+def _model_rank(path, root, tech):
+    """Pre-read rank of a model file: Spectre folders first, hspice-only last; the newest dated / versioned folder;
+    entry files (toplevel*, top*, *_top*, the technology's name); .scs before .lib; shallow first."""
+    try:
+        rel = path.relative_to(root)
+    except ValueError:
+        rel = path
+    parts = [x.lower() for x in rel.parts[:-1]]
+    spectre = 'spectre' in parts or 'spectre' in path.name.lower()
+    hspice = not spectre and any('hspice' in x for x in parts + [path.name.lower()])
+    version = _version_of(rel.parts[:-1])
+    return (hspice, not spectre, tuple(-x for x in version) if version else (1,),
+            _entry_name(path.stem, tech), path.suffix.lower() != '.scs', len(rel.parts), str(path))
+
+
 def model_candidates(libpath, limit=12):
-    """Find sectioned models near the real technology path, with nominal Spectre models first."""
-    from .pdkreg import model_sections
+    """Find sectioned models near the real technology path, with nominal Spectre models first. Model folders
+    (models / model, also spectre / hspice) of the technology folder and its parents are searched up to five
+    levels deep; files are read in a preferred order (Spectre folders, the newest dated or versioned folder, entry
+    files such as toplevel.scs, hspice-only files last) within a time / count budget, and an entry file that only
+    includes sectioned decks counts with the sections it references."""
+    import time
+    from .pdkreg import model_sections, nominal_section
     here = Path(libpath).resolve()
+    tech = re.sub(r'[^a-z0-9]', '', here.name.lower())
     seen, out = set(), []
-    folders = ('models', 'model', 'spectre', 'hspice')
+    reads, seconds = MODEL_READ_BUDGET
+    deadline = time.monotonic() + seconds
+    nominal_hits = 0
     for depth, up in enumerate((here, *here.parents)):
         if up == up.parent:
             break
-        roots = [d for d in _children(up) if d.name.lower() in folders]
-        if up.name.lower() in folders:
+        roots = [d for d in _children(up) if d.name.lower() in MODEL_FOLDERS]
+        if up.name.lower() in MODEL_FOLDERS:
             roots.append(up)
+        roots.sort(key=lambda d: (d.name.lower() not in ('models', 'model'), d.name.lower() == 'hspice', str(d)))
         for d in roots:
-            files = sorted(f for f in _walk(d, depth=4) if f.suffix.lower() in ('.scs', '.lib'))
-            for f in files[:300]:
-                path = f.resolve()
+            files = _model_files(d, MODEL_SEARCH_DEPTH, MODEL_WALK_BUDGET)
+            ranked = sorted(files, key=lambda f: _model_rank(f, d, tech))
+            tier = None
+            for f in ranked:
+                # a whole preference tier (folder kind, version, entry name) is read before stopping, so the result
+                # does not depend on ``limit``
+                current = _model_rank(f, d, tech)[:4]
+                if reads <= 0 or time.monotonic() > deadline or (nominal_hits >= limit and current != tier):
+                    break
+                tier = current
+                try:
+                    path = f.resolve()
+                except OSError:
+                    continue
                 if path in seen or studio_model(path):
                     continue
                 seen.add(path)
+                reads -= 1
                 try:
                     sections = model_sections(path)
                 except OSError:
                     continue
-                if sections:
-                    out.append((not any(x.lower() == 'tt' for x in sections),
-                                path.suffix.lower() != '.scs' and 'spectre' not in str(path).lower(),
-                                depth, -len(sections), len(str(path)), str(path)))
+                if not sections:
+                    continue
+                nominal = nominal_section(sections) is not None
+                nominal_hits += nominal
+                hspice, other, version, plain, lib, parts, _ = _model_rank(f, d, tech)
+                out.append((not nominal, hspice, other, depth, version, plain, lib, -len(sections), parts,
+                            len(str(path)), str(path)))
         # A library mapping marks a package root. Otherwise keep the nearby search and accept a higher model tree.
         if (depth > 0 and (_is_file(up / 'cds.lib') or _is_file(up / 'lib.defs'))) or (depth >= 3 and roots):
+            break
+        if nominal_hits >= limit:
             break
     return [row[-1] for row in sorted(out)][:limit]
 
 
-def model_include(path, section=None):
-    """A readable user model and its nominal section, if the file declares sections."""
-    from .pdkreg import _resolve_model_path, model_sections
+def model_includes_for(path, section=None):
+    """The binding includes of a chosen model file: the file and its nominal section; for an entry (wrapper) file
+    that only includes sectioned decks, each included deck with its nominal section (the generator writes
+    ``include deck section=tt``, and corners derive from the deck's own sections)."""
+    from .pdkreg import _resolve_model_path, model_sections, nominal_section, wrapper_includes
     if not path or studio_model(path):
         raise ValueError('Choose a PDK model file outside the Studio installation.')
     path = _resolve_model_path(path).resolve()
+    wrapped = wrapper_includes(path)
+    if not wrapped:
+        return [model_include(path, section)]
+    sections = model_sections(path)
+    if section and section not in sections:
+        raise ValueError('Model section %s is not in %s.' % (section, path.name))
+    out = []
+    for deck in dict.fromkeys(f for f, _ in wrapped):
+        referenced = {s for f, s in wrapped if f == deck}
+        offered = model_sections(deck) or frozenset(referenced)
+        chosen = section if section in offered else (nominal_section(referenced) or nominal_section(offered)
+                                                     or sorted(referenced)[0])
+        out.append({'path': str(deck), 'section': chosen})
+    return out
+
+
+def model_include(path, section=None):
+    """A readable user model and its nominal section, if the file declares sections (an entry file that only
+    includes sectioned decks resolves to its first deck: model_includes_for gives all of them)."""
+    from .pdkreg import _resolve_model_path, model_sections, nominal_section, wrapper_includes
+    if not path or studio_model(path):
+        raise ValueError('Choose a PDK model file outside the Studio installation.')
+    path = _resolve_model_path(path).resolve()
+    if wrapper_includes(path):
+        return model_includes_for(path, section)[0]
     sections = sorted(model_sections(path))
     if section and section not in sections:
         raise ValueError('Model section %s is not in %s.' % (section, path.name))
-    section = section or next((x for x in sections if x.lower() == 'tt'), None)
-    if not section:
-        section = next((x for x in sections if re.search(r'(?:^|[_-])tt(?:$|[_-])', x, re.I)), None)
+    section = section or nominal_section(sections)
     section = section or next(iter(sections), None)
     return dict(path=str(path), **({'section': section} if section else {}))
 
 
 def _discovered_includes(path, binding):
     from . import modeldeps, modules, pdkreg
+    if pdkreg.wrapper_includes(_resolve_model_path_(path)):
+        return model_includes_for(path)
     include = model_include(path)
     models = {role.get('model') for _, role in modules.entries(binding) if role.get('library') != 'analogLib'}
     if not models - {None}:
         return [include]
     sections = modeldeps.nominal_sections(path, pdkreg.model_sections(path), models)
     return [{'path': include['path'], 'section': section} for section in sections] or [include]
+
+
+def _resolve_model_path_(path):
+    from .pdkreg import _resolve_model_path
+    return _resolve_model_path(path).resolve()
 
 
 def studio_model(value):
@@ -458,6 +598,68 @@ def missing_models(binding):
 MISSING_MODEL = 'Choose a readable PDK model file before generating.'
 
 
+# ------------------------------------------------------------------------------------------------ the user's model
+# choice per PDK: asked once, reused for every binding of that PDK while the files stay readable
+def _choices_file():
+    from .pdkreg import USER_DIR
+    return Path(USER_DIR).parent / 'model-choices.json'
+
+
+def _pdk_key(binding_or_id):
+    from .pdkreg import binding_pdk_id, canonical
+    pid = binding_or_id if isinstance(binding_or_id, str) else binding_pdk_id(binding_or_id or {})[0]
+    return (canonical(pid) or pid) if pid else None
+
+
+def remembered_models(binding_or_id):
+    """The model includes the user chose for this PDK, or None (never chosen, or a file is no longer readable)."""
+    key = _pdk_key(binding_or_id)
+    if not key:
+        return None
+    try:
+        rows = json.loads(_choices_file().read_text(encoding='utf-8')).get('pdks', {}).get(key)
+    except (OSError, ValueError, AttributeError):
+        return None
+    includes = (rows or {}).get('model_includes') if isinstance(rows, dict) else None
+    if (not includes or any(studio_model(x.get('path')) for x in includes)
+            or missing_models({'model_includes': includes})):
+        return None
+    return [dict(x) for x in includes]
+
+
+def remember_models(binding_or_id, includes):
+    """Store the user's model choice of a PDK (model-choices.json next to the user binding folder)."""
+    import datetime as dt
+    key = _pdk_key(binding_or_id)
+    if not key or not includes or missing_models({'model_includes': includes}):
+        return False
+    path = _choices_file()
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(data.get('pdks'), dict):
+            raise ValueError
+    except (OSError, ValueError, AttributeError):
+        data = {'schema': 'vco.model-choices.v1', 'pdks': {}}
+    data['pdks'][key] = {'model_includes': [dict(x) for x in includes],
+                         'chosen': dt.datetime.now().isoformat(timespec='seconds')}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name('.' + path.name + '.tmp')
+        temp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+        os.replace(temp, path)
+    except OSError:
+        return False
+    return True
+
+
+def restore_models(binding):
+    """A binding whose model files are missing or unreadable gets the user's remembered choice for its PDK."""
+    if not missing_models(binding):
+        return binding
+    chosen = remembered_models(binding)
+    return with_models(binding, chosen) if chosen else binding
+
+
 def with_models(binding, includes):
     """Replace the model list and clear diagnostics that referred to the old list."""
     out = dict(binding, model_includes=includes)
@@ -477,6 +679,8 @@ def repair_models(binding, cds_lib=None):
     bad_switch = studio_model(switch.get('include'))
     if len(safe) == len(includes) and not bad_switch:
         return binding
+    if not safe and includes:
+        safe = remembered_models(binding) or []
     if not safe and includes:
         technology = binding.get('technology')
         if isinstance(technology, dict):
@@ -649,7 +853,7 @@ def _static_binding(cds_lib, tech_library):
     return {'workspace': str(Path(cds_lib).parent), 'cds_lib': str(cds_lib), 'technology': tech_library,
             'roles': views(seed['roles']), 'module_roles': {m: views(cells)
                                                              for m, cells in modules.module_overrides(seed['modules']).items()},
-            'model_includes': [model_include(seed['models'][0])] if seed['models'] else [],
+            'model_includes': model_includes_for(seed['models'][0]) if seed['models'] else [],
             'status': 'unresolved', 'unresolved': [{'reason': 'Device terminals and CDF have not been read.'}]}
 
 
@@ -831,9 +1035,10 @@ def bind(cds_lib, library, *, probe=True, profile=None, cancel_event=None, scan=
         return result
     if missing_models(binding):
         location = technology_path(rec['cds_lib'], tech) if tech else None
-        models = model_candidates(location, limit=1) if location else []
-        if models:
-            repaired = with_models(binding, [model_include(models[0])])
+        chosen = remembered_models(binding)
+        models = [] if chosen else model_candidates(location, limit=1) if location else []
+        if chosen or models:
+            repaired = with_models(binding, chosen or model_includes_for(models[0]))
             if save_model_repair(path, binding, repaired):
                 binding, _ = pdkreg.load_binding(path)
                 result['binding'] = binding

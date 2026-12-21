@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- Model discovery searches the `models` / `model` folders up to five levels deep in a preferred order (Spectre
+  folders, the newest dated or versioned folder, entry files such as `toplevel.scs`, hspice-only files last) within a
+  time and file budget instead of keeping the first 300 files of a sorted list.
+- An entry model file that only includes sectioned decks (`include "deck.scs" section=tt`) is accepted: its sections
+  are the referenced ones, and the binding lists each deck with its nominal section (`tt`, `tt_*`, `typical`, `nom`).
+- A model file chosen in the file picker is remembered per PDK and reused without asking again until a file of the
+  choice is no longer readable.
+- PDK CDF callbacks never block generation or the native export. A parameter that is not a scaling parameter (a MOS
+  length the PDK allows only at its own value, e.g. a seed length below the PDK minimum) is adopted from the PDK,
+  logged and recorded in the receipt and the project (`cdf_parameter_overrides`), so the Studio netlist matches the
+  OA (the preflight now also probes the PDK devices outside the arrays); a failing length callback takes the CDF
+  default length. A scaling value the split cannot keep is adopted with
+  its bit-weight error. Without an exact split the closest legal one is used and its bit-weight error is warned.
+  The final array readback warns instead of failing.
+- Values written to CDF fields are clean SI text (`60n`, not `6.000000000000001e-08`); the array UI shows the same
+  form. Comparisons keep their relative tolerance.
+
 ## v1.3.4
 
 - Callback-derived totals: a master whose CDF netlists a total (total width from fingers x finger width, total

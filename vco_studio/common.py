@@ -72,5 +72,27 @@ def evaluate_expression(expr, parameters=None):
     if not math.isfinite(value): raise ValueError('Non-finite parameter')
     return value
 
+_SI_PREFIX = ((1e-18, 'a'), (1e-15, 'f'), (1e-12, 'p'), (1e-9, 'n'), (1e-6, 'u'), (1e-3, 'm'))
+
+
+def si_text(value, digits=12):
+    """Clean SI text of a number for CDF fields, netlists and the UI: 6.000000000000001e-08 -> '60n', 1.8e-07 ->
+    '180n', 4.04e-06 -> '4.04u', 17 -> '17', 0.6005 -> '600.5m' (``digits`` significant digits, so float noise in
+    the last places disappears). Only the prefixes a f p n u m are used below one (no 'M', which SPICE reads as
+    milli); larger values stay plain. Strings (expressions) are returned unchanged."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return str(value)
+    v = float(value)
+    if v == 0 or not math.isfinite(v):
+        return '0' if v == 0 else format(v, 'g')
+    v = float(format(v, '.%dg' % digits))
+    if abs(v) >= 1 or abs(v) < _SI_PREFIX[0][0]:
+        return format(v, '.%dg' % digits)
+    scale, prefix = next(row for row in reversed(_SI_PREFIX) if abs(v) >= row[0] * (1 - 1e-12))
+    return format(v / scale, '.%dg' % digits) + prefix
+
+
 def format_number(value):
+    """Netlist text of a number (15 significant digits; the Studio netlist and pack hashes keep this form). CDF
+    writes and the UI use si_text."""
     return format(float(value),'.15g') if isinstance(value,(float,int)) else str(value)

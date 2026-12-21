@@ -9,7 +9,7 @@ import math
 import re
 
 from . import pdk, pdkparams
-from .common import format_number
+from .common import format_number, si_text
 
 _VALUE_NAMES = {
     'cap': ('c', 'cap', 'capacitance', 'cval', 'totalcapacitance', 'totalcap', 'ctotal', 'tc'),
@@ -203,7 +203,7 @@ def request(role, device, parameters):
         name = actual_name(device, key)
         if name is None:
             return None
-        writes[name] = str(value)
+        writes[name] = si_text(value)
     writes.update(model_write(device))
     return Request(role, device['library'], device['cell'], device.get('view', 'symbol'), tuple(sorted(writes.items())))
 
@@ -228,11 +228,11 @@ def _variation(base, fields, names, counts=()):
         value = pdkparams._number(raw)
         if value is not None and value > 0:
             for factor in (2, 0.5):
-                yield dict(base, **{name: format_number(value * factor)})
+                yield dict(base, **{name: si_text(value * factor)})
             if name in counts and float(value).is_integer():
                 for delta in (1, -1):
                     if value + delta >= 1:
-                        yield dict(base, **{name: format_number(value + delta)})
+                        yield dict(base, **{name: si_text(value + delta)})
 
 
 def read_grid(path):
@@ -470,6 +470,38 @@ def array_requests(graph, binding):
             yield req, device, names
 
 
+def pdk_instances(graph):
+    """(cell, inst, array info or {}) of every instance: the array devices with their bit / slot record first."""
+    from .array_scaling import instances
+    seen = set()
+    for cell, inst, info in instances(graph):
+        seen.add((cell['name'], inst['name']))
+        yield cell, inst, info
+    for cell in [graph, *graph.get('subcircuits', [])]:
+        for inst in cell['instances']:
+            if (cell['name'], inst['name']) not in seen:
+                yield cell, inst, {}
+
+
+def device_cases(graph, binding):
+    """{request: device} of the PDK devices outside the arrays (gm core, bias, buffers): probed as written, so a value
+    the PDK fixes (a MOS length) is adopted before the native build."""
+    from .array_scaling import instances
+    arrays = {(cell['name'], inst['name']) for cell, inst, _ in instances(graph)}
+    cases = {}
+    for cell, inst, _ in pdk_instances(graph):
+        if ((cell['name'], inst['name']) in arrays or inst.get('ideal')
+                or inst['role'] not in (*_VALUE_NAMES, 'nmos', 'pmos')):
+            continue
+        device = binding['roles'].get(inst.get('binding_role') or inst['role'], {})
+        if device.get('library') in (None, 'analogLib', 'basic'):
+            continue
+        req = request(inst['role'], device, inst['parameters'])
+        if req is not None:
+            cases.setdefault(req, device)
+    return cases
+
+
 def array_cases(graph, binding):
     cases, sizing = {}, {}
     for req, device, names in array_requests(graph, binding):
@@ -531,12 +563,116 @@ def merge_limits(binding, results):
     return learned
 
 
-def preflight_arrays(graph, project, *, mapping, profile, runtime, cancel_event):
-    """Resolve observed limits in scratch OA before writing the real export."""
+def _canonical_of(device, inst, name):
+    """The canonical instance parameter written to CDF field ``name`` (None when the field is not one)."""
+    return next((key for key in inst['parameters'] if actual_name(device, key) == name), None)
+
+
+def _weight_error(info, canonical, requested, actual):
+    """Relative bit-weight error of a changed scaling value (a series resistor length weighs inversely)."""
+    from .array_scaling import SERIES
+    r, a = pdkparams._number(requested), pdkparams._number(actual)
+    if not r or not a:
+        return None
+    return (r / a - 1) if info.get('slot') == 'res' and canonical in SERIES else (a / r - 1)
+
+
+def pdk_adoptions(graph, binding, results):
+    """What the PDK changed in the probed array devices, per instance: (adoptions, warnings). Every changed value
+    (beyond a grid snap) is adopted as the PDK's value - a parameter that is not a scaling parameter (a MOS length
+    the PDK allows only at its own value) and a scaling value the split could not keep alike, the latter with its
+    bit-weight error. A callback that fails on a MOS length outside the PDK's range adopts the CDF default length.
+    Derived totals (fields the callback computes from others) are not inputs: they are only reported."""
+    adoptions, warnings = {}, []
+    for cell, inst, info in pdk_instances(graph):
+        if inst.get('ideal') or inst['role'] not in (*_VALUE_NAMES, 'nmos', 'pmos'):
+            continue
+        device = binding['roles'].get(inst.get('binding_role') or inst['role'], {})
+        req = request(inst['role'], device, inst['parameters'])
+        row = results.get(req) if req is not None else None
+        if not row:
+            continue
+        path = cell['name'] + '/' + inst['name']
+        label = '%s (%s/%s)' % (path, req.library, req.cell)
+        # the parameters the split chose (first and second); every other field is fixed by the PDK when it changes
+        scaling = {info.get('param'), (info.get('second') or {}).get('param')} - {None}
+        fields = {}
+        if row['callback_errors']:
+            warnings.append('%s: PDK callback failed (%s); the build continues with the values the CDF kept'
+                            % (label, ', '.join(row['callback_errors'])))
+            if inst['role'] in ('nmos', 'pmos'):
+                name = actual_name(device, 'l')
+                default = pdkparams._number((pdkparams.cdf_parameters(device).get(name) or {}).get('default'))
+                current = pdkparams._number(inst['parameters'].get('l'))
+                if name and default and current and not equal(default, current):
+                    fields['l'] = {'cdf': name, 'requested': si_text(current), 'actual': default,
+                                   'reason': 'callback failed; PDK default length'}
+        derived = set(row.get('derived') or ())
+        for name, pair in row['parameters'].items():
+            if equal(pair['requested'], pair['actual']) or snapped(binding, device, name, pair):
+                continue
+            canonical = _canonical_of(device, inst, name)
+            actual = pdkparams._number(pair['actual'])
+            # an expression (a design variable) is never replaced by a number
+            if (canonical is None or actual is None or name in derived or canonical in fields
+                    or pdkparams._number(pair['requested']) is None
+                    or pdkparams._number(inst['parameters'].get(canonical)) is None):
+                warnings.append('%s: PDK changed %s from %s to %s (reported; not a sizing input)'
+                                % (label, name, pair['requested'], pair['actual']))
+                continue
+            entry = {'cdf': name, 'requested': pair['requested'], 'actual': actual}
+            if name in scaling:
+                error = _weight_error(info, canonical, pair['requested'], actual)
+                entry['reason'] = 'scaling value changed by the PDK' + (
+                    '; bit weight error %+.3g %%' % (100 * error) if error is not None else '')
+                if error is not None:
+                    entry['weight_error_rel'] = error
+            else:
+                entry['reason'] = 'not a scaling parameter; the PDK value is used'
+            fields[canonical] = entry
+        if fields:
+            adoptions[path] = {'master': _master(device), 'parameters': fields}
+            for key, entry in fields.items():
+                warnings.append('%s: PDK value %s=%s adopted (requested %s): %s'
+                                % (label, entry['cdf'], si_text(entry['actual']), entry['requested'], entry['reason']))
+    return adoptions, warnings
+
+
+def _merge_adoptions(project, adoptions):
+    """The project with the adopted PDK values added to cdf_parameter_overrides; None when nothing is new."""
+    overrides = dict(project.get('cdf_parameter_overrides') or {})
+    changed = False
+    for path, record in adoptions.items():
+        old = overrides.get(path) or {}
+        params = dict(old.get('parameters') or {}) if old.get('master') == record['master'] else {}
+        for key, entry in record['parameters'].items():
+            previous = params.get(key)
+            if previous and equal(previous['actual'], entry['actual']):
+                continue
+            if previous and equal(previous['actual'], entry['requested']):
+                entry = dict(entry, requested=previous['requested'])
+            params[key] = entry
+            changed = True
+        overrides[path] = {'master': record['master'], 'parameters': params}
+    return dict(project, cdf_parameter_overrides=overrides) if changed else None
+
+
+def preflight_arrays(graph, project, *, mapping, profile, runtime, cancel_event, warnings=None):
+    """Resolve observed limits of the array devices and probe the other PDK devices as written, in scratch OA before
+    writing the real export. PDK callbacks never block: limits the
+    probe learns re-run the split (the second parameter first, else the closest legal split with its bit-weight
+    error), and every value the CDF still changes is adopted as the PDK's value (cdf_parameter_overrides of the
+    returned project, so the Studio netlist matches the OA). ``warnings`` (a list) collects what was adopted."""
     from .generator import make_graph
-    for _ in range(4):
+    notes = [] if warnings is None else warnings
+    last = []
+    for _ in range(6):
         binding = project['binding']
         cases, sizing = array_cases(graph, binding)
+        others = device_cases(graph, binding)
+        # the other devices are read back as written (no perturbations): an empty sizing set returns their rows
+        sizing = {**{req: set() for req in others}, **sizing}
+        cases = {**others, **cases}
         if not cases:
             return graph, project
         results = probe_many(dict(binding, cds_lib=str(mapping)), cases, sizing=sizing, profile=profile,
@@ -545,27 +681,16 @@ def preflight_arrays(graph, project, *, mapping, profile, runtime, cancel_event)
         if limits != binding.get('cdf_limits', {}):
             graph, project = make_graph(dict(project, binding=dict(binding, cdf_limits=limits)))
             continue
-        for req in cases:
-            row = results[req]
-            if row['callback_errors']:
-                raise ValueError('%s/%s: array CDF callback failed: %s' %
-                                 (req.library, req.cell, ', '.join(row['callback_errors'])))
-            device = cases[req]
-            for key, pair in row['parameters'].items():
-                if equal(pair['requested'], pair['actual']) or snapped(binding, device, key, pair):
-                    continue
-                moved = row.get('dependent', {}).get(key)
-                if moved:
-                    raise ValueError('%s/%s: the PDK callback ties CDF field %s to %s (it changed from %s to %s when '
-                                     'only %s changed): a derived total is not a sizing input (map the canonical '
-                                     'parameter to the editable field on the Device parameter mapping page); a coupled '
-                                     'length (length >= width) needs the larger value on %s.' %
-                                     (req.library, req.cell, key, ', '.join(moved), pair['requested'], pair['actual'],
-                                      ', '.join(moved), key))
-                raise ValueError('%s/%s: array CDF changed %s from %s to %s. No legal split was found.' %
-                                 (req.library, req.cell, key, pair['requested'], pair['actual']))
-        return graph, project
-    raise ValueError('Array CDF limits did not converge')
+        adoptions, last = pdk_adoptions(graph, binding, results)
+        merged = _merge_adoptions(project, adoptions) if adoptions else None
+        if merged is None:
+            break
+        notes.extend(x for x in last if x not in notes)
+        graph, project = make_graph(merged)
+    else:
+        notes.append('Array CDF preflight did not converge; the build continues with the last PDK values')
+    notes.extend(x for x in last if x not in notes)
+    return graph, project
 
 
 def snapped(binding, device, name, pair):
@@ -689,6 +814,13 @@ def apply_adopted(graph, binding, overrides):
                        if key in params and actual_name(device, key) == pair['cdf']
                        and equal(params[key], pair['requested'])}
             params.update(changes)
+            if changes:
+                inst.setdefault('provenance', {})['pdk_adopted'] = [
+                    {'parameter': key, 'cdf': record['parameters'][key]['cdf'],
+                     'requested': record['parameters'][key]['requested'], 'actual': si_text(value),
+                     **({'reason': record['parameters'][key]['reason']} if record['parameters'][key].get('reason')
+                        else {})}
+                    for key, value in changes.items()]
             if changes and inst['role'] == 'res':
                 # A changed resistor explicitly adopts the new geometry in place of its old target.
                 for key in ('r_ohm', 'resistance_target_ohm', 'sim_r_ohm'):
