@@ -8,7 +8,7 @@ def _wired(drawing, point):
     return any(tuple(p) == point for w in drawing['wires'] for p in w['pts'])
 
 
-def _free_stub(drawing, items, item, term, stub, order=('down', 'up', 'left', 'right')):
+def _free_stub(drawing, items, item, term, stub, order=('down', 'up', 'left', 'right'), length=.375):
     """Short labelled stub from a terminal to just outside its instance, in the first direction (down, up, left,
     right) that crosses no other wire, instance or pin. A terminal boxed in by pins of its own master on all four
     sides (a bulk pin between drain, source, gate and an extra terminal) steps half-way towards the nearest blocking
@@ -17,8 +17,12 @@ def _free_stub(drawing, items, item, term, stub, order=('down', 'up', 'left', 'r
 
     x, y = item['pins'][term]
     x0, y0, x1, y1 = item['bbox']
-    sides = {'down': (x, sch.snap(min(y, y0) - .375)), 'up': (x, sch.snap(max(y, y1) + .375)),
-             'left': (sch.snap(min(x, x0) - .375), y), 'right': (sch.snap(max(x, x1) + .375), y)}
+    sides = {'down': (x, sch.snap(min(y, y0) - length)), 'up': (x, sch.snap(max(y, y1) + length)),
+             'left': (sch.snap(min(x, x0) - length), y), 'right': (sch.snap(max(x, x1) + length), y)}
+    if order == 'nearest':
+        # out through the nearest edge of the outline first, never across the body of the own symbol
+        gap = {'down': y - y0, 'up': y1 - y, 'left': x - x0, 'right': x1 - x}
+        order = sorted(gap, key=gap.get)
     ends = [sides[side] for side in order]
     net = item['nodes'][term]
     others = [p for i in items.values() for t, p in i['pins'].items() if (i is not item or t != term)]
@@ -460,9 +464,12 @@ def tail_unit(cell, binding, geo, shapes):
     for name, item in list(items.items()):
         for term in sorted(item['pins'], key=lambda t: t != 'g'):
             if not _wired(drawing, item['pins'][term]):
-                order = (('right', 'left', 'down', 'up') if item['role'] == 'res' else
-                         ('down', 'up', 'left', 'right') if term == 'g' else ('up', 'down', 'left', 'right'))
-                _free_stub(drawing, items, item, term, stub, order=order)
+                if item['role'] in ('nmos', 'pmos'):
+                    # the switch: gate below, bulk above, long enough to clear the device's parameter text
+                    order = ('down', 'up', 'left', 'right') if term == 'g' else ('up', 'down', 'left', 'right')
+                    _free_stub(drawing, items, item, term, stub, order=order, length=.625)
+                else:
+                    _free_stub(drawing, items, item, term, stub, order='nearest')
 
     # any other instance: a row below, routed like the free devices of a cap unit
     rest = [n for n in source if n not in items]

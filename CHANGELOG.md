@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Schematic placement: Active_TOP puts every instance on one central vertical axis, ordered top to bottom from the
+  supply to ground (PMOS tail, PMOS core, arrays, fixed capacitors, NMOS core, source-node blocks, NMOS current
+  source / tail array); pins stay label-only in the left / right columns. Fixed capacitors are drawn across the
+  axis with the P-leg net on the left. TR_N / TR_P are drawn as evenly spaced bit columns, MSB left to LSB right:
+  control tap (and gate inverter) on top, series resistors in the middle, bypass switch at the bottom, switches on
+  one row carrying the chain R -> S; a resistor's bulk stub leaves through the nearest edge of its symbol. The
+  connectivity matrix test checks these placements for every structure (binary and thermometer arrays).
+
 ## v1.3.6
 
 - Schematic connectivity: every net of every cell is one connected piece (drawn wire or same-name label) for all
