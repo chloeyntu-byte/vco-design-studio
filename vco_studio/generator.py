@@ -855,8 +855,14 @@ def make_graph(project):
     g['parameters']=copy.deepcopy(par);g['binding_identity']=binding_identity(p['binding'],g);g['notes']+=['Reference dimensions are a seed; any migration/scaling invalidates prior performance and LUT qualification.']
     return g,p
 
+def pdk_fixed(row):
+    """An adopted PDK value of a non-scaling parameter (cdfprobe.pdk_adoptions ``scaling`` False, or the reason text
+    of a record written before the flag): adopted silently, reported as a note."""
+    if 'scaling' in row:return row['scaling'] is False
+    return str(row.get('reason','')).startswith('not a scaling parameter')
+
 def validate_graph(graph,binding):
-    errors=[];warnings=[];children=graph.get('subcircuits',[]);names={x['name']:x for x in children+[graph]}
+    errors=[];warnings=[];notes=[];children=graph.get('subcircuits',[]);names={x['name']:x for x in children+[graph]}
     if binding.get('unresolved'):errors.append('Unresolved device binding: '+json.dumps(binding['unresolved'],ensure_ascii=False))
     ind=binding.get('roles',{}).get('ind',{})
     if ind and (ind.get('library'),ind.get('cell'))!=('analogLib','ind'):
@@ -902,13 +908,16 @@ def validate_graph(graph,binding):
             rec=(inst.get('provenance') or {}).get('array_sizing') or {}
             if rec.get('warning'):warnings.append(rec['warning'])
             for row in (inst.get('provenance') or {}).get('pdk_adopted') or ():
-                warnings.append('%s/%s: PDK value %s=%s adopted (requested %s)%s'%(
+                # a value the PDK fixes (not a scaling parameter) is adopted silently: a note, not a warning
+                (notes if pdk_fixed(row) else warnings).append('%s/%s: PDK value %s=%s adopted (requested %s)%s'%(
                     sub['name'],inst['name'],row['cdf'],row['actual'],row['requested'],
                     ' - '+row['reason'] if row.get('reason') else ''))
     resistors_checked=resistors.audit(graph,binding)
     errors.extend(row['path']+': '+error for row in resistors_checked for error in row['errors'])
-    return {'valid':not errors,'errors':errors,'warnings':warnings,'resistors':resistors_checked,
-            'scope':'graph/declared parameter domains, not startup/noise/PVT qualification'}
+    out={'valid':not errors,'errors':errors,'warnings':warnings,'resistors':resistors_checked,
+         'scope':'graph/declared parameter domains, not startup/noise/PVT qualification'}
+    if notes:out['notes']=notes
+    return out
 
 def emit_circuit(graph,binding):
     graphs=graph.get('subcircuits',[])+[graph];byname={g['name']:g for g in graphs};lines=[]

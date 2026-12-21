@@ -7,7 +7,8 @@ Discovery order (the first folder holding ``flux_api.py`` wins; :func:`discover`
 3. ``<DS root>/flux``  (Flux installed inside the design system),
 4. ``<DS root>/../flux`` (Flux installed next to it),
 5. other sibling folders of the DS root that hold ``flux_api.py`` (names starting with ``flux`` / ``transformer``
-   first, then alphabetical; more than one is reported as ``ambiguous`` -- pin one with ``tools.flux``).
+   first; versioned release folders such as ``flux-studio-1.3.3`` newest version first; then alphabetical; more
+   than one is reported as ``ambiguous`` -- pin one with ``tools.flux``).
 
 Flux is an optional external tool: without it the Studio keeps the structure pack's default magnets.
 
@@ -29,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -162,13 +164,27 @@ def is_flux(folder):
         return False
 
 
+_VERSION = re.compile(r'[-_.]v?(\d+(?:\.\d+)+)(?=$|[-_])')
+
+
+def _rank(name):
+    """Sibling order: Flux-named folders first; of a versioned release folder (``flux-studio-1.3.3``) the newest
+    version first (numeric, so 1.3.10 is newer than 1.3.9), before the unversioned folder of the same name; then
+    alphabetical."""
+    m = _VERSION.search(name)
+    base = name[:m.start()] if m else name
+    version = tuple(int(x) for x in m.group(1).split('.')) if m else ()
+    return (not name.lower().startswith(('flux', 'transformer')), base.lower(), not version,
+            tuple(-x for x in version), name)
+
+
 def _siblings(root):
     parent = root.parent
     try:
         names = sorted(p.name for p in parent.iterdir() if p.is_dir() and p != root and p.name != 'flux')
     except OSError:
         return []
-    ranked = sorted(names, key=lambda n: (not n.lower().startswith(('flux', 'transformer')), n))
+    ranked = sorted(names, key=_rank)
     return [parent / n for n in ranked if is_flux(parent / n)]
 
 

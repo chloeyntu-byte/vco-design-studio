@@ -889,6 +889,12 @@ def connectivity_check(cell):
                 continue
             if got != str(net):
                 errors.append('%s.%s expected %s got %s' % (inst['name'], term, net, got))
+    # a scalar net must not share its base name with a bus of the cell (Virtuoso renames or merges them)
+    names = {str(n) for inst in cell['instances'] for n in bound(inst).values()} | {p['name'] for p in cell.get('pins', [])}
+    names |= {w.get('net') for w in cell.get('wires', []) if w.get('net')}
+    bases = {m.group(1) for n in names for m in [re.fullmatch(r'(.+?)<\d+(?::\d+)?>', n)] if m}
+    for clash in sorted(bases & names):
+        errors.append('net %s has the base name of the bus %s<...> in this cell' % (clash, clash))
     # each net must be one group (no splits)
     expected_groups = {}
     for inst in cell['instances']:
@@ -1532,7 +1538,17 @@ def generic_geometry(role, terminals):
     """Placeholder pin geometry for a master that was not probed (preview/check only;
     native export re-lays out with the probed geometry of the bound masters)."""
     table = GENERIC_PINS.get(role, GENERIC_PINS['two'])
-    pins = {actual: table.get(t, [0.0, 0.0]) for t, actual in terminals.items()}
+    pins = {}
+    extra = 0
+    for t, actual in terminals.items():
+        if t in table:
+            pins[actual] = list(table[t])
+        else:
+            # a terminal the placeholder symbol does not draw (a confirmed extra MOS terminal): its own free spot
+            # above and right of the body, never on top of another pin (two pins on one point short their nets) nor
+            # on the escape row of one
+            pins[actual] = [0.5, round(0.375 + 0.125 * extra, 6)]
+            extra += 1
     return {'pins': pins, 'bbox': [-0.5, -0.5, 0.5, 0.5], 'shapes': [], 'generic': True}
 
 

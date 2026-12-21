@@ -140,18 +140,36 @@ def flux_env(project=None):
     return env
 
 
+_LAUNCHED = {}          # pid -> Popen of the Flux GUIs this Studio started (launch_state polls them)
+FLUX_LOG_LINE = re.compile(r'^Flux launch log:\s*(\S.*)$', re.M)
+
+
+def flux_command(lib):
+    """argv that starts the Flux GUI of ``lib``: its ``launch.sh`` (Flux picks its own Python), else ``app.py`` with
+    $VCO_FLUX_PYTHON or the Studio's own interpreter (never a bare ``python3``: on an old system that is a Python
+    Flux refuses, and the window never appears)."""
+    import sys
+    folder = Path(lib.path)
+    script = folder / 'launch.sh'
+    if script.is_file():
+        return ['bash', str(script)]
+    return [os.environ.get('VCO_FLUX_PYTHON') or sys.executable, '-B', str(folder / 'app.py')]
+
+
 def open_flux(lib, path, project=None):
     """Start the Flux GUI detached: ``launch.sh --design FILE`` when this Flux takes it, else plain (the user loads
     the package with the menu Load JSON). The binding's workspace goes along (TFGEN_WORKSPACE / TFGEN_CDS_LIB); site
-    ``tools.flux.lock: true`` runs it under the site sim_lock_command. Returns {started, command, design_arg, env,
-    message}."""
+    ``tools.flux.lock: true`` runs it under the site sim_lock_command. Flux's output goes to a launch log (never
+    discarded): :func:`launch_state` tells whether it is still running or failed, with the command and the tail of
+    its stderr. Returns {started, command, design_arg, env, message, pid, log}."""
     from . import site
+    from .fluxlink import scratch_dir
     folder = Path(lib.path)
-    script = folder / 'launch.sh'
     takes = lib.app_design_arg()
-    cmd = (['bash', str(script)] if script.is_file() else [os.environ.get('VCO_FLUX_PYTHON', 'python3'), str(folder / 'app.py')])
+    cmd = flux_command(lib)
     if takes:
-        cmd += ['--design', str(path)]
+        # absolute: Flux's launcher changes into its own folder before it reads the file
+        cmd += ['--design', str(Path(path).expanduser().resolve())]
     entry = (site.load().get('tools') or {}).get('flux')
     from .runner import site_lock
     library = ((project or {}).get('work_library') or {}).get('library') if isinstance(project, dict) else None
@@ -167,13 +185,72 @@ def open_flux(lib, path, project=None):
     if lock:
         msg += ('; Flux starts under the site sim_lock_command and may wait for a free slot before its window '
                 'appears (%s)' % ' '.join(lock))
+    log = scratch_dir() / ('flux-launch-%s-%s.log' % (datetime.datetime.now().strftime('%Y%m%d-%H%M%S'),
+                                                      uuid.uuid4().hex[:6]))
+    out = {'command': cmd, 'design_arg': takes, 'env': env, 'log': str(log), 'folder': str(folder)}
     try:
-        subprocess.Popen(cmd, cwd=str(folder), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True, env=dict(os.environ, **env))
-        started = True
+        with log.open('wb') as handle:
+            handle.write(('$ %s\n' % ' '.join(cmd)).encode())
+            handle.flush()
+            proc = subprocess.Popen(cmd, cwd=str(folder), stdin=subprocess.DEVNULL, stdout=handle,
+                                    stderr=subprocess.STDOUT, start_new_session=True, env=dict(os.environ, **env))
     except OSError as exc:
-        started, msg = False, 'Flux failed to start: %s' % exc
-    return {'started': started, 'command': cmd, 'design_arg': takes, 'env': env, 'message': msg}
+        return dict(out, started=False, pid=None,
+                    message='Flux failed to start: %s\ncommand: %s' % (exc, ' '.join(cmd)))
+    _LAUNCHED[proc.pid] = proc
+    return dict(out, started=True, pid=proc.pid, message=msg)
+
+
+def _tail(path, lines=15):
+    try:
+        text = Path(path).read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return ''
+    return '\n'.join(text.rstrip().splitlines()[-lines:])
+
+
+def launch_state(opened, wait=0.0):
+    """State of a Flux GUI started by :func:`open_flux` (``wait``: seconds to wait for it to exit): {running,
+    returncode, failed, tail (its output), flux_log (Flux's own launch log) and flux_log_tail, message}. A Flux that
+    exits with a non-zero code failed to open (wrong Python, Tk / display, configuration, missing files ...)."""
+    import time
+    proc = _LAUNCHED.get((opened or {}).get('pid'))
+    if proc is None:
+        return {'running': False, 'returncode': None, 'failed': not (opened or {}).get('started'),
+                'message': (opened or {}).get('message', ''), 'tail': '', 'flux_log': None, 'flux_log_tail': ''}
+    end = time.time() + max(0.0, wait)
+    code = proc.poll()
+    while code is None and time.time() < end:
+        time.sleep(0.1)
+        code = proc.poll()
+    if code is not None:
+        _LAUNCHED.pop(proc.pid, None)
+    tail = _tail(opened['log'])
+    found = FLUX_LOG_LINE.search(tail) or FLUX_LOG_LINE.search(_tail(opened['log'], 10000))
+    flux_log = found.group(1).strip() if found else None
+    state = {'running': code is None, 'returncode': code, 'failed': code not in (None, 0), 'tail': tail,
+             'flux_log': flux_log, 'flux_log_tail': _tail(flux_log) if flux_log else ''}
+    if state['failed']:
+        state['message'] = failure_text(opened, state)
+    elif code == 0:
+        state['message'] = 'Flux exited (code 0)'
+    else:
+        state['message'] = 'Flux is running (pid %s)' % proc.pid
+    return state
+
+
+def failure_text(opened, state):
+    """The text of a Flux launch failure: command, exit code, the tail of its output and of Flux's launch log."""
+    parts = ['Flux did not open (exit code %s).' % state.get('returncode'),
+             'Command: ' + ' '.join(opened.get('command') or []),
+             'Folder: %s' % opened.get('folder')]
+    if opened.get('env'):
+        parts.append('Environment: ' + ', '.join('%s=%s' % kv for kv in sorted(opened['env'].items())))
+    parts.append('Output (%s):\n%s' % (opened.get('log'), '\n'.join((state.get('tail') or '(none)').splitlines()[-12:])))
+    if state.get('flux_log_tail'):
+        parts.append('Flux launch log (%s), last lines:\n%s' % (state['flux_log'],
+                                                                 '\n'.join(state['flux_log_tail'].splitlines()[-6:])))
+    return '\n'.join(parts)
 
 
 def instructions(path, package):
@@ -854,7 +931,15 @@ def cli(command, args, project, path, iface):
         if args.open_flux:
             if lib is None:
                 raise pm.ModelError('Flux not found: cannot open it')
-            out['open_flux'] = open_flux(lib, p, project)
+            opened = open_flux(lib, p, project)
+            # a Flux that cannot start exits within seconds: report it (command, its output) instead of a silent
+            # success
+            state = launch_state(opened, wait=8.0) if opened['started'] else {'failed': True,
+                                                                              'message': opened['message']}
+            out['open_flux'] = dict(opened, state={k: v for k, v in state.items() if k != 'tail'},
+                                    output_tail=state.get('tail'))
+            if state.get('failed'):
+                return out, 1
         return out, 0
     if command == 'import-snp':
         if args.reference_only and args.enable:

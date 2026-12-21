@@ -132,7 +132,7 @@ def _cdf_receipt(folder, graph, binding, mapping, receipt, source_graph=None):
 
     source_rows = {(cell['name'], inst['name']): info for cell, inst, info in instances(source_graph or graph)}
 
-    devices, array_rows = {}, {}
+    devices, array_rows, roles = {}, {}, {}
     for g in _graphs(graph):
         for inst in g['instances']:
             if inst.get('ideal') or inst['role'] in ('subckt', 'mutual', 'vsource', 'isource'):
@@ -143,13 +143,22 @@ def _cdf_receipt(folder, graph, binding, mapping, receipt, source_graph=None):
             # A synthesized fin count does not have a direct inverse to the requested finger width.
             key = mapping[g['name']], inst['name']
             devices[key] = device, source, actual
+            roles[key] = inst['role']
             info = sizing(inst) or source_rows.get(tuple(source))
             if info:
                 array_rows[key] = info
-    rows, warnings = cdfprobe.receipt(Path(folder) / 'cdf-readback.tsv', devices)
+    # the first / second parameter of an array split are the scaling parameters; whatever else the PDK changes it
+    # fixes (a MOS length allowed only at the PDK's value): kept silently, an INFO note
+    scaling = {key: cdfprobe.scaling_names(info, roles[key], set(devices[key][2]),
+                                           {cdfprobe.actual_name(devices[key][0], 'l')} - {None})
+               for key, info in array_rows.items()}
+    notes = []
+    rows, warnings = cdfprobe.receipt(Path(folder) / 'cdf-readback.tsv', devices, scaling=scaling, notes=notes)
     receipt['cdf_readback'] = rows
     if warnings:
         receipt['warnings'] = warnings
+    if notes:
+        receipt.setdefault('notes', []).extend(notes)
     for row in rows:
         key = row['cell'], row['instance']
         if key in array_rows:
@@ -173,6 +182,15 @@ def _cdf_receipt(folder, graph, binding, mapping, receipt, source_graph=None):
                     if error is not None:
                         pair['weight_error_rel'] = error
             row['pdk_changed'] = sorted(changed)
+            fixed = {name: pair for name, pair in changed.items()
+                     if name not in scaling.get((row['cell'], row['instance']), ())}
+            if fixed and not row['callback_errors']:
+                receipt.setdefault('notes', []).append(
+                    'PDK-set values kept at %s/%s (%s)' % (row['cell'], row['instance'], ', '.join(
+                        '%s %s -> %s' % (name, pair['requested'], pair['actual']) for name, pair in sorted(fixed.items()))))
+                changed = {name: pair for name, pair in changed.items() if name not in fixed}
+                if not changed:
+                    continue
             receipt.setdefault('warnings', []).append(
                 'Array CDF readback differs at %s/%s (%s); the PDK values are kept, see the native receipt' %
                 (row['cell'], row['instance'], ', '.join('%s %s -> %s%s' % (
@@ -2051,6 +2069,7 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
     project = json.loads((generated / 'project.json').read_text())
     adjusted = None
     preflight_notes = []
+    preflight_info = []
     if execute:
         from .common import electrical_hash, write_json
         from .generator import generate
@@ -2064,7 +2083,8 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
                 revised, resolved = cdfprobe.preflight_arrays(graph, dict(project, binding=binding),
                                                               mapping=mapping, profile=profile,
                                                               runtime=out / 'cdf-preflight',
-                                                              cancel_event=cancel_event, warnings=preflight_notes)
+                                                              cancel_event=cancel_event, warnings=preflight_notes,
+                                                              notes=preflight_info)
             except (ValueError, OSError, RuntimeError) as error:
                 write_json(out / 'native-receipt.json', {'status': 'failed', 'stage': 'array CDF preflight',
                                                         'error': str(error)})
@@ -2208,12 +2228,15 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
                                               'the PDK device (MODEL_OVERRIDES.txt)' % len(over))
     if isinstance(res, dict) and preflight_notes:
         res.setdefault('warnings', []).extend(preflight_notes)
+    if isinstance(res, dict) and preflight_info:
+        # non-scaling values the PDK sets: adopted silently (INFO lines, no warning)
+        res.setdefault('notes', []).extend(preflight_info)
     if adjusted is not None:
         res['resolved_design'] = str(adjusted)
         if project.get('cdf_parameter_overrides'):
             # the PDK values the preflight adopted: the project of the resolved design carries them
             res['cdf_parameter_overrides'] = project['cdf_parameter_overrides']
-    if isinstance(res, dict) and (adjusted is not None or preflight_notes):
+    if isinstance(res, dict) and (adjusted is not None or preflight_notes or preflight_info):
         write_json(Path(output_dir) / 'native-receipt.json', res)
     return res
 

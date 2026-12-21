@@ -465,6 +465,10 @@ def apply(g, p, par, bit_name, scaling=None):
     for side, spec in sorted(attach.items()):
         rail = 'VSS' if side == 'n' else 'VDD'
         net = spec.get('net', NETS[side])
+        # the control word is the OA bus TAIL<k:0>: a scalar net of the same base name (Hegazi voltage's 'TAIL') would
+        # be merged with / renamed against it by Virtuoso, so the new node takes the side as a suffix
+        if net == bit_name('tail', 0, g).rsplit('_B', 1)[0]:
+            net = '%s_%s' % (net, side.upper())
         moved = []
         for ref in spec['terminals']:
             name, term = ref.split('.')

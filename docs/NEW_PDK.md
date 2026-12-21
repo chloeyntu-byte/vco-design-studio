@@ -222,13 +222,18 @@ the readback before writing native cells; the other PDK devices (gm core, bias, 
 same scratch run. If sizing changes, the native receipt points to the regenerated
 `resolved_design` alongside the original circuit. PDK callbacks never block generation or the native export: a
 value a callback still changes is adopted as the PDK's value. A parameter that is not one of the split's scaling
-parameters (a MOS length the PDK allows only at its own value) is adopted silently apart from a log warning; a scaling
-value the split could not keep is adopted with its bit-weight error; a callback that fails on a MOS length takes the
-CDF default length. The adopted values are written to the project's `cdf_parameter_overrides` (the Studio keeps them,
-so the next Studio netlist matches the OA) and listed in the receipt's `warnings` and `cdf_parameter_overrides`. A
-change seen only in the final readback is kept in the OA and reported (`pdk_changed`, `weight_error_rel`); the native
+parameters (a MOS length the PDK allows only at its own value, e.g. 60n -> 180n; any parameter of a device outside the
+arrays) is adopted silently: one INFO line in the Studio log and the receipt's `notes`, no warning, no dialog and no
+status-bar note. A scaling value (the split's first or second parameter; for a bank sized without an explicit split,
+every parameter but the MOS length) the split could not keep is adopted with its bit-weight error and stays a
+warning; a callback failure is a warning too, and a failing callback on a MOS length takes the CDF default length.
+The adopted values are written to the project's `cdf_parameter_overrides` (each with `scaling: true|false`; the
+Studio keeps them, so the next Studio netlist matches the OA) and listed in the receipt's `warnings` (scaling) or
+`notes` (PDK-set) and `cdf_parameter_overrides`; the generation's `validation.json` lists them the same way. A change
+seen only in the final readback is kept in the OA and reported (`pdk_changed`, `weight_error_rel`); the native
 netlist check compares against the values the CDF kept. The receipt associates each array instance with its bit and
-any second-parameter split. **Adopt PDK values** still offers the readback changes of the other devices.
+any second-parameter split. **Adopt PDK values** asks only for readback changes of scaling values; PDK-set values of
+the readback are taken without asking (INFO).
 
 When no exact split exists (a second parameter at its limit, or none mapped), the closest legal split is used: the
 bit's `array_sizing` record carries `warning` and `weight_error_rel`, the validation warnings and the Tuning array

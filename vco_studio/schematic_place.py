@@ -135,22 +135,56 @@ def _route(cell, sites, boxes, priority):
     taps = cell.get('bus_taps', {})
     endpoints = {p for group in sites.values() for p, _, _ in group}
     groups = defaultdict(list)
+
+    def free(point, path, owner, net):
+        """A candidate escape path from a terminal: no foreign terminal on it, no other instance, no other wire."""
+        for f, t in zip(path, path[1:]):
+            if any(sch._on_segment(other, f, t) for other in endpoints if other != point):
+                # an escape never runs over another terminal (Virtuoso would not connect it; the checker flags it)
+                return False
+            if any(_inside(f, t, b) for n, b in boxes.items() if n != owner):
+                return False
+            if any(_intersects(f, t, a, b) and not (f == point and point in (a, b)
+                                                    and taps.get(point, (None, None))[1] == net and (a, b) in trunks)
+                   for a, b in nearby(f, t)):
+                return False
+        return True
+
+    def bent(point, directions):
+        """Fallback when every straight escape is blocked (a terminal boxed in by pins of the same master, e.g. a
+        substrate pin between drain, source, gate and an extra terminal): step half-way towards the first blocking
+        terminal, then turn out of the instance."""
+        out = []
+        for start in directions:
+            dx, dy = (start[0] > point[0]) - (start[0] < point[0]), (start[1] > point[1]) - (start[1] < point[1])
+            block = [o for o in endpoints if o != point and sch._on_segment(o, point, start)]
+            reach = min((abs(o[0] - point[0]) + abs(o[1] - point[1]) for o in block), default=None)
+            if not reach or reach < 2 * sch.GRID:
+                continue
+            step = sch.snap(reach / 2) if sch.snap(reach / 2) < reach else reach - sch.GRID
+            mid = (round(point[0] + dx * step, 6), round(point[1] + dy * step, 6))
+            for turn in directions:
+                if (turn[0] == point[0]) == (start[0] == point[0]):
+                    continue                      # same axis
+                end = (mid[0], turn[1]) if dx else (turn[0], mid[1])
+                if end not in endpoints:
+                    out.append((point, mid, end))
+        return out
+
     for net, pins in sites.items():
         for point, directions, owner in pins:
-            for start in directions:
-                if start not in endpoints and not any(_inside(point, start, b) for n, b in boxes.items() if n != owner) \
-                        and not any(_intersects(point, start, a, b)
-                                    and not (point in (a, b) and taps.get(point, (None, None))[1] == net
-                                             and (a, b) in trunks)
-                                    for a, b in nearby(point, start)):
+            for path in [(point, start) for start in directions] + bent(point, directions):
+                start = path[-1]
+                if start not in endpoints and free(point, path, owner, net):
                     break
             else:
                 raise ValueError('No pin escape in %s for %s at %s' % (cell['name'], net, point))
-            _wire(cell, net, (point, start))
-            remember(point, start)
+            for f, t in zip(path, path[1:]):
+                _wire(cell, net, (f, t))
+                remember(f, t)
             arms[point] += 1
             arms[start] += 1
-            groups[net].append((point, start, point in taps))
+            groups[net].append((path[-2], start, point in taps))
 
     for net in sorted(groups, key=priority):
         # Join the closest existing groups while keeping labels available for long/disconnected routes.
@@ -444,7 +478,17 @@ def geometry_errors(lay):
             problems.append('%s pin touches a wire' % name)
         if name in circuit_nets and name not in labels:
             problems.append('%s pin has no same-name circuit label' % name)
+    joints = defaultdict(set)
     for wire in lay['wires']:
+        for p in (wire['pts'][0], wire['pts'][-1]):
+            joints[(wire['net'], tuple(p))].add(id(wire))
+    for wire in lay['wires']:
+        ends = {tuple(p) for p in wire['pts']}
+        # a bent pin escape (two wires) leaves its own device through a joint inside the device box
+        for p in list(ends):
+            for other in lay['wires']:
+                if id(other) in joints.get((wire['net'], p), ()) and other is not wire:
+                    ends.update(tuple(q) for q in other['pts'])
         for a, b in zip(wire['pts'], wire['pts'][1:]):
             off_grid = any(sch.snap(v) != v for p in (a, b) for v in p)
             if off_grid or (a[0] != b[0] and a[1] != b[1]):
@@ -452,7 +496,8 @@ def geometry_errors(lay):
                 continue
             for item in instances:
                 pins = {xy for t, xy in item['pins'].items() if str(item['nodes'][t]) == wire['net']}
-                if _inside(a, b, item['bbox']) and not pins.intersection((tuple(a), tuple(b))):
+                own = pins.intersection((tuple(a), tuple(b))) or pins.intersection(ends)
+                if _inside(a, b, item['bbox']) and not own:
                     problems.append('%s crosses %s' % (wire['net'], item['name']))
     if lay.get('role') is not None:
         labels = [(lab['net'], _label_box(lab)) for lab in lay['labels'] if not lab.get('hidden')]

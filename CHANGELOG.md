@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- Schematic connectivity: every net of every cell is one connected piece (drawn wire or same-name label) for all
+  structures, with and without the tail-resistor array. Fixed: the substrate pin of a 3-terminal PDK resistor in the
+  switched-capacitor unit was not drawn ("RBP.b (VSS) is unconnected", "VSS is split into 7 unnamed pieces"); the
+  generic placeholder geometry put an extra MOS terminal on the gate pin; a pin escape could run over another pin
+  and a pin boxed in by the pins of its own master had no escape (it now steps half-way and turns out of the device).
+  New test matrix over every structure x tail_r x 2-/3-terminal passives x extra MOS terminals x PMOS symbol drawn
+  like an NMOS x bank style x logical split, with generic and synthetic probed pin geometry.
+- Hegazi voltage with the tail-resistor array: the new node between the tail inductor and the array is `TAIL_N`
+  (was `TAIL`, which Virtuoso renamed next to the control bus `TAIL<k:0>`: native connectivity mismatch). The
+  connectivity check now rejects a scalar net with the base name of a bus in the same cell.
+- Hand off to Flux: a Flux that cannot start is no longer silent. Its output goes to a launch log; an early exit
+  shows "Flux did not open" with the command, exit code and the tail of its stderr and launch log (dialog + log;
+  `--open-flux` exits 1). The `--design` path is absolute, a Flux folder without `launch.sh` runs with the Studio's
+  Python (never a bare `python3`), and versioned sibling folders (`flux-studio-1.3.3`) rank newest first.
+- PDK-set values of non-scaling parameters (e.g. a MOS length 60n -> 180n) are adopted silently: an INFO log line
+  and the receipt's `notes`, no warning, dialog or status-bar note. Changed scaling values keep their warning.
+
 ## v1.3.5
 
 - Model discovery searches the `models` / `model` folders up to five levels deep in a preferred order (Spectre

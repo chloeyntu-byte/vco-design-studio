@@ -119,10 +119,52 @@ class ModelGroup:
             path, package, _sel = pe.handoff(p, self.d.model_path(), self.name, self.d.lib)
             self._commit(p)
             opened = pe.open_flux(self.d.lib, path, p)
+            self._log('INFO' if opened['started'] else 'ERROR',
+                      'Flux launch: %s (output %s)' % (' '.join(opened['command']), opened.get('log')))
+            if not opened['started']:
+                self._log('ERROR', opened['message'])
+                messagebox.showerror('Hand off to Flux for EM', opened['message'] + '\n\nThe hand-off package is '
+                                     'saved: %s' % path, parent=self.d.top)
+                return path
+            self._watch_flux(opened, path)
             messagebox.showinfo('Hand off to Flux for EM', '\n'.join([opened['message']] + pe.instructions(path, package)),
                                 parent=self.d.top)
             return path
         self._run(go)
+
+    def _log(self, level, text):
+        log = getattr(getattr(self.d, 'app', None), '_log', None)
+        if log is not None:
+            log(level, text)
+
+    def _watch_flux(self, opened, path, period_ms=500, seconds=30):
+        """Poll the started Flux for ``seconds``: when it exits with an error (it never showed its window), say so with
+        the command and the tail of Flux's output (dialog + Studio log)."""
+        from . import passive_em as pe
+        from tkinter import messagebox
+        root = getattr(getattr(self.d, 'app', None), 'root', None) or self.d.top
+        left = [max(1, int(seconds * 1000 / period_ms))]
+
+        def poll():
+            state = pe.launch_state(opened)
+            if state['failed']:
+                self._log('ERROR', state['message'])
+                parent = self.d.top if self.d.top.winfo_exists() else root
+                messagebox.showerror('Flux did not open', state['message'] + '\n\nThe hand-off package is saved: %s'
+                                     % path, parent=parent)
+                return
+            if not state['running']:
+                self._log('INFO', 'Flux exited (code %s)' % state['returncode'])
+                return
+            left[0] -= 1
+            if left[0] > 0:
+                try:
+                    root.after(period_ms, poll)
+                except Exception:  # noqa: BLE001 - the Studio is closing
+                    pass
+            else:
+                self._log('INFO', 'Flux is running (pid %s)' % opened.get('pid'))
+        root.after(period_ms, poll)
 
     def _ask_ports(self, snp):
         """Without Flux metadata: the port roles in file column order and the reference (stack_bottom), or None. The

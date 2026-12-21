@@ -3,6 +3,53 @@
 from . import schematic as sch
 
 
+def _wired(drawing, point):
+    point = tuple(point)
+    return any(tuple(p) == point for w in drawing['wires'] for p in w['pts'])
+
+
+def _free_stub(drawing, items, item, term, stub):
+    """Short labelled stub from a terminal to just outside its instance, in the first direction (down, up, left,
+    right) that crosses no other wire, instance or pin. A terminal boxed in by pins of its own master on all four
+    sides (a bulk pin between drain, source, gate and an extra terminal) steps half-way towards the nearest blocking
+    pin and turns out of the device."""
+    from .schematic_place import _inside, _intersects, _label, _wire
+
+    x, y = item['pins'][term]
+    x0, y0, x1, y1 = item['bbox']
+    ends = [(x, sch.snap(min(y, y0) - .375)), (x, sch.snap(max(y, y1) + .375)),
+            (sch.snap(min(x, x0) - .375), y), (sch.snap(max(x, x1) + .375), y)]
+    net = item['nodes'][term]
+    others = [p for i in items.values() for t, p in i['pins'].items() if (i is not item or t != term)]
+    segments = [(a, b) for w in drawing['wires'] if w['net'] != net for a, b in zip(w['pts'], w['pts'][1:])]
+
+    def clear(a, end):
+        if any(sch._on_segment(tuple(p), a, end) for p in others):
+            return False
+        if any(_intersects(a, end, tuple(c), tuple(d)) for c, d in segments):
+            return False
+        return not any(_inside(a, end, i['bbox']) for i in items.values() if i is not item)
+
+    end = next((e for e in ends if clear((x, y), e)), None)
+    if end is not None:
+        stub(net, (x, y), end)
+        return
+    for e in ends:
+        block = [p for p in others if sch._on_segment(tuple(p), (x, y), e)]
+        reach = min(abs(p[0] - x) + abs(p[1] - y) for p in block)
+        if reach < 2 * sch.GRID:
+            continue
+        step = min(sch.snap(reach / 2), reach - sch.GRID)
+        dx, dy = (e[0] > x) - (e[0] < x), (e[1] > y) - (e[1] < y)
+        mid = (round(x + dx * step, 6), round(y + dy * step, 6))
+        for t in ends:
+            turn = (mid[0], t[1]) if dx and t[0] == x else ((t[0], mid[1]) if dy and t[1] == y else None)
+            if turn and turn != mid and clear((x, y), mid) and clear(mid, turn):
+                _wire(drawing, net, [(x, y), mid, turn])
+                _label(drawing, net, mid, turn)
+                return
+    stub(net, (x, y), ends[0])
+
 def cap_unit(cell, binding, geo, shapes):
     """Lay out the control and differential branches using the actual master pins."""
     from collections import defaultdict
@@ -115,14 +162,12 @@ def cap_unit(cell, binding, geo, shapes):
         a = at('INV', term)
         sign = -1 if a[0] < 0 else 1
         stub(inv['nodes'][term], a, (a[0] + sign * .375, a[1]))
+    # bulk stubs go straight down out of the device unless that runs over another pin or wire
     if 'b' in sw['pins']:
-        a = at('MSW', 'b')
-        stub(sw['nodes']['b'], a, (a[0], sch.snap(min(a[1], sw['bbox'][1]) - .375)))
+        _free_stub(drawing, items, sw, 'b', stub)
     for _, name, _ in legs:
-        cap = items[name]
-        if 'b' in cap['pins']:
-            a = at(name, 'b')
-            stub(cap['nodes']['b'], a, (a[0], sch.snap(min(a[1], cap['bbox'][1]) - .375)))
+        if 'b' in items[name]['pins']:
+            _free_stub(drawing, items, items[name], 'b', stub)
 
     bottom = sch.snap(min(b['bbox'][1] for b in items.values()) - .875)
     right_pins = {'P': (right, bottom)}
@@ -139,6 +184,13 @@ def cap_unit(cell, binding, geo, shapes):
         a = at('MSW', term)
         right_pins['RTN'] = (right, a[1])
         wire('RTN', a, (right - .5, a[1]))
+
+    # Every other terminal of a placed master (a 3-terminal PDK resistor's bulk, a MOS or capacitor with extra
+    # terminals) gets a labelled stub, so no net is left as an unnamed single-pin piece.
+    for item in list(items.values()):
+        for term, point in item['pins'].items():
+            if not _wired(drawing, point):
+                _free_stub(drawing, items, item, term, stub)
 
     for side, pins in (('left', left_pins), ('right', right_pins)):
         for p in sorted(cell['ports'], key=lambda p: -pins.get(p['name'], (0, 0))[1]):

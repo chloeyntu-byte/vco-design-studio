@@ -12,6 +12,8 @@
     "SN": ["dc", "gm_source_n"],
     "SP": ["dc", "gm_source_p"],
     "TAIL": ["dc", "tail_node"],
+    "TAIL_N": ["dc", "tail_array_node_n"],
+    "TAIL_P": ["dc", "tail_array_node_p"],
     "HEAD": ["dc", "head_node"],
     "MID": ["dc", "stack_midpoint"],
     "TAP": ["tap", "floating_tap"],

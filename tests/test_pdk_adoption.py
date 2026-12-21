@@ -54,14 +54,34 @@ class SiText(unittest.TestCase):
 
 
 class PreflightAdoption(unittest.TestCase):
-    def run_preflight(self, rule, p=None):
+    def run_preflight(self, rule, p=None, split=False):
         p = p or switch_project()
         g, resolved = generator.make_graph(p)
-        notes = []
+        notes, infos = [], []
         with patch.object(cdfprobe, 'probe_many', side_effect=synthetic(rule)):
             graph, checked = cdfprobe.preflight_arrays(g, resolved, mapping='fake', profile={}, runtime='fake',
-                                                       cancel_event=None, warnings=notes)
-        return graph, checked, notes
+                                                       cancel_event=None, warnings=notes,
+                                                       **({'notes': infos} if split else {}))
+        return (graph, checked, notes, infos) if split else (graph, checked, notes)
+
+    def test_pdk_fixed_value_is_a_note_and_a_scaling_change_a_warning(self):
+        def both(case, params):
+            if case.role == 'nmos' and 'l' in params:
+                params['l']['actual'] = '180n'
+            if case.role == 'nmos' and pdkparams._number(params['nf']['requested']) > 4:
+                params['nf']['actual'] = '4'
+        graph, checked, warnings, infos = self.run_preflight(both, split=True)
+        self.assertTrue(any('PDK value l=180n adopted' in n for n in infos))
+        self.assertFalse(any('l=180n' in w for w in warnings))
+        self.assertTrue(any('bit weight error -50 %' in w for w in warnings))
+        self.assertFalse(any('bit weight' in n for n in infos))
+        records = [r for item in checked['cdf_parameter_overrides'].values() for r in item['parameters'].values()]
+        self.assertTrue(all(r['scaling'] is False for r in records if r['cdf'] == 'l'), records)
+        self.assertTrue(any(r['scaling'] is True for r in records if r['cdf'] == 'nf'), records)
+        validation = generator.validate_graph(graph, checked['binding'])
+        self.assertTrue(any('l=180n' in n for n in validation['notes']))
+        self.assertFalse(any('l=180n' in w for w in validation['warnings']))
+        self.assertTrue(any('nf=4' in w for w in validation['warnings']))
 
     def test_pdk_fixed_mos_length_is_adopted_not_a_split_failure(self):
         def only_180n(case, params):
@@ -92,8 +112,9 @@ class PreflightAdoption(unittest.TestCase):
         self.assertRegex(deck, r'\bM0 .* demo_nmos .*l=1\.8e-07')
         nf = [device(bit_cell(graph, b), 'nmos')['parameters'] for b in range(3)]
         self.assertEqual([x['nf'] * x.get('m', 1) for x in nf], [2, 4, 8])
+        # a value the PDK fixes is a note of the validation, not a warning
         self.assertTrue(any('PDK value l=180n adopted' in w
-                            for w in generator.validate_graph(graph, checked['binding'])['warnings']))
+                            for w in generator.validate_graph(graph, checked['binding'])['notes']))
 
     def test_clamped_scaling_value_is_adopted_with_its_bit_weight_error(self):
         def clamp_fingers(case, params):
@@ -152,7 +173,9 @@ class NativeReceiptNeverBlocks(unittest.TestCase):
         text = ' '.join(receipt['warnings'])
         self.assertIn('the PDK values are kept', text)
         self.assertIn('nf 8 -> 6 (bit weight error -25 %)', text)
-        self.assertIn('l 60n -> 180n', text)
+        # the length the PDK sets is not a scaling parameter: a note, not part of the warning
+        self.assertNotIn('l 60n -> 180n', text)
+        self.assertIn('l 60n -> 180n', ' '.join(receipt['notes']))
         self.assertEqual(rows[0]['pdk_changed'], ['l', 'nf'])
 
 
@@ -183,6 +206,40 @@ class StudioRecordsAdoptedValues(unittest.TestCase):
         self.assertEqual(app.generated_revision, app.revision)    # the outputs still count as current
         self.assertTrue(any('recorded in the project' in text for _, text in logged))
         self.assertIn('PDK adjusted values', app.status.get())
+
+    def test_pdk_set_values_are_info_only_no_dialog_no_status_warning(self):
+        import tkinter as tk
+        from pathlib import Path
+        from vco_studio.ui import StudioApp
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        app = StudioApp(root, runtime=Path(temp.name) / 'runtime')
+        root.update()
+        master = {'library': 'lib', 'cell': 'n', 'view': 'symbol'}
+        adopted = {'GM/MN1': {'master': master, 'parameters': {'l': {
+            'cdf': 'l', 'requested': '60n', 'actual': 1.8e-7, 'scaling': False,
+            'reason': 'not a scaling parameter; the PDK value is used'}}}}
+        readback = [{'cell': 'vco__GM', 'instance': 'MN2', 'source': ['GM', 'MN2'], 'master': master,
+                     'callback_errors': [], 'parameters': {'l': {'requested': '60n', 'actual': '180n',
+                                                                 'changed': True, 'canonical': 'l'}}}]
+        out = Path(temp.name) / 'out'
+        out.mkdir()
+        logged = []
+        app._log = lambda level, text: logged.append((level, text))
+        with patch('tkinter.messagebox.askyesno', side_effect=AssertionError('no dialog')) as ask:
+            app._generated({'output': str(out), 'revision': app.revision, 'manifest': {},
+                            'native': {'status': 'verified', 'notes': ['GM/MN1: PDK value l=180n adopted'],
+                                       'cdf_parameter_overrides': adopted, 'cdf_readback': readback}})
+        ask.assert_not_called()
+        self.assertEqual([level for level, _ in logged if level != 'INFO'], [])
+        self.assertTrue(any('l=180n' in text for _, text in logged))
+        overrides = app.collect_project()['cdf_parameter_overrides']
+        self.assertIn('GM/MN1', overrides)
+        self.assertIn('GM/MN2', overrides)               # taken without asking
+        self.assertNotIn('PDK adjusted', app.status.get())
+        self.assertNotIn('adopted', app.status.get())
 
 
 if __name__ == '__main__':

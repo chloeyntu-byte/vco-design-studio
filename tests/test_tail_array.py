@@ -294,13 +294,21 @@ class PdkChangeWarningTests(unittest.TestCase):
         inst = members[0][1]
         device = resolved['binding']['roles'][inst.get('binding_role') or inst['role']]
         req = cdfprobe.request(inst['role'], device, inst['parameters'])
+        # a bank sized without an explicit split: every parameter but the MOS length scales
+        first = 'nf'
         fake = SimpleNamespace(probe_cache=SimpleNamespace(values={req: {
-            'parameters': {'l': {'requested': '60n', 'actual': '180n'}, 'w': {'requested': '5u', 'actual': '5u'}},
+            'parameters': {'l': {'requested': '60n', 'actual': '180n'}, 'w': {'requested': '5u', 'actual': '5u'},
+                           first: {'requested': '7', 'actual': '6'}},
             'callback_errors': []}}))
         text = ArrayPanel._pdk_changes(fake, members, resolved['binding'])
-        self.assertIn('l 60n → 180n', text)
+        # the scaling parameter keeps its warning; a non-scaling value the PDK sets (a MOS length) is used silently
+        self.assertIn('%s 7 → 6' % first, text)
         self.assertIn('warning', text)
+        self.assertNotIn('l 60n', text)
         self.assertNotIn('w 5u', text)
+        fake.probe_cache.values = {req: {'parameters': {'l': {'requested': '60n', 'actual': '180n'}},
+                                         'callback_errors': []}}
+        self.assertEqual(ArrayPanel._pdk_changes(fake, members, resolved['binding']), '')
         fake.probe_cache.values = {}
         self.assertEqual(ArrayPanel._pdk_changes(fake, members, resolved['binding']), '')
 

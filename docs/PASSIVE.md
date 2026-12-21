@@ -18,8 +18,9 @@ The first folder that holds `flux_api.py` is used. Folders are searched in this 
 2. site `tools.flux` (`config/site.json` or `$VCO_SITE`; a path string or `{"root": ...}`, relative = repository-relative),
 3. `<DS root>/flux`,
 4. `<DS root>/../flux`,
-5. other sibling folders of the DS root that hold `flux_api.py` (names starting with `flux` first). When several
-   match, the status says so; pin one with `tools.flux`.
+5. other sibling folders of the DS root that hold `flux_api.py` (names starting with `flux` / `transformer` first; of
+   versioned release folders such as `flux-studio-1.3.3` the newest version first, numerically). When several match,
+   the status says so; pin one with `tools.flux`.
 
 Flux is never imported into the Studio process: every call runs in a child interpreter (`-B -I`, scratch folder
 `$VCO_FLUX_SCRATCH`, else a per-user temporary folder). The library is cached per folder and revision stamp. Optional
@@ -143,7 +144,12 @@ uncertainty. It is available only when the project's binding declares `magnetics
 **EM.** `launch passive handoff` writes `passive-models/<M>/handoff-<d8>.json` (`ds.flux_handoff.v1`, no geometry:
 structure, PGS / GND ring and tap switches, port layout and port sides, expected ports and roles, work library, EM
 frequency hint, technology id). `--open-flux` (the Studio button **Hand off to Flux for EM…**) only opens the Flux
-GUI when you ask for it, with the package (Flux's `--design FILE` when it takes one, else load it with Load JSON).
+GUI when you ask for it, with the package (Flux's `--design FILE` with an absolute path when it takes one, else load
+it with Load JSON). Flux starts with its `launch.sh` (it chooses its own Python), else `app.py` with `$VCO_FLUX_PYTHON`
+or the Studio's interpreter. Its output goes to a launch log in the Flux scratch folder; when Flux exits with an error
+in its first 30 s (the window never appeared) the Studio shows **Flux did not open** with the command, the exit code,
+the tail of its output and of Flux's own launch log, and logs the same (ERROR). `launch passive handoff --open-flux`
+waits 8 s and exits 1 with the same text in `open_flux.state.message`.
 Flux applies the structure, switches, leg side and work library to its own defaults or your sizes. Nothing after
 that is automatic: you size and run the EM in Flux and bring the result back with `import-snp`
 (**Import EM result…**). DS and Flux are two tools; the files between them

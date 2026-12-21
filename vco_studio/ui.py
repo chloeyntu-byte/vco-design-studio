@@ -1404,6 +1404,10 @@ class StudioApp:
         receipt = result.get('native', {})
         for warning in receipt.get('warnings', ()):
             self._log('WARN', warning)
+        for note in receipt.get('notes', ()):
+            # a non-scaling parameter the PDK sets (e.g. a MOS length allowed only at the PDK's value): adopted
+            # silently, an INFO line only
+            self._log('INFO', note)
         adopted = receipt.get('cdf_parameter_overrides')
         if adopted and self.revision == result['revision'] and not result.get('cancelled'):
             # the PDK values the native preflight adopted (a MOS length the PDK allows only at its own value, a
@@ -1412,9 +1416,15 @@ class StudioApp:
                 self.extra_project['cdf_parameter_overrides'] = copy.deepcopy(adopted)
                 self._changed()
                 self.generated_revision = self.revision
-            count = sum(len(item.get('parameters', {})) for item in adopted.values())
-            self._log('WARN', 'PDK values used for %d parameter(s); recorded in the project '
-                              '(cdf_parameter_overrides)' % count)
+            from .generator import pdk_fixed
+            entries = [entry for item in adopted.values() for entry in (item.get('parameters') or {}).values()]
+            fixed = sum(1 for entry in entries if pdk_fixed(entry))
+            if len(entries) - fixed:
+                self._log('WARN', 'PDK values used for %d scaling parameter(s); recorded in the project '
+                                  '(cdf_parameter_overrides)' % (len(entries) - fixed))
+            if fixed:
+                self._log('INFO', 'PDK-set values used for %d non-scaling parameter(s); recorded in the project '
+                                  '(cdf_parameter_overrides)' % fixed)
         if result.get('cancelled'):
             self.status.set('Cancelled remaining stages; generated files retained')
         elif result.get('native_skipped'):
@@ -1436,6 +1446,24 @@ class StudioApp:
         if not result.get('cancelled'):
             from .cdfprobe import adoptable, equal
             edits = adoptable(receipt.get('cdf_readback', []))
+            silent = {path: dict(record, parameters={k: v for k, v in record['parameters'].items() if v.get('scaling') is False})
+                      for path, record in edits.items()}
+            silent = {path: record for path, record in silent.items() if record['parameters']}
+            edits = {path: dict(record, parameters={k: v for k, v in record['parameters'].items()
+                                                    if v.get('scaling') is not False})
+                     for path, record in edits.items()}
+            edits = {path: record for path, record in edits.items() if record['parameters']}
+            if silent:
+                # non-scaling values the PDK sets are taken without asking (INFO only)
+                overrides = self.extra_project.setdefault('cdf_parameter_overrides', {})
+                for path, record in silent.items():
+                    old = overrides.get(path, {})
+                    if old.get('master') == record['master']:
+                        record = dict(record, parameters=dict(old['parameters'], **record['parameters']))
+                    overrides[path] = record
+                self._changed()
+                self._log('INFO', 'PDK-set values taken for %d non-scaling parameter(s); generate again to export '
+                                  'them' % sum(len(r['parameters']) for r in silent.values()))
             if edits:
                 count = sum(len(item['parameters']) for item in edits.values())
                 if messagebox.askyesno(
@@ -1650,6 +1678,8 @@ class StudioApp:
                             if isinstance(result, dict):
                                 for warning in result.get('native', {}).get('warnings', ()):
                                     self._log('WARN', warning)
+                                for note in result.get('native', {}).get('notes', ()):
+                                    self._log('INFO', note)
                             self._set_text(self.artifacts, json.dumps(result, ensure_ascii=False, indent=2))
                         else:
                             try:

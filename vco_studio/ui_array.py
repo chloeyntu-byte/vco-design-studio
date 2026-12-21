@@ -345,14 +345,17 @@ class ArrayPanel:
         """Warning text of the parameters the PDK's CDF callbacks changed on this row's devices (probe readback:
         requested != actual) or callback failures. Display only: such a change never blocks generation or export."""
         changes, failed = [], []
-        for _, inst, _ in members:
+        for _, inst, info in members:
             if inst.get('ideal'):
                 continue
             device = binding['roles'].get(inst.get('binding_role') or inst['role'], {})
             req = cdfprobe.request(inst['role'], device, inst['parameters'])
             result = self.probe_cache.values.get(req) if req is not None else None
-            for name, pair in sorted(((result or {}).get('parameters') or {}).items()):
-                if not cdfprobe.equal(pair.get('actual'), pair.get('requested')):
+            # only the scaling parameters (first / second) warn; a value the PDK fixes is used silently
+            params = (result or {}).get('parameters') or {}
+            scaling = cdfprobe.scaling_names(info, inst['role'], params, {cdfprobe.actual_name(device, 'l')} - {None})
+            for name, pair in sorted(params.items()):
+                if name in scaling and not cdfprobe.equal(pair.get('actual'), pair.get('requested')):
                     changes.append('%s %s → %s' % (name, pair.get('requested'), pair.get('actual')))
             failed.extend((result or {}).get('callback_errors') or [])
         lines = []
