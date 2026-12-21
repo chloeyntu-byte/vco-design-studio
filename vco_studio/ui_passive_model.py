@@ -75,7 +75,7 @@ class ModelGroup:
         ttk.Button(row, text='Fit EM result', command=self.run_fit).pack(side='left')
         ttk.Button(row, text='Adopt Flux structure…', command=self.run_adopt).pack(side='left', padx=4)
         ttk.Button(row, text='Clear unused failed records', command=self.run_clear, style='Ghost.TButton').pack(side='left')
-        self.text = tk.Text(box, height=7, wrap='word', font='TkDefaultFont', padx=8, pady=4)
+        self.text = tk.Text(box, height=4, wrap='word', font='TkDefaultFont', padx=8, pady=4)
         self.text.pack(fill='x', pady=(4, 0))
         for tag, color in (('error', fw.ERR), ('warning', fw.WARN), ('ok', fw.OK), ('note', fw.DIM)):
             self.text.tag_configure(tag, foreground=color)

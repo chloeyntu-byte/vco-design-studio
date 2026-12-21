@@ -144,7 +144,7 @@ class PassiveDialog:
         self.app = app
         self.top = tk.Toplevel(app.root)
         self.top.title('VCO Design Studio — Passive structures')
-        self.top.geometry('1080x760')
+        self.top.geometry('1080x860')
         self.top.minsize(860, 560)
         self.top.transient(app.root)
         from .ui_widgets import dialog_header
@@ -309,7 +309,7 @@ class PassiveDialog:
         right = ttk.Frame(body)
         right.grid(row=0, column=1, sticky='ns', padx=(12, 0))
         t['form'] = left
-        t['sketch'] = tk.Canvas(right, width=300, height=240, bg=fw.tk_plot_colors()['bg'], highlightthickness=1,
+        t['sketch'] = tk.Canvas(right, width=280, height=220, bg=fw.tk_plot_colors()['bg'], highlightthickness=1,
                                 highlightbackground=fw.LINE)
         t['sketch'].pack(fill='x')
         t['sketch_note'] = tk.StringVar()
