@@ -187,6 +187,35 @@ class TailArrayTests(unittest.TestCase):
         self.assertIn('Rough sheet estimate', estimate['p']['sources'][0])
 
 
+class TailOptionTests(unittest.TestCase):
+    def test_project_edit_set_tail_r_on_off_and_unsupported(self):
+        from vco_studio.cli import InvalidRequest, _set_overrides
+        p = catalog.default_project('murphy', 'nmos', binding())
+        _set_overrides(p, ['tail_r=on', 'tail_r.style=thermometer', 'tail_r.r_lsb_ohm=12'])
+        self.assertEqual(p['tail_r'], {'r_lsb_ohm': 12, 'style': 'thermometer'})
+        generator.make_graph(p)
+        p['array_scaling'] = {'tail_array': {'res': {'param': 'l', 'value': 3e-6}},
+                              'array': {'cap': {'param': 'c', 'value': 1e-13}}}
+        _set_overrides(p, ['tail_r=off'])
+        self.assertNotIn('tail_r', p)
+        self.assertEqual(set(p['array_scaling']), {'array'})
+        _set_overrides(p, ['tail_r={"r_lsb_ohm": 5}'])
+        self.assertEqual(p['tail_r'], {'r_lsb_ohm': 5})
+        with self.assertRaises(InvalidRequest):
+            _set_overrides(p, ['tail_r={"r_lsb_ohm": -1}'])
+        with self.assertRaisesRegex(InvalidRequest, 'tail attach point'):
+            _set_overrides(catalog.default_project('class_b', 'tail', binding()), ['tail_r=on'])
+        with self.assertRaisesRegex(InvalidRequest, 'current source'):
+            _set_overrides(catalog.default_project('hegazi', 'tail', binding()), ['tail_r=on'])
+
+    def test_supported_structures(self):
+        expected = {('murphy', 'nmos'), ('murphy', 'cmos'), ('lim', 'inverse_f'), ('guo', 'wideband'),
+                    ('du', 'autotracking'), ('hegazi', 'voltage')}
+        found = {(f['id'], v['id']) for f in catalog.list_studio_families() for v in f['variants']
+                 if tailres.supported(f['id'], v['id'])[0]}
+        self.assertEqual(found, expected)
+
+
 @unittest.skipUnless(os.environ.get('DISPLAY'), 'Requires actual X11 display')
 class TailArrayUI(unittest.TestCase):
     def test_device_visibility_vt_and_sizing_round_trip(self):
@@ -230,5 +259,40 @@ class TailArrayUI(unittest.TestCase):
                 self.assertFalse(panel.groups['tail_array']['frame'].winfo_manager())
                 self.assertFalse(any(key[0] == 'tail_array' for key in app.array_panel.rows))
                 self.assertFalse(app.array_panel.tail_detail.winfo_manager())
+            finally:
+                root.destroy()
+
+    def test_tail_checkbox_survives_passive_ok_and_drops_tail_sizing(self):
+        import tkinter as tk
+        from vco_studio.ui import StudioApp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = tk.Tk()
+            try:
+                p = catalog.default_project('murphy', 'nmos', binding())
+                app = StudioApp(root, project=p, runtime=Path(tmp) / 'runtime')
+                root.update_idletasks()
+                on, lsb, style = app.tail_vars
+                self.assertFalse(on.get())
+                on.set(True)
+                lsb.set('12')
+                style.set('thermometer')
+                self.assertEqual(app.collect_project()['tail_r'], {'r_lsb_ohm': 12.0, 'style': 'thermometer'})
+                self.assertTrue(app.device_rows.groups['tail_array']['frame'].winfo_manager())
+                app.set_magnetics({})        # Passive structures dialog OK with the defaults
+                self.assertIn('tail_r', app.collect_project())
+                app.array_panel.edits[('tail_array', 'res')] = ('l', '3u', None)
+                self.assertIn('tail_array', app.collect_project()['array_scaling'])
+                on.set(False)
+                saved = app.collect_project()
+                self.assertNotIn('tail_r', saved)
+                self.assertNotIn('tail_array', saved.get('array_scaling', {}))
+                generator.make_graph(saved)
+                on.set(True)
+                app.apply_project(dict(saved, tail_r={'r_lsb_ohm': 7, 'style': 'binary'}))
+                self.assertTrue(app.tail_vars[0].get())
+                self.assertEqual(app.tail_vars[1].get(), '7')
+                app.apply_project(catalog.default_project('class_b', 'tail', binding()))
+                self.assertIsNone(app.tail_vars)
             finally:
                 root.destroy()
