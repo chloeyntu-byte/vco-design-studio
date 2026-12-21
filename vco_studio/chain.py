@@ -116,8 +116,8 @@ def _launch():
 
 
 def _lock():
-    from . import site
-    return list(site.load().get('sim_lock_command') or [])
+    from .runner import site_lock
+    return list(site_lock() or [])
 
 
 def _free_bytes(path):

@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from . import bank_device, cdfprobe, pdkparams
+from . import bank_device, cdfprobe, cellguard, pdkparams
 from .pdk import NativeWorkerError, ROOT, sq, run_skill, load_profile, inspect_masters, workspace_mapping
 
 IDEAL = {
@@ -256,7 +256,7 @@ def _model_refs(binding):
     return portable_view(binding).get('model_includes', []) if isinstance(binding, dict) else []
 
 
-def export(graph, binding, target, output_dir, execute=False, cancel_event=None):
+def export(graph, binding, target, output_dir, execute=False, cancel_event=None, confirm=None):
     from .pdkreg import workspace_of
     target=dict(target,workspace=target.get('workspace') or workspace_of(binding))
     ind=binding.get('roles',{}).get('ind')
@@ -292,6 +292,10 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None)
         return receipt
     profile=load_profile(target.get('profile'), fallback=binding.get('profile'))
     workspace=target['workspace']
+    guard=cellguard.CellGuard(libpath,mapping.values(),folder,existing,target.get('overwrite'),confirm)
+    guard.prepare()
+    if guard.receipt():
+        receipt['replaced_cells']=guard.receipt()
     try:
         Path(libpath).parent.mkdir(parents=True,exist_ok=True)
         receipt['build']=run_skill(workspace,body,folder/'build-worker',profile,cancel_event=cancel_event,timeout=600)
@@ -311,7 +315,7 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None)
         receipt['profile']=profile
         receipt['workspace_entry']=prepare_workspace(receipt,profile,folder/'workspace')
     except BaseException as exc:
-        receipt['status']='failed';receipt['error']=str(exc)
+        receipt['status']='failed';receipt['error']=str(exc);receipt['rollback']=guard.rollback()
         (folder/'native-receipt.json').write_text(json.dumps(receipt,indent=2))
         raise
     (folder/'native-receipt.json').write_text(json.dumps(receipt,indent=2))
@@ -1536,7 +1540,7 @@ def _freeze_passive(post, packaged):
     return dict(post, reduction=reduction, passive_view=_nport_sim_view(reduction))
 
 
-def export_layout(prep, target, output_dir, execute=False, cancel_event=None):
+def export_layout(prep, target, output_dir, execute=False, cancel_event=None, confirm=None):
     """Export in a private OA library, retaining previous generations and their logs."""
     from .common import write_json
 
@@ -1557,7 +1561,7 @@ def export_layout(prep, target, output_dir, execute=False, cancel_event=None):
             if post['snp']:
                 post = _freeze_passive(post, prep['packaged'])
             prep = dict(prep, post=post)
-        receipt = _export_layout(prep, target, folder, execute, cancel_event)
+        receipt = _export_layout(prep, target, folder, execute, cancel_event, confirm)
         if folder != output:
             write_json(root_request, json.loads((folder / 'native-request.json').read_text()))
             if execute:
@@ -1565,7 +1569,7 @@ def export_layout(prep, target, output_dir, execute=False, cancel_event=None):
         return receipt
 
 
-def _export_layout(prep, target, folder, execute, cancel_event):
+def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
     """Native export of schematic.prepare() output; netlist is verified against the packaged graph
     and the packaged graph is proven equivalent to the electrical graph."""
     packaged, layout, binding = prep['packaged'], prep['layout'], prep['binding']
@@ -1669,15 +1673,26 @@ def _export_layout(prep, target, folder, execute, cancel_event):
     drawing = folder / 'schematic-layout.json'
     write_json(drawing, drawing_record(layout))
     receipt['schematic_layout'] = str(drawing)
+    scan = existing and not magnet_cells
+    if scan:
+        body += cellguard.reference_scan(target['library'], target['cell'], folder / 'cell-references.tsv')
     (folder / 'native-request.json').write_text(json.dumps(receipt, indent=2))
     (folder / 'build.il').write_text(body)
     (folder / 'expected-connectivity.json').write_text(json.dumps(expected, indent=2))
     (folder / 'packaged-graph.json').write_text(json.dumps(packaged, indent=1))
     if not execute:
         return receipt
+    # every validation above has passed: only now ask about the cells this build really writes
+    guard = cellguard.CellGuard(libpath, mapping.values(), folder, existing, target.get('overwrite'), confirm)
+    guard.prepare()
+    if guard.receipt():
+        receipt['replaced_cells'] = guard.receipt()
     try:
         Path(libpath).parent.mkdir(parents=True, exist_ok=True)
         receipt['build'] = run_skill(workspace, body, folder / 'build-worker', profile, cancel_event=cancel_event, timeout=900)
+        if scan:
+            receipt['orphan_cells'] = cellguard.orphan_cells(folder / 'cell-references.tsv', target['library'],
+                                                             target['cell'], mapping.values())
         from .schematic_bus import drawing_graph
         cdf_actual = _cdf_receipt(folder, drawing_graph(packaged), binding, mapping, receipt,
                                   prep.get('array_source'))
@@ -1854,6 +1869,7 @@ def _export_layout(prep, target, folder, execute, cancel_event):
     except BaseException as exc:
         receipt['status'] = 'failed'
         receipt['error'] = str(exc)
+        receipt['rollback'] = guard.rollback()
         (folder / 'native-receipt.json').write_text(json.dumps(receipt, indent=2))
         raise
     (folder / 'native-receipt.json').write_text(json.dumps(receipt, indent=2))
@@ -1971,13 +1987,16 @@ def _passive_selection(project):
 
 def export_generated(generated, target, output_dir, execute=False, cancel_event=None, flat=False, decap_from=None,
                      hierarchy=None, interface=None, snp=None, segmented_fit=None, flux_interface=None,
-                     magnet_views=None, no_layout=False):
+                     magnet_views=None, no_layout=False, confirm=None):
     """Export a generated design directory. Uses the packaged hierarchy (schematic.py) when the
     family/variant has a packaging spec, else the legacy flat tile export."""
     from .identities import graph_hashes
     from .lvs_cdl import decap_from as read_decap
     from .schematic import prepare
     generated = Path(generated)
+    from . import runner
+    if not runner._LIBRARY['name'] and target.get('library'):
+        runner.set_lock_library(target['library'])      # {library} of the site lock in CLI runs
     graph = json.loads((generated / 'graph.json').read_text())
     binding = json.loads((generated / 'binding.json').read_text())
     project = json.loads((generated / 'project.json').read_text())
@@ -2044,7 +2063,7 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
             raise ValueError('Per-magnet views require a packaged hierarchy')
         if decap_from is not None:
             raise ValueError('A layout DECAP receipt requires hierarchical native export')
-        res = export(graph, binding, target, output_dir, execute, cancel_event)
+        res = export(graph, binding, target, output_dir, execute, cancel_event, confirm=confirm)
     else:
         source = json.loads(Path(decap_from).read_text()) if isinstance(decap_from, (str, Path)) else decap_from
         report = (source.get('report') or source) if source else {}
@@ -2133,7 +2152,7 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
         if selection is not None:
             selection['applied'] = _selection_applied(switch_specs, interface, project)
             prep['passive_selection'] = selection
-        res = export_layout(prep, target, output_dir, execute, cancel_event)
+        res = export_layout(prep, target, output_dir, execute, cancel_event, confirm=confirm)
     if over and isinstance(res, dict) and res.get('hierarchy_mode') != 'split':
         res.setdefault('warnings', []).append('%d instance(s) simulated with program-built models; native schematic uses '
                                               'the PDK device (MODEL_OVERRIDES.txt)' % len(over))

@@ -37,7 +37,12 @@ With a selected work library, use **Advanced tools → Open VCO TB Generator** i
 Omit `--open-ui` to prepare the request without opening the editor. The Studio exports the selected DUT if its cell
 is absent. When the cell exists, the Studio requires its schematic and symbol and the generator checks the symbol
 interface against the request. The selected existing DUT supplies the circuit for that run. The Studio searches for a
-nearby checkout, then site `tools.tbgen` and `VCO_TBGEN_PATH`. The UI offers a folder picker if discovery fails.
+nearby checkout, then site `tools.tbgen` and `VCO_TBGEN_PATH`, then the folder chosen earlier, then any sibling
+folder that contains the generator (found by content, so a versioned release folder such as
+`vco-testbench-generator-1.2.2` is found; the highest version wins). If discovery fails, the UI offers a folder
+picker: the release folder or the folder that contains it is enough, and the choice is remembered in
+`~/.vco-design-studio/tool-folders.json` (`VCO_USER_STATE` moves that folder). Opening the generator again reuses
+its open window with releases that support it (1.2.2 and later).
 Use the corresponding VCO TB Generator release with work-library request support.
 
 The scriptable path converts the same request into a fixture spec and uses the same plan and materialization:

@@ -350,10 +350,20 @@ class WorkLibUITests(unittest.TestCase):
             (Path(panel.record['library_path']) / app.target_cell.get()).mkdir()
             panel.ask = mock.Mock(return_value=False)
             export.reset_mock()
+            # the build asks (through the window) only after its checks, for the cells it writes
+            from vco_studio.cellguard import CellsKept
+
+            cell = app.target_cell.get()
+
+            def build(*args, confirm=None, **kwargs):
+                if not confirm([cell]):
+                    raise CellsKept('existing cells were kept')
+                return {'status': 'verified'}
+            export.side_effect = build
             app.netlist_button.invoke()
             self.wait_for_job()
             panel.ask.assert_called_once()
-            export.assert_not_called()
+            self.assertIn(cell, panel.ask.call_args[0][1])
             self.assertTrue((app.generated_dir / 'graph.json').is_file())
             self.assertIn('existing cells were kept', app.status.get())
 

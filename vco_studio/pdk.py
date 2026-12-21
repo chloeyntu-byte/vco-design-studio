@@ -90,12 +90,12 @@ class NativeWorkerError(RuntimeError):
         super().__init__('Native worker failed (exit %s); %s\n%s' % (returncode, folder, tail))
 
 
-def site_lock():
+def site_lock(library=None):
     """The site ``sim_lock_command`` (an argv prefix such as ``["my-lock", "run", "eda", "--"]``), or None when the
     site has none. The Studio runs its own Virtuoso calls under it (Discover devices, Resolve terminals and CDF, the
     work-library check); the native build holds it through ``runner.site_locked``."""
     from .runner import site_lock as _site_lock
-    return _site_lock()
+    return _site_lock(library)
 
 
 def workspace_mapping(workspace):

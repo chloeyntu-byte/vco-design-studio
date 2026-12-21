@@ -147,7 +147,9 @@ class PassiveDialog:
         self.app = app
         self.top = tk.Toplevel(app.root)
         self.top.title('VCO Design Studio — Passive structures')
-        self.top.geometry('1180x900')
+        # fits a 1600 px screen with every header button visible (narrower screens: the screen width)
+        self.top.geometry('%dx%d' % (min(1500, self.top.winfo_screenwidth() - 60),
+                                     min(900, self.top.winfo_screenheight() - 80)))
         self.top.transient(app.root)
         from .ui_widgets import dialog_header
         dialog_header(self.top, 'Passive structures', 'Flux structure, geometry and pre-simulation model of each magnet').pack(fill='x')
@@ -290,7 +292,7 @@ class PassiveDialog:
         box.bind('<<ComboboxSelected>>', lambda e, n=m['name']: self._structure_changed(n))
         t['structure_box'] = box
         t['title'] = tk.StringVar()
-        ttk.Label(head, textvariable=t['title'], style='Dim.TLabel').grid(row=1, column=2, sticky='w')
+        ttk.Label(head, textvariable=t['title'], style='Dim.TLabel', wraplength=520).grid(row=1, column=2, sticky='w')
         ttk.Label(head, text='Size mode').grid(row=2, column=0, sticky='w')
         t['mode'] = tk.StringVar(value=MODE_LABELS[self._entry(m).get('mode', 'footprint')])
         mb = ttk.Combobox(head, textvariable=t['mode'], values=list(MODE_LABELS.values()), state='readonly', width=28)

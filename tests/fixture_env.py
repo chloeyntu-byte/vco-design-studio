@@ -15,6 +15,7 @@ os.environ['VCO_PACKS_PATH'] = ''
 os.environ['VCO_FLUX_PATH'] = ''          # no Flux unless a test points at its fake Flux
 
 RUN_TMP = tempfile.mkdtemp(prefix='vco-tests-')
+os.environ['VCO_USER_STATE'] = str(Path(RUN_TMP) / 'user-state')   # no remembered tool folders of the user
 os.environ['TMPDIR'] = RUN_TMP
 tempfile.tempdir = RUN_TMP
 atexit.register(shutil.rmtree, RUN_TMP, True)

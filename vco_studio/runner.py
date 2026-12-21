@@ -28,11 +28,30 @@ _GATE = None
 _HELD = contextvars.ContextVar('vco_sim_lock_held', default=None)
 
 
-def site_lock():
-    """The site ``sim_lock_command`` (an argv prefix, e.g. ``["my-lock", "run", "eda", "--"]``), or None."""
+_LIBRARY = {'name': None}
+
+
+def set_lock_library(name):
+    """The work library ``{library}`` stands for in the site ``sim_lock_command`` (the Studio's selection)."""
+    name = str(name or '').split()
+    _LIBRARY['name'] = name[0] if name else None
+
+
+def resolve_lock(lock, library=None):
+    """``lock`` with ``{library}`` replaced by ``library`` (default: the selected work library)."""
+    if not lock:
+        return lock
+    name = library or _LIBRARY['name']
+    return [str(x).replace('{library}', name) if name else str(x) for x in lock]
+
+
+def site_lock(library=None):
+    """The site ``sim_lock_command`` (an argv prefix, e.g. ``["my-lock", "run", "eda", "--"]``), or None. A
+    ``{library}`` placeholder becomes ``library`` or the selected work library in every native call (native build,
+    CDF probe, discovery, Flux, TB Generator), so they all serialize on the same per-library lock."""
     from . import site
     lock = site.load().get('sim_lock_command')
-    return [str(x) for x in lock] if isinstance(lock, (list, tuple)) and lock else None
+    return resolve_lock([str(x) for x in lock], library) if isinstance(lock, (list, tuple)) and lock else None
 
 
 @contextlib.contextmanager

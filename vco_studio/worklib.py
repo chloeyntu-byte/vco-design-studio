@@ -267,7 +267,7 @@ fprintf(o "techLibName_prop\\t%%L\\n" if(r car(r) nil))
 fprintf(o "CELLS\\t%%d\\n" length(lib~>cells))
 close(o)''' % {'out': sq(out), 'lib': sq(library)}
     if lock == 'site':
-        lock = pdk.site_lock()
+        lock = pdk.site_lock(library)
     receipt = pdk.run_skill(cds_lib or workspace, body, folder, prof, timeout=timeout, cancel_event=cancel_event, lock=lock)
     methods, path, cells = {}, None, None
     for line in out.read_text().splitlines():
@@ -689,7 +689,7 @@ def resolve_devices(rec, binding, selections, profile, cancel_event=None, tail_s
     mapping = Path(rec['cds_lib'])
     live = pdk.resolve_binding(rec['workspace'] if mapping.name == 'cds.lib' else mapping, selections,
                                model_includes=binding.get('model_includes') or [], profile=profile,
-                               lock=pdk.site_lock(), cancel_event=cancel_event)
+                               lock=pdk.site_lock(rec.get('library')), cancel_event=cancel_event)
     for key, entry in modules.entries(live):
         old = modules.entry(binding, key)
         if modules.same_master(old, entry) and old.get('native_derived'):

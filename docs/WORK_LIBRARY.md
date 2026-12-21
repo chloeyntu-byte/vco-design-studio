@@ -6,8 +6,15 @@ A project can bind one **existing library of your Virtuoso workspace** as its *w
 1. **PDK lock.** The library is attached to a technology library. That attachment names the PDK, so the project
    binding is locked to the registered binding that declares this technology library.
 2. **Native export into the library.** Native builds create the new cells in the work library, so the Library
-   Manager of your workspace shows them next to your own cells. A cell that already exists (the top cell, its
-   `cell__*` sub-cells and `cell_*` cells) is refused unless you confirm in the Studio or pass `--overwrite`.
+   Manager of your workspace shows them next to your own cells. A cell the build writes that already exists is
+   refused unless you confirm in the Studio or pass `--overwrite`. The Studio asks after every check has passed
+   (CDF preflight, master geometry, build script) and lists only the cells the build really writes, not a
+   testbench or a model cell of the same prefix. Replaced cells are moved to `replaced-cells/` of the run folder;
+   if the build fails, the partly written cells go to `failed-cells/` and the previous cells are restored.
+   After a successful build, cells named after the top cell (`cell_*`) that the new design no longer uses (for
+   example a removed tail array or an `_IND_TANK_SNP` cell whose model view was replaced) are listed in the log, and
+   the Studio offers to move them to `removed-cells/` of the runtime folder. A cell with a `maestro`, `adexl` or
+   `config` view, or one that instantiates the top cell (a testbench), is never listed.
 3. **Flux hand-off.** The EM hand-off to Flux Studio names the same workspace, `cds.lib` and library.
 
 **Generate** writes circuit files. With a work library and a working native runtime, it builds cells in the
@@ -65,7 +72,9 @@ Two readers, both recorded in the project:
   library's `techLibName` property. Virtuoso is started only through **your native runtime profile**
   (`VCO_STUDIO_NATIVE_PROFILE` or site `native_profile`, see the README "Using with Cadence"). If the site JSON sets
   `sim_lock_command` (an argv prefix, for example `["my-lock", "run", "eda", "--"]`), the batch runs under it and its
-  timeout starts once the lock is held. If the batch fails, the Studio uses the static attachment and records
+  timeout starts once the lock is held. A `{library}` placeholder in it (for example `"lib:{library}"`) becomes
+  the selected work library in every native call: the build, CDF probes, device discovery, the Flux launch and the
+  TB Generator request, so they serialize on the same lock. If the batch fails, the Studio uses the static attachment and records
   the tool error in the log.
 
 ## Command line

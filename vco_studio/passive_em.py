@@ -135,7 +135,9 @@ def open_flux(lib, path, project=None):
     if takes:
         cmd += ['--design', str(path)]
     entry = (site.load().get('tools') or {}).get('flux')
-    lock = site.load().get('sim_lock_command') if isinstance(entry, dict) and entry.get('lock') else None
+    from .runner import site_lock
+    library = ((project or {}).get('work_library') or {}).get('library') if isinstance(project, dict) else None
+    lock = site_lock(library) if isinstance(entry, dict) and entry.get('lock') else None
     if lock:
         cmd = list(lock) + cmd
     env = flux_env(project)
