@@ -26,9 +26,25 @@ def _bit_level(p,currents):
         return float(p['vdd_bank'])
     return float(p['vdd'])
 
+def fom_db(pn_dbc_hz,f0_hz,offset_hz,power_mw):
+    """Oscillator figure of merit, positive convention (docs/METHODS.md): -PN + 20 log10(f0/offset) - 10 log10(P/1 mW).
+    The same expression as the TB Generator's Maestro output."""
+    return -float(pn_dbc_hz)+20*math.log10(float(f0_hz)/float(offset_hz))-10*math.log10(float(power_mw))
+
+def summary_line(result):
+    """One line of a measured HB / PN result for the Studio log and status: f0, power, PN and the positive FoM."""
+    m=(result or {}).get('metrics') or {}
+    if 'frequency_hz' not in m:return None
+    parts=['f0 %.4f GHz'%(m['frequency_hz']/1e9),'P %.3g mW'%m['power_mw'],'swing %.3g V'%m['amplitude_diff_peak_v']]
+    for ofs,label in ((1000000,'1 MHz'),(10000000,'10 MHz')):
+        if 'pn_%d_dbc_hz'%ofs in m:
+            parts.append('PN@%s %.1f dBc/Hz, FoM %.1f dB'%(label,m['pn_%d_dbc_hz'%ofs],m['fom_%d_db'%ofs]))
+    return 'HB: '+'; '.join(parts)+' (FoM = -PN + 20log10(f0/offset) - 10log10(P/1 mW), positive)'
+
 def parse_result(run_dir,project):
     run=Path(run_dir);fd=psf_values(run/'psf/hb.fd.pss_hb');dc=min(fd,key=lambda x:abs(x['freq']));fund=min((x for x in fd if x['freq']>0),key=lambda x:x['freq']);f=fund['freq'];amp=abs(fund['OUTP']-fund['OUTN'])
-    p=project['parameters'];sources={'VDD_SRC:p':float(p['vdd']),'VBIAS_SRC:p':float(p['vdc'])}
+    p=project['parameters'];sources={'VDD_SRC:p':float(p['vdd'])}
+    if 'VBIAS_SRC:p' in dc:sources['VBIAS_SRC:p']=float(p['vdc'])     # absent: the DUT has no VDC pin
     level=_bit_level(p,dc)
     for reg,c in project['registers'].items():
         for b in range(c['bits']):sources['V_'+reg+'_'+str(b)+':p']=level*((c['value']>>b)&1)
@@ -47,7 +63,7 @@ def parse_result(run_dir,project):
     for ofs in ([10000,100000,1000000,10000000] if with_noise else []):
         n=min(noise,key=lambda x:abs(x['relative frequency']-ofs))
         if abs(n['relative frequency']-ofs)/ofs>1e-5:raise ValueError('Missing required PN offset '+str(ofs))
-        pn=20*math.log10(math.sqrt(2)*n['out']/amp);metrics['pn_'+str(ofs)+'_dbc_hz']=pn;metrics['fom_'+str(ofs)+'_db']=-pn+20*math.log10(f/ofs)-10*math.log10(power)
+        pn=20*math.log10(math.sqrt(2)*n['out']/amp);metrics['pn_'+str(ofs)+'_dbc_hz']=pn;metrics['fom_'+str(ofs)+'_db']=fom_db(pn,f,ofs,power)
     log=(run/'spectre.log').read_text(errors='replace');warnings=[]
     if re.search(r'CMI-\d+',log):warnings.append('Model warning: inspect iterative recovery and final device stress')
     if 'SPCRTRF-15310' in log:warnings.append('Transient steady state not detected; HB alone does not prove startup')
@@ -201,7 +217,7 @@ def _pn_plausible(result,dest,project,command,timeout_s,cancel_event=None,log=No
             if pn_check.check(merged,m.get('frequency_hz'),m.get('power_mw'))['ok']:
                 for o in bad1:
                     m['pn_%d_dbc_hz'%o]=m2['pn_%d_dbc_hz'%o]
-                    m['fom_%d_db'%o]=-m2['pn_%d_dbc_hz'%o]+20*math.log10(m['frequency_hz']/o)-10*math.log10(m['power_mw'])
+                    m['fom_%d_db'%o]=fom_db(m2['pn_%d_dbc_hz'%o],m['frequency_hz'],o,m['power_mw'])
                 info['resolution']='merged';info['replaced_offsets']=sorted(bad1)
                 result['warnings']=list(result.get('warnings') or [])+['PN anomaly at %s Hz replaced by the recheck'%sorted(bad1)]
                 return

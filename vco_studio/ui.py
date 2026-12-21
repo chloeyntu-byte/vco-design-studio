@@ -454,13 +454,23 @@ class StudioApp:
         self.passive_dialog = PassiveDialog(self)
         return self.passive_dialog
 
+    def _drop_magnet_geometry(self):
+        """An older project's magnet sizes (magnetics.<M>.params / mode / layers, leg and shield sizes) are ignored:
+        geometry is set in Flux (docs/PASSIVE.md). One log line names them."""
+        from . import passive_select
+        sel = self.extra_project.get('magnetics')
+        dropped = passive_select.geometry_dropped(sel)
+        if not dropped:
+            return
+        self.extra_project['magnetics'] = {n: passive_select.strip_geometry(e)[0] for n, e in sel.items()}
+        self._log('INFO', 'Ignored magnet geometry from the project (sizes are set in Flux): ' + ', '.join(dropped))
+
     def set_magnetics(self, selection):
         """Write the dialog's ``magnetics`` into the project (empty = the pack's default magnets) and mark the design
         changed."""
         if selection:
             self.extra_project['magnetics'] = copy.deepcopy(selection)
         else:
-            self.extra_project.pop('tail_r', None)
             self.extra_project.pop('magnetics', None)
         self._update_passive_summary()
         self._changed()
@@ -563,6 +573,9 @@ class StudioApp:
             self.extra_project.pop('overrides', None)
             self.extra_project.pop('bank_style', None)
             self.extra_project.pop('magnetics', None)        # the magnets belong to the variant
+            from . import tailres
+            if not tailres.supported(self.family_id, variant['id'])[0]:
+                self.extra_project.pop('tail_r', None)     # the new structure has no tail attach point
             self.bank_style.set(catalog.DEFAULT_BANK_STYLE)
             self.array_panel.load({})
         self._update_hierarchy(default=not self._loading)
@@ -639,6 +652,80 @@ class StudioApp:
             self.ac_codes.set('0,' + str(2**main_bits-1))
         if 'aux' not in definitions:
             ttk.Label(self.register_frame, text='Main tuning only', wraplength=290, foreground=fw.DIM).grid(row=8, column=0, sticky='w', pady=(8, 0))
+        self._build_tail_fields()
+
+    def _build_tail_fields(self):
+        """Tail resistor array checkbox + LSB / style fields (Tuning controls) for a structure whose pack declares a tail
+        attach point (design_recipe.tail_r); docs/SCHEMATIC.md "Tail resistor array"."""
+        from . import tailres
+        from .common import format_number
+        self.tail_vars = None
+        ok, why = tailres.supported(self.family_id, self.variant_id.get())
+        if not ok:
+            return
+        on = tk.BooleanVar(value=False)
+        lsb = tk.StringVar(value=format_number(tailres.DEFAULT_R_LSB_OHM))
+        style = tk.StringVar(value='binary')
+        self.tail_vars = (on, lsb, style)
+        box = ttk.Frame(self.register_frame)
+        box.grid(row=10, column=0, columnspan=2, sticky='ew', pady=(8, 0))
+        check = ttk.Checkbutton(box, text='Tail resistor array (3 bit)', variable=on)
+        check.grid(row=0, column=0, columnspan=4, sticky='w')
+        Tooltip(check, lambda: 'Switched resistor array in series with the core sources. ' + why)
+        ttk.Label(box, text='LSB (Ω)').grid(row=1, column=0, sticky='w', padx=(18, 4))
+        lsb_entry = ttk.Entry(box, textvariable=lsb, width=8)
+        lsb_entry.grid(row=1, column=1, sticky='w')
+        ttk.Label(box, text='style').grid(row=1, column=2, sticky='w', padx=(10, 4))
+        style_box = ttk.Combobox(box, textvariable=style, values=list(tailres.STYLES), state='readonly', width=11)
+        style_box.grid(row=1, column=3, sticky='w')
+        self.tail_widgets = (lsb_entry, style_box)
+        on.trace_add('write', lambda *_: self._tail_edited())
+        lsb.trace_add('write', lambda *_: self._tail_edited())
+        style.trace_add('write', lambda *_: self._tail_edited())
+        self._sync_tail_fields()
+
+    def _sync_tail_fields(self):
+        """Show the project's tail_r option in the Tuning controls fields (without writing it back)."""
+        from . import tailres
+        from .common import format_number
+        if not getattr(self, 'tail_vars', None):
+            return
+        on, lsb, style = self.tail_vars
+        cfg = self.extra_project.get('tail_r') or {}
+        self._tail_quiet = True
+        try:
+            on.set(bool(cfg))
+            lsb.set(format_number(cfg.get('r_lsb_ohm', tailres.DEFAULT_R_LSB_OHM)))
+            style.set(cfg.get('style', 'binary'))
+        finally:
+            self._tail_quiet = False
+        for widget in self.tail_widgets:
+            widget.configure(state=('readonly' if isinstance(widget, ttk.Combobox) else 'normal') if cfg else 'disabled')
+
+    def _tail_edited(self):
+        """Checkbox / LSB / style edit: write extra_project['tail_r'] (other keys such as table or resistor are kept);
+        unchecking removes tail_r and the tail-array sizing (array_scaling.tail_array)."""
+        from . import tailres
+        if getattr(self, '_tail_quiet', False) or not getattr(self, 'tail_vars', None):
+            return
+        on, lsb, style = self.tail_vars
+        if not on.get():
+            self.extra_project.pop('tail_r', None)
+            self.array_panel.drop_module(tailres.MODULE)
+        else:
+            cfg = dict(self.extra_project.get('tail_r') or {})
+            try:
+                value = float(lsb.get())
+            except ValueError:
+                value = None
+            if value is not None and value > 0:
+                cfg['r_lsb_ohm'] = value
+            cfg.setdefault('r_lsb_ohm', tailres.DEFAULT_R_LSB_OHM)
+            cfg['style'] = style.get() or 'binary'
+            self.extra_project['tail_r'] = cfg
+        for widget in self.tail_widgets:
+            widget.configure(state=('readonly' if isinstance(widget, ttk.Combobox) else 'normal') if on.get() else 'disabled')
+        self._changed()
 
     def _update_guide(self):
         """Refresh the Structure notes dialog when it is open (ui_guide.py)."""
@@ -785,6 +872,7 @@ class StudioApp:
                     getattr(self, key).set(project[key])
             self.extra_project = {key: copy.deepcopy(value) for key, value in project.items() if key not in ('switch_device', 'family', 'variant', 'binding', 'parameters', 'registers', 'workspace', 'target_library', 'target_cell', 'output_root', 'work_library')}
             self.array_panel.load(project)
+            self._drop_magnet_geometry()
             if 'switch_device' in project:
                 self.extra_project['schema'] = bank_device.PROJECT_SCHEMA
             self.extra_project.setdefault('naming', 'v1')
@@ -795,6 +883,7 @@ class StudioApp:
             for key, var in self.array_vars.items():
                 var.set(str(switch.get(key, cap.get(key, ''))))
             self._update_tail_devices()
+            self._sync_tail_fields()
             self._apply_binding(project.get('binding', self.binding))
             if 'vdd' not in project.get('parameters', {}) and 'vdd' in self.extra_parameters:
                 vdd = self._binding_vdd()
@@ -1390,7 +1479,11 @@ class StudioApp:
             self.status.set('ISF testbench ready. Start the run in Explorer.' if status == 'ready'
                             else 'Select the gm device, outputs or stimulus in ISF Explorer.')
         elif status == 'measured':
-            self.status.set('Selected controls measured; full tuning coverage unqualified')
+            from .simulator import summary_line
+            line = summary_line(result)
+            if line:
+                self._log('INFO', line)
+            self.status.set((line + ' · ' if line else '') + 'selected controls only; full tuning coverage unqualified')
         elif result.get('tool') == 'optimizer' and result.get('best') is None:
             self.status.set('Optimization completed without a feasible candidate')
         else:

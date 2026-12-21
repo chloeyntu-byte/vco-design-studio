@@ -33,11 +33,11 @@
    "variant": "voltage",
    "binding": "demo_a",
    "expect": {
-    "graph_hash": "c51cfe9a4decd3722f4c83b65db6be0e92daf6f9cc9d319ddcf5b5faeb918bbb",
-    "physical_identity": "9b6810b1ebbd4f3a20d52a1a8e60e9c9dd8b51a4326ff38f6760b73942ca9c7d",
+    "graph_hash": "3e96bc8e0df66b0d75ddc01e7e3ed4fb5e6f02f24972e0b24559e9d1c913cc9b",
+    "physical_identity": "dcff6c0509fb9dd90e16a1c279985c5518f18e5a124c4410d173dfefef1647ca",
     "netlist_sha256": {
-     "circuit.scs": "43bc5ff95e6af33bde38c81ae997469044530ded56bd2f8d9ad42ee5ccdeb08d",
-     "tb.scs": "5413e82c0819cb47366796d370fe3759f7714663088f9903ea883139eff90695"
+     "circuit.scs": "2beb018c3a0f3f97f6ac90217c85f8d2451627bae38ddab329e6585b06d6bf7a",
+     "tb.scs": "2e64de0529745d3972f37bfbacb3cf65cc773f5450b4c4bc7ff16f339e4edc53"
     }
    }
   }

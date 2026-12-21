@@ -51,46 +51,64 @@ def em_hint(project):
 
 
 def handoff(project, project_path, name, lib, legs_request=None, interface=None):
-    """Write ``passive-models/<M>/handoff-<d8>.json`` (ds.flux_handoff.v1) and record it; returns (path, package)."""
+    """Write ``passive-models/<M>/handoff-<d8>.json`` (ds.flux_handoff.v1) and record it; returns (path, package,
+    selection). The package carries no geometry (sizes are set in Flux): ``design`` = the structure (``model``) and
+    only its switch parameters (PGS / GND ring, centre taps, the port layout's leg side / order), the work library
+    and the cell; ``ds_handoff`` = structure, PGS / ring flags, port layout and port sides, expected ports and roles,
+    work library, EM frequency hint, technology id, revisions. ``legs_request`` / ``interface`` are accepted for the
+    old call form and ignored."""
+    from . import passive_select as ps
+    if lib is None:
+        raise pm.ModelError('Flux structure library not found: cannot write a hand-off package for Flux')
+    mags = pm.magnets_of(project)
+    if name not in mags:
+        raise pm.ModelError('no magnet %s' % name)
+    cls = mags[name]['class']
+    sel = _selection(project, name, lib)
     rec_field = pm.ensure_field(project, project_path)
     base = Path(rec_field['base'])
     rec = rec_field['magnets'].setdefault(name, {'kind': 'ideal'})
-    if legs_request is None:
-        legs_request = pm.stored_legs_request(rec)
-    rd = pm.realized_design(project, name, lib, legs_request, interface=interface)
-    if rd['errors']:
-        raise pm.ModelError('the realized geometry of %s fails the Flux check: %s' % (name, '; '.join(rd['errors'])))
-    cls = rd['class']
-    d8 = rd['sha256'][:8]
+    sel_digest = pm.selection_digest(project, name)
+    key = pm.canonical_sha({'magnet': name, 'structure': sel['structure'], 'layout': sel['layout'], 'flags': sel['flags']})
+    d8 = key[:8]
     short = re.sub(r'[^A-Za-z0-9_]', '_', Path(project_path).stem)[:24] or 'P'
     from . import worklib
     wl = worklib.from_project(project, site_fallback=False)
     # with a work library Flux builds the EM cell in it (the Library Manager shows it next to the generated cells)
-    design = dict(copy.deepcopy(rd['design']), library=wl['library'] if wl else 'DS_EM_' + short, cell='%s_%s' % (name, d8))
+    design = {'model': sel['structure'], 'parameters': dict(sel['flags']),
+              'library': wl['library'] if wl else 'DS_EM_' + short, 'cell': '%s_%s' % (name, d8)}
     pins = {'inductor': {'P': 'L1', 'N': 'L2', 'CT': 'CTAP'}}.get(cls, {r: r for r in XFMR_ROLES})
     roles = expected_roles(project, name, cls)
+    shared = lib.shared() or {}
+    flag_of = {flux: (grp, short) for grp, rows in shared.items() for short, flux in rows.items()}
+    groups = {'pgs': {}, 'ring': {}}
+    for flux_name, value in sel['flags'].items():
+        grp, short_name = flag_of.get(flux_name, (None, None))
+        if grp in groups:
+            groups[grp][short_name] = value
     package = {'schema': HANDOFF_SCHEMA, 'design': design, 'ds_handoff': {
         'id': str(uuid.uuid4()), 'created_utc': datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ'),
         'project': str(Path(project_path).resolve()), 'family': project['family'], 'variant': project['variant'],
-        'magnet': name, 'class': cls, 'selection_digest': rd['selection_digest'],
-        'realized_design_sha256': rd['sha256'], 'realized_digest_by': rd['digest_by'],
-        'legs': pm._legs_record(rd['legs']),
-        'expected_ports': {'roles': roles, 'pins': [pins[r] for r in roles], 'protocol': 'fixed_ground_pins'},
+        'magnet': name, 'class': cls, 'geometry': 'flux',
+        'geometry_note': 'DS sends no geometry: the structure defaults or your own sizes in Flux apply',
+        'structure': sel['structure'], 'pgs': groups['pgs'], 'ring': groups['ring'],
+        'taps': {p: bool(r['on']) for p, r in ps.tap_policy(project['family'], project['variant'], name, lib).items()},
+        'legs': {'layout': sel['layout'], 'ports': sel['ports']},
+        'selection_digest': sel_digest, 'handoff_digest': key,
+        'expected_ports': {'roles': roles, 'pins': [pins[r] for r in roles], 'protocol': 'fixed_ground_pins',
+                           'grounds': 'GND_PGS / GND_RING are ground pins, not ports (left undriven)'},
         'em_hint': em_hint(project),
-        'technology': {'id': pm.pdk_id(project), 'flux_technology': rd.get('technology'),
-                       'flux_technology_sha256': sha256(rd['technology']) if rd.get('technology') else None},
+        'technology': {'id': pm.pdk_id(project)},
         'workspace': worklib.handoff_block(wl),
-        'ds': _ds_revision(), 'flux_seen': {'path': rd['flux'].get('path'), 'commit': rd['flux'].get('revision'),
-                                            'dirty': rd['flux'].get('dirty')}}}
+        'ds': _ds_revision(), 'flux_seen': {'path': str(lib.path), 'commit': lib.provenance().get('revision'),
+                                            'dirty': lib.provenance().get('dirty')}}}
     folder = base / pm.DIR / name
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / ('handoff-%s.json' % d8)
     path.write_text(json.dumps(package, indent=1, ensure_ascii=False) + '\n')
-    rec['handoff'] = dict(pm.file_entry(base, path), id=package['ds_handoff']['id'],
-                          realized_design_sha256=rd['sha256'], selection_digest=rd['selection_digest'],
-                          legs=pm._legs_record(rd['legs']))
-    rec['legs'] = pm._legs_record(rd['legs'])
-    return path, package, rd
+    rec['handoff'] = dict(pm.file_entry(base, path), id=package['ds_handoff']['id'], selection_digest=sel_digest,
+                          handoff_digest=key, structure=sel['structure'])
+    return path, package, sel
 
 
 def flux_env(project=None):
@@ -158,13 +176,17 @@ def open_flux(lib, path, project=None):
 
 def instructions(path, package):
     hint = package['ds_handoff']['em_hint']
+    exp = package['ds_handoff']['expected_ports']
     return ['Load the hand-off package %s in Flux (opened with --design, or Load JSON) and check the target library and '
             'technology' % path,
+            'The package names the structure, its PGS / GND ring and centre-tap switches and the leg side only: set the '
+            'size (turns, width, diameter, metals) in Flux',
             'Layout page Generate → Sweep page Sync → EMX Settings (%.3g–%.3g GHz, with a point <= 0.2 GHz) → Run single EMX'
             % (hint['f_min_hz'] / 1e9, hint['f_max_hz'] / 1e9),
-            'Then click "Import EM result…" here and choose the .sNp and the c<id>-candidate.json next to it',
-            'A geometry changed in Flux can be imported too: DS lists the differences and uses it after a confirmation; '
-            'or "Adopt Flux geometry…" writes it back into the selection']
+            'EMX ports: %s (roles %s); GND_PGS / GND_RING are ground pins, left undriven (not ports)'
+            % (', '.join(exp['pins']), ', '.join(exp['roles'])),
+            'Then click "Import EM result…" here and choose the .sNp (and the c<id>-candidate.json next to it when '
+            'there is one)']
 
 
 # ------------------------------------------------------------------------------------------------ import checks
@@ -181,6 +203,151 @@ def snp_port_order(ports):
             chosen = [d for d in defs if isinstance(d, dict) and d.get('driven', True)]
         return [str(d.get('label') or d.get('pin')) for d in chosen]
     return [str(n) for n in ports.get('signals') or []]
+
+
+# ------------------------------------------------------------------------------------------------ file port names
+_PORT_LINE = re.compile(r'^port\s*\[?\s*(\d+)\s*\]?\s*[:=]?\s*([A-Za-z_][\w:]*)\s*$', re.I)
+_PORT_LIST = re.compile(r'^port\s*(?:names?|order)\s*[:=]\s*(.+)$', re.I)
+
+
+def emx_command_ports(text):
+    """{'names': [...] in Touchstone order, 'labels': {name: label}, 'grounded': [...]} of an EMX command line
+    (``emx ... -p P=L1 --port=N=L2 [-i P ...]``), or None. EMX writes the solved ports sorted by name (case
+    insensitive): ``--port=P=L1 --port=N=L2 --port=CT=CTAP`` gives the columns CT, N, P. Defined ports that are not
+    solved (``-x``, or left out of the ``-i`` list) are held at 0 V (the fixed-ground-pin protocol)."""
+    import shlex
+    try:
+        toks = shlex.split(text)
+    except ValueError:
+        toks = text.split()
+    if not any(Path(t).name.startswith('emx') for t in toks):
+        return None
+    defined, labels, inc, exc = [], {}, [], []
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        val = None
+        for short, long_, bucket in (('-p', '--port', 'p'), ('-i', '--include', 'i'), ('-x', '--exclude', 'x')):
+            if t in (short, long_) and i + 1 < len(toks):
+                val, kind = toks[i + 1], bucket
+                i += 1
+                break
+            if t.startswith(long_ + '='):
+                val, kind = t[len(long_) + 1:], bucket
+                break
+            if t.startswith(short) and len(t) > 2 and not t.startswith('--'):
+                val, kind = t[2:], bucket
+                break
+        i += 1
+        if val is None:
+            continue
+        if kind == 'p':
+            name, _, spec = val.partition('=')
+            if name and name not in defined:
+                defined.append(name)
+                labels[name] = (spec.split(':')[0].split(',')[0] if spec else name)
+        elif kind == 'i':
+            inc.append(val)
+        else:
+            exc.append(val)
+    if not defined:
+        return None
+    solved = [n for n in defined if (n in inc if inc else True) and n not in exc]
+    return {'names': sorted(solved, key=lambda n: n.lower()), 'labels': {n: labels[n] for n in solved},
+            'grounded': [labels[n] for n in defined if n not in solved]}
+
+
+def _log_header(path, nports):
+    """Port names of the first Y / S matrix print-out (column header after a ``Frequency ...:`` line) of an EMX log."""
+    try:
+        lines = path.read_text(errors='replace').splitlines()[:4000]
+    except OSError:
+        return None
+    for k, line in enumerate(lines[:-1]):
+        if line.strip().lower().startswith('frequency'):
+            names = lines[k + 1].split()
+            if len(names) == nports and all(re.fullmatch(r'[A-Za-z_][\w]*', n) for n in names):
+                return names
+    return None
+
+
+def touchstone_ports(snp, nports=None):
+    """Port names of a Touchstone file, in column order, and where they came from: comment lines in the file
+    (``! Port 1 = P``, ``! Port names: P N CT``, or an EMX command line written with ``--include-command-line``),
+    else an EMX command line (a ``*.sh`` / ``*.cmd`` / ``*.log`` beside the file that names it) or the column header
+    of an EMX log beside the file. Returns {'names', 'labels', 'grounded', 'source'} or None when the file does not
+    say. ``labels`` maps a port name to its layout label (pin) when an EMX command line gives it."""
+    snp = Path(snp)
+    m = re.search(r'\.s(\d+)p$', snp.name, re.I)
+    nports = nports or (int(m.group(1)) if m else None)
+    try:
+        text = snp.read_text(errors='replace')
+    except OSError:
+        return None
+    numbered, listed, command = {}, None, None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith('#') or (line and not line.startswith('!')):
+            if numbered or listed or command:
+                break
+            continue
+        body = line.lstrip('!').strip()
+        hit = _PORT_LINE.match(body)
+        if hit:
+            numbered[int(hit.group(1))] = hit.group(2)
+            continue
+        hit = _PORT_LIST.match(body)
+        if hit:
+            listed = [x for x in re.split(r'[\s,]+', hit.group(1).strip()) if x]
+            continue
+        if command is None and re.search(r'(^|[\s/])emx\S*\s', body + ' '):
+            command = emx_command_ports(body)
+    if numbered and sorted(numbered) in (list(range(1, len(numbered) + 1)), list(range(len(numbered)))):
+        names = [numbered[k] for k in sorted(numbered)]
+        if command:
+            return dict(command, names=names, source='Touchstone comment (port list) + EMX command line')
+        return {'names': names, 'labels': {}, 'grounded': [], 'source': 'Touchstone comment (port list)'}
+    if listed:
+        return {'names': listed, 'labels': (command or {}).get('labels', {}), 'grounded': (command or {}).get('grounded', []),
+                'source': 'Touchstone comment (port names)'}
+    if command:
+        return dict(command, source='EMX command line in the Touchstone file')
+    for side in sorted(snp.parent.glob('*')):
+        if side == snp or side.suffix.lower() not in ('.sh', '.cmd', '.log', '.txt') or not side.is_file():
+            continue
+        try:
+            body = side.read_text(errors='replace')[:200000]
+        except OSError:
+            continue
+        for line in body.splitlines():
+            if snp.name in line and re.search(r'(^|[\s/])emx\S*\s', line):
+                cmd = emx_command_ports(line)
+                if cmd and (nports is None or len(cmd['names']) == nports):
+                    return dict(cmd, source='EMX command line in %s' % side.name)
+    for side in [snp.with_suffix('.log'), snp.parent / 'emx.log']:
+        if side.is_file() and nports:
+            names = _log_header(side, nports)
+            if names:
+                return {'names': names, 'labels': {}, 'grounded': [], 'source': 'column header of %s' % side.name}
+    return None
+
+
+def file_roles(found, want):
+    """Roles of the file's ports ({names, labels} of :func:`touchstone_ports`) for a magnet that needs ``want``:
+    a port maps by its layout label (L1 -> P, L2 -> N, CTAP -> CT) or by its own name when that is a role. None when
+    a port cannot be mapped or the roles are not exactly ``want``."""
+    if not found:
+        return None
+    roles = []
+    for name in found['names']:
+        cands = [found.get('labels', {}).get(name), name]
+        role = next((label_role(c) for c in cands if c and label_role(c) in want), None)
+        if role is None:
+            role = next((c.upper() for c in cands if c and c.upper() in want), None)
+        roles.append(role)
+    if None in roles or sorted(roles) != sorted(want) or len(set(roles)) != len(roles):
+        return None
+    return roles
 
 
 def label_role(label):
@@ -200,69 +367,58 @@ class Checks:
         return [r for r in self.rows if not r['ok'] and r['level'] == level]
 
 
-def _canon_diff(ccanon, rcanon):
-    diff = []
-    if ccanon and rcanon:
-        if ccanon.get('model') != rcanon.get('model'):
-            diff.append('model %s≠%s' % (ccanon.get('model'), rcanon.get('model')))
-        a, b = ccanon.get('parameters') or {}, rcanon.get('parameters') or {}
-        diff += ['%s: EM %r ≠ realized %r' % (k, a.get(k), b.get(k)) for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
-        la, lb = ccanon.get('layers') or {}, rcanon.get('layers') or {}
-        diff += ['layers.%s: EM %r ≠ realized %r' % (k, la.get(k), lb.get(k)) for k in sorted(set(la) | set(lb))
-                 if la.get(k) != lb.get(k)]
-        if ccanon.get('leg_pins') != rcanon.get('leg_pins'):
-            diff.append('leg_pins differ')
-    return diff
-
-
-def _canon_cmp(design, rd, lib):
-    """(same, candidate digest, differing keys, missing layer roles): the candidate's full design (every metal it
-    names) against the realized design, by the digest rules. Metals the candidate names but the realized design
-    does not (DS gave no layer information for them) leave the comparison unverified."""
-    cand = {k: v for k, v in design.items() if k in ('model', 'parameters', 'layers', 'leg_pins')}
-    try:
-        cd, _, ccanon = pm.design_digest(cand, lib)
-    except (ValueError, KeyError) as exc:
-        return False, None, ['candidate design: %s' % exc], []
-    rcanon = rd.get('canonical') or pm.ds_canonical(rd['design'], lib)
-    missing = sorted(set((ccanon or {}).get('layers') or design.get('layers') or {}) -
-                     set((rcanon or {}).get('layers') or rd['design'].get('layers') or {}))
-    return cd == rd['sha256'], cd, _canon_diff(ccanon, rcanon), missing
-
-
-def geometry_match(cand, job, rd, lib):
-    """(``exact`` | ``differs`` | ``unverified``, differences, check rows) of an EM candidate against the realized
-    design (docs/PASSIVE.md "EM"): the candidate's own design digest (else the recorded ``flux_design_sha256``) equals
-    the current realized digest -> exact. Anything else is a warning that lists the differences; the user may enable
-    the EM after confirming it (``--accept``). The hand-off record (``modified`` / ``changed_keys``) is shown only."""
+def geometry_match(cand, job, sel):
+    """(``exact`` | ``differs`` | ``unverified``, differences, check rows) of an EM candidate against the DS selection
+    (docs/PASSIVE.md "EM"). DS keeps no geometry, so only what the selection fixes is compared: the structure, the PGS
+    / GND ring switches, the centre-tap switches and the port layout's leg values (``sel`` from
+    passive_select.selection_flags). Equal -> ``exact``; anything else is a warning that lists the differences; the
+    user may enable the EM after confirming it (``--accept``). Sizes chosen in Flux never make a difference."""
     rows = []
     if cand is None:
         return 'unverified', [], [dict(check='geometry', ok=False, level='warning',
-                                       message='no Flux metadata: the EM geometry cannot be verified (ports and reference declared by the user)')]
-    if rd is None:
+                                       message='no Flux metadata: the EM structure cannot be verified (ports and reference declared by the user)')]
+    if sel is None:
         return 'unverified', [], []
     design = cand.get('design') or {}
-    hand = design.get('ds_handoff') or ((job or {}).get('inputs') or {}).get('ds_handoff') or {}
-    same, cdig, diff, missing = _canon_cmp(design, rd, lib)
-    recorded = hand.get('flux_design_sha256')
-    if cdig is None and recorded:
-        same = recorded == rd['sha256']
-    if hand.get('modified') or hand.get('changed_keys'):
-        rows.append(dict(check='geometry', ok=True, level='info', message='Flux record: modified=%s %s (information only)'
-                         % (hand.get('modified'), hand.get('changed_keys') or '')))
-    if same:
-        rows.append(dict(check='geometry', ok=True, level='warning', message='EM geometry digest %s… = realized geometry (%s)'
-                         % ((cdig or recorded or '-')[:12], rd['digest_by'])))
+    params = design.get('parameters') or {}
+    diff = []
+    if design.get('model') != sel['structure']:
+        diff.append('structure: EM %s ≠ selected %s' % (design.get('model'), sel['structure']))
+    else:
+        for k, want in sorted(sel['flags'].items()):
+            # an absent PGS / ring switch is on (magnetic port revision 2)
+            got = params.get(k, True if k.endswith('_enabled') else None)
+            if got is None:
+                continue
+            same = bool(got) == bool(want) if isinstance(want, bool) or isinstance(got, bool) else got == want
+            if not same:
+                diff.append('%s: EM %r ≠ selected %r' % (k, got, want))
+    if not diff:
+        rows.append(dict(check='geometry', ok=True, level='warning',
+                         message='EM structure %s with the selected switches%s; sizes are Flux\'s' % (
+                             sel['structure'], ' (%s)' % ', '.join('%s=%s' % kv for kv in sorted(sel['flags'].items()))
+                             if sel['flags'] else '')))
         return 'exact', [], rows
-    if missing and not [d for d in diff if not any(d.startswith('layers.%s:' % m) for m in missing)]:
-        rows.append(dict(check='geometry', ok=False, level='warning', differences=missing,
-                         message='the EM geometry has metal layers %s the realized geometry lacks: cannot be verified, usable after a confirmation' % ', '.join(missing)))
-        return 'unverified', ['layers.%s: not given by the realized geometry' % m for m in missing], rows
     rows.append(dict(check='geometry', ok=False, level='warning', differences=diff,
-                     message='EM geometry digest %s… ≠ realized %s…%s: usable after a confirmation, or "Adopt Flux '
-                             'geometry" writes it back into the selection' % (
-                         (cdig or '-')[:12], rd['sha256'][:12], (': ' + '; '.join(diff[:8])) if diff else '')))
+                     message='EM structure / switches differ from the DS selection: %s; usable after a confirmation, or '
+                             '"Adopt Flux structure" writes them into the selection' % '; '.join(diff[:8])))
     return 'differs', diff, rows
+
+
+def _selection(project, name, lib):
+    """passive_select.selection_flags of a magnet's current selection (structure, port layout, switches)."""
+    from . import passive_select as ps
+    entry, _st, _stock = pm._entry(project, name, lib)
+    return ps.selection_flags(project['family'], project['variant'], name, entry, lib)
+
+
+def _has_ground(project, name, lib):
+    """True when the magnet cell has a GND pin (PGS or ring switched on; an absent switch is on)."""
+    try:
+        flags = _selection(project, name, lib)['flags']
+    except (pm.ModelError, ValueError, KeyError):
+        return True
+    return bool(flags.get('pgs_enabled', True) or flags.get('ring_enabled', True))
 
 
 def import_snp(project, project_path, name, snp, lib, flux_meta=None, reference_only=False, ports=None,
@@ -351,24 +507,44 @@ def import_snp(project, project_path, name, snp, lib, flux_meta=None, reference_
         reference_text = ref
         provenance = 'flux_candidate'
     else:
+        found = touchstone_ports(snp, nports)
+        auto = file_roles(found, want)
         roles = [r.strip() for r in (ports or '').split(',') if r.strip()]
+        if found:
+            ck.add('ports', True, 'info', 'file port order %s (%s)%s' % (
+                ', '.join('%s=%s' % (n, found['labels'][n]) if found.get('labels', {}).get(n) not in (None, n) else n
+                          for n in found['names']), found['source'],
+                (' → roles %s' % ', '.join(auto)) if auto else ': the roles cannot be read from the names'),
+                   names=found['names'], file_roles=auto)
+        if not roles and auto:
+            roles = list(auto)                  # the file says which column is which
         ok = len(roles) == nports and sorted(roles) == sorted(want) and len(set(roles)) == len(roles)
-        ck.add('ports', ok, 'error', 'no Flux metadata: --ports %s (the magnet needs %s, in file column order)' % (roles or '-', want),
-               roles=roles)
+        ck.add('ports', ok, 'error', 'no Flux metadata: ports %s (the magnet needs %s, in file column order%s)' % (
+            roles or '-', want, '' if found else '; the file does not name its ports: declare them'), roles=roles)
+        if ok and auto and roles != auto:
+            ck.add('ports', False, 'error', 'the declared ports %s do not match the file port order %s (%s)'
+                   % (', '.join(roles), ', '.join(auto), found['source']))
+        ground_pins = [g for g in (found or {}).get('grounded') or []]
+        if found and found.get('labels'):
+            missing = [g for g in GROUND_PINS if g not in ground_pins and g not in found['labels'].values()]
+            ck.add('reference', not missing or not _has_ground(project, name, lib), 'warning',
+                   'shield / ring pins held at 0 V in the EM run: %s%s' % (
+                       ', '.join(ground_pins) or 'none', ('; %s not defined as an EMX port (left floating): the '
+                                                          'protocol grounds them' % ', '.join(missing)) if missing else ''))
         ck.add('reference', reference == 'stack_bottom', 'error',
-               'no Flux metadata: --reference must be stack_bottom (reference at the stack bottom; GND_PGS / GND_RING grounded)')
+               'no Flux metadata: --reference must be stack_bottom (reference at the stack bottom; GND_PGS / GND_RING '
+               'held at 0 V, not S-parameter ports)')
         reference_text, proto = 'stack_bottom (user declared)', 'fixed_ground_pins (user declared)'
         provenance = 'user_declared'
     if ck.failed('error'):
         raise pm.ModelError('import refused: ' + '; '.join(r['message'] for r in ck.failed('error')))
-    # 4. geometry (warning only)
-    rd = None
+    # 4. structure / switches (warning only; DS keeps no geometry)
+    sel = None
     try:
-        req = legs_request or pm.stored_legs_request(rec)
-        rd = pm.realized_design(project, name, lib, req, interface=interface)
-    except pm.ModelError as exc:
-        ck.add('geometry', False, 'warning', 'no realized geometry to compare (%s)' % exc)
-    geometry, differences, rows = geometry_match(cand, job, rd, lib)
+        sel = _selection(project, name, lib)
+    except (pm.ModelError, ValueError, KeyError) as exc:
+        ck.add('geometry', False, 'warning', 'no DS selection to compare (%s)' % exc)
+    geometry, differences, rows = geometry_match(cand, job, sel)
     ck.rows += rows
     # 5. technology
     # every technology record must name the project PDK, and candidate and job must agree
@@ -407,7 +583,7 @@ def import_snp(project, project_path, name, snp, lib, flux_meta=None, reference_
     if reference_only:
         geometry = 'reference_only'
     # copy
-    key = rd['sha256'] if rd is not None and geometry == 'exact' else digest
+    key = digest
     folder = pm.model_dir(base, name, key) / ('em-' + digest[:12])   # per Touchstone: never overwritten
     folder.mkdir(parents=True, exist_ok=True)
     dst = folder / snp.name
@@ -433,11 +609,8 @@ def import_snp(project, project_path, name, snp, lib, flux_meta=None, reference_
             jdir.mkdir(exist_ok=True)
             shutil.copyfile(str(job_path), str(jdir / 'job.json'))
             blk['job'] = pm.file_entry(base, jdir / 'job.json')
-    if rd is not None:
-        blk.update(realized_design_sha256=rd['sha256'], selection_digest=rd['selection_digest'],
-                   legs=pm._legs_record(rd['legs']), digest_by=rd['digest_by'])
-    else:
-        blk.update(realized_design_sha256=None, selection_digest=pm.selection_digest(project, name), legs=None)
+    blk.update(realized_design_sha256=None, selection_digest=pm.selection_digest(project, name), legs=None,
+               structure=(sel or {}).get('structure'))
     try:
         em = snp_metrics(dst, roles, cls, [f0, 2 * f0])
         blk['metrics'] = em['points']
@@ -449,8 +622,6 @@ def import_snp(project, project_path, name, snp, lib, flux_meta=None, reference_
         blk['metrics_error'] = str(exc)
     rec['em'] = blk
     rec.pop('fit', None) if (rec.get('fit') or {}).get('em_touchstone_sha256') != blk['touchstone']['sha256'] else None
-    if rd is not None:
-        rec['legs'] = pm._legs_record(rd['legs'])
     return blk, ck.rows
 
 
@@ -481,13 +652,13 @@ def accept_fit(project, name):
 
 
 def adopt(project, project_path, name, source, lib):
-    """Adopt Flux geometry: write the geometry of a Flux candidate (``c<id>-candidate.json``) or design JSON back into
-    ``magnetics.<M>`` (size mode exact; only the values that differ from the structure's stock design are stored; the
-    centre taps stay the topology's) and use the Flux lead as the leg length. An imported EM of the same candidate
-    becomes exact. Returns {entry, realized_design_sha256, candidate_design_sha256, match, em_updated}."""
+    """Adopt the Flux structure: write the structure, PGS / GND ring switches and port layout of a Flux candidate
+    (``c<id>-candidate.json``) or design JSON into ``magnetics.<M>`` (DS keeps no geometry: the sizes stay in Flux;
+    the centre taps stay the topology's). An imported EM of the same candidate becomes exact. Returns {entry,
+    selection, match, em_updated, errors}."""
     from . import passive_select as ps
     if lib is None:
-        raise pm.ModelError('Flux structure library not found: cannot adopt a Flux geometry')
+        raise pm.ModelError('Flux structure library not found: cannot adopt a Flux structure')
     doc = read_json(source)
     design = doc.get('design') if isinstance(doc.get('design'), dict) else doc
     if not isinstance(design, dict) or not design.get('model') or not isinstance(design.get('parameters'), dict):
@@ -500,24 +671,19 @@ def adopt(project, project_path, name, source, lib):
     if lib.structure_class(model) not in (None, cls):
         raise pm.ModelError('%s is a %s structure, %s needs a %s' % (model, lib.structure_class(model), name, cls))
     fam, var = project['family'], project['variant']
-    basis = ps.flux_design(fam, var, name, {'class': cls, 'structure': model}, lib)['parameters']
-    types = lib.types(model)
-    taps = {ps._tap_switch(lib, model, p) for p in ('CT', 'PCT', 'SCT')} - {None}
-    shared = {flux: (grp, short) for grp, rows in (lib.shared() or {}).items() for short, flux in rows.items()}
-    groups = {'params': {}, 'legs': {}, 'pgs': {}, 'ring': {}}
-    for k, v in design['parameters'].items():
-        if k not in types or k in taps or v is None:
+    params = design['parameters']
+    entry = {'class': cls, 'structure': model}
+    for grp, keys in ps.TOPOLOGY_KEYS.items():
+        if grp == 'legs':
             continue
-        if ps.normalize_value(v, types[k]) == ps.normalize_value(basis.get(k), types[k]):
-            continue
-        if k in shared and shared[k][0] in groups:
-            groups[shared[k][0]][shared[k][1]] = v          # PGS / ring values under their registry short names
-        else:
-            groups['legs' if k in ps._LEG_NAMES else 'params'][k] = v
-    entry = {'class': cls, 'structure': model, 'mode': 'exact'}
-    entry.update({g: vals for g, vals in groups.items() if vals})
-    if isinstance(design.get('layers'), dict) and design['layers']:
-        entry['layers'] = dict(design['layers'])
+        for short in keys:
+            flux = (lib.shared() or {}).get(grp, {}).get(short)
+            if flux and isinstance(params.get(flux), bool):
+                entry.setdefault(grp, {})[short] = params[flux]
+    full = ps.flux_design(fam, var, name, {'class': cls, 'structure': model}, lib)['parameters']
+    lay = ps.layout_of(lib, model, dict(full, **params))
+    if lay and lay.get('id'):
+        entry['legs'] = {'layout': lay['id']}
     project.setdefault('magnetics', {})[name] = entry
     try:
         project['magnetics'] = ps.normalize(project, lib)
@@ -525,34 +691,24 @@ def adopt(project, project_path, name, source, lib):
         raise pm.ModelError(str(exc))
     field = pm.ensure_field(project, project_path)
     rec = field['magnets'].setdefault(name, {'kind': 'ideal'})
-    rd = pm.realized_design(project, name, lib, {'mode': 'lead'})
-    rec['legs'] = pm._legs_record(rd['legs'])
-    cdig = None
-    try:
-        cdig = pm.design_digest({k: v for k, v in design.items() if k in ('model', 'parameters', 'layers', 'leg_pins')},
-                                lib)[0]
-    except (ValueError, KeyError):
-        pass
-    match = cdig == rd['sha256']
+    sel = _selection(project, name, lib)
+    match, diff, _rows = geometry_match({'design': design}, None, sel)
     em, updated = rec.get('em') or {}, False
-    if em and match and em.get('flux_meta'):
+    if em and match == 'exact' and em.get('flux_meta'):
         try:
             same = read_json(Path(field['base']) / em['flux_meta']['file']).get('design') == doc.get('design')
         except (OSError, ValueError):
             same = False
         if same:
-            em.update(geometry_match='exact', realized_design_sha256=rd['sha256'],
-                      selection_digest=rd['selection_digest'], legs=pm._legs_record(rd['legs']))
+            em.update(geometry_match='exact', selection_digest=pm.selection_digest(project, name))
             em.pop('accepted', None)
             em.pop('differences', None)
             if rec.get('fit'):
-                rec['fit'].update(realized_design_sha256=rd['sha256'], selection_digest=rd['selection_digest'],
-                                  legs=pm._legs_record(rd['legs']))
+                rec['fit'].update(selection_digest=em['selection_digest'])
                 rec['fit'].pop('geometry_match', None)
             updated = True
-    return {'entry': project['magnetics'].get(name), 'realized_design_sha256': rd['sha256'],
-            'candidate_design_sha256': cdig, 'match': match, 'em_updated': updated,
-            'warnings': rd['warnings'], 'errors': rd['errors']}
+    return {'entry': project['magnetics'].get(name), 'selection': sel, 'match': match == 'exact',
+            'differences': diff, 'em_updated': updated, 'errors': []}
 
 
 # ------------------------------------------------------------------------------------------------ fit
@@ -645,10 +801,10 @@ def fit(project, project_path, name, accept=False, timeout=900):
 def cli(command, args, project, path, iface):
     lib = pm._lib(project)
     if command == 'handoff':
-        p, package, rd = handoff(project, path, args.magnet, lib, pm.parse_legs(args.legs), iface)
+        p, package, sel = handoff(project, path, args.magnet, lib)
         pm.write_project(project, path)
-        out = {'handoff': str(p), 'realized_design_sha256': rd['sha256'], 'digest_by': rd['digest_by'],
-               'design': package['design'], 'legs': rd['legs'], 'warnings': rd['warnings'],
+        out = {'handoff': str(p), 'design': package['design'], 'structure': sel['structure'],
+               'layout': sel['layout'], 'geometry': 'set in Flux (the package carries no geometry)',
                'instructions': instructions(p, package)}
         if args.open_flux:
             if lib is None:

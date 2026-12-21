@@ -183,12 +183,22 @@ class Selection(unittest.TestCase):
         for bad in ({'L_TANK': {'structure': 'flat_t'}},                                      # wrong class
                     {'L_TANK': {'structure': 'sym_l', 'class': 'transformer'}},               # class is the graph's
                     {'L_XFMR': {'structure': 'stack_t'}},                                      # no such magnet
-                    {'L_TANK': {'structure': 'sym_l', 'params': {'nope': 1}}},                 # unknown parameter
-                    {'L_TANK': {'structure': 'sym_l', 'pgs': {'extent': 1}}},                  # unknown pgs field
-                    {'L_TANK': {'structure': 'sym_l', 'legs': {'layout': 'nowhere'}}},         # unknown port layout
-                    {'L_TANK': {'structure': 'sym_l', 'mode': 'loose'}}):
+                    {'L_TANK': {'structure': 'sym_l', 'legs': {'layout': 'nowhere'}}}):        # unknown port layout
             with self.subTest(bad=bad), self.assertRaises(ps.SelectionError):
                 ps.normalize(dict(p, magnetics=bad), self.lib)
+
+    def test_old_geometry_is_ignored(self):
+        p = catalog.default_project('class_b', 'nmos', 'demo_a')
+        old = {'L_TANK': {'structure': 'sym_l', 'mode': 'exact', 'params': {'turns': 3, 'nope': 1},
+                          'legs': {'layout': 'same_side', 'leg_length': 20}, 'pgs': {'enabled': False, 'width': 1},
+                          'ring': {'enabled': True, 'extent': 1}, 'layers': {'coil': 'M9'}}}
+        got = ps.normalize(dict(p, magnetics=old), self.lib)
+        self.assertEqual(got['L_TANK'], {'class': 'inductor', 'structure': 'sym_l', 'legs': {'layout': 'same_side'},
+                                         'pgs': {'enabled': False}, 'ring': {'enabled': True}})
+        self.assertEqual(ps.geometry_dropped(old), ['L_TANK.layers.coil', 'L_TANK.legs.leg_length', 'L_TANK.mode',
+                                                    'L_TANK.params.nope', 'L_TANK.params.turns', 'L_TANK.pgs.width',
+                                                    'L_TANK.ring.extent'])
+        self.assertEqual(ps.geometry_dropped(got), [])
 
     def test_taps_fixed_by_the_topology(self):
         pol = ps.tap_policy('class_b', 'nmos', 'L_TANK', self.lib)
@@ -197,8 +207,9 @@ class Selection(unittest.TestCase):
         d = ps.flux_design('class_b', 'nmos', 'L_TANK', {'class': 'inductor', 'structure': 'spiral_l'}, self.lib)
         self.assertIs(d['parameters']['center_tap'], True)
         p = catalog.default_project('class_b', 'nmos', 'demo_a')
-        with self.assertRaises(ps.SelectionError):                                  # the user cannot drop the tap
-            ps.normalize(dict(p, magnetics={'L_TANK': {'structure': 'spiral_l', 'params': {'center_tap': False}}}), self.lib)
+        # a tap switch is no selection field (an old project's value is ignored): the topology keeps the tap
+        got = ps.normalize(dict(p, magnetics={'L_TANK': {'structure': 'spiral_l', 'params': {'center_tap': False}}}), self.lib)
+        self.assertIs(ps.flux_design('class_b', 'nmos', 'L_TANK', got['L_TANK'], self.lib)['parameters']['center_tap'], True)
         nocap = copy.copy(self.lib)
         nocap._registry = dict(self.lib._registry, spiral_l=dict(self.lib._registry['spiral_l'], ports={}))
         self.assertIn('cannot give the centre tap CT', ps.tap_problem(nocap, 'spiral_l', pol))
@@ -207,16 +218,13 @@ class Selection(unittest.TestCase):
 
     def test_values_validated(self):
         p = catalog.default_project('class_b', 'nmos', 'demo_a')
-        for bad in ({'L_TANK': {'structure': 'spiral_l', 'params': {'center_tap': 'yes'}}},
-                    {'L_TANK': {'structure': 'spiral_l', 'params': {'width': -1}}},             # range
-                    {'L_TANK': {'structure': 'spiral_l', 'params': {'turns': 2.5}}},            # int
-                    {'L_TANK': {'structure': 'spiral_l', 'pgs': {'enabled': 'hello'}}},         # bool
-                    {'L_TANK': {'structure': 'spiral_l', 'params': {'tap_lead': 'bogus'}}}):    # enum
+        for bad in ({'L_TANK': {'structure': 'spiral_l', 'pgs': {'enabled': 'hello'}}},         # bool
+                    {'L_TANK': {'structure': 'spiral_l', 'ring': {'enabled': 2}}}):
             with self.subTest(bad=bad), self.assertRaises(ps.SelectionError):
                 ps.normalize(dict(p, magnetics=bad), self.lib)
         ok = ps.normalize(dict(p, magnetics={'L_TANK': {'structure': 'spiral_l', 'params': {'width': '9.5'},
                                                         'legs': {'center_tap': True}}}), self.lib)
-        self.assertEqual(ok['L_TANK']['params'], {'width': '9.5'})
+        self.assertNotIn('params', ok['L_TANK'])
 
     def test_check_reasons(self):
         sel = {'L_TANK': {'class': 'inductor', 'structure': 'sym_l', 'params': {'turns': 2}}}
@@ -226,24 +234,56 @@ class Selection(unittest.TestCase):
     def test_digest_records_and_specs(self):
         p = catalog.default_project('class_b', 'nmos', 'demo_a')
         self.assertIsNone(ps.record(p, self.lib))
-        p['magnetics'] = {'L_TANK': {'structure': 'sym_l', 'pgs': {'enabled': False}, 'legs': {'leg_length': 20}}}
+        p['magnetics'] = {'L_TANK': {'structure': 'sym_l', 'pgs': {'enabled': False}, 'legs': {'layout': 'same_side'}}}
         rec = ps.record(p, self.lib)
         self.assertEqual(rec['switched'], ['L_TANK'])
         self.assertEqual(rec['digest'], ps.digest(copy.deepcopy(rec['magnets'])))
         self.assertEqual(rec['flux']['catalog_sha256'], self.lib.catalog_sha256)
         specs = ps.switch_specs(p, self.lib)
         self.assertEqual(specs['L_TANK']['structure'], 'sym_l')
-        self.assertEqual(specs['L_TANK']['overrides'], {'leg_length': 20})
+        self.assertNotIn('overrides', specs['L_TANK'])          # no sizes: the layout set of same_side is empty
+        self.assertEqual(specs['L_TANK']['layout_pref'], 'same_side')
         other = dict(p, magnetics={'L_TANK': {'structure': 'sym_l', 'pgs': {'enabled': True}}})
         self.assertNotEqual(ps.record(other, self.lib)['digest'], rec['digest'])
+
+    def test_handoff_package_has_no_geometry(self):
+        from vco_studio import passive_em as pe
+        p = catalog.default_project('class_b', 'nmos', 'demo_a')
+        p['magnetics'] = {'L_TANK': {'structure': 'spiral_l', 'mode': 'exact', 'params': {'turns': 3, 'width': 4},
+                                     'pgs': {'enabled': False, 'width': 1.0}}}
+        path = self.tmp / 'p.json'
+        path.write_text(json.dumps(p))
+        out, package, sel = pe.handoff(p, path, 'L_TANK', self.lib)
+        self.assertEqual(package['schema'], 'ds.flux_handoff.v1')
+        d, h = package['design'], package['ds_handoff']
+        self.assertEqual(d['model'], 'spiral_l')
+        self.assertEqual(d['parameters'], {'pgs_enabled': False, 'ring_enabled': True, 'center_tap': True})
+        self.assertTrue(d['cell'].startswith('L_TANK_') and d['library'])
+        self.assertEqual((h['structure'], h['pgs'], h['ring'], h['taps']), ('spiral_l', {'enabled': False},
+                                                                           {'enabled': True}, {'CT': True}))
+        self.assertEqual(h['legs']['layout'], 'same_side')
+        self.assertEqual(h['legs']['ports'], {'P': ['bottom', -1], 'N': ['bottom', 1]})
+        self.assertEqual(h['expected_ports']['roles'], ['P', 'N', 'CT'])
+        self.assertEqual(h['expected_ports']['pins'], ['L1', 'L2', 'CTAP'])
+        self.assertEqual(h['geometry'], 'flux')
+        self.assertGreater(h['em_hint']['f_max_hz'], h['em_hint']['f0_hz'])
+        text = json.dumps(package)
+        for key in ('turns', 'width', 'inner_diameter', 'leg_length', 'realized_design_sha256', 'layers'):
+            self.assertNotIn('"%s"' % key, text)
+        self.assertEqual(json.loads(out.read_text()), package)
+        rec = p['simulation']['passive_model']['magnets']['L_TANK']['handoff']
+        self.assertEqual(rec['structure'], 'spiral_l')
+        self.assertTrue(any('set the size' in line for line in pe.instructions(out, package)))
 
     def test_set_items(self):
         p = catalog.default_project('class_b', 'nmos', 'demo_a')
         ps.set_item(p, 'magnetics.L_TANK.structure', 'sym_l')
-        ps.set_item(p, 'magnetics.L_TANK.params.turns', 2)
         ps.set_item(p, 'magnetics.L_TANK.ring.enabled', False)
-        self.assertEqual(p['magnetics'], {'L_TANK': {'structure': 'sym_l', 'params': {'turns': 2},
-                                                     'ring': {'enabled': False}}})
+        self.assertEqual(p['magnetics'], {'L_TANK': {'structure': 'sym_l', 'ring': {'enabled': False}}})
+        for key in ('magnetics.L_TANK.params.turns', 'magnetics.L_TANK.mode', 'magnetics.L_TANK.pgs.width',
+                    'magnetics.L_TANK.legs.leg_length', 'magnetics.L_TANK.layers.coil'):
+            with self.subTest(key=key), self.assertRaisesRegex(ps.SelectionError, 'set in Flux'):
+                ps.set_item(p, key, 1)
         ps.set_item(p, 'magnetics.L_TANK', None)
         self.assertNotIn('magnetics', p)
         with self.assertRaises(ps.SelectionError):
@@ -408,12 +448,18 @@ class Dialog(unittest.TestCase):
             self.assertEqual(tuple(t['structure_box']['values']), ('spiral_l', 'sym_l'))      # class filtered
             t['structure'].set('spiral_l')
             d._structure_changed('L_TANK')
-            t['vars']['turns'].set('3')
+            # no geometry in the dialog: only the PGS / ring switches, the port layout and the read-only taps / ports
+            self.assertEqual(sorted(t['vars']), ['pgs_enabled', 'ring_enabled'])
+            self.assertNotIn('mode', t)
+            self.assertIn('P = L1', t['ports_text'].get())
+            self.assertIn('CT = CTAP', t['ports_text'].get())
+            t['vars']['pgs_enabled'].set(False)
             self.assertTrue(d.validate()['L_TANK']['ok'])
-            self.assertEqual(str(t['widgets']['center_tap'].cget('state')), 'disabled')    # taps: topology
+            self.assertIs(d.values('L_TANK')['center_tap'], True)                            # taps: topology
             d.ok()
             self.assertEqual(app.extra_project['magnetics']['L_TANK']['structure'], 'spiral_l')
-            self.assertEqual(app.collect_project()['magnetics']['L_TANK']['params'], {'turns': 3})
+            self.assertEqual(app.collect_project()['magnetics']['L_TANK'],
+                             {'class': 'inductor', 'structure': 'spiral_l', 'pgs': {'enabled': False}})
             self.assertGreater(app.revision, rev)
             self.assertIn('spiral_l', app.passive_summary.get())
             d = app.open_passive().wait_loaded()
@@ -421,6 +467,22 @@ class Dialog(unittest.TestCase):
             d.reset('L_TANK')
             d.ok()
             self.assertNotIn('magnetics', app.collect_project())
+
+    def test_old_project_geometry_is_ignored_with_one_log_line(self):
+        tmp = Path(tempfile.mkdtemp(prefix='psel-ui-'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        root, app = self._app(tmp)
+        p = catalog.default_project('class_b', 'nmos', 'demo_a')
+        p['magnetics'] = {'L_TANK': {'structure': 'differential_inductor', 'mode': 'exact',
+                                     'params': {'turns': 3}, 'pgs': {'enabled': False, 'width': 2}}}
+        logs = []
+        with mock.patch.object(app, '_log', lambda level, text: logs.append((level, text))):
+            app.apply_project(p)
+        lines = [t for _, t in logs if 'Ignored magnet geometry' in t]
+        self.assertEqual(len(lines), 1)
+        self.assertIn('L_TANK.params.turns', lines[0])
+        self.assertEqual(app.collect_project()['magnetics']['L_TANK'],
+                         {'structure': 'differential_inductor', 'pgs': {'enabled': False}})
 
     def test_dialog_without_flux(self):
         tmp = Path(tempfile.mkdtemp(prefix='psel-ui-'))

@@ -901,6 +901,67 @@ def attachment(family, variant):
         return None, str(exc)[:200]
 
 
+DEFAULT_R_LSB_OHM = 10.0            # LSB the Design page / `project-edit --set tail_r=on` starts from (edit it)
+
+
+def supported(family, variant):
+    """(True, note) when the structure's pack declares a tail attach point (design_recipe.tail_r, not refused), else
+    (False, reason): the Design page shows the tail-resistor checkbox only for supported structures."""
+    from .catalog import recipe
+    try:
+        rec = recipe(family, variant).get('tail_r')
+    except (ValueError, KeyError, OSError) as exc:
+        return False, str(exc)[:200]
+    if not rec:
+        return False, 'the structure declares no tail attach point'
+    if rec.get('refused'):
+        return False, str(rec['refused'])
+    return True, str(rec.get('note', ''))
+
+
+def drop_tail_scaling(project):
+    """Remove the tail-array sizing (array_scaling.tail_array) of a project; drop an emptied array_scaling."""
+    scaling = project.get('array_scaling')
+    if isinstance(scaling, dict) and MODULE in scaling:
+        scaling.pop(MODULE, None)
+        if not scaling:
+            project.pop('array_scaling', None)
+    return project
+
+
+def set_option(project, value):
+    """Turn the tail-resistor array on, off or edit it (`project-edit --set tail_r=...`, the Design page checkbox).
+
+    ``value``: None / False / "off" / {} disables the array (and drops array_scaling.tail_array); True / "on" enables
+    it with the default LSB (keeps an existing configuration); a dict replaces the option (validated by config()).
+    Enabling needs a structure whose pack declares a tail attach point. Returns the project."""
+    if isinstance(value, str) and value.strip().lower() in ('off', 'false', 'no', 'none', 'null', '0', ''):
+        value = None
+    if value in (None, False, {}):
+        project.pop('tail_r', None)
+        return drop_tail_scaling(project)
+    if value is True or (isinstance(value, str) and value.strip().lower() in ('on', 'true', 'yes', '1')):
+        value = dict(project.get('tail_r') or {}) or {'r_lsb_ohm': DEFAULT_R_LSB_OHM}
+    if not isinstance(value, dict):
+        raise ValueError('tail_r expects on | off | a JSON object {"r_lsb_ohm": ..., "style": ...}, got %r' % (value,))
+    ok, why = supported(project.get('family'), project.get('variant'))
+    if not ok:
+        raise ValueError('%s/%s has no tail resistor array: %s' % (project.get('family'), project.get('variant'), why))
+    config({'tail_r': value})
+    project['tail_r'] = dict(value)
+    return project
+
+
+def set_field(project, field, value):
+    """Set one key of the tail_r option (`--set tail_r.r_lsb_ohm=12`); enables the array when it is off."""
+    cur = dict(project.get('tail_r') or {'r_lsb_ohm': DEFAULT_R_LSB_OHM})
+    if value is None:
+        cur.pop(field, None)
+    else:
+        cur[field] = value
+    return set_option(project, cur)
+
+
 def enabled(cell):
     """The cell lets the gain recovery use the tail-code knob: cell option tail_r (default on; False / 'off' turns it
     off, `launch autosize --no-tail-r`)."""

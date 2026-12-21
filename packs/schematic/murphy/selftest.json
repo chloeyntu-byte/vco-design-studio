@@ -7,11 +7,11 @@
    "variant": "nmos",
    "binding": "demo_a",
    "expect": {
-    "graph_hash": "44d73cddf45c9630eb300808b7550771804cb7e87f84103f4f3a9780f282d332",
-    "physical_identity": "9452d34b655a619ce6423382e2539c226457b8863752e05cdd2253dc7d86a03c",
+    "graph_hash": "be2ddf17464f9bc768093f1cf007d124875a6b741d08616e241ab31dbb84666a",
+    "physical_identity": "90a5fea3a3e0e5bb03f903d72acf4b93610e4957817aa2d51a362c779aae57b7",
     "netlist_sha256": {
-     "circuit.scs": "879914198398b03bacfae4da241db9af2deb645ca2cd3551b6334c7d31691976",
-     "tb.scs": "63498b6d0f3cb678c78e9b3457d4de220cc0b328fa8ee5a14d4035eaa5cc6263"
+     "circuit.scs": "8308dc284cf0d3bcbe1ddb6bd460c72c85d621ef7a1c76a5174ea38c3fd1cb45",
+     "tb.scs": "be145076f0ebfc1f91d9aff371ec500efa9bcfff5c758597b6c15e25de470204"
     }
    }
   },
@@ -20,11 +20,11 @@
    "variant": "cmos",
    "binding": "demo_a",
    "expect": {
-    "graph_hash": "feaa325ecb0417419cc108b29b6a505bad3ec9cd0f5f86facc2bf0b43ccea88d",
-    "physical_identity": "ce09920fd3be353e09b7f1274a65322efb981b67df8696d81b8b23807b996b69",
+    "graph_hash": "e6e51b1701fb587dd36308c2311dc74da6569e4452a22f9d2434775ba4271eb5",
+    "physical_identity": "62423d3cca7742bd5d1724dfe5392f14161e6de8a9577cb00fd344506f322b6c",
     "netlist_sha256": {
-     "circuit.scs": "57689be3c3bb147c53e7640fb50d81e79ce4cfb0f78ec77aab6b38663fc35dd7",
-     "tb.scs": "8409a25db63acc18e1d99028e0b75d13d52e5e1c8e57a597feac6bd6eddf27c7"
+     "circuit.scs": "49f2671238eaa3a06b12461a7e77fb6b2a57fe4fd3bbef28773de1fac66395e5",
+     "tb.scs": "66a69f4c9c243daea03dff3d6397116604cb47be82e2dd668afd88e080427509"
     }
    }
   }

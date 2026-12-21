@@ -48,8 +48,9 @@ to select logical split even when the generated directory contains an interface.
 
 ## Design Studio to Flux
 
-A per-magnet hand-off uses `ds.flux_handoff.v1` and carries the realized magnetic design, technology identity,
-work library, leg lengths, port roles and EM frequency hint. See [Passive models](PASSIVE.md).
+A per-magnet hand-off uses `ds.flux_handoff.v1` and carries no geometry: the structure, its PGS / GND ring and tap
+switches, the port layout (leg side), port roles, work library, technology id and EM frequency hint. Sizes are set in
+Flux. See [Passive models](PASSIVE.md).
 
 ## Control ports
 

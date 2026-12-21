@@ -103,6 +103,12 @@ def realized(design, project, name, legs=None):
             'selection_digest': pm.selection_digest(project, name), 'flux': {}, 'technology': None}
 
 
+def sel_of(design):
+    """passive_select.selection_flags stand-in: the structure and the switches of a design (no geometry)."""
+    return {'structure': design['model'], 'layout': None, 'ports': None,
+            'flags': {k: v for k, v in design['parameters'].items() if k in ('pgs_enabled', 'ring_enabled', 'center_tap')}}
+
+
 IND = {'model': 'differential_inductor', 'parameters': {'inner_diameter': 150.0, 'width': 11.0, 'spacing': 8.0, 'turns': 1,
                                                         'leg_length': 30.0, 'center_tap': True, 'pgs_enabled': False}}
 
@@ -187,7 +193,7 @@ class Identity(unittest.TestCase):
         write_quick(self.tmp, q, path, 'L_TANK', ['P', 'N', 'CT', 'SUB'])
         self.assertEqual(pm.problems(q, 'L_TANK'), [])
         s = copy.deepcopy(q)
-        s['magnetics'] = {'L_TANK': {'structure': 'differential_inductor', 'params': {'width': 9}}}
+        s['magnetics'] = {'L_TANK': {'structure': 'differential_inductor', 'pgs': {'enabled': False}}}
         # a changed selection is a warning (stale), never a refusal; no Flux child is started for it
         with mock.patch.object(pm, 'realized_design', side_effect=AssertionError('no Flux in problems()')):
             self.assertEqual(pm.problems(s, 'L_TANK'), [])
@@ -224,7 +230,7 @@ class ImportRules(unittest.TestCase):
         self.f0 = pm.design_band(self.p)[0]
 
     def _rd(self, project, name, design):
-        return mock.patch.object(pm, 'realized_design', lambda *a, **k: realized(design, project, name))
+        return mock.patch.object(pe, '_selection', lambda *a, **k: sel_of(design))
 
     def _imp(self, name, n, labels, design=None, ref_only=False, cand_over=None, freqs=None, grounds=(),
              no_meta=False, ports=None, reference=None, project=None, selected=None, accept=False):
@@ -273,14 +279,20 @@ class ImportRules(unittest.TestCase):
         (blk, rows), _ = self._imp('L_TANK', 3, ['L1', 'L2', 'CTAP'], freqs=[1e9, 2e9, 2.1 * self.f0])
         self.assertTrue([r for r in rows if r['check'] == 'band' and r['level'] == 'warning'])   # narrow: warning only
 
-    def test_geometry_difference_is_a_warning_and_accept_enables(self):
-        """A geometry (or leg length) that differs from the selection is imported with a warning and the
-        differences; em is usable only after the user's confirmation (--accept / UI)."""
+    def test_structure_difference_is_a_warning_and_accept_enables(self):
+        """DS keeps no geometry: sizes set in Flux never differ. A structure or switch (PGS / ring / tap) that differs
+        from the selection is imported with a warning and the differences; em is usable only after the user's
+        confirmation (--accept / UI)."""
+        sized = copy.deepcopy(IND)
+        sized['parameters'].update(width=9.0, inner_diameter=185.0, leg_length=130.0)
+        (blk, rows), q = self._imp('L_TANK', 3, ['L1', 'L2', 'CTAP'], design=dict(sized, layers={'body': 'METAL6'}))
+        self.assertEqual(blk['geometry_match'], 'exact')
+        self.assertEqual(pm.problems(q, 'L_TANK', kind='em'), [])
         other = copy.deepcopy(IND)
-        other['parameters']['width'] = 9.0
+        other['parameters']['pgs_enabled'] = True
         (blk, rows), q = self._imp('L_TANK', 3, ['L1', 'L2', 'CTAP'], design=other)
         self.assertEqual(blk['geometry_match'], 'differs')
-        self.assertTrue(any('width' in d for d in blk['differences']))
+        self.assertTrue(any('pgs_enabled' in d for d in blk['differences']))
         self.assertTrue([r for r in rows if r['check'] == 'geometry' and r['level'] == 'warning' and not r['ok']])
         pr = pm.problems(q, 'L_TANK', kind='em')
         self.assertTrue(pr and 'confirm' in pr[0].lower(), pr)
@@ -289,15 +301,14 @@ class ImportRules(unittest.TestCase):
         pe.accept_em(q, 'L_TANK')
         self.assertEqual(pm.problems(q, 'L_TANK', kind='em'), [])
         pm.set_kind(q, 'L_TANK', 'em')
-        self.assertTrue(any('width' in w for w in pm.warnings(q, 'L_TANK')))
+        self.assertTrue(any('pgs_enabled' in w for w in pm.warnings(q, 'L_TANK')))
         acc = q['simulation']['passive_model']['magnets']['L_TANK']['em']['accepted']
         self.assertEqual((acc['by'], acc['geometry_match']), ('user', 'differs'))
-        # --accept at import time does the same; the leg length is part of the geometry
-        legs = copy.deepcopy(IND)
-        legs['parameters']['leg_length'] = 130.0
-        (blk, _), q = self._imp('L_TANK', 3, ['L1', 'L2', 'CTAP'], design=legs, accept=True)
+        # another structure: --accept at import time does the same
+        octa = dict(IND, model='octagonal_inductor')
+        (blk, _), q = self._imp('L_TANK', 3, ['L1', 'L2', 'CTAP'], design=octa, accept=True)
         self.assertEqual(blk['geometry_match'], 'differs')
-        self.assertTrue(any('leg_length' in d for d in blk['differences']))
+        self.assertTrue(any('structure' in d for d in blk['differences']))
         self.assertEqual(pm.problems(q, 'L_TANK', kind='em'), [])
         # reference only: never enabled, and not together with --accept
         (blk, _), q = self._imp('L_TANK', 3, ['L1', 'L2', 'CTAP'], design=other, ref_only=True)
@@ -308,38 +319,17 @@ class ImportRules(unittest.TestCase):
         with self.assertRaises(pm.ModelError):
             self._imp('L_TANK', 3, ['L1', 'L2', 'CTAP'], design=other, ref_only=True, accept=True)
 
-    def test_handoff_record_old_and_new_formats(self):
-        """Flux 338f05f records (params_filled / layers_filled / modified) and the C8 form (given, final design,
-        flux_design_sha256; filled fields gone, modified / changed_keys optional): exact when the candidate's own
-        digest equals the realized one, else a warning; never an error, never a replay."""
-        q = copy.deepcopy(self.p)
-        rd = realized(IND, q, 'L_TANK')
-        lib = StubLib(IND)
-        same = pm.design_digest(IND, lib)[0]
+    def test_handoff_records_and_sizes_changed_in_flux(self):
+        """Flux hand-off records (old params_filled / modified, new given / flux_design_sha256) are information only;
+        sizes changed in Flux keep the import exact (DS has no geometry to compare)."""
         wide = dict(IND, parameters=dict(IND['parameters'], inner_diameter=185.0))
-        records = {
-            'old, unmodified': ({'params_filled': {}, 'layers_filled': {}, 'leg_pins_filled': None, 'modified': False,
-                                 'changed_keys': [], 'flux_design_sha256': same}, IND, 'exact'),
-            'old, modified in Flux': ({'params_filled': {'inner_diameter': 185.0}, 'layers_filled': {},
-                                       'leg_pins_filled': None, 'modified': True, 'changed_keys': ['inner_diameter'],
-                                       'flux_design_sha256': pm.design_digest(wide, lib)[0]}, wide, 'differs'),
-            'old, bogus recorded digest': ({'params_filled': {}, 'layers_filled': {}, 'flux_design_sha256': '1' * 64,
-                                            'modified': False}, IND, 'exact'),
-            'new, unmodified': ({'given': {'parameters': IND['parameters']}, 'flux_design_sha256': same}, IND, 'exact'),
-            'new, modified': ({'given': {'parameters': IND['parameters']}, 'changed_keys': ['inner_diameter'],
-                               'flux_design_sha256': pm.design_digest(wide, lib)[0]}, wide, 'differs'),
-            'new, no modified / changed_keys': ({'flux_design_sha256': pm.design_digest(wide, lib)[0]}, wide, 'differs'),
-        }
-        for case, (extra, design, want) in records.items():
+        for case, extra in {'old': {'params_filled': {'inner_diameter': 185.0}, 'modified': True,
+                                    'changed_keys': ['inner_diameter'], 'flux_design_sha256': '1' * 64},
+                            'new': {'given': {'parameters': IND['parameters']}, 'flux_design_sha256': '2' * 64}}.items():
             with self.subTest(case=case):
-                hand = dict(extra, realized_design_sha256=rd['sha256'])
-                (blk, rows), qq = self._imp('L_TANK', 3, ['L1', 'L2', 'CTAP'], design=dict(design, ds_handoff=hand))
-                self.assertEqual(blk['geometry_match'], want)
-                if want == 'differs':
-                    self.assertTrue(any('inner_diameter' in d for d in blk['differences']))
-                    self.assertTrue(pm.problems(qq, 'L_TANK', kind='em'))
-                else:
-                    self.assertEqual(pm.problems(qq, 'L_TANK', kind='em'), [])
+                (blk, rows), qq = self._imp('L_TANK', 3, ['L1', 'L2', 'CTAP'], design=dict(wide, ds_handoff=extra))
+                self.assertEqual(blk['geometry_match'], 'exact')
+                self.assertEqual(pm.problems(qq, 'L_TANK', kind='em'), [])
 
     def test_without_metadata_user_declared(self):
         """Without EM metadata the user declares ports and reference; the import is usable
@@ -386,16 +376,44 @@ class ImportRules(unittest.TestCase):
             blk, _ = pe.import_snp(q, self.path, 'L_TANK', snp, StubLib(IND), cand)
         self.assertEqual(blk['geometry_match'], 'exact')
 
-    def test_missing_layer_information_is_unverified(self):
-        """The candidate names metals the realized design does not: unverified (warning), confirmable."""
-        (blk, _), q = self._imp('L_TANK', 3, ['L1', 'L2', 'CTAP'], design=dict(IND, layers={'body': 'METAL6'}))
-        self.assertEqual(blk['geometry_match'], 'unverified')
-        self.assertTrue(pm.problems(q, 'L_TANK', kind='em'))
-        pe.accept_em(q, 'L_TANK')
-        self.assertEqual(pm.problems(q, 'L_TANK', kind='em'), [])
-        sel = dict(IND, layers={'body': 'METAL6'})
-        (blk, _), _ = self._imp('L_TANK', 3, ['L1', 'L2', 'CTAP'], design=sel, selected=sel)
-        self.assertEqual(blk['geometry_match'], 'exact')
+    def test_file_port_names_map_roles(self):
+        """Without Flux metadata DS reads the Touchstone's port names (comment lines, an EMX command line in the file
+        or beside it, an EMX log header) and maps them to P / N / CT; a declaration that contradicts the file is
+        refused, and a file that says nothing needs a declaration (no P, N, CT default)."""
+        snp = self.tmp / 'emx.s3p'
+        f, s3 = synth_snp(snp, 3, [(0, 1, 1.0), (0, 2, 0.5)])
+        # EMX --include-command-line: ports sorted by name -> CT, N, P
+        mt.write_touchstone(snp, f, s3, comments=[
+            'Touchstone simulation data from EMX version 5.7',
+            '/opt/emx/emx cell.gds L_TANK x.proc --cadence-pins=1 --port=P=L1 --port=N=L2 --port=CT=CTAP '
+            '-p G1=GND_PGS -p G2=GND_RING -i P -i N -i CT --format=touchstone --s-file=emx.s3p 1e8 2e10'])
+        found = pe.touchstone_ports(snp)
+        self.assertEqual(found['names'], ['CT', 'N', 'P'])
+        self.assertEqual(found['grounded'], ['GND_PGS', 'GND_RING'])
+        self.assertEqual(pe.file_roles(found, ['P', 'N', 'CT']), ['CT', 'N', 'P'])
+        q = copy.deepcopy(self.p)
+        with self._rd(q, 'L_TANK', IND):
+            blk, rows = pe.import_snp(q, self.path, 'L_TANK', snp, None, None, ports=None, reference='stack_bottom')
+        self.assertEqual(blk['port_roles'], ['CT', 'N', 'P'])
+        self.assertTrue(any('file port order' in r['message'] for r in rows))
+        with self._rd(q, 'L_TANK', IND), self.assertRaisesRegex(pm.ModelError, 'do not match the file port order'):
+            pe.import_snp(copy.deepcopy(self.p), self.path, 'L_TANK', snp, None, None, ports='P,N,CT',
+                          reference='stack_bottom')
+        # numbered comment lines; pin labels as names
+        mt.write_touchstone(snp, f, s3, comments=['Port 1 = L2', 'Port 2 = CTAP', 'Port 3 = L1'])
+        self.assertEqual(pe.file_roles(pe.touchstone_ports(snp), ['P', 'N', 'CT']), ['N', 'CT', 'P'])
+        # names that do not say the role (P1 P2 P3 from an EMX log beside the file): order shown, no roles
+        mt.write_touchstone(snp, f, s3, comments=['Touchstone simulation data from EMX version 5.7'])
+        (self.tmp / 'emx.log').write_text('Frequency 1.000000e+08:\n   P1   P2   P3\n P1 1 2 3\n')
+        found = pe.touchstone_ports(snp)
+        self.assertEqual((found['names'], pe.file_roles(found, ['P', 'N', 'CT'])), (['P1', 'P2', 'P3'], None))
+        with self._rd(q, 'L_TANK', IND), self.assertRaisesRegex(pm.ModelError, 'no Flux metadata: ports -'):
+            pe.import_snp(copy.deepcopy(self.p), self.path, 'L_TANK', snp, None, None, ports=None,
+                          reference='stack_bottom')
+        # the run script beside the file gives the labels: P1=L1 ...
+        (self.tmp / 'run_emx.sh').write_text('emx a.gds C x.proc -p P1=L1 -p P2=L2 -p P3=CTAP --s-file=emx.s3p 1e9\n')
+        self.assertEqual(pe.file_roles(pe.touchstone_ports(snp), ['P', 'N', 'CT']), ['P', 'N', 'CT'])
+        self.assertIsNone(pe.touchstone_ports(self.tmp / 'missing.s3p'))
 
     def test_empty_touchstone_refused(self):
         snp = self.tmp / 'e.s3p'

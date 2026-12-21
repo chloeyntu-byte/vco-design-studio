@@ -108,7 +108,9 @@ def build_parser():
     c = cmd('project-edit', 'edit an existing project: parameters/registers (--set), instance overrides (--override), simulation settings (--simulation)')
     c.add_argument('project')
     c.add_argument('--output', required=True)
-    c.add_argument('--set', action='append', default=[], metavar='KEY=VALUE')
+    c.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
+                   help='same keys as `launch project --set`, e.g. --set tail_r=on --set tail_r.r_lsb_ohm=12 '
+                        '--set tail_r=off')
     c.add_argument('--override', action='append', default=[], metavar='SUBCKT/INST:PARAM=VALUE',
                    help="instance override, e.g. --override CT_R3U_main/R0:l=3e-4 (absolute value, applied after scaling)")
     c.add_argument('--simulation', action='append', default=[], metavar='KEY=VALUE', help='e.g. --simulation harmonics=21 --simulation tstab_ns=90')
@@ -118,7 +120,7 @@ def build_parser():
     c.add_argument('--binding', help='binding JSON path, or a registered PDK id / alias (launch pdk list)')
     c.add_argument('--spec', help='spec JSON: inherit pdk/vdd/temp/center frequency/bits')
     c.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
-                   help='override parameters.KEY, registers.NAME.bits/value, bank_style, capacitor, switch_device, naming or magnetics.<M>.structure|mode|params.<p>|legs.<p>|pgs.<k>|ring.<k> (docs/PASSIVE.md), e.g. --set L_scale=1.2 --set main.bits=5 --set bank_style=scaled')
+                   help='override parameters.KEY, registers.NAME.bits/value, tail_r=on|off|{...} / tail_r.<field>, bank_style, capacitor, switch_device, naming or magnetics.<M>.structure|mode|params.<p>|legs.<p>|pgs.<k>|ring.<k> (docs/PASSIVE.md), e.g. --set L_scale=1.2 --set main.bits=5 --set bank_style=scaled')
     c.add_argument('--output', required=True)
     c = cmd('generate', 'generate netlist/testbench/manifest for a project into a NEW directory')
     c.add_argument('project')
@@ -283,6 +285,18 @@ def _set_overrides(project, items):
                 project.pop(key, None)
             else:
                 project[key] = parsed
+            continue
+        if key == 'tail_r' or key.startswith('tail_r.'):
+            # switched tail-resistor array (docs/SCHEMATIC.md "Tail resistor array"): tail_r=on|off|{json},
+            # tail_r.<field>=value; off also drops array_scaling.tail_array
+            from . import tailres
+            try:
+                if key == 'tail_r':
+                    tailres.set_option(project, parsed)
+                else:
+                    tailres.set_field(project, key[len('tail_r.'):], parsed)
+            except ValueError as exc:
+                raise InvalidRequest(str(exc))
             continue
         if key == 'magnetics' or key.startswith('magnetics.'):
             # magnetic structure selection (docs/PASSIVE.md): magnetics.<M>.structure / mode / params|legs|pgs|ring.<k>

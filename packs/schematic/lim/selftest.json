@@ -7,11 +7,11 @@
    "variant": "inverse_f",
    "binding": "demo_a",
    "expect": {
-    "graph_hash": "2c1bca5cad316520f18f3b32d06a2a3ed2d902f3f8b806fd4d52952b6760c2df",
-    "physical_identity": "9d8b710b2d74950560fbf9666c7084bf8f25833f7ba017713f44720f6297b1cb",
+    "graph_hash": "8537efd304d4f62201240765ebb9b695e3a02a70b1f40c287b6d2dbdc229678d",
+    "physical_identity": "43ced9175d08567e38bcf52f9587a6ec215efea9fffee8db38a87413c0d61c5a",
     "netlist_sha256": {
-     "circuit.scs": "10e4ceda417d46905302ec34d8d1aea8ffe21d0bd956267aa39a5a44f52908ff",
-     "tb.scs": "88df8d6427f3ceaaaf41ec717ee2959763f0332f6676a1c31b8f761a16e719e7"
+     "circuit.scs": "369a2a4a983fbfd886738e5117d12311e886b823a17698877815c2749fe5e5f6",
+     "tb.scs": "4c5621076dfbd979ca7916e4dee6bd7ab2d7ff93c1efbe127ecddc2ed2bd42c9"
     }
    }
   }

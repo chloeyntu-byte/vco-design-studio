@@ -136,6 +136,12 @@ class ArrayPanel:
         self._show_rows({})
         self.schedule()
 
+    def drop_module(self, module):
+        """Forget the sizing edits of one module (the tail array when tail_r is switched off)."""
+        for key in [k for k in self.edits if k[0] == module]:
+            self.edits.pop(key, None)
+        self.schedule()
+
     def cancel_refresh(self):
         if self.pending is not None:
             self.app.root.after_cancel(self.pending)
@@ -151,6 +157,8 @@ class ArrayPanel:
         if include_scaling and self.edits:
             edits = {}
             for (module, slot), (param, value, second) in self.edits.items():
+                if module == tailres.MODULE and not project.get('tail_r'):
+                    continue            # no tail array: stale tail sizing never reaches the project
                 setting = {'param': param, 'value': value} if param else {}
                 if second:
                     setting['second'] = {'param': second}

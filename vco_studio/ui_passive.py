@@ -1,13 +1,14 @@
 """Studio dialog "Passive structures" (docs/PASSIVE.md): choose the Flux structure of every magnetic cell of the current VCO structure.
 
 One tab per magnet (L_TANK, L_TAIL, L_XFMR, L_HEAD): class (fixed by the graph), structure (registered Flux structures
-of that class), size mode, the parameter form generated from the Flux catalog (enum = combobox, bool = check,
-number = spinbox with min / max / step; groups coil body / legs / centre tap / PGS / GND ring; a field whose ``applies`` /
-``enabled_when`` condition does not hold is disabled), the port layout of the legs, live offline validation with the
-Flux reason codes, reset to the stock magnet, and an outline sketch (``flux_api.sketch`` when Flux has it, else the
-symbol-shape outline of :func:`outline`). OK / Apply write ``magnetics`` into the Studio project (only values that
-differ from the stock magnet) and mark the design changed; Cancel discards. Without Flux the dialog says
-``Flux structure library not found`` and the pack's default magnets stay.
+of that class), the port layout of the legs (leg direction / terminal side), the PGS shield and GND ring switches, the
+centre taps the topology sets (read-only) and the cell's ports and roles: only what changes the magnet cell's symbol
+and pin count. Sizes (turns, widths, diameters, metals), size modes and footprint fitting are Flux's job and are not
+edited here; the hand-off package to Flux carries no geometry. Live offline validation with the Flux reason codes,
+reset to the stock magnet, and an outline sketch of the structure at its default size (``flux_api.sketch`` when Flux
+has it, else the symbol-shape outline of :func:`outline`). OK / Apply write ``magnetics`` into the Studio project
+(only values that differ from the stock magnet) and mark the design changed; Cancel discards. Without Flux the dialog
+says ``Flux structure library not found`` and the pack's default magnets stay.
 """
 from __future__ import annotations
 
@@ -18,10 +19,6 @@ from tkinter import ttk
 
 from . import fieldwork_tk as fw
 
-GROUP_TITLES = {'body': 'Coil body', 'legs': 'Legs (side / position / gap)', 'tap': 'Centre tap', 'pgs': 'PGS shield',
-                'ring': 'GND ring', 'advanced': 'Advanced'}
-MODE_LABELS = {'footprint': 'Fit the stock footprint (footprint)', 'mean_diameter': 'Keep the mean diameter (mean_diameter)',
-               'exact': 'Given parameters (exact)'}
 CLASS_LABELS = {'inductor': 'Inductor (P / N / CT)', 'transformer': 'Transformer (P1 P2 / S1 S2 / PCT SCT)'}
 _S = fw.SERIES          # dark plot palette of the kit (cyan, yellow, magenta, green, violet, orange, blue, light grey)
 PORT_COLOR = {'P': _S[2], 'N': _S[0], 'CT': _S[4], 'P1': _S[2], 'P2': _S[5], 'PCT': _S[4],
@@ -147,10 +144,12 @@ class PassiveDialog:
         self.app = app
         self.top = tk.Toplevel(app.root)
         self.top.title('VCO Design Studio — Passive structures')
-        self.top.geometry('1180x900')
+        self.top.geometry('1080x860')
+        self.top.minsize(860, 560)
         self.top.transient(app.root)
         from .ui_widgets import dialog_header
-        dialog_header(self.top, 'Passive structures', 'Flux structure, geometry and pre-simulation model of each magnet').pack(fill='x')
+        dialog_header(self.top, 'Passive structures', 'Flux structure, shield / ring, leg side and ports of each '
+                      'magnet; sizes are set in Flux').pack(fill='x')
         self.family, self.variant = app.family_id, app.variant_id.get()
         self.naming = app.extra_project.get('naming', 'v2')
         self.entries = copy.deepcopy(app.extra_project.get('magnetics') or {})
@@ -163,13 +162,13 @@ class PassiveDialog:
         frame = ttk.Frame(self.top, padding=16)
         frame.pack(fill='both', expand=True)
         self.status = tk.StringVar()
-        ttk.Label(frame, textvariable=self.status, style='Dim.TLabel', wraplength=1100).pack(anchor='w')
+        ttk.Label(frame, textvariable=self.status, style='Dim.TLabel', wraplength=1000).pack(anchor='w')
         bar = ttk.Frame(frame)
         bar.pack(side='bottom', fill='x', pady=(8, 0))
         self.notebook = ttk.Notebook(frame)
         self.notebook.pack(fill='both', expand=True, pady=8)
         self.summary = tk.StringVar()
-        ttk.Label(bar, textvariable=self.summary, style='Dim.TLabel', wraplength=820).pack(side='left')
+        ttk.Label(bar, textvariable=self.summary, style='Dim.TLabel', wraplength=720).pack(side='left')
         ttk.Button(bar, text='Cancel', command=self.cancel).pack(side='right')
         self.apply_button = ttk.Button(bar, text='Apply', command=self.apply)
         self.apply_button.pack(side='right', padx=4)
@@ -266,16 +265,17 @@ class PassiveDialog:
         return passive_select.stock(self.family, self.variant, m['name'], m['class'], self.lib)
 
     def _entry(self, m):
+        from . import passive_select
         e = self.entries.get(m['name'])
         if not e:
             e = {'class': m['class'], 'structure': self._stock(m)['structure']}
-        return dict(e, **{'class': m['class']})
+        return dict(passive_select.strip_geometry(e)[0], **{'class': m['class']})
 
     def _build_tab(self, m):
         tab = ttk.Frame(self.notebook, padding=8)
         self.notebook.add(tab, text='%s · %s' % (m['name'], 'inductor' if m['class'] == 'inductor' else 'transformer'))
         st = self._stock(m)
-        t = {'magnet': m, 'frame': tab, 'vars': {}, 'rows': {}, 'labels': {}}
+        t = {'magnet': m, 'frame': tab, 'vars': {}, 'rows': {}, 'labels': {}, 'widgets': {}}
         self.tabs[m['name']] = t
         head = ttk.Frame(tab)
         head.pack(fill='x')
@@ -289,42 +289,32 @@ class PassiveDialog:
         box.grid(row=1, column=1, sticky='w', padx=8)
         box.bind('<<ComboboxSelected>>', lambda e, n=m['name']: self._structure_changed(n))
         t['structure_box'] = box
-        t['title'] = tk.StringVar()
-        ttk.Label(head, textvariable=t['title'], style='Dim.TLabel').grid(row=1, column=2, sticky='w')
-        ttk.Label(head, text='Size mode').grid(row=2, column=0, sticky='w')
-        t['mode'] = tk.StringVar(value=MODE_LABELS[self._entry(m).get('mode', 'footprint')])
-        mb = ttk.Combobox(head, textvariable=t['mode'], values=list(MODE_LABELS.values()), state='readonly', width=28)
-        mb.grid(row=2, column=1, sticky='w', padx=8)
-        mb.bind('<<ComboboxSelected>>', lambda e: self.schedule_check())
         ttk.Button(head, text='Reset to default', command=lambda n=m['name']: self.reset(n),
-                   style='Ghost.TButton').grid(row=1, column=3, padx=8)
+                   style='Ghost.TButton').grid(row=1, column=2, padx=8)
+        t['title'] = tk.StringVar()
+        ttk.Label(head, textvariable=t['title'], style='Dim.TLabel', wraplength=640).grid(
+            row=2, column=1, columnspan=2, sticky='w', padx=8)
         ttk.Label(head, text='Default: %s (%s)' % (st['structure'], st['source']), style='Dim.TLabel').grid(
-            row=2, column=2, columnspan=2, sticky='w')
+            row=3, column=1, columnspan=2, sticky='w', padx=8)
+        ttk.Label(head, text='Sizes (turns, widths, diameter, metals) are set in Flux: this dialog keeps what changes the '
+                             'cell symbol and its pins.', foreground=fw.WARN, wraplength=900).grid(
+            row=4, column=0, columnspan=3, sticky='w', pady=(4, 0))
         model_box = ttk.Frame(tab)
         model_box.pack(side='bottom', fill='x')
-        body = ttk.Panedwindow(tab, orient='horizontal')
+        body = ttk.Frame(tab)
         body.pack(fill='both', expand=True, pady=(8, 0))
+        body.columnconfigure(0, weight=1)
         left = ttk.Frame(body)
-        right = ttk.Frame(body, width=380)
-        body.add(left, weight=1)
-        body.add(right, weight=0)
-        canvas = tk.Canvas(left, highlightthickness=0, background=fw.BG)
-        scroll = ttk.Scrollbar(left, command=canvas.yview)
-        scroll.pack(side='right', fill='y')
-        canvas.pack(side='left', fill='both', expand=True)
-        canvas.configure(yscrollcommand=scroll.set)
-        inner = ttk.Frame(canvas)
-        win = canvas.create_window((0, 0), window=inner, anchor='nw')
-        inner.bind('<Configure>', lambda e, c=canvas: c.configure(scrollregion=c.bbox('all')))
-        canvas.bind('<Configure>', lambda e, c=canvas, w=win: c.itemconfigure(w, width=e.width))
-        t['form'] = inner
-        t['sketch'] = tk.Canvas(right, width=370, height=330, bg=fw.tk_plot_colors()['bg'], highlightthickness=1,
+        left.grid(row=0, column=0, sticky='nsew')
+        right = ttk.Frame(body)
+        right.grid(row=0, column=1, sticky='ns', padx=(12, 0))
+        t['form'] = left
+        t['sketch'] = tk.Canvas(right, width=280, height=220, bg=fw.tk_plot_colors()['bg'], highlightthickness=1,
                                 highlightbackground=fw.LINE)
         t['sketch'].pack(fill='x')
         t['sketch_note'] = tk.StringVar()
-        ttk.Label(right, textvariable=t['sketch_note'], style='Dim.TLabel', wraplength=360).pack(anchor='w', pady=(4, 0))
-        t['messages'] = tk.Text(right, height=14, width=48, wrap='word', font='TkDefaultFont', padx=8, pady=4)
-        t['messages'].pack(fill='both', expand=True, pady=(4, 0))
+        ttk.Label(right, textvariable=t['sketch_note'], style='Dim.TLabel', wraplength=300).pack(anchor='w', pady=(4, 0))
+        t['messages'] = tk.Text(left, height=6, width=60, wrap='word', font='TkDefaultFont', padx=8, pady=4)
         t['messages'].tag_configure('error', foreground=fw.ERR)
         t['messages'].tag_configure('warning', foreground=fw.WARN)
         t['messages'].tag_configure('ok', foreground=fw.OK)
@@ -343,8 +333,11 @@ class PassiveDialog:
         from . import passive_select
         t = self.tabs[name]
         for w in t['form'].winfo_children():
-            w.destroy()
+            if w is not t['messages']:
+                w.destroy()
+        t['messages'].pack_forget()
         t['vars'], t['rows'], t['labels'], t['widgets'] = {}, {}, {}, {}
+        t.pop('layout', None)
         structure = t['structure'].get()
         t['taps'] = passive_select.tap_policy(self.family, self.variant, name, self.lib)
         t['tap_switches'] = {passive_select._tap_switch(self.lib, structure, p) for p in t['taps']} - {None}
@@ -358,75 +351,71 @@ class PassiveDialog:
             entry = {'class': entry['class'], 'structure': structure}
         values = passive_select.flux_design(self.family, self.variant, name, entry, self.lib)['parameters']
         t['base'] = self._base(name, structure)
-        groups = passive_select.form(self.lib, structure)
+        # leg direction / terminal side: the registry port layouts of the structure
         layouts = self.lib.port_layouts(structure)
-        titles = dict(self.lib.form_groups()) if hasattr(self.lib, 'form_groups') else GROUP_TITLES
-        order = [g for g, _ in self.lib.form_groups()] if hasattr(self.lib, 'form_groups') else list(GROUP_TITLES)
-        for g in order + [g for g in passive_select.GROUPS if g not in order]:
-            rows = groups.get(g) or []
-            if not rows and not (g == 'legs' and layouts):
-                continue
-            lf = ttk.LabelFrame(t['form'], text=titles.get(g) or GROUP_TITLES.get(g, g), padding=8)
+        if layouts:
+            lf = ttk.LabelFrame(t['form'], text='Legs (direction / terminal side)', padding=8)
             lf.pack(fill='x', pady=4)
-            r0 = 0
-            if g == 'legs' and layouts:
-                ttk.Label(lf, text='Port layout (side / order)').grid(row=0, column=0, sticky='w')
-                cur = passive_select.layout_of(self.lib, structure, values)
-                lay_var = tk.StringVar(value=(entry.get('legs') or {}).get('layout') or (cur or {}).get('id') or '')
-                labels = [x['id'] for x in layouts]
-                feasible = passive_select.feasible_layout_ids(self.lib, self.family, self.variant, name, structure)
-                if feasible is not None:
-                    # Flux feasible_layouts: only the layouts that keep the Active legs (set not null)
-                    labels = [x for x in labels if x in feasible]
-                cb = ttk.Combobox(lf, textvariable=lay_var, values=labels, state='readonly', width=30)
-                cb.grid(row=0, column=1, sticky='w', padx=4)
-                cb.bind('<<ComboboxSelected>>', lambda e, n=name: self._layout_changed(n))
-                t['layout'] = lay_var
-                t['layout_default'] = (cur or {}).get('id')
-                t['layout_text'] = tk.StringVar(value=self._layout_text(structure, lay_var.get()))
-                ttk.Label(lf, textvariable=t['layout_text'], style='Dim.TLabel', wraplength=520).grid(
-                    row=1, column=0, columnspan=3, sticky='w')
-                r0 = 2
-            if g == 'tap':
-                # the DS structure decides the centre taps (read-only); tap geometry is editable when there is one
-                sup = passive_select.tap_support(self.lib, structure, t['taps'])
-                cond = ('; condition: ' + passive_select.condition_text(sup['condition'])) if sup.get('condition') else ''
-                if cond and sup.get('info'):
-                    cond += ' (also: %s)' % passive_select.info_text(sup['info'])
-                if sup.get('undetermined'):
-                    cond = '; Flux could not decide (%s): the structure is allowed, please confirm' % sup.get('reason')
-                t['tap_label'] = ttk.Label(lf, text='Centre taps: ' + passive_select.tap_text(t['taps'])
-                                           + ' (fixed by the circuit topology)' + cond,
-                                           wraplength=560, style='Dim.TLabel')
-                t['tap_label'].grid(row=0, column=0, columnspan=3, sticky='w')
-                r0 = 1
-                need = [q for q, x in t['taps'].items() if x['on']]
-                if len(need) > 1 and hasattr(self.lib, 'tap_offsets') and not sup.get('condition'):
-                    # the stacked PCT+SCT offset lower bound (coupling_gap >= g_min) is a ~20 s Flux bisection: on demand
-                    t['gmin'] = tk.StringVar(value='')
-                    ttk.Button(lf, text='Compute tap lower bound g_min (about 20 s)',
-                               command=lambda n=name, st=structure, nd=need: self._tap_offsets(n, st, nd)).grid(
-                        row=1, column=0, sticky='w', pady=4)
-                    ttk.Label(lf, textvariable=t['gmin'], foreground=fw.WARN, wraplength=420).grid(
-                        row=1, column=1, columnspan=2, sticky='w')
-                    r0 = 2
-            for i, row in enumerate(rows):
-                self._field(name, lf, r0 + i, row, values.get(row['name']))
-        self._update_enabled(name)
+            ttk.Label(lf, text='Port layout').grid(row=0, column=0, sticky='w')
+            cur = passive_select.layout_of(self.lib, structure, values)
+            lay_var = tk.StringVar(value=(entry.get('legs') or {}).get('layout') or (cur or {}).get('id') or '')
+            labels = [x['id'] for x in layouts]
+            feasible = passive_select.feasible_layout_ids(self.lib, self.family, self.variant, name, structure)
+            if feasible is not None:
+                # Flux feasible_layouts: only the layouts that keep the Active legs (set not null)
+                labels = [x for x in labels if x in feasible]
+            cb = ttk.Combobox(lf, textvariable=lay_var, values=labels, state='readonly', width=30)
+            cb.grid(row=0, column=1, sticky='w', padx=4)
+            cb.bind('<<ComboboxSelected>>', lambda e, n=name: self._layout_changed(n))
+            t['layout'] = lay_var
+            t['layout_default'] = (cur or {}).get('id')
+            t['layout_text'] = tk.StringVar(value=self._layout_text(structure, lay_var.get()))
+            ttk.Label(lf, textvariable=t['layout_text'], style='Dim.TLabel', wraplength=560).grid(
+                row=1, column=0, columnspan=3, sticky='w')
+        # PGS shield / GND ring switches (they add or remove the cell's GND pin)
+        groups = passive_select.form(self.lib, structure)
+        sw = ttk.LabelFrame(t['form'], text='Shield and ground ring', padding=8)
+        sw.pack(fill='x', pady=4)
+        r = 0
+        for grp, label in (('pgs', 'PGS shield'), ('ring', 'GND ring')):
+            for row in groups.get(grp) or []:
+                if row.get('store') != grp or row.get('key') not in passive_select.TOPOLOGY_KEYS[grp]:
+                    continue
+                self._field(name, sw, r, row, values.get(row['name']), prefix=label)
+                r += 1
+        if not r:
+            ttk.Label(sw, text='This structure has no PGS / GND ring switch', style='Dim.TLabel').grid(row=0, column=0, sticky='w')
+        # centre taps (topology) and the ports / roles of the cell (read-only)
+        pf = ttk.LabelFrame(t['form'], text='Centre taps and ports', padding=8)
+        pf.pack(fill='x', pady=4)
+        sup = passive_select.tap_support(self.lib, structure, t['taps'])
+        cond = ('; condition: ' + passive_select.condition_text(sup['condition'])) if sup.get('condition') else ''
+        if sup.get('undetermined'):
+            cond = '; Flux could not decide (%s): the structure is allowed, please confirm' % sup.get('reason')
+        t['tap_label'] = ttk.Label(pf, text='Centre taps: ' + passive_select.tap_text(t['taps'])
+                                   + ' (fixed by the circuit topology)' + cond, wraplength=600, style='Dim.TLabel')
+        t['tap_label'].grid(row=0, column=0, sticky='w')
+        t['ports_text'] = tk.StringVar()
+        ttk.Label(pf, textvariable=t['ports_text'], wraplength=600).grid(row=1, column=0, sticky='w', pady=(4, 0))
+        t['messages'].pack(in_=t['form'], fill='both', expand=True, pady=(4, 0))
+        self._update_ports(name)
 
-    def _tap_offsets(self, name, structure, need):
-        """Flux tap_capability with offsets for one structure (the dialog's g_min button)."""
-        from . import passive_select
+    def _update_ports(self, name):
+        """Ports and roles of the magnet cell (the EM import maps a Touchstone to these roles)."""
+        from . import passive_em, passive_model as pm
         t = self.tabs[name]
-        t['gmin'].set('Computing…')
-        self.top.update_idletasks()
+        m = t['magnet']
+        roles = pm.MAIN_LEGS[m['class']] + [p for p, r in (t.get('taps') or {}).items() if r.get('on')]
+        pins = {'inductor': {'P': 'L1', 'N': 'L2', 'CT': 'CTAP'}}.get(m['class'], {})
         try:
-            case = self.lib.tap_offsets(structure, need) or {}
-            cond = case.get('condition')
-            t['gmin'].set(('Required lower bound: ' + passive_select.condition_text(cond)) if cond else
-                          ('No lower-bound condition (%s)' % (', '.join(case.get('codes') or []) or case.get('reason') or '-')))
-        except Exception as exc:  # noqa: BLE001 - shown
-            t['gmin'].set('Failed: %s' % exc)
+            vals = self.values(name)
+        except ValueError:
+            vals = {}
+        ground = any(vals.get(k, True) for k in ('pgs_enabled', 'ring_enabled') if k in vals) if vals else True
+        t['ports_text'].set('Ports (role = layout pin): %s; GND pin %s (GND_PGS / GND_RING are ground pins, not EM '
+                            'ports)' % (', '.join('%s = %s' % (r, pins.get(r, r)) for r in roles),
+                                        'present (to VSS)' if ground else 'none'))
+        return roles
 
     def _layout_text(self, structure, lay_id):
         row = next((x for x in self.lib.port_layouts(structure) if x['id'] == lay_id), None)
@@ -440,39 +429,22 @@ class PassiveDialog:
             txt += ' (sets %s)' % ', '.join('%s=%s' % kv for kv in row['set'].items())
         return txt
 
-    def _field(self, name, parent, r, row, value):
+    def _field(self, name, parent, r, row, value, prefix=''):
+        """One switch of the form (a bool check box; another type shows a read-only value)."""
         t = self.tabs[name]
-        label = row.get('label') or row.get('label_zh') or row['name']
-        unit = row.get('unit')
-        text = '%s%s' % (label, ' / %s' % unit if unit and unit not in ('turns',) else '')
-        lab = ttk.Label(parent, text=text)
+        label = row.get('label') or row['name']
+        lab = ttk.Label(parent, text=('%s: %s' % (prefix, label)) if prefix else label)
         lab.grid(row=r, column=0, sticky='w', pady=2)
-        typ = row.get('type')
-        if typ == 'bool':
+        if row.get('type') == 'bool':
             var = tk.BooleanVar(value=bool(value))
             w = ttk.Checkbutton(parent, variable=var)
-        elif typ == 'enum':
-            var = tk.StringVar(value='' if value is None else str(value))
-            shown = [str(o) for o in row.get('options') or []]
-            w = ttk.Combobox(parent, textvariable=var, values=shown, state='readonly', width=26)
-        elif typ in ('float', 'int'):
-            var = tk.StringVar(value='' if value is None else ('%g' % value if isinstance(value, (int, float)) else str(value)))
-            kw = {}
-            if row.get('min') is not None and row.get('max') is not None:
-                kw = dict(from_=row['min'], to=row['max'], increment=row.get('step') or (1 if typ == 'int' else 0.1))
-            w = ttk.Spinbox(parent, textvariable=var, width=12, **kw)
         else:
             var = tk.StringVar(value='' if value is None else str(value))
-            w = ttk.Entry(parent, textvariable=var, width=14)
+            w = ttk.Combobox(parent, textvariable=var, values=[str(o) for o in row.get('options') or []],
+                             state='readonly', width=16)
         w.grid(row=r, column=1, sticky='w', padx=4)
-        rng = ''
-        if row.get('min') is not None and row.get('max') is not None:
-            rng = '[%g, %g]' % (row['min'], row['max'])
-        if row.get('optional'):
-            rng += ' optional'
-        ttk.Label(parent, text=row['name'] + ('  ' + rng if rng else ''), style='Dim.TLabel').grid(
-            row=r, column=2, sticky='w')
-        tip = row.get('help') or row.get('help_zh')
+        ttk.Label(parent, text=row['name'], style='Dim.TLabel').grid(row=r, column=2, sticky='w')
+        tip = row.get('help')
         if tip:
             from .ui_widgets import Tooltip as _Tooltip
             _Tooltip(lab, lambda tip=tip: tip)
@@ -484,57 +456,43 @@ class PassiveDialog:
 
     # ------------------------------------------------------------------ values
     def _value(self, row, var):
-        from . import passive_select
         raw = var.get()
-        typ = row.get('type')
-        if typ == 'bool':
+        if row.get('type') == 'bool':
             return bool(raw)
-        if typ in ('float', 'int'):
-            # as Flux check() reads it ("2" -> 2, '' -> null); a non-number stays a string and check() reports it
-            return passive_select.normalize_value(str(raw).strip(), typ)
-        if typ == 'enum' and isinstance(raw, str):
-            raw = raw.split(' · ')[0]          # tolerate an "<option> · <label>" display form
         return raw if raw != '' else None
 
     def values(self, name):
-        """Current full design values of a tab (invalid numbers raise ValueError)."""
+        """Full design values of a tab: the structure's default design with the selected switches and layout."""
+        from . import passive_select
         t = self.tabs[name]
-        out = {}
+        out = dict(t.get('base') or {})
+        if t.get('layout') is not None and t['layout'].get():
+            row = next((x for x in self.lib.port_layouts(t['structure'].get()) if x['id'] == t['layout'].get()), {})
+            out.update(row.get('set') or {})
         for pname, var in t['vars'].items():
             out[pname] = self._value(t['rows'][pname], var)
+        for sw in t.get('tap_switches', ()):
+            port = next((p for p in t['taps'] if passive_select._tap_switch(self.lib, t['structure'].get(), p) == sw), None)
+            if port and sw in out:
+                out[sw] = bool(t['taps'][port]['on'])
         return out
 
     def collect(self, name):
-        """The tab's ``magnetics`` entry: structure, mode and the values that differ from the stock magnet."""
+        """The tab's ``magnetics`` entry: structure, port layout and the switches that differ from the stock magnet."""
         from . import passive_select
         t = self.tabs[name]
         m = t['magnet']
         structure = t['structure'].get()
-        mode = next(k for k, v in MODE_LABELS.items() if v == t['mode'].get())
-        entry = {'class': m['class'], 'structure': structure, 'mode': mode, 'params': {}, 'legs': {}, 'pgs': {}, 'ring': {}}
+        entry = {'class': m['class'], 'structure': structure, 'legs': {}, 'pgs': {}, 'ring': {}}
         base = t['base']
-        vals = self.values(name)
         if t.get('layout') is not None and t['layout'].get() and t['layout'].get() != t.get('layout_default'):
             entry['legs']['layout'] = t['layout'].get()
-            row = next((x for x in self.lib.port_layouts(structure) if x['id'] == t['layout'].get()), {})
-            for k in (row.get('set') or {}):
-                vals.pop(k, None)          # the layout sets them
-        for pname, v in vals.items():
+        for pname, var in t['vars'].items():
             row = t['rows'][pname]
-            b = base.get(pname)
-            if pname in t.get('tap_switches', ()):
-                continue                                     # never stored: the structure decides
-            if v == b or (isinstance(v, (int, float)) and isinstance(b, (int, float)) and abs(v - b) < 1e-9):
+            v = self._value(row, var)
+            if v is None or v == base.get(pname):
                 continue
-            if v is None and b is None:
-                continue
-            # a hidden field keeps its value (never reset to the default; a legacy_implicit 1:1 keeps its turns): it
-            # is stored like any other value that differs from the stock magnet
             entry[row['store']][row['key']] = v
-        # metal roles set outside the form (magnetics.<M>.layers, CLI) are kept for the same structure
-        old = self.entries.get(name) or {}
-        if old.get('layers') and old.get('structure') == entry.get('structure'):
-            entry['layers'] = dict(old['layers'])
         return passive_select._clean(entry)
 
     def collect_all(self):
@@ -567,47 +525,21 @@ class PassiveDialog:
 
     def _layout_changed(self, name):
         t = self.tabs[name]
-        structure = t['structure'].get()
-        t['layout_text'].set(self._layout_text(structure, t['layout'].get()))
-        row = next((x for x in self.lib.port_layouts(structure) if x['id'] == t['layout'].get()), {})
-        for k, v in (row.get('set') or {}).items():
-            if k in t['vars']:
-                t['vars'][k].set(v)
+        t['layout_text'].set(self._layout_text(t['structure'].get(), t['layout'].get()))
         self.schedule_check()
 
     def _edited(self, name):
-        self._update_enabled(name)
+        self._update_ports(name)
         self.schedule_check()
 
-    def _update_enabled(self, name):
-        from . import passive_select
-        t = self.tabs[name]
-        try:
-            vals = self.values(name)
-        except ValueError:
-            return
-        any_tap = any(r['on'] for r in t.get('taps', {}).values())
-        for pname, w in t['widgets'].items():
-            on = passive_select.applies(t['rows'][pname], vals, self.lib.defaults(t['structure'].get()),
-                                        self.lib.types(t['structure'].get()))
-            if pname in t.get('tap_switches', ()):
-                on = False                                   # fixed by the topology
-            elif t['rows'][pname].get('group') == 'tap' and not any_tap:
-                on = False                                   # no tap: hidden, sent at its default
-            try:
-                w.configure(state=('readonly' if isinstance(w, ttk.Combobox) else 'normal') if on else 'disabled')
-            except tk.TclError:
-                pass
-
     def adopt_entry(self, name, entry):
-        """Adopt Flux geometry: show an adopted entry (structure, exact size mode, values, metals) in the tab."""
+        """Adopt Flux structure: show an adopted entry (structure, switches, port layout) in the tab."""
         t = self.tabs[name]
         if entry:
             self.entries[name] = copy.deepcopy(entry)
         else:
             self.entries.pop(name, None)
         t['structure'].set((entry or {}).get('structure') or self._stock(t['magnet'])['structure'])
-        t['mode'].set(MODE_LABELS[(entry or {}).get('mode', 'footprint')])
         self._build_form(name)
         self.schedule_check()
 
@@ -615,7 +547,6 @@ class PassiveDialog:
         t = self.tabs[name]
         self.entries.pop(name, None)
         t['structure'].set(self._stock(t['magnet'])['structure'])
-        t['mode'].set(MODE_LABELS['footprint'])
         self._build_form(name)
         self.schedule_check()
 
@@ -627,27 +558,20 @@ class PassiveDialog:
             self._after = None
 
     def validate(self):
-        """Offline Flux check of every tab; messages, field highlights and the sketch. Returns {magnet: result}."""
+        """Offline Flux check of every tab (the structure at its default size with the selected switches); messages
+        and the sketch. Returns {magnet: result}."""
         from . import passive_select
         self._stop()              # a direct call replaces the pending debounced one
         res = {}
         if self.lib is None:
             return res
-        sel, bad = {}, {}
-        for name in self.tabs:
-            try:
-                e = self.collect(name)
-                # the form's full values go to Flux (stock values included)
-                sel[name] = e
-            except ValueError as exc:
-                bad[name] = str(exc)
+        sel = {name: self.collect(name) for name in self.tabs}
         try:
             res = passive_select.check(self.family, self.variant, sel, self.lib, pdk=getattr(self, 'pdk', None)) if sel else {}
         except Exception as exc:  # noqa: BLE001 - shown in the dialog
             res = {n: {'ok': False, 'errors': [{'code': 'flux_failed', 'message': str(exc)}], 'warnings': []} for n in sel}
         for name, t in self.tabs.items():
-            r = res.get(name) or {'ok': False, 'errors': [{'code': 'invalid_number', 'message': bad.get(name, '')}],
-                                  'warnings': []}
+            r = res.get(name) or {'ok': False, 'errors': [], 'warnings': []}
             self._show(name, r)
             self._draw(name, r)
         for g in self.models.values():
@@ -663,14 +587,13 @@ class PassiveDialog:
         txt.delete('1.0', 'end')
         fields = set()
         if r.get('ok') and not r.get('warnings'):
-            txt.insert('end', 'Flux offline check passed (options, ranges, combination rules)\n', 'ok')
+            txt.insert('end', 'Flux offline check passed (structure, switches and port layout at the default size)\n', 'ok')
         elif r.get('ok'):
             txt.insert('end', 'Flux offline check passed, with notes:\n', 'ok')
         for kind in ('errors', 'warnings'):
             for e in r.get(kind) or []:
                 fields |= set(e.get('fields') or [])
-                line = '%s %s: %s' % ('✗' if kind == 'errors' else '!', e.get('code'),
-                                      e.get('message') or e.get('message_zh'))
+                line = '%s %s: %s' % ('✗' if kind == 'errors' else '!', e.get('code'), e.get('message'))
                 if e.get('reason') and e.get('reason') != e.get('message'):
                     line += '\n    ' + e['reason']
                 txt.insert('end', line + '\n', 'error' if kind == 'errors' else 'warning')
@@ -698,15 +621,12 @@ class PassiveDialog:
         sk = self.lib.sketch({'model': structure, 'parameters': vals}) if 'sketch' in self.lib.features else None
         if sk:
             prims = sketch_prims(sk)
-            t['sketch_note'].set('Flux sketch (%s)%s' % (structure, ': illustration on the nominal stack, not the real layers' if sk.get('nominal') else ''))
+            t['sketch_note'].set('Flux sketch of %s at its default size (illustration; the size is set in Flux)' % structure)
         if not prims:
             lay = passive_select.layout_of(self.lib, structure, vals)
             prims = outline(self.lib, structure, vals, lay)
-            why = ('Flux sketch not drawn (%s); ' % ', '.join(sorted({e.get('code') for e in sk.get('errors') or []}) or ['?'])
-                   if isinstance(sk, dict) else '')
-            t['sketch_note'].set('%soutline (%s, symbol shape scaled by the parameters, not the real geometry%s)'
-                                 % (why, self.lib.symbol_shape(structure) or structure,
-                                    '' if 'sketch' in self.lib.features else '; a real preview needs Flux sketch'))
+            t['sketch_note'].set('Outline of %s at its default size: leg sides and shield / ring only (the size is set '
+                                 'in Flux)' % (self.lib.symbol_shape(structure) or structure))
         render(c, prims)
 
     def _refresh_summary(self):

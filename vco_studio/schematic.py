@@ -1467,8 +1467,31 @@ def cell_symbol(sub, spec):
             s['shapes'].append(sh)
         if flux.get('ground_port') in ports and flux['ground_port'] not in s['pins']:
             s = _add_ground_pin(s, flux['ground_port'])
+    extra = set(s['pins']) - set(ports)
+    if extra and extra <= set(sub.get('removed_ports') or ()):
+        s = drop_symbol_pins(s, extra)          # a port the graph removed (an unused VDC): no pin on the symbol
     if sorted(s['pins']) != sorted(ports):
         raise ValueError('Symbol pins %s differ from cell ports %s for %s' % (sorted(s['pins']), sorted(ports), sub['name']))
+    return s
+
+
+def drop_symbol_pins(sym, names):
+    """A symbol without the pins ``names``: their pin entries, the stub lines that end on them and their pin
+    labels are removed."""
+    s = copy.deepcopy(sym)
+    spots = {tuple(round(v, 6) for v in s['pins'][n]) for n in names if n in s['pins']}
+    for n in names:
+        s['pins'].pop(n, None)
+
+    def keep(sh):
+        if sh.get('t') == 'label' and sh.get('text') in names and sh.get('layer', 'pin') == 'pin':
+            return False
+        if sh.get('t') == 'line' and len(sh.get('pts') or []) == 2:
+            ends = {tuple(round(v, 6) for v in pt) for pt in sh['pts']}
+            if ends & spots:
+                return False
+        return True
+    s['shapes'] = [sh for sh in s['shapes'] if keep(sh)]
     return s
 
 
@@ -1984,7 +2007,7 @@ def build_layout(packaged, full_spec, binding, geometry=None):
         shapes_by_key['@' + sub['name']] = sym['shapes']
         cells[sub['name']] = {'symbol': sym}
     top_sym_spec = full_spec.get('top_symbol')
-    top_sub = {'name': packaged['name'], 'ports': packaged['ports']}
+    top_sub = {'name': packaged['name'], 'ports': packaged['ports'], 'removed_ports': packaged.get('removed_ports') or []}
     if top_sym_spec:
         if top_sym_spec.get('generator') is None:
             ports = [p['name'] for p in packaged['ports']]

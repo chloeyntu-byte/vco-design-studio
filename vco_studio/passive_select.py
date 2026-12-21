@@ -2,18 +2,18 @@
 
 A project may carry ``magnetics``::
 
-    "magnetics": {"L_TANK": {"class": "inductor", "structure": "octagonal_inductor", "mode": "footprint",
-                             "params": {...}, "legs": {"layout": "same_side", "leg_length": 20},
-                             "pgs": {"enabled": true, "width": 1.0}, "ring": {"enabled": false}}}
+    "magnetics": {"L_TANK": {"class": "inductor", "structure": "octagonal_inductor",
+                             "legs": {"layout": "same_side"},
+                             "pgs": {"enabled": true}, "ring": {"enabled": false}}}
 
 * the keys are the magnet instances of the packaged schematic (``L_TANK``, ``L_TAIL``, ``L_XFMR``, ``L_HEAD``);
 * ``class`` is fixed by the graph (ports P / N [/ CT] = inductor, P1 / P2 / S1 / S2 [...] = transformer); the
   structure is any registered Flux structure of that class;
-* ``params`` (coil body and TAP), ``legs`` (port layout id + leg fields), ``pgs`` and ``ring`` (registry ``shared``
-  short names) hold only the values the user set; everything else is the stock value (the structure pack's
-  magnets.json recipe) or the Flux default of the structure;
-* ``mode``: ``footprint`` (default; Flux fits the coil to the old outer size), ``mean_diameter`` or ``exact`` (as given),
-  the size modes of ``flux_api.switch_structure``.
+* only what changes the magnet cell's symbol and pins is selected here: the structure, the port layout of the legs
+  (side / order of the terminals), the PGS and GND ring switches (``pgs`` / ``ring`` ``enabled``, ``pgs``
+  ``connect_ring``); the centre taps follow the topology. Geometry (sizes, size modes, metals) is Flux's job: older
+  projects that carry ``mode``, ``params``, ``layers`` or other leg / PGS / ring fields still load, and those values
+  are ignored (:func:`strip_geometry`).
 
 The electrical graph (ideal L / k / losses) does not depend on the selection: ``graph_hash`` and
 ``physical_identity`` are unchanged. The selection is recorded as ``passive_selection`` (its own digest
@@ -41,6 +41,39 @@ _MOVES = {'R0': (1, 1), 'MY': (-1, 1), 'MX': (1, -1), 'R180': (-1, -1)}
 
 class SelectionError(ValueError):
     pass
+
+
+# what a selection may hold (the rest is geometry, owned by Flux): group -> allowed keys
+TOPOLOGY_KEYS = {'legs': {'layout'}, 'pgs': {'enabled', 'connect_ring'}, 'ring': {'enabled'}}
+GEOMETRY_NOTE = 'geometry (sizes, size mode, metals) is set in Flux, not in DS (docs/PASSIVE.md)'
+
+
+def strip_geometry(entry):
+    """(entry without geometry, ['mode', 'params.width', ...] dropped): keeps class, structure, legs.layout,
+    pgs.enabled / connect_ring, ring.enabled; drops ``mode``, ``params``, ``layers`` and every other leg / PGS / ring
+    field (an old project's sizes, ignored)."""
+    out, dropped = {}, []
+    for key, value in (entry or {}).items():
+        if key in ('class', 'structure'):
+            out[key] = value
+        elif key in TOPOLOGY_KEYS and isinstance(value, dict):
+            keep = {k: v for k, v in value.items() if k in TOPOLOGY_KEYS[key]}
+            dropped += ['%s.%s' % (key, k) for k in value if k not in TOPOLOGY_KEYS[key]]
+            if keep:
+                out[key] = keep
+        elif key == 'mode' and value in (None, 'footprint'):
+            continue                              # the old default: nothing was set
+        elif key in ('params', 'layers') and not value:
+            continue
+        else:
+            dropped += ['%s.%s' % (key, k) for k in value] if isinstance(value, dict) else [key]
+    return out, dropped
+
+
+def geometry_dropped(sel):
+    """['L_TANK.params.width', ...]: the geometry values a stored selection carries that DS ignores."""
+    return sorted('%s.%s' % (name, k) for name, e in (sel or {}).items() if isinstance(e, dict)
+                  for k in strip_geometry(e)[1])
 
 
 # ------------------------------------------------------------------------------------------------ magnets of a design
@@ -555,6 +588,7 @@ def normalize(project, lib=None, strict=True):
         if unknown and strict:
             raise SelectionError('magnetics.%s has unknown fields %s (available: %s)' % (name, sorted(unknown), sorted(ENTRY_KEYS)))
         cls = mags[name]['class']
+        entry, _ = strip_geometry(entry)            # an old project's sizes are ignored (geometry is Flux's)
         if entry.get('class') not in (None, cls):
             raise SelectionError('the class of magnetics.%s is fixed by the circuit graph (%s), not %s' % (name, cls, entry['class']))
         e = dict(entry, **{'class': cls})
@@ -690,6 +724,34 @@ def flux_design(family, variant, name, entry, lib):
     # sent as check() reads them: numbers normalized by type ("2" -> 2); a null optional field stays out (= default)
     values = form_values(values, None, lib.types(structure))
     return {'model': structure, 'parameters': {k: v for k, v in values.items() if v is not None}}
+
+
+def selection_flags(family, variant, name, entry, lib=None):
+    """What the selection fixes for a magnet cell, without geometry: {structure, layout, flags} with ``flags`` =
+    {Flux parameter: bool} of the PGS / GND ring switches and the centre-tap switches the topology sets, and the
+    ``set`` values of the chosen port layout (leg direction / terminal side). Without Flux only the switches the
+    entry names (shared short names of the registry default) and the taps are known."""
+    structure = entry['structure']
+    if lib is not None:
+        full = flux_design(family, variant, name, entry, lib)['parameters']
+        shared = lib.shared() or _DEFAULT_SHARED
+        names = [shared.get(grp, {}).get(k) for grp in TOPOLOGY_KEYS if grp != 'legs' for k in TOPOLOGY_KEYS[grp]]
+        flags = {n: full[n] for n in names if n and n in full}
+        for port in ('CT', 'PCT', 'SCT'):
+            sw = _tap_switch(lib, structure, port)
+            if sw and sw in full:
+                flags[sw] = full[sw]
+        lay = (entry.get('legs') or {}).get('layout')
+        row = next((x for x in lib.port_layouts(structure) if x['id'] == lay), None) if lay else layout_of(lib, structure, full)
+        if row:
+            flags.update({k: full.get(k, v) for k, v in (row.get('set') or {}).items()})
+        return {'structure': structure, 'layout': (row or {}).get('id'), 'ports': (row or {}).get('ports'),
+                'flags': flags}
+    flags = {_DEFAULT_SHARED[grp][k]: v for grp in ('pgs', 'ring') for k, v in (entry.get(grp) or {}).items()
+             if k in _DEFAULT_SHARED[grp]}
+    for port, r in tap_policy(family, variant, name).items():
+        flags[TAP_SWITCH[port]] = bool(r['on'])
+    return {'structure': structure, 'layout': (entry.get('legs') or {}).get('layout'), 'ports': None, 'flags': flags}
 
 
 def _pdk(project):
@@ -977,7 +1039,7 @@ def summary_short(sel, family, variant, models=None):
         name = 'default'
         if e:
             name = str(e.get('structure') or 'default').replace('_inductor', '').replace('_transformer', '')
-            if any(e.get(k) for k in ('params', 'legs', 'pgs', 'ring', 'mode')):
+            if any(e.get(k) for k in ('legs', 'pgs', 'ring')):
                 name += '*'
         txt = '%s %s·%s' % (m['name'], name, tap_short(tap_policy(family, variant, m['name'])))
         if (models or {}).get(m['name']):
@@ -997,7 +1059,7 @@ def summary(sel, family=None, variant=None, models=None):
     for n in names:
         e = sel.get(n)
         txt = '%s=%s' % (n, e.get('structure') if e else 'default')
-        extra = [k for k in ('params', 'legs', 'pgs', 'ring', 'layers') if (e or {}).get(k)]
+        extra = [k for k in ('legs', 'pgs', 'ring') if (e or {}).get(k)]
         if extra:
             txt += ' (changed %s)' % '/'.join(extra)
         if family and variant:
@@ -1033,16 +1095,21 @@ def set_item(project, key, value):
             sel.setdefault(name, {})['structure'] = value
         else:
             raise SelectionError('magnetics.%s=… needs a structure name, a JSON object or null' % name)
-    elif len(parts) == 3 and parts[2] in ('structure', 'mode', 'class'):
+    elif len(parts) == 3 and parts[2] in ('structure', 'class'):
         sel.setdefault(name, {})[parts[2]] = value
-    elif len(parts) == 4 and parts[2] in ('params', 'legs', 'pgs', 'ring', 'layers'):
+    elif (len(parts) == 3 and parts[2] == 'mode') or (len(parts) >= 3 and parts[2] in ('params', 'layers')) or (
+            len(parts) == 4 and parts[2] in TOPOLOGY_KEYS and parts[3] not in TOPOLOGY_KEYS[parts[2]]):
+        raise SelectionError('%s: %s; DS keeps structure, legs.layout, pgs.enabled / connect_ring and ring.enabled'
+                             % (key, GEOMETRY_NOTE))
+    elif len(parts) == 4 and parts[2] in TOPOLOGY_KEYS:
         grp = sel.setdefault(name, {}).setdefault(parts[2], {})
         if value is None:
             grp.pop(parts[3], None)
         else:
             grp[parts[3]] = value
     else:
-        raise SelectionError('unknown %s (available: magnetics.<M>.structure|mode, magnetics.<M>.params|legs|pgs|ring.<name>)' % key)
+        raise SelectionError('unknown %s (available: magnetics.<M>.structure, magnetics.<M>.legs.layout, '
+                             'magnetics.<M>.pgs.enabled|connect_ring, magnetics.<M>.ring.enabled)' % key)
     if not sel:
         project.pop(KEY, None)
     return project

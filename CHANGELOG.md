@@ -12,6 +12,25 @@
 - Resolve terminals and CDF keeps confirmed mapping edits, fin rules, declared limits, the user override file and the
   separate aux / tail device choices.
 - The array preview names the bit and limit an edit breaks and keeps the preview without the edit.
+- **Tail resistor array** checkbox in Tuning controls, with LSB and style, for structures whose pack declares a
+  tail attach point. `launch project-edit --set tail_r=on|off|{...}` and `--set tail_r.<field>=...` work. Confirming
+  the Passive structures dialog keeps the array. Switching it off also drops `array_scaling.tail_array`.
+- The Passive structures dialog has no geometry: no sizes, size modes, footprint fitting or quick-model run. It
+  keeps the structure, port layout (leg side), PGS / GND ring switches, the topology's centre taps and the ports with
+  their roles. Sizes are set in Flux. Older projects with magnet sizes still load; the sizes are ignored and one
+  log line names them.
+- The Flux hand-off `ds.flux_handoff.v1` carries no geometry: structure, switches, port layout, ports and roles,
+  work library, EM frequency hint and technology id. Importing an EM compares the structure and switches with the
+  selection; sizes chosen in Flux never count as a difference. **Adopt Flux structure…** replaces
+  **Adopt Flux geometry…**.
+- EM import without Flux metadata reads the Touchstone port names (comment lines, an EMX command line in or beside
+  the file, an EMX log header), shows the file's port order and maps it to P / N / CT. A declaration that
+  contradicts the file is refused, and nothing is proposed when the file names no ports. GND_PGS / GND_RING follow
+  one protocol: held at 0 V, never S-parameter ports.
+- The VDC pin exists only for structures whose devices use the bias (tail / top current source, gate bias).
+  Class-B NMOS, Murphy, Lim, Du and Hegazi voltage have no VDC pin in the symbol, netlist, OA or TB request, and
+  the Studio testbench has no bias source for them.
+- **Measure HB and noise** logs f0, power, PN and the positive FoM.
 
 ## v1.3.3
 

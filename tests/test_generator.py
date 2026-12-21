@@ -72,6 +72,53 @@ class GeneratorTests(unittest.TestCase):
   g,p=make_graph(default_project('class_b','tail'));b=copy.deepcopy(p['binding']);b['unresolved']=['cap'];self.assertFalse(validate_graph(g,b)['valid'])
   k=next(x for x in g['instances'] if x['role']=='mutual');k['parameters']['ind1']='absent';self.assertFalse(validate_graph(g,p['binding'])['valid'])
 
+class BiasPortTests(unittest.TestCase):
+    """The VDC bias pin exists only where a device uses it (a tail / top current source, a gate bias)."""
+
+    def test_vdc_only_with_a_bias_user(self):
+        from vco_studio import schematic as S, tailres
+        from vco_studio.schematic_bus import interface_ports
+        with_vdc = {('class_b', 'tail'), ('class_b', 'cmos'), ('hegazi', 'tail'), ('hegazi', 'top'), ('guo', 'wideband')}
+        for fam in list_studio_families():
+            for entry in fam['variants']:
+                key = (fam['id'], entry['id'])
+                with self.subTest(structure=key):
+                    p = default_project(fam['id'], entry['id'], 'demo_a')
+                    if tailres.supported(*key)[0]:
+                        p['tail_r'] = {'r_lsb_ohm': 8}
+                    g, _ = make_graph(p)
+                    names = [x['name'] for x in g['ports']]
+                    self.assertEqual('VDC' in names, key in with_vdc)
+                    self.assertEqual(g.get('removed_ports', []), [] if key in with_vdc else ['VDC'])
+                    self.assertEqual('VDC' in [x['name'] for x in interface_ports(g)], key in with_vdc)
+        with tempfile.TemporaryDirectory() as tmp:
+            for variant, has in (('nmos', False), ('tail', True)):
+                generate(default_project('class_b', variant, 'demo_a'), Path(tmp) / variant)
+                tb = (Path(tmp) / variant / 'tb.scs').read_text()
+                circuit = (Path(tmp) / variant / 'circuit.scs').read_text()
+                top = next(x for x in circuit.splitlines() if x.startswith('subckt VCO_'))
+                self.assertEqual('VBIAS_SRC' in tb, has)
+                self.assertEqual(' VDC ' in top + ' ', has)
+        r = S.prepare('class_b', 'nmos')
+        sym = r['layout']['cells'][r['packaged']['name']]['symbol']
+        self.assertNotIn('VDC', sym['pins'])
+        self.assertFalse([sh for sh in sym['shapes'] if sh.get('text') == 'VDC'])
+        r = S.prepare('class_b', 'tail')
+        self.assertIn('VDC', r['layout']['cells'][r['packaged']['name']]['symbol']['pins'])
+
+
+class FomTests(unittest.TestCase):
+    def test_fom_is_positive_and_in_the_hb_summary(self):
+        from vco_studio.simulator import fom_db, summary_line
+        self.assertAlmostEqual(fom_db(-100.0, 5e9, 1e6, 10.0), 100 + 20 * 3.69897 - 10, places=3)
+        res = {'status': 'measured', 'metrics': {'frequency_hz': 4.069e9, 'power_mw': 39.84, 'amplitude_diff_peak_v': 1.2,
+                                                 'pn_1000000_dbc_hz': -110.0, 'fom_1000000_db': fom_db(-110.0, 4.069e9, 1e6, 39.84)}}
+        line = summary_line(res)
+        self.assertIn('FoM 166.2 dB', line)
+        self.assertIn('positive', line)
+        self.assertIsNone(summary_line({'status': 'failed'}))
+
+
 if __name__=='__main__':unittest.main()
 
 
