@@ -901,6 +901,17 @@ def attachment(family, variant):
         return None, str(exc)[:200]
 
 
+def auto_stage(family, variant):
+    """False when the structure offers the array as a designer option only (design_recipe.tail_r.auto_stage false,
+    e.g. the Class-B reference baseline): autosize then does not add the tail-code stage by itself."""
+    from .catalog import recipe
+    try:
+        rec = recipe(family, variant).get('tail_r') or {}
+    except (ValueError, KeyError, OSError):
+        return True
+    return rec.get('auto_stage', True) is not False
+
+
 DEFAULT_R_LSB_OHM = 10.0            # LSB the Design page / `project-edit --set tail_r=on` starts from (edit it)
 
 

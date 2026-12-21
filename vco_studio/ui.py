@@ -431,6 +431,8 @@ class StudioApp:
     def _update_tail_devices(self):
         attachment = (self.current_variant.get('design_recipe') or {}).get('tail_r') or {}
         self.device_rows.set_tail(attachment, self.extra_project.get('tail_r'))
+        if hasattr(self, 'topology') and hasattr(self.topology, 'set_tail'):
+            self.topology.set_tail(self.extra_project.get('tail_r'))     # the drawing shows the array live
 
     def _models_changed(self, _event=None):
         if self.model_text.edit_modified():

@@ -40,6 +40,44 @@
      "tb.scs": "d1f8e548b07e2da98db191caa66a6308e5a288c10ea866ad4d11178ff030556e"
     }
    }
+  },
+  {
+   "id": "nmos-tail_r-demo_a",
+   "variant": "nmos",
+   "binding": "demo_a",
+   "project_overrides": {
+    "tail_r": {
+     "r_lsb_ohm": 8,
+     "style": "binary"
+    }
+   },
+   "expect": {
+    "graph_hash": "9f020cda2e5fb3f128976bff1f27277ad97039f8cae3df9000512c891229d51f",
+    "physical_identity": "94ccd301920628c214991f7588a88cf64858dafa9207a6caf1fbdb106022eaa2",
+    "netlist_sha256": {
+     "circuit.scs": "d59169ab77c84b5c0a53425bcc00ebb77295875a363583d34c772477557e4d14",
+     "tb.scs": "e01274fd068d72ac82e63b9a75e2bb039ad00d429c55a4cb220aeb969aded55a"
+    }
+   }
+  },
+  {
+   "id": "cmos-tail_r-demo_a",
+   "variant": "cmos",
+   "binding": "demo_a",
+   "project_overrides": {
+    "tail_r": {
+     "r_lsb_ohm": 8,
+     "style": "binary"
+    }
+   },
+   "expect": {
+    "graph_hash": "efed3c83cf8a0609a28d8465cdaa60bd95aeb8cb71d15c195d7fdda0c998aed7",
+    "physical_identity": "32f409e10504f9fcd63c14f52ee7d9b83496c0580984a60e9a9a3464e2cf972f",
+    "netlist_sha256": {
+     "circuit.scs": "0e0770c488002351fbdeec11af9ae5696520082e6b00cc65f7c3497c97f5a16d",
+     "tb.scs": "427f2e879ea41bc2c0dc62897d2a8e018512ce6de11284e2d01df94a16d53bb6"
+    }
+   }
   }
  ]
 }

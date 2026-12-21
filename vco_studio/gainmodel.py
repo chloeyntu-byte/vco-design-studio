@@ -1136,6 +1136,8 @@ def _tail_applicable(ctx):
         return 'no tail-resistor attachment (%s)' % why
     if not tailres.enabled(ctx.get('cell')):
         return 'cell option tail_r off'
+    if not tailres.auto_stage(p.get('family'), p.get('variant')):
+        return 'the structure offers the tail array as a designer option only (design_recipe.tail_r.auto_stage false)'
     if not pvtdesign.enabled(ctx.get('cell')):
         return 'the table is chosen from the H1 loop gain per main code: needs the PVT design points'
     return None
