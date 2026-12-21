@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.3.5
 
 - Model discovery searches the `models` / `model` folders up to five levels deep in a preferred order (Spectre
   folders, the newest dated or versioned folder, entry files such as `toplevel.scs`, hspice-only files last) within a

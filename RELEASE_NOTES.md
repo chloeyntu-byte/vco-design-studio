@@ -1,3 +1,17 @@
+# VCO Design Studio v1.3.5
+
+- **PDK model found by itself** in larger model trees (`models/<date>/spectre/toplevel.scs`): Spectre folders and the
+  newest dated folder first, entry files that only include sectioned decks are accepted; a model file you pick once is
+  remembered per PDK.
+- **PDK callbacks never block.** When the PDK changes or clamps a value (e.g. a MOS length the device only allows at
+  36n), generation and the native export continue with the PDK's value and show a warning; the receipt keeps
+  requested vs actual and the bit-weight error, and you can adopt the values into the project.
+- **Tail resistor array for Class-B** nmos and cmos; the Topology tab draws the tail array; its resistor and switch use
+  your PDK devices with first / second scaling parameters and PDK values, like the capacitor arrays.
+- Clean numbers (`60n`) in CDF values and the array rows.
+
+Pairs with VCO TB Generator 1.2.2 and Flux Studio 1.3.3. See CHANGELOG.md.
+
 # VCO Design Studio v1.3.4
 
 - **Callback-derived totals.** Devices whose CDF netlists a total (fingers x finger width, m x array counts) are
