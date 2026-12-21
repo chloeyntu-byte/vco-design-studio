@@ -52,12 +52,72 @@ def pdk_like(options):
     return b, geo
 
 
+def placement_problems(layout):
+    """Active_TOP on one centred vertical axis (supply side on top, ground side at the bottom), fixed capacitors
+    across the axis (P-leg net on the left), and the tail resistor arrays as evenly spaced bit columns (MSB left;
+    control access on top, resistors in the middle, the bypass switch at the bottom, switches on one row)."""
+    import re
+    from vco_studio.schematic_place import _leg
+    out = []
+    for name, cell in layout['cells'].items():
+        lay = cell['schematic']
+        items = {i['name']: i for i in lay['instances']}
+        if lay.get('role') == 'active_top':
+            centres = {n: (i['bbox'][0] + i['bbox'][2]) / 2 for n, i in items.items() if i['role'] != 'cap'}
+            centres.update({n: (i['pins']['p'][0] + i['pins']['n'][0]) / 2 for n, i in items.items()
+                            if i['role'] == 'cap'})
+            if max(centres.values()) - min(centres.values()) > 2 * schematic.GRID:
+                out.append('%s: instances off the axis %s' % (name, centres))
+            tops = sorted(items, key=lambda n: -items[n]['bbox'][3])
+            for a, b in zip(tops, tops[1:]):
+                if items[a]['bbox'][1] <= items[b]['bbox'][3]:
+                    out.append('%s: %s and %s share a row' % (name, a, b))
+            for n, i in items.items():
+                if i['role'] == 'cap' and {'p', 'n'} <= i['pins'].keys():
+                    (px, py), (nx, ny) = i['pins']['p'], i['pins']['n']
+                    if py != ny:
+                        out.append('%s: %s is not horizontal' % (name, n))
+                    if _leg(i['nodes']['p']) > _leg(i['nodes']['n']):      # the N-leg net goes right
+                        px, nx = nx, px
+                    if px >= nx:
+                        out.append('%s: %s P-leg pin is not on the left' % (name, n))
+            pos = {n: k for k, n in enumerate(tops)}
+            for n in items:
+                if n.startswith('GM') and 'RTAIL_N' in items and pos[n] > pos['RTAIL_N']:
+                    out.append('%s: RTAIL_N above %s' % (name, n))
+                if n.startswith('GM') and 'RTAIL_P' in items and pos[n] < pos['RTAIL_P']:
+                    out.append('%s: RTAIL_P below %s' % (name, n))
+        if lay.get('role') == 'tail_unit':
+            bits = sorted(int(m[1]) for n in items if (m := re.fullmatch(r'MSW(\d+)', n)))
+            xs = [items['MSW%d' % k]['bbox'][0] + items['MSW%d' % k]['bbox'][2] for k in reversed(bits)]
+            if xs != sorted(xs) or len({round(b - a, 4) for a, b in zip(xs, xs[1:])}) > 1:
+                out.append('%s: switch columns not MSB-left / evenly spaced %s' % (name, xs))
+            if len({items['MSW%d' % k]['bbox'][1] for k in bits}) != 1:
+                out.append('%s: switches are not on one row' % name)
+            for k in bits:
+                sw = items['MSW%d' % k]
+                cx = (sw['bbox'][0] + sw['bbox'][2]) / 2
+                for n, i in items.items():
+                    if re.fullmatch(r'R%d_\d+' % k, n) or n == 'I%d' % k:
+                        if i['bbox'][1] <= sw['bbox'][3]:
+                            out.append('%s: %s is not above MSW%d' % (name, n, k))
+                        if abs((i['bbox'][0] + i['bbox'][2]) / 2 - cx) > .5:
+                            out.append('%s: %s is outside the column of MSW%d' % (name, n, k))
+                inv = items.get('I%d' % k)
+                if inv and any(inv['bbox'][1] <= i['bbox'][3] for n, i in items.items() if re.fullmatch(r'R%d_\d+' % k, n)):
+                    out.append('%s: I%d is not above the resistors' % (name, k))
+            if len(lay.get('bus_taps', {})) != len(bits):
+                out.append('%s: %d control taps for %d bits' % (name, len(lay.get('bus_taps', {})), len(bits)))
+    return out
+
+
 def problems(prep):
     return {k: v['errors'][:4] for k, v in prep['connectivity']['cells'].items() if not v['ok']}
 
 
 class ConnectivityMatrix(unittest.TestCase):
-    OPTIONS = ('2t', '3t', '3t-pwrap', '3t-mos5', '2t-pwrap-mos5', '3t-pwrap-mos5', '3t-replicate', '3t-mos5-split')
+    OPTIONS = ('2t', '3t', '3t-pwrap', '3t-mos5', '2t-pwrap-mos5', '3t-pwrap-mos5', '3t-replicate', '3t-mos5-split',
+               '3t-thermo-split', '2t-pwrap-mos5-split')
 
     def test_every_structure_and_option_is_connected(self):
         combos = sorted(catalog.available_variants())
@@ -71,7 +131,7 @@ class ConnectivityMatrix(unittest.TestCase):
                         binding, geo = pdk_like(options)
                         project = catalog.default_project(family, variant, binding)
                         if tail:
-                            project['tail_r'] = {'r_lsb_ohm': 8, 'style': 'binary'}
+                            project['tail_r'] = {'r_lsb_ohm': 8, 'style': 'thermometer' if 'thermo' in options else 'binary'}
                         if 'replicate' in options:
                             project['bank_style'] = 'replicate'
                         graph, resolved = make_graph(project)
@@ -82,6 +142,8 @@ class ConnectivityMatrix(unittest.TestCase):
                         self.assertEqual(problems(prep), {}, 'generic geometry')
                         probed = native.relayout_with_geometry(prep, copy.deepcopy(geo))   # raises on any error
                         self.assertTrue(probed['connectivity']['ok'])
+                        self.assertEqual(placement_problems(prep['layout']), [], 'generic placement')
+                        self.assertEqual(placement_problems(probed['layout']), [], 'probed placement')
                         cells = probed['layout']['cells']
                         if '3t' in options:
                             # the substrate pin of every 3-terminal passive is drawn and on VSS / the cell ground

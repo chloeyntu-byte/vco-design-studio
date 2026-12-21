@@ -39,8 +39,13 @@ class PlacementTest(unittest.TestCase):
         cells = {c['name']: c for c in top['subcircuits'] + [top]}
         for cell_name, left, right in [('EX', 'Active_TOP', 'Passive_TOP'), ('EX_ACTIVE', 'RP', 'RN')]:
             sch = layout['cells'][cell_name]['schematic']
-            places = {i['name']: i['bbox'][0] for i in sch['instances']}
-            self.assertLess(places[left], places[right])
+            boxes = {i['name']: i['bbox'] for i in sch['instances']}
+            axis = cell_name == 'EX_ACTIVE'      # Active_TOP: one central vertical axis, P leg above N leg
+            if axis:
+                self.assertGreater(boxes[left][1], boxes[right][3])
+                self.assertEqual(boxes[left][0] + boxes[left][2], boxes[right][0] + boxes[right][2])
+            else:
+                self.assertLess(boxes[left][0], boxes[right][0])
             left_x = {p['xy'][0] for p in sch['pins'] if p['side'] == 'left'}
             right_x = {p['xy'][0] for p in sch['pins'] if p['side'] == 'right'}
             self.assertEqual(len(left_x), 1)
@@ -48,8 +53,12 @@ class PlacementTest(unittest.TestCase):
             self.assertLess(min(left_x), min(right_x))
             graph = graphview.layout_cell(cells[cell_name], layout, cells)
             cards = {c['name']: c for c in graph['cards']}
-            self.assertLess(cards[left]['x'], cards[right]['x'])
-            self.assertEqual(cards[left]['y'], cards[right]['y'])
+            if axis:
+                self.assertLess(cards[left]['y'], cards[right]['y'])
+                self.assertEqual(cards[left]['x'], cards[right]['x'])
+            else:
+                self.assertLess(cards[left]['x'], cards[right]['x'])
+                self.assertEqual(cards[left]['y'], cards[right]['y'])
             self.assertEqual(graphview.check_layout(graph), [])
 
     def test_symmetric_unit_and_geometry_errors(self):

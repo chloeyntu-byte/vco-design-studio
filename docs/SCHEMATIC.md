@@ -30,7 +30,17 @@ their bound view), and fails on any error-severity Check marker.
 
 Generated schematics and the Circuit graph put active blocks in vertical order with P on the left and N on
 the right. Inputs and supplies sit in a left column and differential outputs sit in a right column. The split
-layout roles place Active_TOP to the left of Passive_TOP. Cap unit cells put the inverter above the switch and
+layout roles place Active_TOP to the left of Passive_TOP. Inside Active_TOP every instance is centred on one
+vertical axis, ordered from the supply to ground as the circuit stacks: the PMOS tail (resistor array or current
+source), the PMOS core, the main and aux arrays, the fixed capacitors, the NMOS core, what sits on the NMOS source
+node (a 2f array, a link capacitor), the NMOS current source and the NMOS tail resistor array; P before N within a
+level. Fixed capacitors (C0, DECAP, fixed tank capacitors) lie across the axis, the P-leg net on the left. The tail
+resistor array cells (TR_N / TR_P) draw one column per bit, MSB on the left and LSB on the right, evenly spaced: the
+control word tap (and, on the NMOS side, the gate inverter) on top, the bit's series resistors in the middle and the
+bypass switch at the bottom. The switches share one row that carries the series chain R -> MSB ... LSB -> S; each
+bit's resistors bridge their switch through a left and a right lane, and the gate takes its net label (SWG<k>, or
+the control bit on the PMOS side) because the resistors lie between the inverter and the switch.
+Cap unit cells put the inverter above the switch and
 mirror the capacitors and bias resistors around the switch. The bias rail connects to SW above the inverter,
 and its output runs vertically to the switch gate. The P wire wraps below the device row and carries the P label.
 The graph projects the same schematic plan and reads the saved plan from a matching native export when available.

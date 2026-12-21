@@ -8,7 +8,7 @@ def _wired(drawing, point):
     return any(tuple(p) == point for w in drawing['wires'] for p in w['pts'])
 
 
-def _free_stub(drawing, items, item, term, stub):
+def _free_stub(drawing, items, item, term, stub, order=('down', 'up', 'left', 'right'), length=.375):
     """Short labelled stub from a terminal to just outside its instance, in the first direction (down, up, left,
     right) that crosses no other wire, instance or pin. A terminal boxed in by pins of its own master on all four
     sides (a bulk pin between drain, source, gate and an extra terminal) steps half-way towards the nearest blocking
@@ -17,8 +17,13 @@ def _free_stub(drawing, items, item, term, stub):
 
     x, y = item['pins'][term]
     x0, y0, x1, y1 = item['bbox']
-    ends = [(x, sch.snap(min(y, y0) - .375)), (x, sch.snap(max(y, y1) + .375)),
-            (sch.snap(min(x, x0) - .375), y), (sch.snap(max(x, x1) + .375), y)]
+    sides = {'down': (x, sch.snap(min(y, y0) - length)), 'up': (x, sch.snap(max(y, y1) + length)),
+             'left': (sch.snap(min(x, x0) - length), y), 'right': (sch.snap(max(x, x1) + length), y)}
+    if order == 'nearest':
+        # out through the nearest edge of the outline first, never across the body of the own symbol
+        gap = {'down': y - y0, 'up': y1 - y, 'left': x - x0, 'right': x1 - x}
+        order = sorted(gap, key=gap.get)
+    ends = [sides[side] for side in order]
     net = item['nodes'][term]
     others = [p for i in items.values() for t, p in i['pins'].items() if (i is not item or t != term)]
     segments = [(a, b) for w in drawing['wires'] if w['net'] != net for a, b in zip(w['pts'], w['pts'][1:])]
@@ -36,6 +41,8 @@ def _free_stub(drawing, items, item, term, stub):
         return
     for e in ends:
         block = [p for p in others if sch._on_segment(tuple(p), (x, y), e)]
+        if not block:
+            continue                              # blocked by a wire or an instance, not by a pin
         reach = min(abs(p[0] - x) + abs(p[1] - y) for p in block)
         if reach < 2 * sch.GRID:
             continue
@@ -228,6 +235,265 @@ def cap_unit(cell, binding, geo, shapes):
                 else:
                     escapes = _pin_escapes(point, item['bbox'])
                 sites[net].append((point, escapes, name))
+    if sites:
+        sch.name_all_nets(drawing)
+        _route(drawing, sites, {n: i['bbox'] for n, i in items.items()}, str)
+    return drawing
+
+
+def _oriented(inst, binding, geo, ends):
+    """The orientation that puts the named terminals nearest the requested sides of the master outline."""
+    from .schematic_place import _turned
+    item = sch._mk(inst, binding, geo, (0, 0))
+    box = sch._bbox_of(item['master'], geo, sch._CURRENT_SHAPES)
+
+    def score(orient):
+        x0, y0, x1, y1 = _turned(box, orient)
+        cost = 0
+        for term, side in ends.items():
+            if term in item['pins']:
+                x, y = sch.orient_point(orient, *item['pins'][term])
+                cost += {'left': x - x0, 'right': x1 - x, 'top': y1 - y, 'bottom': y - y0}[side]
+        return cost
+
+    return min(sch.ORIENTS, key=score)
+
+
+def tail_unit(cell, binding, geo, shapes):
+    """Switched tail-resistor array (TR_N / TR_P) as one column per bit, MSB on the left, LSB on the right.
+
+    Each column, top to bottom: the access point (the control word tap and, on the NMOS side, the gate inverter), the
+    bit's series resistors, the bypass switch. The switches sit on one horizontal row that carries the series chain
+    R -> MSB ... LSB -> S; each bit's resistors bridge their switch through a left (upper node) and a right (lower
+    node) lane. The inverter output reaches the switch gate by its net label (the resistors lie between them)."""
+    import re
+    from collections import defaultdict
+    from .schematic_bus import BIT, BUS
+    from .schematic_place import _label, _pin_escapes, _route, _wire, instance_bounds
+
+    source = {inst['name']: inst for inst in cell['instances']}
+    drawing = {'name': cell['name'], 'role': 'tail_unit', 'instances': [], 'wires': [], 'labels': [], 'pins': []}
+    items = {}
+
+    def place(name, orient, terminal, x, y):
+        origin = sch._mk(source[name], binding, geo, (0, 0), orient)['pins'][terminal]
+        item = sch._mk(source[name], binding, geo, (sch.snap(x - origin[0]), sch.snap(y - origin[1])), orient)
+        item['bbox'] = instance_bounds(item, geo, shapes)
+        drawing['instances'].append(item)
+        items[name] = item
+        return item
+
+    def wire(net, *points):
+        path = [tuple(points[0])]
+        for point in points[1:]:
+            point = tuple(point)
+            if point != path[-1]:
+                path.append(point)
+        if len(path) > 1:
+            _wire(drawing, net, path)
+        return path
+
+    def stub(net, point, end):
+        wire(net, point, end)
+        _label(drawing, net, point, end)
+
+    def size(inst, orient):
+        x0, y0, x1, y1 = instance_bounds(sch._mk(inst, binding, geo, (0, 0), orient), geo, shapes)
+        return x0, y0, x1, y1
+
+    bits = sorted({int(m[1]) for n in source if (m := re.fullmatch(r'MSW(\d+)', n))}, reverse=True)   # MSB first
+    columns = []
+    for k in bits:
+        sw = source['MSW%d' % k]
+        resistors = sorted((n for n in source if re.fullmatch(r'R%d_\d+' % k, n)), key=lambda n: int(n.split('_')[1]))
+        # follow the series resistors from the switch source (the node towards the rail R, drawn on the left) to
+        # its drain (the node towards the core source S, on the right)
+        chain, node = [], sw['nodes']['s']
+        pool = {n: source[n] for n in resistors}
+        while pool:
+            nxt = next((n for n, i in pool.items() if node in (i['nodes'].get('p'), i['nodes'].get('n'))), None)
+            if nxt is None:
+                break
+            inst = pool.pop(nxt)
+            flip = inst['nodes'].get('n') == node and inst['nodes'].get('p') != node
+            chain.append((nxt, 'n' if flip else 'p', 'p' if flip else 'n'))
+            node = inst['nodes']['p' if flip else 'n']
+        columns.append({'bit': k, 'switch': 'MSW%d' % k, 'chain': chain,
+                        'inverter': 'I%d' % k if 'I%d' % k in source else None})
+
+    sw_orient = {c['bit']: _oriented(source[c['switch']], binding, geo, {'s': 'left', 'd': 'right', 'g': 'bottom'})
+                 for c in columns}
+    inv_orient = {c['bit']: _oriented(source[c['inverter']], binding, geo, {'IN': 'top', 'OUT': 'bottom'})
+                  for c in columns if c['inverter']}
+
+    def res_orient(name, top, bottom):
+        res = sch._mk(source[name], binding, geo, (0, 0))
+        a, b = res['pins'][top], res['pins'][bottom]
+        return min(sch.ORIENTS, key=lambda o: (abs(sch.orient_point(o, *a)[0] - sch.orient_point(o, *b)[0]),
+                                               sch.orient_point(o, *b)[1] - sch.orient_point(o, *a)[1]))
+
+    # column pitch from the widest part of any column, with room for the lanes and the side stubs
+    widths = [1.0]
+    for c in columns:
+        x0, _, x1, _ = size(source[c['switch']], sw_orient[c['bit']])
+        widths.append(x1 - x0)
+        if c['inverter']:
+            x0, _, x1, _ = size(source[c['inverter']], inv_orient[c['bit']])
+            widths.append(x1 - x0 + 1.0)
+        for name, top, bottom in c['chain']:
+            x0, _, x1, _ = size(source[name], res_orient(name, top, bottom))
+            widths.append(x1 - x0)
+    lane = sch.snap(max(widths) / 2 + .5)
+    pitch = sch.snap(2 * lane + 1.25)
+
+    y_bus = 0.0
+    bus_port = next((p['name'] for p in cell['ports'] if BUS.fullmatch(p['name'])), None)
+    taps = {}
+    floor = []          # lowest y reached by the access row of every column
+    for i, c in enumerate(columns):
+        xc = sch.snap(i * pitch)
+        c['x'] = xc
+        control = None
+        if c['inverter']:
+            inv = place(c['inverter'], inv_orient[c['bit']], 'IN', xc, y_bus - .75)
+            control = inv['nodes']['IN']
+            out = inv['pins']['OUT']
+            end = (out[0], sch.snap(min(out[1], inv['bbox'][1]) - .375))
+            stub(inv['nodes']['OUT'], out, end)
+            for term in ('VDD', 'VSS'):
+                if term in inv['pins']:
+                    a = inv['pins'][term]
+                    sign = -1 if a[0] < xc else 1
+                    edge = inv['bbox'][0] if sign < 0 else inv['bbox'][2]
+                    stub(inv['nodes'][term], a, (sch.snap(edge + sign * .375), a[1]))
+            tap_end = inv['pins']['IN']
+            floor.append(min(end[1], inv['bbox'][1]))
+        else:
+            control = source[c['switch']]['nodes']['g']
+            tap_end = (xc, y_bus - .75)
+            floor.append(tap_end[1])
+        if bus_port and BIT.fullmatch(str(control)):
+            tap = (xc, y_bus)
+            wire(control, tap, tap_end)
+            taps[tap] = (bus_port, control)
+            _label(drawing, control, tap, tap_end)
+        else:
+            stub(control, (xc, y_bus), tap_end)
+    if taps:
+        points = sorted(taps)
+        trunk = [(sch.snap(points[0][0] - 1.0), y_bus)] + points
+        wire(bus_port, *trunk)
+        _label(drawing, bus_port, trunk[0], trunk[1])
+        drawing['bus_taps'] = taps
+
+    # the series resistors of every bit, top-aligned below the access row
+    top_y = sch.snap(min(floor or [y_bus]) - .875)
+    lowest = top_y
+    for c in columns:
+        xc, y = c['x'], top_y
+        placed = []
+        for name, top, bottom in c['chain']:
+            orient = res_orient(name, top, bottom)
+            x0, y0, x1, y1 = size(source[name], orient)
+            rel = sch._mk(source[name], binding, geo, (0, 0), orient)['pins'][top]
+            item = place(name, orient, top, xc, y - (y1 - rel[1]))
+            placed.append((item, top, bottom))
+            y = sch.snap(item['bbox'][1] - .5)
+        c['placed'] = placed
+        if placed:
+            lowest = min(lowest, placed[-1][0]['bbox'][1])
+    # the switch row
+    y_esc = sch.snap(lowest - .25)
+    sw_top = []
+    for c in columns:
+        orient = sw_orient[c['bit']]
+        rel = sch._mk(source[c['switch']], binding, geo, (0, 0), orient)['pins']['s']
+        _, _, _, y1 = size(source[c['switch']], orient)
+        sw_top.append(y1 - rel[1])
+    row = sch.snap(y_esc - .875 - max(sw_top or [0]))
+    previous = None
+    for c in columns:
+        xc = c['x']
+        name = c['switch']
+        probe = sch._mk(source[name], binding, geo, (0, 0), sw_orient[c['bit']])['pins']
+        mid = (probe['d'][0] + probe['s'][0]) / 2
+        sw = place(name, sw_orient[c['bit']], 's', xc - (mid - probe['s'][0]), row)
+        # left node (towards R) and right node (towards S)
+        upper, lower = sw['nodes']['s'], sw['nodes']['d']
+        xa, xb = sch.snap(xc - lane), sch.snap(xc + lane)
+        d, s = sw['pins']['s'], sw['pins']['d']
+        joint_a, joint_b = (xa, row), (xb, row)
+        others = [q for t, q in sw['pins'].items() if t not in ('s', 'd')]
+
+        def leave(net, pin, lane_x, joint):
+            # straight out to the lane; a pin of the switch on that run (an extra terminal in line with the source /
+            # drain) makes it step up above the switch first
+            level = pin[1]
+            if any(sch._on_segment(q, pin, (lane_x, level)) for q in others):
+                level = sch.snap(max(pin[1], sw['bbox'][3]) + .25)
+                wire(net, pin, (pin[0], level), (lane_x, level))
+            else:
+                wire(net, pin, (lane_x, level))
+            if level != row:
+                wire(net, (lane_x, level), joint)
+            return level
+
+        d = (d[0], leave(upper, d, xa, joint_a))
+        s = (s[0], leave(lower, s, xb, joint_b))
+        if c['placed']:
+            first, top, _ = c['placed'][0]
+            p = first['pins'][top]
+            esc = sch.snap(first['bbox'][3] + .25)
+            wire(upper, p, (p[0], esc), (xa, esc), (xa, d[1]))
+            for (a, _, bottom), (b, top, _) in zip(c['placed'], c['placed'][1:]):
+                wire(a['nodes'][bottom], a['pins'][bottom], b['pins'][top])
+            last, _, bottom = c['placed'][-1]
+            n = last['pins'][bottom]
+            wire(lower, n, (n[0], y_esc), (xb, y_esc), (xb, s[1]))
+        # chain between columns (and to the R / S rails at the ends)
+        if previous is None:
+            stub(upper, (sch.snap(xa - 1.0), row), joint_a)
+        else:
+            wire(upper, previous, joint_a)
+        previous = joint_b
+    if previous is not None:
+        stub(lower, previous, (sch.snap(previous[0] + 1.0), row))
+
+    # bulk and any other terminal: a labelled stub (resistor bulks to the side, away from the chain)
+    # (the switch gate first: below the switch, its label names the inverter output / control bit)
+    for name, item in list(items.items()):
+        for term in sorted(item['pins'], key=lambda t: t != 'g'):
+            if not _wired(drawing, item['pins'][term]):
+                if item['role'] in ('nmos', 'pmos'):
+                    # the switch: gate below, bulk above, long enough to clear the device's parameter text
+                    order = ('down', 'up', 'left', 'right') if term == 'g' else ('up', 'down', 'left', 'right')
+                    _free_stub(drawing, items, item, term, stub, order=order, length=.625)
+                else:
+                    _free_stub(drawing, items, item, term, stub, order='nearest')
+
+    # any other instance: a row below, routed like the free devices of a cap unit
+    rest = [n for n in source if n not in items]
+    sites = defaultdict(list)
+    if rest:
+        y = sch.snap(min(i['bbox'][1] for i in items.values()) - 2)
+        for k, name in enumerate(rest):
+            item = place(name, 'R0', next(iter(source[name]['nodes'])), k * pitch, y)
+            for term, point in item['pins'].items():
+                sites[item['nodes'][term]].append((point, _pin_escapes(point, item['bbox']), name))
+
+    # cell pins: label-only, in the left / right columns
+    from .schematic_order import port_side
+    left = sch.snap(min(i['bbox'][0] for i in items.values()) - 2.5) if items else -3
+    right = sch.snap(max(i['bbox'][2] for i in items.values()) + 2.5) if items else 3
+    rows = {bus_port: y_bus, 'VDD': y_bus - .5, 'VSS': y_bus - 1.0}
+    for side, x in (('left', left), ('right', right)):
+        ports = [p for p in cell['ports'] if port_side(p, 'tail_unit') == side]
+        ys, level = {}, y_bus + .5
+        for p in sorted(ports, key=lambda p: -rows.get(p['name'], row)):
+            level = min(sch.snap(level - .5), rows.get(p['name'], row))
+            ys[p['name']] = level
+        for p in sorted(ports, key=lambda p: -ys[p['name']]):
+            drawing['pins'].append(dict(p, xy=[x, ys[p['name']]], side=side, orient='R0' if side == 'left' else 'MY'))
     if sites:
         sch.name_all_nets(drawing)
         _route(drawing, sites, {n: i['bbox'] for n, i in items.items()}, str)
