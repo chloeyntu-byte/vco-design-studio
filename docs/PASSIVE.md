@@ -37,27 +37,33 @@ catalog SHA-256) is written to records and never enters a hash.
 
 ```json
 "magnetics": {
-  "L_TANK": {"class": "inductor", "structure": "octagonal_inductor", "mode": "footprint",
-             "params": {"width": 10}, "legs": {"layout": "same_side", "leg_length": 20},
-             "pgs": {"enabled": true, "width": 1.0}, "ring": {"enabled": false}}
+  "L_TANK": {"class": "inductor", "structure": "octagonal_inductor",
+             "legs": {"layout": "same_side"}, "pgs": {"enabled": true}, "ring": {"enabled": false}}
 }
 ```
 
+DS selects only what changes the magnet cell's symbol and pins; the geometry is Flux's job.
+
+- `structure`: a Flux structure of the class the graph fixes.
+- `legs.layout`: a port layout id of the Flux registry (leg direction and the side / order of the terminals).
+- `pgs.enabled`, `pgs.connect_ring`, `ring.enabled`: the PGS shield and GND ring switches (they add or remove the
+  cell's GND pin).
+- Centre taps follow the topology (below) and are not selected.
 - Only values the user set are stored; everything else is the stock magnet: the pack's `magnets.json` recipe of the
   structure, else the Flux class default.
-- `params`: coil body and tap parameters. `legs`: a port-layout id of the Flux registry plus leg fields. `pgs` /
-  `ring`: the registry's shared short names (`enabled`, `extent`, `width`, `shape`, ...).
-- `mode`: `footprint` (default; Flux fits the coil to the old outer size), `mean_diameter` or `exact` (as given).
-- Optional `layers.<role>` names the metals of the realized design for the pre-simulation and the EM hand-off.
+
+Sizes (turns, widths, diameters, spacing, leg lengths, metals), size modes and footprint fitting are not part of DS.
+Set them in Flux. A project from an earlier version that stores `mode`, `params`, `layers` or other leg / PGS / ring
+fields still loads; those values are ignored and the Studio log names them in one line. `--set` refuses them.
 
 **Identity.** The ideal L, k and losses come from the electrical graph, so `graph_hash`, `physical_identity` and
 `binding_hash` do not change with the selection. The selection is recorded as `passive_selection`
 (`vco.passive_selection.v1`, with its own digest) in `manifest.json` and in the native request and receipt. A project
 without `magnetics`, or with stock entries only, generates and hashes exactly as before.
 
-**Checks.** The dialog and `launch passive check` evaluate Flux's form rules (hidden fields keep their value; numbers
-follow the parameter type; an empty string is null) and run Flux's offline `check()`. Wrong types, ranges or options
-are refused when the value is stored (`--set`, `passive check`, generate: exit 2).
+**Checks.** The dialog and `launch passive check` run Flux's offline `check()` on the structure at its default size
+with the selected switches and port layout. A switch that is not true / false, an unknown port layout or a
+structure of another class is refused when the value is stored (`--set`, `passive check`, generate: exit 2).
 
 ## Centre taps follow the topology
 
@@ -66,7 +72,7 @@ The structure's topology decides each magnet's centre taps (CT; PCT / SCT), not 
 switch. A selection that sets a tap switch against the topology is refused, and so is a structure that cannot give a
 required tap. With `tap_capability()` in Flux, a structure that is not capable of the needed taps is refused, a
 condition is shown when it is capable only away from its defaults, and an undetermined result is allowed with a
-warning. The dialog shows the tap state read-only; tap geometry fields are editable only when the tap exists.
+warning. The dialog shows the tap state read-only.
 
 ## GND pin (magnetic port revision 2)
 
@@ -80,12 +86,15 @@ port.
 
 ## Studio
 
-The header button **Passive structures…** opens a dialog with one tab per magnet: the class, the structures of that
-class, the size mode and a parameter form generated from the catalog (groups coil body, legs, centre tap, PGS, GND
-ring). Fields whose condition does not hold are disabled; Flux checks the values offline while you edit and reports
-reason codes. **Reset** returns to the stock magnet, an outline sketch shows the geometry, **OK** / **Apply** write
-`magnetics` into the project and mark the design changed, **Cancel** discards the edits. Changing the variant clears
-the selection. The main window shows one read-only summary line (full text as tooltip).
+The header button **Passive structures…** opens a dialog with one tab per magnet: the class (fixed by the graph),
+the structures of that class, the port layout of the legs (direction / terminal side, with the side and order of
+each port), the PGS shield and GND ring switches, the centre taps the topology sets (read-only) and the cell's ports
+with their roles (`P = L1`, `N = L2`, `CT = CTAP`; GND pin present or not). There are no size fields, no size mode
+and no footprint fitting: sizes are set in Flux. Flux checks the selection offline while you edit and reports reason
+codes. **Reset** returns to the stock magnet, an outline sketch shows the structure at its default size, **OK** /
+**Apply** write `magnetics` into the project and mark the design changed, **Cancel** discards the edits. The dialog
+never changes other project fields (the tail resistor array stays as it is). Changing the variant clears the
+selection. The main window shows one read-only summary line (full text as tooltip).
 
 ## CLI
 
@@ -99,8 +108,8 @@ launch project class_b --variant nmos --binding demo_a --output P \
 launch project-edit P --output P2 --set magnetics.L_TANK=null          # back to the stock magnet
 ```
 
-`--set` keys: `magnetics.<M>.structure | mode`, `magnetics.<M>.params | legs | pgs | ring.<name>`,
-`magnetics.<M>=<structure | {...} | null>`, `magnetics=null`.
+`--set` keys: `magnetics.<M>.structure`, `magnetics.<M>.legs.layout`, `magnetics.<M>.pgs.enabled | connect_ring`,
+`magnetics.<M>.ring.enabled`, `magnetics.<M>=<structure | {...} | null>`, `magnetics=null`.
 
 ## Electrical model of each magnet (pre-simulation)
 
@@ -111,7 +120,7 @@ members of each magnet by a model of the selected geometry. Project field `simul
 | `kind` | model in `circuit.scs` | made by |
 |---|---|---|
 | `ideal` | the graph members (as before) | the electrical graph |
-| `quick` | a subcircuit fitted by the optional magnetic model tool | `launch passive model quick` |
+| `quick` | a subcircuit fitted by the optional magnetic model tool (recorded models; the dialog no longer runs it) | `launch passive model quick` |
 | `em` | `nport` of a single-magnet EM Touchstone (`interp=linear causality=fmax thermalnoise=yes`) | `launch passive import-snp` |
 | `em_fit` | a segmented-leg subcircuit fitted to that Touchstone | `launch passive fit` |
 
@@ -120,26 +129,24 @@ Touchstone port reference go to `VSS`. Every leg has one port at its end; the ot
 ideally, and there is no coupling between magnets. The result is a **pre-layout estimate, never a post-layout
 result**; freeze and delivery reports say so.
 
-**Realized design.** One geometry per magnet serves the quick model, the hand-off, the import check and the native
-views: the selection, sized by Flux `switch_structure` (footprint / mean diameter) or taken as given (exact), with
-the topology's tap switches and the leg length, then Flux `check()`. Its identity is a design digest (Flux's
-`design_digest()` when available, else the DS implementation of the same rules).
+**Realized design.** The geometry DS knows for a magnet is the structure at its stock / Flux default size, with the
+selected port layout and PGS / ring switches and the topology's taps, checked by Flux `check()`. DS does not size it
+(no footprint or mean-diameter fitting); it serves the optional quick model and the native views. The real geometry
+is the one you set in Flux.
 
-**Legs** (one total length per main leg, from the coil edge to the leg end): `lead` (default; the magnet's own Flux
-lead `leg_length`) or `estimate` (the user's values, else the pack recipe of the same structure, else a given
-interface file, else 0 µm with a warning). Plan mode reads leg lengths from the external layout tool through `vco.interface.v1`. Studio uses an estimate with a warning when the interface or leg data is missing.
+**Quick model.** Runs the optional magnetic model tool (`$VCO_FMP`, else site `tools.fmp`) or Flux `quick_model()`
+on that default geometry (`launch passive model quick`); the Passive structures dialog does not run it, because the
+size that matters is set in Flux. Shown at f0 and 2 f0: L / Q / k / SRF, deviation from the graph target and
+uncertainty. It is available only when the project's binding declares `magnetics.quick_calibrated: true`
+(docs [NEW_PDK.md](NEW_PDK.md)); otherwise the status is `unsupported_technology` and the EM path is the way.
 
-**Quick model.** Runs the optional magnetic model tool (`$VCO_FMP`, else site `tools.fmp`) or Flux `quick_model()`.
-Shown at f0 and 2 f0: L / Q / k / SRF, deviation from the graph target and uncertainty. It is available only when the
-project's binding declares `magnetics.quick_calibrated: true` (docs [NEW_PDK.md](NEW_PDK.md)); otherwise the status
-is `unsupported_technology` and the EM path is the way. A model whose fit gate failed, that is out of its domain, or
-that Flux reports as a proxy for another technology is used only after `--accept`, and never becomes a native view.
-
-**EM.** `launch passive handoff` writes `passive-models/<M>/handoff-<d8>.json` (`ds.flux_handoff.v1`: realized
-design, legs, expected ports, EM frequency hint, technology). `--open-flux` (the Studio button **Hand off to Flux for
-EM…**) only opens the Flux GUI when you ask for it, with the package (Flux's `--design FILE` when it takes one, else
-load it with Load JSON). Nothing after that is automatic: you run the EM in Flux, may change the geometry there, and
-bring the result back with `import-snp` (**Import EM result…**). DS and Flux are two tools; the files between them
+**EM.** `launch passive handoff` writes `passive-models/<M>/handoff-<d8>.json` (`ds.flux_handoff.v1`, no geometry:
+structure, PGS / GND ring and tap switches, port layout and port sides, expected ports and roles, work library, EM
+frequency hint, technology id). `--open-flux` (the Studio button **Hand off to Flux for EM…**) only opens the Flux
+GUI when you ask for it, with the package (Flux's `--design FILE` when it takes one, else load it with Load JSON).
+Flux applies the structure, switches, leg side and work library to its own defaults or your sizes. Nothing after
+that is automatic: you size and run the EM in Flux and bring the result back with `import-snp`
+(**Import EM result…**). DS and Flux are two tools; the files between them
 are listed in "File interface with Flux" below.
 
 `launch passive import-snp` checks the Touchstone. Correctness checks refuse; alignment with the DS selection only
@@ -149,18 +156,33 @@ warns:
 |---|---|---|
 | file | port count = suffix = data; SHA-256 equals the candidate / job record when given | refused |
 | ports | port labels map to the cell's main ports and the taps the topology has on | refused |
-| reference | structured fixed-ground-pin protocol (shield / ring grounds undriven) | refused |
+| reference | fixed-ground-pin protocol: reference at the stack bottom, GND_PGS / GND_RING held at 0 V and not S-parameter ports | refused |
 | technology | candidate / job technology is the project PDK and they agree | refused |
 | band | top frequency >= 2 f0 (refused below); coverage of [0.5 f_lo, 3 f_hi] and a low-frequency point | warnings |
-| geometry | candidate digest = current realized digest -> `exact`; else `differs` (with the differing keys) or `unverified` | warning |
+| geometry | EM structure and its PGS / ring / tap switches = the DS selection -> `exact`; else `differs` (with the differences) or `unverified`; sizes are Flux's and never differ | warning |
 | passivity, status | sigma_max <= 1 + 1e-6, candidate status | warnings |
 
-A geometry that is not `exact` can be enabled after the user confirms it: `--accept` (or later
+An EM that is not `exact` can be enabled after the user confirms it: `--accept` (or later
 `launch passive model em P --magnet M --accept`, or the dialog's confirmation). The record keeps `geometry_match`,
-the differences and the acceptance; freeze and delivery reports carry them. `launch passive adopt` writes a Flux
-candidate's geometry into `magnetics.<M>` (size mode exact), after which an EM imported from that candidate is
-`exact`. Without candidate metadata the user declares the ports and the reference (`--ports P,N,CT --reference
-stack_bottom`; geometry `unverified`, usable). `--reference-only` imports for reference only.
+the differences and the acceptance; freeze and delivery reports carry them. `launch passive adopt` (**Adopt Flux
+structure…**) writes a Flux candidate's structure, PGS / ring switches and port layout into `magnetics.<M>`, after
+which an EM imported from that candidate is `exact`. `--reference-only` imports for reference only.
+
+**Without candidate metadata** DS reads the port names of the Touchstone file and shows the file's port order:
+comment lines (`! Port 1 = P`, `! Port names: P N CT`), an EMX command line written into the file with
+`--include-command-line`, an EMX command line in a script or log beside the file that names it, or the column header
+of an EMX log beside it. EMX writes the solved ports sorted by port name: `--port=P=L1 --port=N=L2 --port=CT=CTAP`
+gives the columns CT, N, P. A port maps to a role by its layout label (`L1` -> P, `L2` -> N, `CTAP` -> CT) or by its
+own name. When the file gives the roles, `--ports` may be left out; a `--ports` that contradicts the file is
+refused, and a file that names nothing needs `--ports` (the dialog proposes nothing then, no P, N, CT default). The
+reference is declared with `--reference stack_bottom` (geometry `unverified`, usable, `provenance: user_declared`).
+
+**Shield and ring grounds (one protocol).** GND_PGS and GND_RING are ground pins, never S-parameter ports: in the EM
+run they are held at 0 V against the stack-bottom reference (defined as EMX ports and left out of the solve, as Flux
+does with `--port=P003=GND_PGS` without `--include=P003`). A manual run with the cell's labels:
+`emx ... --cadence-pins=1 --include-command-line -p P=L1 -p N=L2 -p CT=CTAP -p G1=GND_PGS -p G2=GND_RING -i P -i N
+-i CT` (columns CT, N, P). A run that leaves a shield pin undefined (floating) is reported as a warning when the
+file's command line shows it.
 
 Model files are copied content-addressed under `passive-models/<M>/`, so another project or a recomputation never
 overwrites a recorded file. `launch passive fit` fits the imported Touchstone in f0 ± 50 % (gate L <= 2 %, Q <= 10 %);
@@ -175,9 +197,9 @@ refused by the run checks.
 ```bash
 launch passive model status P
 launch passive model quick P [--magnet L_TANK] [--legs lead | estimate:130 | estimate:P=..,N=..] [--accept] [--no-enable]
-launch passive handoff P --magnet L_TANK [--legs ...] [--open-flux]
+launch passive handoff P --magnet L_TANK [--open-flux]
 launch passive import-snp P RESULT.s3p --magnet L_TANK --flux-meta c00001-candidate.json [--accept] [--enable]
-launch passive import-snp P RESULT.s3p --magnet L_TANK --ports P,N,CT --reference stack_bottom [--enable]
+launch passive import-snp P RESULT.s3p --magnet L_TANK [--ports CT,N,P] --reference stack_bottom [--enable]
 launch passive model em P --magnet L_TANK --accept
 launch passive adopt P --magnet L_TANK --from c00001-candidate.json
 launch passive fit P --magnet L_TANK [--accept] [--enable]
@@ -192,20 +214,20 @@ crosses between the two tools is files:
 
 | direction | file | command | constraints |
 |---|---|---|---|
-| DS -> Flux | hand-off package `ds.flux_handoff.v1` (`passive-models/<M>/handoff-<d8>.json`) | `launch passive handoff P --magnet M [--legs ...]`; Flux reads it with `--design FILE` or Load JSON | `design` = the realized geometry (library `DS_EM_<project>`, cell `<M>_<d8>`); `ds_handoff` = id, project, family / variant, magnet, class, selection and realized digests, legs, expected ports (roles, pins, fixed-ground-pin protocol), `em_hint` (frequencies, f0, band), technology (PDK id, Flux technology file and its SHA-256), revisions. Writing it needs the Flux structure library (the realized geometry is Flux's) |
-| Flux -> DS | Touchstone `.sNp` + port declaration | `launch passive import-snp P FILE --magnet M (--flux-meta CANDIDATE \| --ports R1,R2,.. --reference stack_bottom)` | the correctness checks above refuse; with Flux metadata the ports map by label, never by position; without it you declare the role of each file column and the stack-bottom reference (`provenance: user_declared`, geometry `unverified`). Works without Flux |
-| Flux -> DS | optional Flux metadata: the candidate JSON (`c<id>-candidate.json`, with `c<id>/job.json` beside it) | `import-snp --flux-meta` | read: the network record (Touchstone SHA-256, port definitions and order), technology, status, the design and its hand-off record (design digest, modified keys); from the job the Touchstone SHA-256, technology and process qualification. Geometry alignment with the DS selection is a **warning** only (`exact` / `differs` / `unverified`, confirmed with `--accept`); the metadata is never required |
-| Flux -> DS | Flux candidate or design JSON | `launch passive adopt P --magnet M --from FILE` (**Adopt Flux geometry…**) | only on your request; writes `magnetics.<M>` (size mode exact, the values that differ from the stock design; taps stay the topology's; legs = the Flux lead). Needs the Flux structure library |
-| DS reads Flux | the structure library (catalog, registry, checks, sketch, tap capability, quick model, digest) in a child interpreter | `vco_studio/fluxlink.py` | optional: without Flux the pack's default magnets stay and generation and simulation run as before; Flux provenance goes into records, never into a hash |
+| DS -> Flux | hand-off package `ds.flux_handoff.v1` (`passive-models/<M>/handoff-<d8>.json`) | `launch passive handoff P --magnet M`; Flux reads it with `--design FILE` or Load JSON | no geometry. `design` = `model` (the structure), `parameters` with only the switch values (PGS / GND ring, centre taps, the port layout's leg values), `library` (the work library, else `DS_EM_<project>`) and `cell` `<M>_<d8>`; `ds_handoff` = id, project, family / variant, magnet, class, `geometry: flux`, structure, `pgs` / `ring` flags, `taps`, `legs` (port layout id and port sides), selection digest, expected ports (roles, pins, fixed-ground-pin protocol), `em_hint` (frequencies, f0, band), technology id, work library, revisions. Writing it needs the Flux structure library (switch names and port layouts are Flux's) |
+| Flux -> DS | Touchstone `.sNp` + port declaration | `launch passive import-snp P FILE --magnet M (--flux-meta CANDIDATE \| [--ports R1,R2,..] --reference stack_bottom)` | the correctness checks above refuse; with Flux metadata the ports map by label, never by position; without it DS reads the file's port names when it has them and you declare the stack-bottom reference (`provenance: user_declared`, geometry `unverified`). Works without Flux |
+| Flux -> DS | optional Flux metadata: the candidate JSON (`c<id>-candidate.json`, with `c<id>/job.json` beside it) | `import-snp --flux-meta` | read: the network record (Touchstone SHA-256, port definitions and order), technology, status, the design (structure and switches); from the job the Touchstone SHA-256, technology and process qualification. Structure alignment with the DS selection is a **warning** only (`exact` / `differs` / `unverified`, confirmed with `--accept`); the metadata is never required |
+| Flux -> DS | Flux candidate or design JSON | `launch passive adopt P --magnet M --from FILE` (**Adopt Flux structure…**) | only on your request; writes `magnetics.<M>` (structure, PGS / ring switches, port layout; taps stay the topology's; the sizes stay in Flux). Needs the Flux structure library |
+| DS reads Flux | the structure library (catalog, registry, checks, sketch, tap capability, quick model) in a child interpreter | `vco_studio/fluxlink.py` | optional: without Flux the pack's default magnets stay and generation and simulation run as before; Flux provenance goes into records, never into a hash |
 
-**Frozen**: the import of Flux metadata, the geometry alignment check, `adopt` and the candidate matching stay as they
-are; they are kept as an interface and not extended.
+The import of Flux metadata, the structure alignment check, `adopt` and the candidate matching are kept as an
+interface and not extended.
 
 **Without Flux** (`VCO_FLUX_PATH=` empty, no site `tools.flux`, no Flux next to DS) the path project -> generate ->
 HB / PN pre-simulation -> `import-snp --ports ... --reference stack_bottom --enable` -> pre-simulation with the EM
 model runs. The **Passive structures…** dialog then shows "Flux structure library not found" and no magnet tabs, so
-the import is a command-line step; `handoff`, `adopt` and the quick model need the realized geometry from Flux and
-stop with that message.
+the import is a command-line step; `handoff`, `adopt` and the quick model need the Flux structure library and stop
+with that message.
 
 ## Native export
 

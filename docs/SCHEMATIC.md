@@ -136,6 +136,15 @@ another name. The Design tab displays the name of the actual CDF property.
 
 On a structure with a declared tail attachment, set `tail_r` to enable the series array. For example, use
 `"tail_r": {"r_lsb_ohm": 8, "style": "binary"}` on Murphy CMOS to create `TR_N` and `TR_P`.
+The Design page has a **Tail resistor array** checkbox with LSB and style fields under **Tuning controls**; from
+the command line use `launch project-edit P --output P2 --set tail_r=on` (LSB 10 Ω, edit it with
+`--set tail_r.r_lsb_ohm=12`, `--set tail_r.style=thermometer`), or `--set 'tail_r={"r_lsb_ohm": 8}'`.
+`--set tail_r=off` (or unticking the checkbox) removes the array and its sizing `array_scaling.tail_array`.
+
+Structures with a tail attachment (`design_recipe.tail_r` in the structure pack): Murphy NMOS and CMOS, Lim
+inverse-F, Guo wideband, Du auto-tracking and Hegazi voltage-biased. Structures with a current source (Class-B
+tail and CMOS, Hegazi tail and top) refuse it; Class-B NMOS declares no attachment. The checkbox appears only for
+supported structures; `launch project-edit` names the reason for the others.
 Both sides follow register `tail`. A binary array has three segments with weights 1, 2 and 4. A thermometer
 array has seven segments of weight 1 and uses a decoded control input for each segment.
 

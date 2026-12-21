@@ -6,7 +6,8 @@ The shared theme is vendored unchanged in `vco_studio/fieldwork_tk.py`. Main and
 
 The header holds the global actions: **Open project**, **Save project**, **Structure packs** (install, remove,
 verify and list structure packs, [PACKS.md](PACKS.md)) and **Passive structures…** (choose the magnetic structure of
-each magnet cell and its pre-simulation model, [PASSIVE.md](PASSIVE.md)). A read-only line under the structure
+each magnet cell, its PGS / GND ring switches and leg side, and its pre-simulation model; sizes are set in Flux,
+[PASSIVE.md](PASSIVE.md)). A read-only line under the structure
 buttons summarises the magnet selection; its full text is a tooltip. Without any installed pack the window opens
 empty and the status says so.
 
@@ -37,6 +38,8 @@ The main notebook has four pages, in this order; a newly chosen structure opens 
    the testbench. **Show advanced tools** unfolds three groups, one line of purpose per tool: static analysis without a
    simulator (passive port analysis, bank workbook), testbench export (VCO testbench, levels L-a…L-d) and simulator
    measurements (HB and noise at the current codes, bank admittance AC, external optimizer at the current codes).
+   **Measure HB and noise** logs f0, power, PN and the FoM in the positive convention
+   (`-PN + 20*log10(f0/offset) - 10*log10(P/1 mW)`, the same expression as the TB Generator's Maestro output).
    **Results and receipts** below stays visible: tool, diagnosis and PDK discovery outputs are written there.
 
 ## Side panel
@@ -49,6 +52,11 @@ is the multiplier when available. Studio shows the bits that use a split and say
 limit is unknown. Switch masters are selected under **Device binding**. The **Ideal passive configuration**
 directly below shows the calculated differential inductance and winding Q. **Recompute L** restores the estimate at
 the displayed design frequency. See [project fields and estimate assumptions](SCHEMATIC.md#array-sizing-and-ideal-passives).
+
+**Tuning controls** holds the register widths and, for a structure with a tail attachment, the **Tail resistor
+array** checkbox with its LSB (Ω) and style (binary or thermometer); see
+[which structures support it](SCHEMATIC.md#tail-resistor-array). Unticking it removes the array and its sizing.
+The Passive structures dialog leaves it unchanged.
 
 With `tail_r` enabled, **Tuning array units** also shows **Tail resistor array**. The bypass MOS and resistor rows
 show the actual CDF names and bit-zero values. Select a parameter or edit its value to set the sizing explicitly.

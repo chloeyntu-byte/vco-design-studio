@@ -1470,7 +1470,11 @@ class StudioApp:
             self.status.set('ISF testbench ready. Start the run in Explorer.' if status == 'ready'
                             else 'Select the gm device, outputs or stimulus in ISF Explorer.')
         elif status == 'measured':
-            self.status.set('Selected controls measured; full tuning coverage unqualified')
+            from .simulator import summary_line
+            line = summary_line(result)
+            if line:
+                self._log('INFO', line)
+            self.status.set((line + ' · ' if line else '') + 'selected controls only; full tuning coverage unqualified')
         elif result.get('tool') == 'optimizer' and result.get('best') is None:
             self.status.set('Optimization completed without a feasible candidate')
         else:

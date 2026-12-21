@@ -107,6 +107,18 @@ class BiasPortTests(unittest.TestCase):
         self.assertIn('VDC', r['layout']['cells'][r['packaged']['name']]['symbol']['pins'])
 
 
+class FomTests(unittest.TestCase):
+    def test_fom_is_positive_and_in_the_hb_summary(self):
+        from vco_studio.simulator import fom_db, summary_line
+        self.assertAlmostEqual(fom_db(-100.0, 5e9, 1e6, 10.0), 100 + 20 * 3.69897 - 10, places=3)
+        res = {'status': 'measured', 'metrics': {'frequency_hz': 4.069e9, 'power_mw': 39.84, 'amplitude_diff_peak_v': 1.2,
+                                                 'pn_1000000_dbc_hz': -110.0, 'fom_1000000_db': fom_db(-110.0, 4.069e9, 1e6, 39.84)}}
+        line = summary_line(res)
+        self.assertIn('FoM 166.2 dB', line)
+        self.assertIn('positive', line)
+        self.assertIsNone(summary_line({'status': 'failed'}))
+
+
 if __name__=='__main__':unittest.main()
 
 
