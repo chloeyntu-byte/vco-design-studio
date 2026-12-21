@@ -1437,6 +1437,8 @@ class StudioApp:
         if consistency and consistency.get('ok'):
             self._log('INFO', 'Symbols match their schematics: %d cells, %d instance terminals on existing nets '
                               '(Virtuoso readback)' % (consistency['cells'], consistency['terminals']))
+            for line in consistency.get('pending', ()):
+                self._log('INFO', 'Config view pending an external step: ' + line)
         refresh = receipt.get('virtuoso_refresh')
         if refresh and refresh.get('replaced') and receipt.get('status') == 'verified':
             # a session that had the replaced cells open still shows the old symbols (stale instance masters)

@@ -9,9 +9,15 @@ A project can bind one **existing library of your Virtuoso workspace** as its *w
    Manager of your workspace shows them next to your own cells. A cell the build writes that already exists is
    refused unless you confirm in the Studio or pass `--overwrite`. The Studio asks after every check has passed
    (CDF preflight, master geometry, build script) and lists only the cells the build really writes, not a
-   testbench or a model cell of the same prefix. Replaced cells are moved to `replaced-cells/` of the run folder,
-   one by one; if a move fails, the cells already moved are put back. If the build fails, the partly written cells
-   go to `failed-cells/` and the previous cells are restored.
+   testbench or a model cell of the same prefix. The list covers every cell the build writes, the auxiliary
+   cells of the split and model views (`_SNP`, `_SNP_OPEN`, fmp, `_FIT`, `_QM` helpers) included (receipt
+   `planned_writes`). Replaced cells are moved to `replaced-cells/` of the run folder, one by one; if a move fails,
+   the cells already moved are put back. Each native run records which of these cells exist when it starts
+   (`cell-transaction-*.tsv` of the run folder): a cell it then creates belongs to this export. If the build fails,
+   only those cells go to `failed-cells/` (while their folder is still the one the build made) and the previous
+   cells are restored. A cell of the same name that someone else made meanwhile is left where it is; the receipt
+   (`rollback.left_alone`), a warning and `rollback.log` name it, and a replaced cell whose place it takes stays in
+   `replaced-cells/`. A cell that appears after the replacement was agreed stops the build before it writes.
    Each verified build records the cells it generated in `.vco-studio-generated.json` of the library. After the
    next successful build, only cells of that record that the new design no longer writes and nothing else uses (for
    example a removed tail array or an `_IND_TANK_SNP` cell whose model view was replaced) are listed in the log, and

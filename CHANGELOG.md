@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Work library transaction: each native run starts by recording which of the export's cells exist
+  (`cell-transaction-*.tsv`); a failed build moves aside only the cells this export created, while their folder is
+  the one it made. A same-name cell made by someone else after the replacement was agreed is never moved: it stops
+  the build before anything is written, and the rollback leaves it and names it (`rollback.left_alone`, warning,
+  `rollback.log`). The build no longer deletes cells itself.
+- Every cell and view a native export writes is listed before writing (receipt `planned_writes`), the split and
+  model-view auxiliaries (`_SNP`, `_SNP_OPEN`, fmp helpers, `_FIT`, `_QM`) and the config views included; existing
+  ones are part of the replace confirmation, the backup and the rollback.
+- The post-build check follows that manifest: every required view must exist and open (a symbol-only cell fails),
+  and each config view is read back as saved (top, view list, stop list, bindings). A binding to the Active
+  `av_extracted` view of config_post is reported as pending the extraction (`symbol_consistency.pending`).
+- `refresh-virtuoso.il` reloads only the cellviews the build wrote, and only in a session whose library is the work
+  library's physical path.
+- Tail resistor array: a series chain whose terminals are offset sideways (a `res_tail` master with shifted pins) is
+  drawn with orthogonal dog-legs instead of diagonal wires that failed the build.
+
 - Device discovery runs by itself once the work library locks the PDK: a read-only Virtuoso batch in the background
   fills the device rows' library and cell lists, cached per PDK and `cds.lib` (`~/.vco-design-studio/device-discovery/`).
   The button, in the folded Library and PDK detection section, is now **Re-discover devices of the workspace**.

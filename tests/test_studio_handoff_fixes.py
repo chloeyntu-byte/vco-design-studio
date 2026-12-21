@@ -2,6 +2,9 @@
 replacement with rollback, cells no longer used, combobox wheel, run products under the runtime folder."""
 import fixture_env  # noqa: F401
 import json
+import re
+import shutil
+import time
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,6 +12,7 @@ import unittest
 from unittest import mock
 
 from vco_studio import cellguard, native, runner, site, tb_launch
+from txn_fixture import run_prologue
 
 
 def make_tool(folder):
@@ -99,8 +103,11 @@ class CellGuardTests(unittest.TestCase):
             self.assertEqual(guard.prepare(), ['TOP', 'TOP_GM'])
             self.assertEqual(asked, [['TOP', 'TOP_GM']])                       # not the TB or the SNP cell
             self.assertFalse((lib / 'TOP').exists())
+            prologue, record = guard.stage('WORK', 'build')
+            run_prologue(prologue, lib)                                        # the run starts: nothing there
             (lib / 'TOP').mkdir()                                              # a half-written build
             (lib / 'TOP_CT').mkdir()
+            self.assertEqual(sorted(guard.claim(record)), ['TOP', 'TOP_CT'])
             result = guard.rollback()
             self.assertEqual(sorted(result['removed_partial']), ['TOP', 'TOP_CT'])
             self.assertEqual((lib / 'TOP' / 'schematic' / 'sch.oa').read_text(), 'old TOP')
@@ -127,7 +134,8 @@ class CellGuardTests(unittest.TestCase):
             lib = self.library(root, ['TOP'])
             asked = []
 
-            def build(*_args, **_kwargs):
+            def build(_workspace, body, *_args, **_kwargs):
+                run_prologue(body, lib)
                 (lib / 'TOP').mkdir()
                 (lib / 'TOP' / 'partial').touch()
                 raise RuntimeError('SKILL error in the build')
@@ -222,6 +230,103 @@ class CellGuardReviewTests(unittest.TestCase):
             self.assertEqual(receipt['status'], 'failed')
             self.assertEqual(receipt['rollback']['removed_partial'], [])
             self.assertFalse((root / 'out' / 'failed-cells').exists())
+
+    def test_rollback_moves_only_cells_this_transaction_created(self):
+        """Review r20 #1: another writer creates a cell of the same name after prepare(); the failed build must not
+        move it (nor one that replaced a cell this export wrote)."""
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lib = self.library(root, ['TOP', 'TOP_GM'])
+            guard = cellguard.CellGuard(lib, ['TOP', 'TOP_GM', 'TOP_CT', 'TOP_PASSIVE_SNP'], root / 'run', True,
+                                        overwrite=True)
+            self.assertEqual(guard.prepare(), ['TOP', 'TOP_GM'])
+            (lib / 'TOP_GM' / 'schematic').mkdir(parents=True)                # someone else, before the build starts
+            (lib / 'TOP_GM' / 'schematic' / 'sch.oa').write_text('theirs')
+            prologue, record = guard.stage('WORK', 'build')
+            self.assertIn('ddGetObj("WORK" txnCell)', prologue)
+            run_prologue(prologue, lib)
+            (lib / 'TOP').mkdir()                                              # this build
+            (lib / 'TOP_CT').mkdir()
+            self.assertEqual(sorted(guard.claim(record)), ['TOP', 'TOP_CT'])
+            # a cell this export wrote, deleted and made again by someone else: no longer this transaction's (the
+            # inode number may be reused; the change time is new - past the file system's clock tick)
+            time.sleep(0.05)
+            shutil.rmtree(lib / 'TOP_CT')
+            (lib / 'TOP_CT' / 'layout').mkdir(parents=True)
+            # a record of another transaction (an earlier export, a stale file) proves nothing
+            stale = root / 'run' / 'cell-transaction-old.tsv'
+            stale.write_text('TXN\t0000\nCELL\tTOP_PASSIVE_SNP\tabsent\n')
+            (lib / 'TOP_PASSIVE_SNP').mkdir()
+            self.assertEqual(guard.claim(stale), [])
+            result = guard.rollback()
+            self.assertEqual(result['removed_partial'], ['TOP'])
+            self.assertEqual(result['restored'], ['TOP'])
+            self.assertEqual({r['cell']: r['reason'] for r in result['left_alone']},
+                             {'TOP_GM': 'not written by this export (it existed when the build started)',
+                              'TOP_CT': 'changed since this export wrote it',
+                              'TOP_PASSIVE_SNP': 'not written by this export (it existed when the build started)'})
+            self.assertEqual((lib / 'TOP_GM' / 'schematic' / 'sch.oa').read_text(), 'theirs')
+            self.assertTrue((lib / 'TOP_CT' / 'layout').is_dir())
+            self.assertTrue((lib / 'TOP_PASSIVE_SNP').is_dir())
+            self.assertEqual((lib / 'TOP' / 'schematic' / 'sch.oa').read_text(), 'old TOP')
+            # the replaced TOP_GM stays in the backup (its place is taken) and the log says so
+            self.assertEqual(result['not_restored']['cells'], ['TOP_GM'])
+            self.assertEqual((root / 'run' / 'replaced-cells' / 'TOP_GM' / 'schematic' / 'sch.oa').read_text(),
+                             'old TOP_GM')
+            log = Path(result['log']).read_text()
+            self.assertIn('TOP_GM left in the library', log)
+            self.assertIn('TOP_GM stays in', log)
+            receipt = {'rollback': result}
+            self.assertEqual(len(native._rollback_warnings(receipt)), 4)
+
+    def test_stage_refuses_a_cell_that_appeared(self):
+        guard = cellguard.CellGuard('/x/WORK', ['TOP', 'TOP_PASSIVE_SNP'], '/x/run', True)
+        prologue, record = guard.stage('WORK', 'config', refuse=['TOP_PASSIVE_SNP'])
+        self.assertEqual(record.name, 'cell-transaction-config.tsv')
+        self.assertIn('when(ddGetObj("WORK" "TOP_PASSIVE_SNP") error(', prologue)
+        self.assertNotIn('when(ddGetObj("WORK" "TOP") error(', prologue)
+        flat = re.sub(r'"(?:[^"\\]|\\.)*"', '""', prologue)
+        self.assertEqual(flat.count('('), flat.count(')'))
+
+    def test_auxiliary_cells_are_planned_confirmed_and_rolled_back(self):
+        """Review r20 #2: the split / model-view auxiliaries (``_SNP``, ``_SNP_OPEN``, fmp / fit / quick helpers)
+        are listed before writing; an existing one is part of the confirmation, moved aside and restored."""
+        split = {'nport_order': ['P1', 'P2'], 'nport_reference': 'GND'}
+        text = (native._nport_view('WORK', 'TOP_PASSIVE', split, '/x/a.s2p')
+                + native._nport_view('WORK', 'TOP_PASSIVE', split, '/x/b.s1p', view='schematic_nport_sim',
+                                     kept_ports=['P1'])
+                + native._copy_view('WORK', 'TOP_PASSIVE', 'schematic_ideal', 'schematic_fit')
+                + native._config_script('WORK', 'TOP', {'config_ideal': 'schematic_ideal',
+                                                        'config_nport': 'schematic_nport'}, split=True))
+        # what an fmp writer's SKILL looks like (literal library / cell names)
+        text += ('cv=dbOpenCellViewByType("WORK" "TOP_IND_fmp_eq" "schematic" "schematic" "w")\n'
+                 'cv=dbOpenCellViewByType("OTHERLIB" "X" "schematic" "schematic" "w")\n'
+                 'cv=dbOpenCellViewByType("WORK" "TOP_GM" "symbol" "" "r")\n')
+        plan = cellguard.write_plan('WORK', text)
+        self.assertEqual(plan['cells'], ['TOP_PASSIVE_SNP', 'TOP_PASSIVE', 'TOP_PASSIVE_SNP_OPEN', 'TOP',
+                                         'TOP_IND_fmp_eq'])
+        self.assertEqual(plan['views']['TOP_PASSIVE_SNP'], ['symbol', 'spectre'])
+        self.assertEqual(plan['views']['TOP_PASSIVE'], ['schematic_nport', 'schematic_nport_sim', 'schematic_fit'])
+        self.assertEqual(plan['configs'], {'TOP': ['config_ideal', 'config_nport']})
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lib = self.library(root, ['TOP', 'TOP_PASSIVE_SNP', 'OTHER'])
+            (lib / 'TOP_PASSIVE_SNP' / 'schematic' / 'sch.oa').write_text('user model')
+            asked = []
+            cells = cellguard.merge_plans({'cells': ['TOP', 'TOP_PASSIVE']}, plan)['cells']
+            guard = cellguard.CellGuard(lib, cells, root / 'run', True, confirm=lambda c: asked.append(c) or True)
+            self.assertEqual(guard.prepare(), ['TOP', 'TOP_PASSIVE_SNP'])
+            self.assertEqual(asked, [['TOP', 'TOP_PASSIVE_SNP']])
+            prologue, record = guard.stage('WORK', 'config')
+            run_prologue(prologue, lib)
+            (lib / 'TOP_PASSIVE_SNP' / 'symbol').mkdir(parents=True)           # the failed config build
+            guard.claim(record)
+            result = guard.rollback()
+            self.assertEqual(result['removed_partial'], ['TOP_PASSIVE_SNP'])
+            self.assertEqual(sorted(result['restored']), ['TOP', 'TOP_PASSIVE_SNP'])
+            self.assertEqual((lib / 'TOP_PASSIVE_SNP' / 'schematic' / 'sch.oa').read_text(), 'user model')
+            with self.assertRaisesRegex(FileExistsError, 'TOP_PASSIVE_SNP'):
+                cellguard.CellGuard(lib, cells, root / 'run2', True).prepare()
 
     def test_hand_made_cell_named_like_the_design_is_never_an_orphan(self):
         with TemporaryDirectory() as tmp:

@@ -32,6 +32,7 @@ foreach(symCell list(%(names)s)
  unless(symDd fprintf(symOut "CELL\\t%%s\\tmissing\\n" symCell))
  when(symDd
   fprintf(symOut "CELL\\t%%s\\tpresent\\n" symCell)
+  foreach(symView sort(symDd~>views~>name nil) fprintf(symOut "HAS\\t%%s\\t%%s\\n" symCell symView))
   foreach(symView sort(symDd~>views~>name nil)
    when(symView=="symbol" || strncmp(symView "schematic" 9)==0
     symCv=car(errset(dbOpenCellViewByType(%(lib)s symCell symView nil "r")))
@@ -121,11 +122,21 @@ def _rows(path):
     return [line.split('\t') for line in Path(path).read_text().splitlines() if line.strip()]
 
 
-def check(path, lib, cells):
-    """Summary of a ``script`` readback: {'ok', 'cells', 'views', 'instances', 'terminals', 'problems'} (problems:
-    one plain sentence each)."""
+def check(path, lib, cells, manifest=None, configs=None, pending=None):
+    """Summary of a ``script`` readback: {'ok', 'cells', 'views', 'instances', 'terminals', 'problems', 'pending'}
+    (problems: one plain sentence each).
+
+    ``manifest`` (cellguard.write_plan of the generation): every view it lists for a cell must be there and
+    readable, whether or not the cell has others; without a manifest a generated cell needs ``symbol`` and
+    ``schematic`` (a symbol alone is not a generated cell). ``configs`` (``read_configs``): each config view as
+    saved, against what was written; a binding to a view that no native run of this export writes is a problem
+    unless ``pending`` ({(cell, view): what produces it}) names it, then it is listed under ``pending``."""
     rows = _rows(path)
     cells = list(cells)
+    have = {}
+    for r in rows:
+        if r[0] == 'HAS':
+            have.setdefault(r[1], set()).add(r[2])
     present, views, terms, nets = {}, {}, {}, {}
     insts, mterms, iterms = {}, {}, {}
     for r in rows:
@@ -148,11 +159,17 @@ def check(path, lib, cells):
 
     def fmt(t):
         return ', '.join('%s(%s%s)' % (n, d, '' if w == 1 else ' x%d' % w) for n, (d, w) in sorted(t.items()))
+    planned = (manifest or {}).get('views') or {}
     for cell in cells:
         if not present.get(cell):
             problems.append('%s: cell missing from %s' % (cell, lib))
             continue
         cv = views.get(cell, {})
+        exists = have.get(cell, set()) | set(cv)
+        required = planned.get(cell) or ['symbol', 'schematic']
+        missing = [v for v in required if v not in exists and v != 'symbol']
+        if missing:
+            problems.append('%s: required view(s) %s missing (written by this export)' % (cell, ', '.join(missing)))
         if 'symbol' not in cv:
             problems.append('%s: no symbol view' % cell)
             continue
@@ -194,13 +211,66 @@ def check(path, lib, cells):
                 problems.append(where + ': terminal %s is on net %r, which does not exist' % (term, net))
             elif known[net] != master[term]:
                 problems.append(where + ': terminal %s is %d bit(s) wide, its net %s %d' % (term, master[term], net, known[net]))
+    waiting = []
+    for config, row in sorted((configs or {}).items()):
+        want, got = row['expected'], row.get('saved')
+        if got is None:
+            problems.append('%s: config view missing or unreadable (%s)' % (config, row.get('path')))
+            continue
+        for key in ('top', 'view_list', 'stop_list'):
+            if got.get(key) != want.get(key):
+                problems.append('%s: %s is %s, written as %s' % (config, key.replace('_', ' '), got.get(key), want.get(key)))
+        for cell, view in sorted(want['bindings'].items()):
+            if got['bindings'].get(cell) != view:
+                problems.append('%s: %s is bound to %s, written as %s' % (config, cell, got['bindings'].get(cell) or
+                                                                         'nothing', view))
+        for cell, view in sorted(got['bindings'].items()):
+            if cell not in want['bindings']:
+                problems.append('%s: unexpected binding %s -> %s' % (config, cell, view))
+            elif (cell, view) in (pending or {}):
+                waiting.append('%s: %s/%s awaits %s' % (config, cell, view, pending[(cell, view)]))
+            elif present.get(cell) and view not in have.get(cell, set()) | set(views.get(cell, {})):
+                problems.append('%s: binds %s/%s, which does not exist' % (config, cell, view))
     return {'ok': not problems, 'cells': len(cells), 'views': sum(len(v) for v in views.values()),
-            'instances': len(insts), 'terminals': sum(len(v) for v in iterms.values()), 'problems': problems}
+            'instances': len(insts), 'terminals': sum(len(v) for v in iterms.values()), 'problems': problems,
+            'configs': sorted(configs or ()), 'pending': waiting}
 
 
-def require(path, lib, cells, stage):
-    """``check`` that raises a clear error when a generated cell's symbol and schematic disagree."""
-    summary = dict(check(path, lib, cells), stage=stage, readback=str(path))
+def read_configs(libpath, top, expected):
+    """The config views of ``top`` as saved on disk (``expand.cfg``: design, view list, stop list, cell bindings),
+    beside what each was written with (native._config_expectations): {config: {'expected', 'saved', 'path'}}."""
+    import re
+    out = {}
+    for config, want in (expected or {}).items():
+        path = Path(libpath) / top / config / 'expand.cfg'
+        try:
+            text = path.read_text()
+        except OSError:
+            out[config] = {'expected': want, 'saved': None, 'path': str(path)}
+            continue
+        saved = {'top': None, 'view_list': None, 'stop_list': None, 'bindings': {}}
+        for stmt in re.sub(r'//[^\n]*', '', text).split(';'):
+            words = stmt.split(None, 1)
+            if not words:
+                continue
+            key, rest = words[0], (words[1] if len(words) > 1 else '').strip()
+            if key == 'design':
+                m = re.match(r'([^.\s]+)\.([^:\s]+):(\S+)', rest)
+                saved['top'] = list(m.groups()) if m else rest
+            elif key in ('viewlist', 'stoplist'):
+                saved['view_list' if key == 'viewlist' else 'stop_list'] = [v.strip() for v in rest.split(',') if v.strip()]
+            elif key == 'cell':
+                m = re.match(r'([^.\s]+)\.(\S+)\s+binding\s+(?:[^:\s]*):(\S+)', rest)
+                if m:
+                    saved['bindings'][m.group(2)] = m.group(3)
+        out[config] = {'expected': want, 'saved': saved, 'path': str(path)}
+    return out
+
+
+def require(path, lib, cells, stage, manifest=None, configs=None, pending=None):
+    """``check`` that raises a clear error when a generated cell's views, symbol / schematic or configs disagree
+    with what this export wrote."""
+    summary = dict(check(path, lib, cells, manifest, configs, pending), stage=stage, readback=str(path))
     if not summary['ok']:
         shown = summary['problems'][:8]
         more = len(summary['problems']) - len(shown)
@@ -210,22 +280,30 @@ def require(path, lib, cells, stage):
     return summary
 
 
-def refresh_script(lib, cells, path):
-    """Write the SKILL that reloads, in an interactive Virtuoso session, the cellviews of ``cells`` that session
-    still holds from before the export (read-only and unmodified ones only), and redraws its windows. Returns the
-    CIW command."""
-    names = ' '.join(sq(c) for c in sorted(set(cells)))
-    text = (';; VCO Design Studio: reload the regenerated cells of %(lib)s in this Virtuoso session.\n'
+def refresh_script(lib, views, path, libpath):
+    """Write the SKILL that reloads, in an interactive Virtuoso session, the cellviews this export wrote (``views``:
+    {cell: [views]}) that the session still holds from before the export (read-only and unmodified ones only), and
+    redraws its windows. Nothing is reloaded when the session's library ``lib`` is another physical library than
+    ``libpath`` (another workspace with a library of the same name). Returns the CIW command."""
+    pairs = ' '.join('list(%s %s)' % (sq(c), sq(v)) for c in sorted(views) for v in sorted(set(views[c])))
+    real = str(Path(libpath).resolve())
+    text = (';; VCO Design Studio: reload the cellviews this export wrote into %(lib)s (%(path)s).\n'
             ';; A session that had them open keeps the previous symbols / schematics in memory.\n'
-            'let((vcoCells vcoN)\n'
-            ' vcoCells=list(%(names)s)\n'
+            'let((vcoViews vcoN vcoLib vcoHere)\n'
+            ' vcoViews=list(%(pairs)s)\n'
             ' vcoN=0\n'
-            ' foreach(vcoCv dbGetOpenCellViews()\n'
-            '  when(vcoCv~>libName==%(lib_q)s && member(vcoCv~>cellName vcoCells) && vcoCv~>mode=="r"\n'
-            '       && !vcoCv~>modifiedButNotSaved\n'
-            '   when(car(errset(dbRefreshCellView(vcoCv))) vcoN=vcoN+1)))\n'
-            ' when(isCallable(\'hiGetWindowList) foreach(vcoW hiGetWindowList() errset(hiRedraw(vcoW))))\n'
-            ' printf("VCO Design Studio: %%d open cellview(s) of %(lib)s reloaded\\n" vcoN)\n'
-            ' vcoN)\n') % {'lib': lib, 'lib_q': sq(lib), 'names': names}
+            ' vcoLib=ddGetObj(%(lib_q)s)\n'
+            ' vcoHere=vcoLib && (vcoLib~>readPath==%(path_q)s || simplifyFilename(vcoLib~>readPath)==%(path_q)s)\n'
+            ' if(vcoHere then\n'
+            '  foreach(vcoCv dbGetOpenCellViews()\n'
+            '   when(vcoCv~>libName==%(lib_q)s && member(list(vcoCv~>cellName vcoCv~>viewName) vcoViews)\n'
+            '        && vcoCv~>mode=="r" && !vcoCv~>modifiedButNotSaved\n'
+            '    when(car(errset(dbRefreshCellView(vcoCv))) vcoN=vcoN+1)))\n'
+            '  when(isCallable(\'hiGetWindowList) foreach(vcoW hiGetWindowList() errset(hiRedraw(vcoW))))\n'
+            '  printf("VCO Design Studio: %%d open cellview(s) of %(lib)s reloaded\\n" vcoN)\n'
+            ' else\n'
+            '  printf("VCO Design Studio: nothing reloaded: %(lib)s in this session is %%L, the export wrote %(path)s\\n"\n'
+            '         vcoLib && vcoLib~>readPath))\n'
+            ' vcoN)\n') % {'lib': lib, 'lib_q': sq(lib), 'pairs': pairs, 'path': real, 'path_q': sq(real)}
     Path(path).write_text(text)
     return 'load(%s)' % sq(str(path))

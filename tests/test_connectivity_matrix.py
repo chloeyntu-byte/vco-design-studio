@@ -169,6 +169,40 @@ class ConnectivityMatrix(unittest.TestCase):
         self.assertIn('TAIL_N', nodes)
         self.assertNotIn('TAIL', nodes)
 
+    def test_offset_tail_resistor_terminals_route_orthogonally(self):
+        # a res_tail master whose MINUS pin is one grid step right of PLUS: the series chain of a tail bit column
+        # joins misaligned terminals; every drawn segment stays horizontal or vertical
+        for family, variant in (('class_b', 'nmos'), ('class_b', 'cmos')):
+            for options in ('2t', '3t'):
+                with self.subTest(structure=family + '/' + variant, options=options):
+                    binding, geo = pdk_like(options)
+                    roles = binding['roles']
+                    roles['res_tail'] = copy.deepcopy(roles['res'])
+                    roles['res_tail']['cell'] = 'rtail'
+                    pins = dict(THREE if '3t' in options else TWO)
+                    pins['MINUS'] = [0.0625, -0.375]
+                    geo['pdkx/rtail'] = {'pins': pins, 'bbox': PASSIVE_BOX}
+                    project = catalog.default_project(family, variant, binding)
+                    project['tail_r'] = {'r_lsb_ohm': 8, 'style': 'binary', 'resistor': 'res_tail'}
+                    graph, resolved = make_graph(project)
+                    prep = schematic.prepare(family, variant, graph=graph, binding=resolved['binding'])
+                    probed = native.relayout_with_geometry(prep, copy.deepcopy(geo))   # raises on any error
+                    self.assertTrue(probed['connectivity']['ok'])
+                    units = [c for c in probed['layout']['cells'].values()
+                             if c['schematic'].get('role') == 'tail_unit']
+                    self.assertTrue(units)
+                    chained = 0
+                    for cell in units:
+                        lay = cell['schematic']
+                        offset = [i for i in lay['instances'] if i['role'] == 'res'
+                                  and i['pins']['p'][0] != i['pins']['n'][0]]
+                        self.assertTrue(offset, 'the offset res_tail geometry is not in use')
+                        for w in lay['wires']:
+                            for (x0, y0), (x1, y1) in zip(w['pts'], w['pts'][1:]):
+                                self.assertTrue(x0 == x1 or y0 == y1, 'diagonal %s segment %s' % (w['net'], w['pts']))
+                        chained += sum(1 for i in lay['instances'] if i['name'].endswith('_1'))
+                    self.assertGreater(chained, 0, 'no series chain to check')
+
     def test_generic_extra_terminal_never_lands_on_another_pin(self):
         geo = schematic.generic_geometry('nmos', {'d': 'D', 'g': 'G', 's': 'S', 'b': 'B', 'x_nw': 'NW', 'x_dnw': 'DNW'})
         points = [tuple(p) for p in geo['pins'].values()]

@@ -12,6 +12,7 @@ from unittest import mock
 
 from vco_studio import catalog, native, pdk, schematic, symcheck, worklib
 from vco_studio.generator import make_graph
+from txn_fixture import run_prologue
 
 GOOD = '''CELL\tTOP\tpresent
 VIEW\tTOP\tschematic\tschematic
@@ -147,16 +148,108 @@ class ConsistencyCheckTests(unittest.TestCase):
         self.assertIn('old connection(s): MAIN<3:0>); the cell is no longer used by the design', lines[1])
 
     def test_refresh_script(self):
+        """Review r20 #6: only the cellviews this export wrote, only in a session whose library is this one."""
         path = Path(self.tmp.name) / 'refresh-virtuoso.il'
-        command = symcheck.refresh_script('WORK', ['TOP_CT', 'TOP'], path)
+        lib = Path(self.tmp.name) / 'lib'
+        lib.mkdir()
+        command = symcheck.refresh_script('WORK', {'TOP_CT': ['symbol', 'schematic'], 'TOP': ['schematic']}, path,
+                                          lib)
         self.assertEqual(command, 'load("%s")' % path)
         text = path.read_text()
-        self.assertIn('vcoCells=list("TOP" "TOP_CT")', text)
+        self.assertIn('vcoViews=list(list("TOP" "schematic") list("TOP_CT" "schematic") list("TOP_CT" "symbol"))',
+                      text)
+        self.assertIn('member(list(vcoCv~>cellName vcoCv~>viewName) vcoViews)', text)
+        self.assertNotIn('member(vcoCv~>cellName', text)        # a user view of a regenerated cell is not touched
+        self.assertIn('vcoLib~>readPath==%s' % json.dumps(str(lib.resolve())), text)
+        self.assertIn('simplifyFilename(vcoLib~>readPath)==%s' % json.dumps(str(lib.resolve())), text)
+        self.assertIn('if(vcoHere then', text)                   # another physical library of that name: nothing
         self.assertIn('dbRefreshCellView(vcoCv)', text)
         self.assertIn('vcoCv~>mode=="r"', text)                 # never a cellview being edited
         self.assertIn('!vcoCv~>modifiedButNotSaved', text)
         flat = strip_strings(text.split('\n', 2)[2])
         self.assertEqual(flat.count('('), flat.count(')'))
+
+    def test_refresh_entry_uses_the_written_views(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = {'cells': ['TOP', 'TOP_PASSIVE_SNP'], 'views': {'TOP': ['schematic', 'symbol'],
+                                                                    'TOP_PASSIVE_SNP': ['symbol', 'spectre']}}
+            entry = native._refresh_entry('WORK', plan, tmp, tmp, {})
+            text = Path(entry['script']).read_text()
+            self.assertIn('list("TOP_PASSIVE_SNP" "spectre")', text)
+            self.assertNotIn('"TOP" "maestro"', text)
+
+
+class ManifestCheckTests(unittest.TestCase):
+    """Review r20 #4: every required view of the generation manifest, and the configs as saved."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / 'symbol-consistency.tsv'
+
+    def test_symbol_only_readback_is_not_ok(self):
+        self.path.write_text('CELL\tTOP\tpresent\nHAS\tTOP\tsymbol\nVIEW\tTOP\tsymbol\tschematicSymbol\n'
+                             'TERM\tTOP\tsymbol\tA\tinputOutput\t1\n')
+        summary = symcheck.check(self.path, 'WORK', ['TOP'])
+        self.assertFalse(summary['ok'])
+        self.assertIn('TOP: required view(s) schematic missing (written by this export)', summary['problems'])
+        plan = {'cells': ['TOP'], 'views': {'TOP': ['schematic', 'symbol']}}
+        self.assertFalse(symcheck.check(self.path, 'WORK', ['TOP'], manifest=plan)['ok'])
+
+    def test_every_planned_view_is_required(self):
+        self.path.write_text(GOOD)
+        plan = {'cells': ['TOP', 'TOP_CT', 'TOP_SNP'],
+                'views': {'TOP': ['schematic', 'symbol'], 'TOP_CT': ['schematic', 'symbol', 'schematic_nport'],
+                          'TOP_SNP': ['symbol', 'spectre']}}
+        summary = symcheck.check(self.path, 'WORK', plan['cells'], manifest=plan)
+        self.assertIn('TOP_CT: required view(s) schematic_nport missing (written by this export)', summary['problems'])
+        self.assertIn('TOP_SNP: cell missing from WORK', summary['problems'])
+        self.path.write_text(GOOD + 'HAS\tTOP_CT\tschematic_nport\nVIEW\tTOP_CT\tschematic_nport\tunreadable\n'
+                             'CELL\tTOP_SNP\tpresent\nHAS\tTOP_SNP\tspectre\nHAS\tTOP_SNP\tsymbol\n'
+                             'VIEW\tTOP_SNP\tsymbol\tschematicSymbol\n')
+        summary = symcheck.check(self.path, 'WORK', plan['cells'], manifest=plan)
+        self.assertEqual(summary['problems'], ['TOP_CT/schematic_nport: view cannot be opened'])
+
+    def write_config(self, lib, cell, config, bindings):
+        folder = lib / cell / config
+        folder.mkdir(parents=True)
+        (folder / 'expand.cfg').write_text(
+            '//Revision 1\nconfig %s;\ndesign WORK.%s:schematic;\n\n'
+            'viewlist schematic_ideal, spectre, cmos_sch, schematic, veriloga;\nstoplist spectre, veriloga;\n\n'
+            '%s\nendconfig\n' % (cell, cell, ''.join('cell WORK.%s binding :%s;\n' % kv for kv in bindings)))
+
+    def test_config_bindings_as_saved_and_pending_extraction(self):
+        lib = Path(self.tmp.name) / 'WORK'
+        expected = native._config_expectations('WORK', 'TOP', {'config_ideal': 'schematic_ideal',
+                                                               'config_post': 'schematic_ideal'}, split=True)
+        self.assertEqual(expected['config_post']['bindings'],
+                         {'TOP_PASSIVE': 'schematic_ideal', 'TOP_ACTIVE': 'av_extracted'})
+        self.write_config(lib, 'TOP', 'config_ideal', [('TOP_PASSIVE', 'schematic')])
+        self.write_config(lib, 'TOP', 'config_post', [('TOP_PASSIVE', 'schematic_ideal'),
+                                                      ('TOP_ACTIVE', 'av_extracted')])
+        rows = ['CELL\t%s\tpresent\nHAS\t%s\tschematic\nHAS\t%s\tsymbol\nVIEW\t%s\tschematic\tschematic\n'
+                'VIEW\t%s\tsymbol\tschematicSymbol\n' % ((c,) * 5) for c in ('TOP', 'TOP_ACTIVE', 'TOP_PASSIVE')]
+        self.path.write_text(''.join(rows) + 'HAS\tTOP_PASSIVE\tschematic_ideal\n'
+                             'VIEW\tTOP_PASSIVE\tschematic_ideal\tschematic\n')
+        configs = symcheck.read_configs(lib, 'TOP', expected)
+        self.assertEqual(configs['config_post']['saved']['top'], ['WORK', 'TOP', 'schematic'])
+        pending = native._pending_views({'ACTIVE': 'TOP_ACTIVE', 'PASSIVE': 'TOP_PASSIVE'},
+                                        {'config_post': 'schematic_ideal'},
+                                        {'views': {'TOP_PASSIVE': ['schematic_ideal']}})
+        self.assertEqual(list(pending), [('TOP_ACTIVE', 'av_extracted')])
+        cells = ['TOP', 'TOP_ACTIVE', 'TOP_PASSIVE']
+        summary = symcheck.check(self.path, 'WORK', cells, configs=configs, pending=pending)
+        # the saved config_ideal binds the Passive to another view than the one written
+        self.assertEqual(summary['problems'],
+                         ['config_ideal: TOP_PASSIVE is bound to schematic, written as schematic_ideal'])
+        self.assertEqual(summary['pending'], ['config_post: TOP_ACTIVE/av_extracted awaits the Active extraction '
+                                              '(av_extracted, rc-annot / netlist-post)'])
+        # without the pending entry the missing av_extracted is a problem; a missing config is one too
+        summary = symcheck.check(self.path, 'WORK', cells, configs=configs)
+        self.assertIn('config_post: binds TOP_ACTIVE/av_extracted, which does not exist', summary['problems'])
+        (lib / 'TOP' / 'config_ideal' / 'expand.cfg').unlink()
+        summary = symcheck.check(self.path, 'WORK', cells, configs=symcheck.read_configs(lib, 'TOP', expected))
+        self.assertTrue(any(p.startswith('config_ideal: config view missing') for p in summary['problems']))
 
 
 class BuildScriptTests(unittest.TestCase):
@@ -178,7 +271,8 @@ class BuildScriptTests(unittest.TestCase):
             (lib / 'TOP' / 'schematic' / 'sch.oa').write_text('old TOP')
             out = root / 'out'
 
-            def build(_workspace, _body, folder, *_args, **_kwargs):
+            def build(_workspace, body, folder, *_args, **_kwargs):
+                run_prologue(body, lib)
                 (lib / 'TOP').mkdir()
                 (out / 'connectivity.tsv').write_text('PORT\tTOP\tA\tinputOutput\nSYMBOL\tTOP\tA\tinputOutput\n')
                 (out / 'symbol-consistency.tsv').write_text(

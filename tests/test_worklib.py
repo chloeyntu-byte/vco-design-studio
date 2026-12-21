@@ -191,7 +191,10 @@ class CdsLibTests(unittest.TestCase):
         refuse = native._library_header('WORK', 'x', ['VCO_A'], True, False)
         self.assertIn('Refusing existing target cell VCO_A', refuse)
         self.assertNotIn('ddCreateLib', refuse)
-        self.assertIn('ddDeleteObj', native._library_header('WORK', 'x', ['VCO_A'], True, True))
+        # an agreed replacement moved the cells aside before the build: the build itself never deletes a cell
+        replace = native._library_header('WORK', 'x', ['VCO_A'], True, True)
+        self.assertNotIn('ddDeleteObj', replace)
+        self.assertIn('Refusing existing target cell VCO_A', replace)
 
     def test_flux_env_and_handoff_block(self):
         rec = worklib.stored(worklib.describe(self.ws.cds, 'WORK', probe=False))

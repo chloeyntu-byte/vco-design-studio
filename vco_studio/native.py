@@ -336,18 +336,25 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None,
         return receipt
     profile=load_profile(target.get('profile'), fallback=binding.get('profile'))
     workspace=target['workspace']
-    guard=cellguard.CellGuard(libpath,mapping.values(),folder,existing,target.get('overwrite'),confirm)
+    lib=_name(target['library'])
+    plan=cellguard.merge_plans({'cells':list(mapping.values())},cellguard.write_plan(lib,body))
+    receipt['planned_writes']=plan
+    guard=cellguard.CellGuard(libpath,plan['cells'],folder,existing,target.get('overwrite'),confirm)
     previous=cellguard.generated_cells(libpath,target['cell']) if existing else []
     try:
         guard.prepare()                       # inside: a failed move restores the cells already moved
         if guard.receipt():
             receipt['replaced_cells']=guard.receipt()
         Path(libpath).parent.mkdir(parents=True,exist_ok=True)
-        receipt['build']=run_skill(workspace,body,folder/'build-worker',profile,cancel_event=cancel_event,timeout=600)
+        prologue,record=guard.stage(lib,'build')
+        try:
+            receipt['build']=run_skill(workspace,prologue+body,folder/'build-worker',profile,cancel_event=cancel_event,timeout=600)
+        finally:
+            guard.claim(record)
         cdf_actual = _cdf_receipt(folder, drawing_graph(graph), binding, mapping, receipt)
         receipt['readback']=_verify_readback(folder,expected,drawing_graph(graph),mapping)
-        receipt['symbol_consistency']=symcheck.require(folder/'symbol-consistency.tsv',_name(target['library']),
-                                                       mapping.values(),'native build')
+        receipt['symbol_consistency']=symcheck.require(folder/'symbol-consistency.tsv',lib,
+                                                       mapping.values(),'native build',manifest=plan)
         if existing:
             _stale_users(folder/'cell-users.tsv',receipt)
         listing, main_netlist = _netlist_layout(folder / 'netlist-worker', 'schematic', graph, binding,
@@ -362,12 +369,13 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None,
         receipt['netlist_verification']=verify_netlist(main_netlist,graph,binding,mapping,cdf_actual=cdf_actual)
         receipt['status']='verified'
         if existing:
-            _record_generation(libpath,target['cell'],mapping.values(),previous,folder)
-            receipt['virtuoso_refresh']=_refresh_entry(target['library'],mapping.values(),folder,receipt)
+            _record_generation(libpath,target['cell'],plan['cells'],previous,folder)
+            receipt['virtuoso_refresh']=_refresh_entry(target['library'],plan,libpath,folder,receipt)
         receipt['profile']=profile
         receipt['workspace_entry']=prepare_workspace(receipt,profile,folder/'workspace')
     except BaseException as exc:
         receipt['status']='failed';receipt['error']=str(exc);receipt['rollback']=guard.rollback()
+        _rollback_warnings(receipt)
         (folder/'native-receipt.json').write_text(json.dumps(receipt,indent=2))
         raise
     (folder/'native-receipt.json').write_text(json.dumps(receipt,indent=2))
@@ -384,10 +392,36 @@ def _stale_users(path, receipt):
     return stale
 
 
-def _refresh_entry(library, cells, folder, receipt):
-    """The reload script for interactive Virtuoso sessions that still hold the previous cells (symcheck)."""
+def _rollback_warnings(receipt):
+    """One warning per cell the rollback did not touch (someone else's cell of the same name, ...)."""
+    rb = receipt.get('rollback') or {}
+    lines = ['Rollback left %s in the library: %s' % (r['cell'], r['reason']) for r in rb.get('left_alone', ())]
+    if rb.get('not_restored'):
+        lines.append('Rollback could not put back %s (their place is taken); they are in %s'
+                     % (', '.join(rb['not_restored']['cells']), rb['not_restored']['backup']))
+    if lines:
+        receipt.setdefault('warnings', []).extend(lines)
+    return lines
+
+
+def _pending_views(mapping, configs, plan):
+    """{(cell, view): what produces it} for config bindings to views no native run of this export writes: the
+    Active extraction of config_post (rc-annot), an EM model view of the Passive that is attached later."""
+    out = {}
+    if 'config_post' in configs and 'ACTIVE' in mapping:
+        out[(mapping['ACTIVE'], 'av_extracted')] = 'the Active extraction (av_extracted, rc-annot / netlist-post)'
+    if 'config_post' in configs and 'PASSIVE' in mapping:
+        view = configs['config_post']
+        if view not in (plan.get('views') or {}).get(mapping['PASSIVE'], ()):
+            out[(mapping['PASSIVE'], view)] = 'the Passive EM model (netlist-post)'
+    return out
+
+
+def _refresh_entry(library, plan, libpath, folder, receipt):
+    """The reload script for interactive Virtuoso sessions that still hold the previous cells (symcheck): only the
+    cellviews this export wrote (``plan``, cellguard.write_plan), only in a session whose library is this one."""
     path = Path(folder) / 'refresh-virtuoso.il'
-    command = symcheck.refresh_script(_name(library), cells, path)
+    command = symcheck.refresh_script(_name(library), plan.get('views') or {}, path, libpath)
     replaced = bool(receipt.get('replaced_cells'))
     return {'script': str(path), 'ciw': command, 'replaced': replaced,
             'note': 'A Virtuoso session that had cells of %s open keeps the previous symbols and schematics in memory '
@@ -733,14 +767,11 @@ def _flux_cdf(lib, cell, graph):
     return body + 'unless(cdfSaveCDF(cdf) error("CDF save failed %s"))\n' % cell
 
 
-def _config_script(lib, top, configs, split=False, ideal_fit_cells=(), cell_bindings=None):
-    body = ''
+def _config_expectations(lib, top, configs, split=False, ideal_fit_cells=(), cell_bindings=None):
+    """{config: {'top', 'view_list', 'stop_list', 'bindings': {cell: view}}}: what each config view is written with
+    (``_config_script``) and what its saved bindings must read back as (symcheck.read_configs)."""
+    out = {}
     for config, selected in configs.items():
-        views = ' '.join((selected, 'spectre', 'cmos_sch', 'schematic', 'veriloga'))
-        body += ('cfg=hdbOpen(%s %s %s "w")\nunless(cfg error("Cannot open config %s"))\n'
-                 'hdbSetTopCellViewName(cfg %s %s "schematic")\n'
-                 'hdbSetDefaultViewListString(cfg %s)\nhdbSetDefaultStopListString(cfg %s)\n') % (
-            sq(lib), sq(top), sq(config), config, sq(lib), sq(top), sq(views), sq(' '.join(STOP_VIEWS)))
         if split:
             bindings = [(top + '_PASSIVE', selected)]
             if selected == 'schematic_fit':
@@ -750,10 +781,23 @@ def _config_script(lib, top, configs, split=False, ideal_fit_cells=(), cell_bind
         else:
             bindings = []
         bindings.extend((cell_bindings or {}).get(config, ()))
-        if bindings:
-            for cell, view in bindings:
-                body += ("hdbSetObjBindRule(cfg list(list(%s %s nil nil)) "
-                         "list('hdbcBindingRule list(nil nil %s)))\n") % (sq(lib), sq(cell), sq(view))
+        out[config] = {'library': lib, 'top': [lib, top, 'schematic'],
+                       'view_list': [selected, 'spectre', 'cmos_sch', 'schematic', 'veriloga'],
+                       'stop_list': list(STOP_VIEWS), 'bindings': dict(bindings)}
+    return out
+
+
+def _config_script(lib, top, configs, split=False, ideal_fit_cells=(), cell_bindings=None):
+    body = ''
+    for config, want in _config_expectations(lib, top, configs, split, ideal_fit_cells, cell_bindings).items():
+        views = ' '.join(want['view_list'])
+        body += ('cfg=hdbOpen(%s %s %s "w")\nunless(cfg error("Cannot open config %s"))\n'
+                 'hdbSetTopCellViewName(cfg %s %s "schematic")\n'
+                 'hdbSetDefaultViewListString(cfg %s)\nhdbSetDefaultStopListString(cfg %s)\n') % (
+            sq(lib), sq(top), sq(config), config, sq(lib), sq(top), sq(views), sq(' '.join(STOP_VIEWS)))
+        for cell, view in want['bindings'].items():
+            body += ("hdbSetObjBindRule(cfg list(list(%s %s nil nil)) "
+                     "list('hdbcBindingRule list(nil nil %s)))\n") % (sq(lib), sq(cell), sq(view))
         body += ('unless(hdbSave(cfg) error("Config save failed %s"))\nhdbClose(cfg)\n'
                  'cfg=hdbOpen(%s %s %s "r")\n'
                  'unless(cfg && hdbGetDefaultViewListString(cfg)==%s error("Config readback failed %s"))\n'
@@ -1394,18 +1438,19 @@ def _target_library(target, folder):
 
 def _library_header(lib, libpath, cells, existing, overwrite=False):
     """SKILL that opens the target library: create a new private one (refuse one that exists), or use the existing
-    library of the workspace; the cells this export writes must not exist unless ``overwrite`` (then deleted)."""
+    library of the workspace; the cells this export writes must not exist. An agreed replacement (``overwrite`` or
+    the confirmation) has already moved them aside (cellguard): a cell of that name now is someone else's and stops
+    the build; the build never deletes a cell."""
     if not existing:
         body = '\nwhen(ddGetObj(' + sq(lib) + ') error("Refusing pre-existing target library (not found in the workspace cds.lib)"))\n'
         body += 'unless(ddCreateLib(' + sq(lib) + ' ' + sq(libpath) + ') error("Cannot create private library"))\n'
         return body
     body = '\nunless(ddGetObj(' + sq(lib) + ') error("Target library is not defined in the workspace"))\n'
     for cell in cells:
-        if overwrite:
-            body += 'when(ddGetObj(%s %s) ddDeleteObj(ddGetObj(%s %s)))\n' % (sq(lib), sq(cell), sq(lib), sq(cell))
-        else:
-            body += 'when(ddGetObj(%s %s) error(%s))\n' % (sq(lib), sq(cell), sq('Refusing existing target cell ' + cell +
-                                                                                 ' (use --overwrite)'))
+        body += 'when(ddGetObj(%s %s) error(%s))\n' % (sq(lib), sq(cell), sq('Refusing existing target cell ' + cell +
+                                                                             (' (it appeared after the replaced cell was '
+                                                                              'moved aside)' if overwrite else
+                                                                              ' (use --overwrite)')))
     return body
 
 
@@ -1640,6 +1685,102 @@ def _freeze_passive(post, packaged):
     return dict(post, reduction=reduction, passive_view=_nport_sim_view(reduction))
 
 
+def _config_plan(prep, binding, target, folder, mapping, flux_cells, magnet_cells, magnet_models, receipt):
+    """The model views and configs of a split / Flux / magnet-model export (the second native run): computed
+    before anything is written, so its cells (``_SNP``, ``_SNP_OPEN``, fmp helpers, ``_FIT``, ``_QM`` ...) are
+    part of the replace confirmation and of the transaction (cellguard)."""
+    worker = folder / 'config-worker'
+    from . import site
+    fmp = target.get('fmp') or site.tool_path('fmp')
+    from .pdkreg import fit_calibration
+    calibrated, why = fit_calibration(binding)
+    if not calibrated and not prep.get('segmented_fit'):
+        # the fmp magnetic fit is calibrated per technology (Flux / fmp: demo_a only): on another PDK no
+        # schematic_fit / config_fit is built rather than one that looks valid (docs/NEW_PDK.md)
+        fmp = None
+        receipt['schematic_fit'] = {'status': 'skipped', 'reason': why}
+        receipt['limitations'].append('schematic_fit and config_fit omitted: ' + why + '; config_ideal and '
+                                      'config_nport are built')
+    configs = {'config_ideal': CONFIGS['config_ideal']}
+    model_body = ''
+    # a magnet cell with a per-magnet fit gets the real model as its schematic_fit (no template)
+    fit_cells = {c for c, r in magnet_cells.items() if 'fit' in r}
+    template_cells = {c: f for c, f in flux_cells.items() if c not in fit_cells}
+    if fmp and Path(fmp).is_file() and not prep.get('segmented_fit'):
+        for cell, flux in template_cells.items():
+            model_body += _fit_template_script(fmp, target['library'], cell, flux, worker / 'cds.lib')
+        model_body += _fit_audit_script(target['library'], template_cells, folder / 'fit-markers.tsv')
+        configs['config_fit'] = CONFIGS['config_fit']
+    else:
+        if not prep.get('split') and calibrated:
+            receipt['limitations'].append('schematic_fit and config_fit omitted: site tools.fmp is unavailable.')
+    split = prep.get('split')
+    fit = calibrated or bool(prep.get('segmented_fit'))
+    ideal_fit_cells = tuple(flux_cells) if split and fit and not prep.get('segmented_fit') else ()
+    if split:
+        if fit:
+            configs['config_fit'] = CONFIGS['config_fit']
+        passive = mapping['PASSIVE']
+        if not fit:
+            pass
+        elif prep.get('segmented_fit'):
+            model_body += _segmented_fit_script(fmp, target['library'], passive, split,
+                                                prep['segmented_fit'], worker / 'cds.lib')
+        else:
+            model_body += _copy_view(target['library'], passive, 'schematic_ideal', 'schematic_fit')
+            receipt['limitations'].append('Passive fit uses lumped magnetic models and ideal leg ties. '
+                                          'Supply a compatible segmented fit to model individual legs.')
+        model_body += _nport_view(target['library'], passive, split, prep['post']['snp'])
+        reduction = prep['post'].get('reduction')
+        selected = _nport_sim_view(reduction)
+        if selected == 'schematic_nport_sim':
+            model_body += _nport_view(target['library'], passive, split, reduction['touchstone'],
+                                      view=selected, kept_ports=reduction['kept_ports'])
+        post_view = prep['post']['passive_view']
+        if not fit and post_view == 'schematic_fit':
+            post_view = 'schematic_ideal'      # no fit view on an uncalibrated PDK (receipt schematic_fit)
+            receipt['schematic_fit']['config_post'] = post_view
+        configs.update(config_nport=selected, config_post=post_view)
+    cell_bindings = {}
+    if magnet_cells:
+        from .passive_model import fmp_tool
+        ftool = fmp_tool()
+        mfmp = ftool.get('script') or target.get('fmp') or site.tool_path('fmp')
+        writers = receipt['magnet_models'].setdefault('writers', {})
+        for which in ('nport', 'fit', 'quick'):
+            cells = {c: r for c, r in magnet_cells.items() if which in r}
+            if not cells:
+                continue
+            for cell, row in cells.items():
+                # fmp's own writer when the fmp in use has it (gnd! reference, open pins, quick-cell),
+                # else the DS writers below
+                text, writer = _fmp_magnet_view(ftool, which, target['library'], cell, row[which], row['ports'],
+                                                worker / 'cds.lib', row['class'])
+                if text is not None:
+                    model_body += text
+                    writers.setdefault(cell, {})[which] = writer
+                    continue
+                writers.setdefault(cell, {})[which] = writer or ('ds nport primitive' if which == 'nport' else
+                                                                 'ds wrapper + fmp segleg-cell helper')
+                if which == 'nport':
+                    model_body += _magnet_nport_script(target['library'], cell, row['nport'], row['ports'])
+                else:
+                    if not mfmp or not Path(mfmp).is_file():
+                        raise ValueError('Per-magnet fit / quick views need site tools.fmp (segleg-cell)')
+                    model_body += _magnet_fit_script(mfmp, target['library'], cell, row[which], row['ports'],
+                                                     worker / 'cds.lib', view='schematic_' + which,
+                                                     suffix='_FIT' if which == 'fit' else '_QM')
+            # Passive_TOP (split) and every other cell stay ideal: only the magnet cells are rebound
+            configs['config_magnet_' + which] = 'schematic_ideal'
+            cell_bindings['config_magnet_' + which] = [(c, 'schematic_' + which) for c in cells]
+    text = model_body + _config_script(target['library'], target['cell'], configs, split=bool(split),
+                                       ideal_fit_cells=ideal_fit_cells, cell_bindings=cell_bindings)
+    return {'worker': worker, 'fmp': fmp, 'template_cells': template_cells, 'ideal_fit_cells': ideal_fit_cells,
+            'configs': configs, 'cell_bindings': cell_bindings, 'split': split, 'text': text,
+            'expected': _config_expectations(target['library'], target['cell'], configs, split=bool(split),
+                                             ideal_fit_cells=ideal_fit_cells, cell_bindings=cell_bindings)}
+
+
 def export_layout(prep, target, output_dir, execute=False, cancel_event=None, confirm=None):
     """Export in a private OA library, retaining previous generations and their logs."""
     from .common import write_json
@@ -1786,8 +1927,17 @@ def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
     (folder / 'packaged-graph.json').write_text(json.dumps(packaged, indent=1))
     if not execute:
         return receipt
-    # every validation above has passed: only now ask about the cells this build really writes
-    guard = cellguard.CellGuard(libpath, mapping.values(), folder, existing, target.get('overwrite'), confirm)
+    # the model views / configs of the second native run, and with them every cell / view this export writes
+    config_plan = (_config_plan(prep, binding, target, folder, mapping, flux_cells, magnet_cells, magnet_models,
+                                receipt) if flux_cells or prep.get('split') or magnet_cells else None)
+    build_plan = cellguard.write_plan(target['library'], body)
+    plan = cellguard.merge_plans({'cells': list(mapping.values())}, build_plan,
+                                 cellguard.write_plan(target['library'], config_plan['text']) if config_plan else {})
+    written = plan['cells']
+    config_new = [c for c in written if c not in set(mapping.values()) | set(build_plan['cells'])]
+    receipt['planned_writes'] = plan
+    # every validation above has passed: only now ask about the cells this build really writes (auxiliaries included)
+    guard = cellguard.CellGuard(libpath, written, folder, existing, target.get('overwrite'), confirm)
     # removal candidates come only from the cells the previous verified export recorded
     previous = cellguard.generated_cells(libpath, target['cell']) if existing else []
     try:
@@ -1795,7 +1945,12 @@ def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
         if guard.receipt():
             receipt['replaced_cells'] = guard.receipt()
         Path(libpath).parent.mkdir(parents=True, exist_ok=True)
-        receipt['build'] = run_skill(workspace, body, folder / 'build-worker', profile, cancel_event=cancel_event, timeout=900)
+        prologue, record = guard.stage(target['library'], 'build')
+        try:
+            receipt['build'] = run_skill(workspace, prologue + body, folder / 'build-worker', profile,
+                                         cancel_event=cancel_event, timeout=900)
+        finally:
+            guard.claim(record)
         if scan:
             receipt['orphan_cells'] = cellguard.orphan_cells(folder / 'cell-references.tsv', target['library'],
                                                              target['cell'], mapping.values(), previous)
@@ -1809,10 +1964,10 @@ def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
         _require_no_errors(markers)
         # every generated cell: symbol terminals == schematic pins, every instance terminal on an existing net
         receipt['symbol_consistency'] = symcheck.require(folder / 'symbol-consistency.tsv', target['library'],
-                                                         mapping.values(), 'native build')
+                                                         mapping.values(), 'native build', manifest=build_plan)
         if existing:
             _stale_users(folder / 'cell-users.tsv', receipt)
-        if flux_cells or prep.get('split') or magnet_cells:
+        if config_plan:
             readback = {cell: {} for cell in flux_cells}
             for row in rows:
                 if row.startswith('CDF\t'):
@@ -1823,103 +1978,26 @@ def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
                 if readback[cell] != expected_cdf:
                     raise RuntimeError('Native CDF defaults differ for ' + cell)
             receipt['flux_cdf_readback'] = readback
-            worker = folder / 'config-worker'
+            worker, fmp = config_plan['worker'], config_plan['fmp']
+            template_cells, ideal_fit_cells = config_plan['template_cells'], config_plan['ideal_fit_cells']
+            configs, split = config_plan['configs'], config_plan['split']
             _private_mapping(worker, workspace, target['library'], libpath)
-            from . import site
-            fmp = target.get('fmp') or site.tool_path('fmp')
-            from .pdkreg import fit_calibration
-            calibrated, why = fit_calibration(binding)
-            if not calibrated and not prep.get('segmented_fit'):
-                # the fmp magnetic fit is calibrated per technology (Flux / fmp: demo_a only): on another PDK no
-                # schematic_fit / config_fit is built rather than one that looks valid (docs/NEW_PDK.md)
-                fmp = None
-                receipt['schematic_fit'] = {'status': 'skipped', 'reason': why}
-                receipt['limitations'].append('schematic_fit and config_fit omitted: ' + why + '; config_ideal and '
-                                              'config_nport are built')
-            configs = {'config_ideal': CONFIGS['config_ideal']}
-            model_body = ''
-            # a magnet cell with a per-magnet fit gets the real model as its schematic_fit (no template)
-            fit_cells = {c for c, r in magnet_cells.items() if 'fit' in r}
-            template_cells = {c: f for c, f in flux_cells.items() if c not in fit_cells}
-            if fmp and Path(fmp).is_file() and not prep.get('segmented_fit'):
-                for cell, flux in template_cells.items():
-                    model_body += _fit_template_script(fmp, target['library'], cell, flux, worker / 'cds.lib')
-                model_body += _fit_audit_script(target['library'], template_cells, folder / 'fit-markers.tsv')
-                configs['config_fit'] = CONFIGS['config_fit']
-            else:
-                if not prep.get('split') and calibrated:
-                    receipt['limitations'].append('schematic_fit and config_fit omitted: site tools.fmp is unavailable.')
-            split = prep.get('split')
-            fit = calibrated or bool(prep.get('segmented_fit'))
-            ideal_fit_cells = tuple(flux_cells) if split and fit and not prep.get('segmented_fit') else ()
-            if split:
-                if fit:
-                    configs['config_fit'] = CONFIGS['config_fit']
-                passive = mapping['PASSIVE']
-                if not fit:
-                    pass
-                elif prep.get('segmented_fit'):
-                    model_body += _segmented_fit_script(fmp, target['library'], passive, split,
-                                                        prep['segmented_fit'], worker / 'cds.lib')
-                else:
-                    model_body += _copy_view(target['library'], passive, 'schematic_ideal', 'schematic_fit')
-                    receipt['limitations'].append('Passive fit uses lumped magnetic models and ideal leg ties. '
-                                                  'Supply a compatible segmented fit to model individual legs.')
-                model_body += _nport_view(target['library'], passive, split, prep['post']['snp'])
-                reduction = prep['post'].get('reduction')
-                selected = _nport_sim_view(reduction)
-                if selected == 'schematic_nport_sim':
-                    model_body += _nport_view(target['library'], passive, split, reduction['touchstone'],
-                                              view=selected, kept_ports=reduction['kept_ports'])
-                post_view = prep['post']['passive_view']
-                if not fit and post_view == 'schematic_fit':
-                    post_view = 'schematic_ideal'      # no fit view on an uncalibrated PDK (receipt schematic_fit)
-                    receipt['schematic_fit']['config_post'] = post_view
-                configs.update(config_nport=selected, config_post=post_view)
-            cell_bindings = {}
-            if magnet_cells:
-                from .passive_model import fmp_tool
-                ftool = fmp_tool()
-                mfmp = ftool.get('script') or target.get('fmp') or site.tool_path('fmp')
-                writers = receipt['magnet_models'].setdefault('writers', {})
-                for which in ('nport', 'fit', 'quick'):
-                    cells = {c: r for c, r in magnet_cells.items() if which in r}
-                    if not cells:
-                        continue
-                    for cell, row in cells.items():
-                        # fmp's own writer when the fmp in use has it (gnd! reference, open pins, quick-cell),
-                        # else the DS writers below
-                        text, writer = _fmp_magnet_view(ftool, which, target['library'], cell, row[which], row['ports'],
-                                                        worker / 'cds.lib', row['class'])
-                        if text is not None:
-                            model_body += text
-                            writers.setdefault(cell, {})[which] = writer
-                            continue
-                        writers.setdefault(cell, {})[which] = writer or ('ds nport primitive' if which == 'nport' else
-                                                                         'ds wrapper + fmp segleg-cell helper')
-                        if which == 'nport':
-                            model_body += _magnet_nport_script(target['library'], cell, row['nport'], row['ports'])
-                        else:
-                            if not mfmp or not Path(mfmp).is_file():
-                                raise ValueError('Per-magnet fit / quick views need site tools.fmp (segleg-cell)')
-                            model_body += _magnet_fit_script(mfmp, target['library'], cell, row[which], row['ports'],
-                                                             worker / 'cds.lib', view='schematic_' + which,
-                                                             suffix='_FIT' if which == 'fit' else '_QM')
-                    # Passive_TOP (split) and every other cell stay ideal: only the magnet cells are rebound
-                    configs['config_magnet_' + which] = 'schematic_ideal'
-                    cell_bindings['config_magnet_' + which] = [(c, 'schematic_' + which) for c in cells]
             consistency = folder / 'symbol-consistency-config.tsv'
-            receipt['config_build'] = run_skill(
-                workspace, model_body + _config_script(target['library'], target['cell'], configs,
-                                                        split=bool(split), ideal_fit_cells=ideal_fit_cells,
-                                                        cell_bindings=cell_bindings)
-                + symcheck.script(target['library'], list(mapping.values()), consistency),
-                worker, profile, cancel_event=cancel_event, timeout=900)
+            prologue, record = guard.stage(target['library'], 'config', refuse=config_new)
+            try:
+                receipt['config_build'] = run_skill(
+                    workspace, prologue + config_plan['text'] + symcheck.script(target['library'], written, consistency),
+                    worker, profile, cancel_event=cancel_event, timeout=900)
+            finally:
+                guard.claim(record)
             receipt['configs'] = dict(configs)
-            # the model views of the config build (schematic_fit, schematic_nport, ...) against the symbols too
-            receipt['symbol_consistency'] = dict(symcheck.require(consistency, target['library'], mapping.values(),
-                                                                  'config build'),
-                                                 users=receipt['symbol_consistency'].get('users', []))
+            # every generated cell against the generation manifest: each view written (schematic_fit, schematic_nport,
+            # the nport / fit helpers ...), symbol terminals == schematic pins, each config's saved bindings
+            receipt['symbol_consistency'] = dict(symcheck.require(
+                consistency, target['library'], written, 'config build', manifest=plan,
+                configs=symcheck.read_configs(libpath, target['cell'], config_plan['expected']),
+                pending=_pending_views(mapping, configs, plan)),
+                users=receipt['symbol_consistency'].get('users', []))
             if template_cells and fmp and Path(fmp).is_file() and not prep.get('segmented_fit'):
                 fit_markers = (folder / 'fit-markers.tsv').read_text().splitlines()
                 receipt['check_markers'].extend(fit_markers)
@@ -1982,14 +2060,15 @@ def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
             receipt['aucdl_verification'] = {'status': 'unavailable', 'reason': 'PDK binding has no CDL mappings'}
         receipt['status'] = 'verified'
         if existing:
-            _record_generation(libpath, target['cell'], mapping.values(), previous, folder)
-            receipt['virtuoso_refresh'] = _refresh_entry(target['library'], mapping.values(), folder, receipt)
+            _record_generation(libpath, target['cell'], written, previous, folder)
+            receipt['virtuoso_refresh'] = _refresh_entry(target['library'], plan, libpath, folder, receipt)
         receipt['profile'] = profile
         receipt['workspace_entry'] = prepare_workspace(receipt, profile, folder / 'workspace')
     except BaseException as exc:
         receipt['status'] = 'failed'
         receipt['error'] = str(exc)
         receipt['rollback'] = guard.rollback()
+        _rollback_warnings(receipt)
         (folder / 'native-receipt.json').write_text(json.dumps(receipt, indent=2))
         raise
     (folder / 'native-receipt.json').write_text(json.dumps(receipt, indent=2))

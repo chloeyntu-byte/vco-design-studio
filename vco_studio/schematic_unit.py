@@ -446,7 +446,14 @@ def tail_unit(cell, binding, geo, shapes):
             esc = sch.snap(first['bbox'][3] + .25)
             wire(upper, p, (p[0], esc), (xa, esc), (xa, d[1]))
             for (a, _, bottom), (b, top, _) in zip(c['placed'], c['placed'][1:]):
-                wire(a['nodes'][bottom], a['pins'][bottom], b['pins'][top])
+                # the actual terminal points: a master whose terminals are offset sideways gets a dog-leg
+                # (down, across in the gap between the two resistors, down) instead of a diagonal
+                pa, pb = a['pins'][bottom], b['pins'][top]
+                if pa[0] == pb[0]:
+                    wire(a['nodes'][bottom], pa, pb)
+                else:
+                    gap = sch.snap((a['bbox'][1] + b['bbox'][3]) / 2)
+                    wire(a['nodes'][bottom], pa, (pa[0], gap), (pb[0], gap), pb)
             last, _, bottom = c['placed'][-1]
             n = last['pins'][bottom]
             wire(lower, n, (n[0], y_esc), (xb, y_esc), (xb, s[1]))
