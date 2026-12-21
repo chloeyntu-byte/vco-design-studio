@@ -9,12 +9,16 @@ A project can bind one **existing library of your Virtuoso workspace** as its *w
    Manager of your workspace shows them next to your own cells. A cell the build writes that already exists is
    refused unless you confirm in the Studio or pass `--overwrite`. The Studio asks after every check has passed
    (CDF preflight, master geometry, build script) and lists only the cells the build really writes, not a
-   testbench or a model cell of the same prefix. Replaced cells are moved to `replaced-cells/` of the run folder;
-   if the build fails, the partly written cells go to `failed-cells/` and the previous cells are restored.
-   After a successful build, cells named after the top cell (`cell_*`) that the new design no longer uses (for
+   testbench or a model cell of the same prefix. Replaced cells are moved to `replaced-cells/` of the run folder,
+   one by one; if a move fails, the cells already moved are put back. If the build fails, the partly written cells
+   go to `failed-cells/` and the previous cells are restored.
+   Each verified build records the cells it generated in `.vco-studio-generated.json` of the library. After the
+   next successful build, only cells of that record that the new design no longer writes and nothing else uses (for
    example a removed tail array or an `_IND_TANK_SNP` cell whose model view was replaced) are listed in the log, and
-   the Studio offers to move them to `removed-cells/` of the runtime folder. A cell with a `maestro`, `adexl` or
-   `config` view, or one that instantiates the top cell (a testbench), is never listed.
+   the Studio offers to move them to `removed-cells/` of the runtime folder. Hand-made cells, even when named like
+   the design, are never listed; nor is a cell with a `maestro`, `adexl` or `config` view, or one that instantiates
+   the top cell (a testbench). Right before the move the library is checked again: a cell another cell's schematic,
+   symbol, config or maestro view still names is kept.
 3. **Flux hand-off.** The EM hand-off to Flux Studio names the same workspace, `cds.lib` and library.
 
 **Generate** writes circuit files. With a work library and a working native runtime, it builds cells in the

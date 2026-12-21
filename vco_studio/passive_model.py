@@ -764,7 +764,10 @@ def problems(project, name, rec=None, kind=None, check_files=True):
     if kind in ('em', 'em_fit'):
         em = rec.get('em') or {}
         gm = em.get('geometry_match')
-        if gm == 'reference_only':
+        if em.get('protocol_mismatch'):
+            out.append('the EM run left %s floating (protocol mismatch): reference only until EMX is rerun with them '
+                       'grounded' % ', '.join(em['protocol_mismatch'].get('floating') or []))
+        elif gm == 'reference_only':
             out.append('the EM result was imported for reference only (import it again to enable it)')
         elif gm != 'exact' and em and not em.get('accepted'):
             out.append('EM geometry vs realized geometry: %s; usable after a confirmation (--accept / dialog)%s' % (

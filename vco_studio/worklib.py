@@ -714,6 +714,37 @@ def keep_user_mapping(entry, old):
             entry[key] = copy.deepcopy(old[key])
 
 
+def one_source_per_field(entry, label=''):
+    """Enforce one canonical source per Spectre field of a device entry after the user's mappings were merged: a
+    user-confirmed mapping wins over a derived total or another automatic mapping of the same Spectre name (else
+    the derived total, else the first by name). The losers leave the netlist map (a derived total also its rule).
+    Returns a message per resolved conflict, for the user."""
+    key = 'netlist_parameter_map' if 'netlist_parameter_map' in entry else 'parameter_map'
+    nm = entry.get(key) or {}
+    derived = entry.get('derived_parameters') or {}
+    confirmed = {k for k, ok in (entry.get('parameter_confirmed') or {}).items() if ok}
+    owners = {}
+    for canonical, field in nm.items():
+        owners.setdefault(field, []).append(canonical)
+    messages = []
+    for field, sources in sorted(owners.items()):
+        if len(sources) < 2:
+            continue
+        ranked = sorted(sources, key=lambda k: (k not in confirmed, k not in derived, k))
+        winner, losers = ranked[0], ranked[1:]
+        for loser in losers:
+            nm.pop(loser, None)
+            if loser in derived:
+                derived.pop(loser)
+                (entry.get('parameter_map') or {}).pop(loser, None)
+        messages.append('%sSpectre field %s had %d sources (%s): kept %s%s, dropped %s' % (
+            label + ': ' if label else '', field, len(sources), ', '.join(sorted(sources)), winner,
+            ' (user-confirmed)' if winner in confirmed else '', ', '.join(losers)))
+    if 'derived_parameters' in entry and not derived:
+        entry.pop('derived_parameters')
+    return messages
+
+
 def resolve_devices(rec, binding, selections, profile, cancel_event=None, tail_slots=(), overrides=None):
     """Resolve the selected masters (pdk.resolve_binding) and merge the user's decisions into the result: mapping
     edits of the same master (keep_user_mapping), the user override file of the PDK (pdkparams.apply_overrides,
@@ -733,6 +764,9 @@ def resolve_devices(rec, binding, selections, profile, cancel_event=None, tail_s
             entry['native_derived'] = copy.deepcopy(old['native_derived'])
         if modules.same_master(old, entry):
             keep_user_mapping(entry, old)
+    conflicts = [m for key, entry in modules.entries(live) for m in one_source_per_field(entry, key)]
+    if conflicts:
+        live['mapping_conflicts'] = conflicts
     live['roles']['ind'] = copy.deepcopy(modules.IDEAL_IND)
     if 'res_tail' in binding.get('roles', {}):
         live['roles']['res_tail'] = copy.deepcopy(binding['roles']['res_tail'])
@@ -812,6 +846,8 @@ def bind(cds_lib, library, *, probe=True, profile=None, cancel_event=None, scan=
         return result
     try:
         live = resolve_devices(rec, binding, dict(modules.entries(binding)), runtime, cancel_event)
+        if live.get('mapping_conflicts'):
+            result['mapping_conflicts'] = live.pop('mapping_conflicts')
         if len(live['model_includes']) == 1:
             model = live['model_includes'][0]['path']
             if _is_file(model):
@@ -1031,6 +1067,7 @@ def cli_dispatch(args):
         return {'schema': SCHEMA, 'work_library': stored(rec), 'binding': path,
                 'status': binding.get('status') if binding else 'unresolved',
                 'unresolved': binding.get('unresolved', []) if binding else [],
+                'mapping_conflicts': result.get('mapping_conflicts', []),
                 'next': issue}, 0 if binding else 2
     if c == 'set':
         project = json.loads(Path(args.project).read_text(encoding='utf-8'))

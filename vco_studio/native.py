@@ -295,10 +295,11 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None,
     profile=load_profile(target.get('profile'), fallback=binding.get('profile'))
     workspace=target['workspace']
     guard=cellguard.CellGuard(libpath,mapping.values(),folder,existing,target.get('overwrite'),confirm)
-    guard.prepare()
-    if guard.receipt():
-        receipt['replaced_cells']=guard.receipt()
+    previous=cellguard.generated_cells(libpath,target['cell']) if existing else []
     try:
+        guard.prepare()                       # inside: a failed move restores the cells already moved
+        if guard.receipt():
+            receipt['replaced_cells']=guard.receipt()
         Path(libpath).parent.mkdir(parents=True,exist_ok=True)
         receipt['build']=run_skill(workspace,body,folder/'build-worker',profile,cancel_event=cancel_event,timeout=600)
         cdf_actual = _cdf_receipt(folder, drawing_graph(graph), binding, mapping, receipt)
@@ -314,6 +315,8 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None,
         receipt['netlists']=[{'path':str(p),'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in files]
         receipt['netlist_verification']=verify_netlist(main_netlist,graph,binding,mapping,cdf_actual=cdf_actual)
         receipt['status']='verified'
+        if existing:
+            _record_generation(libpath,target['cell'],mapping.values(),previous,folder)
         receipt['profile']=profile
         receipt['workspace_entry']=prepare_workspace(receipt,profile,folder/'workspace')
     except BaseException as exc:
@@ -322,6 +325,17 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None,
         raise
     (folder/'native-receipt.json').write_text(json.dumps(receipt,indent=2))
     return receipt
+
+
+def _record_generation(libpath, top, written, previous, folder):
+    """Record what this verified export generated in the work library; earlier generated cells still present
+    stay recorded until the user removes them."""
+    written = list(written)
+    earlier = [c for c in previous if c not in written and (Path(libpath) / c).is_dir()]
+    try:
+        cellguard.record_generation(libpath, top, written + earlier, Path(folder) / 'native-receipt.json')
+    except OSError:
+        pass                                  # no record: no removal is ever offered
 
 
 def verify_netlist(path, graph, binding, mapping, names=None, model_overrides=False, cdf_actual=None):
@@ -1692,15 +1706,17 @@ def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
         return receipt
     # every validation above has passed: only now ask about the cells this build really writes
     guard = cellguard.CellGuard(libpath, mapping.values(), folder, existing, target.get('overwrite'), confirm)
-    guard.prepare()
-    if guard.receipt():
-        receipt['replaced_cells'] = guard.receipt()
+    # removal candidates come only from the cells the previous verified export recorded
+    previous = cellguard.generated_cells(libpath, target['cell']) if existing else []
     try:
+        guard.prepare()                       # inside: a failed move restores the cells already moved
+        if guard.receipt():
+            receipt['replaced_cells'] = guard.receipt()
         Path(libpath).parent.mkdir(parents=True, exist_ok=True)
         receipt['build'] = run_skill(workspace, body, folder / 'build-worker', profile, cancel_event=cancel_event, timeout=900)
         if scan:
             receipt['orphan_cells'] = cellguard.orphan_cells(folder / 'cell-references.tsv', target['library'],
-                                                             target['cell'], mapping.values())
+                                                             target['cell'], mapping.values(), previous)
         from .schematic_bus import drawing_graph
         cdf_actual = _cdf_receipt(folder, drawing_graph(packaged), binding, mapping, receipt,
                                   prep.get('array_source'))
@@ -1872,6 +1888,8 @@ def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
         elif names['naming'] == 'v2':
             receipt['aucdl_verification'] = {'status': 'unavailable', 'reason': 'PDK binding has no CDL mappings'}
         receipt['status'] = 'verified'
+        if existing:
+            _record_generation(libpath, target['cell'], mapping.values(), previous, folder)
         receipt['profile'] = profile
         receipt['workspace_entry'] = prepare_workspace(receipt, profile, folder / 'workspace')
     except BaseException as exc:

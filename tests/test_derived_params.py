@@ -268,6 +268,37 @@ class ResolveKeepsUserMappingTests(unittest.TestCase):
         self.assertEqual(entry['parameter_map']['w'], 'wt_sum')
         self.assertNotIn('derived_parameters', entry)
 
+    def test_confirmed_direct_field_wins_over_the_derived_total(self):
+        """Review repro: the user confirmed Spectre ``w`` as the direct per-finger field; a fresh resolve also
+        derives total_w -> ``w``. One source per Spectre field: the confirmed mapping wins and the user is told."""
+        from vco_studio import worklib
+        fresh = resolve('switch@array', total_width_mos())
+        old = copy.deepcopy(fresh)
+        sw = old['module_roles']['array']['switch']
+        sw['netlist_parameter_map']['w'] = 'w'
+        sw['parameter_confirmed'] = {'w': True}
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(pdk, 'resolve_binding', return_value=copy.deepcopy(fresh)), \
+                mock.patch.object(pdk, 'site_lock', return_value=None):
+            live = worklib.resolve_devices({'cds_lib': str(Path(d) / 'cds.lib'), 'workspace': d}, old,
+                                           {'switch@array': {}}, {})
+        e = live['module_roles']['array']['switch']
+        self.assertEqual(e['netlist_parameter_map']['w'], 'w')
+        self.assertNotIn('total_w', e['netlist_parameter_map'])
+        self.assertNotIn('derived_parameters', e)
+        fields = list(e['netlist_parameter_map'].values())
+        self.assertEqual(len(fields), len(set(fields)))
+        self.assertTrue(any('Spectre field w' in m and 'user-confirmed' in m for m in live['mapping_conflicts']))
+        values = bank_device.netlist_parameters({'parameters': {'l': 6e-8, 'w': 1.2e-6, 'nf': 2, 'm': 1}}, e)
+        self.assertAlmostEqual(values['w'], 1.2e-6)               # not the 2.4 um total
+        self.assertNotIn('total_w', values)
+        # without a confirmation the derived total keeps the field
+        entry = copy.deepcopy(fresh['module_roles']['array']['switch'])
+        entry['netlist_parameter_map']['w'] = 'w'
+        self.assertTrue(worklib.one_source_per_field(entry))
+        self.assertEqual(entry['netlist_parameter_map']['total_w'], 'w')
+        self.assertNotIn('w', entry['netlist_parameter_map'])
+
     def test_resolve_devices_applies_override_file_and_edits(self):
         from vco_studio import worklib
         fresh = resolve('switch@array', total_width_mos())

@@ -404,7 +404,8 @@ class ImportRules(unittest.TestCase):
         self.assertEqual(pe.file_roles(pe.touchstone_ports(snp), ['P', 'N', 'CT']), ['N', 'CT', 'P'])
         # names that do not say the role (P1 P2 P3 from an EMX log beside the file): order shown, no roles
         mt.write_touchstone(snp, f, s3, comments=['Touchstone simulation data from EMX version 5.7'])
-        (self.tmp / 'emx.log').write_text('Frequency 1.000000e+08:\n   P1   P2   P3\n P1 1 2 3\n')
+        (self.tmp / 'emx.log').write_text('emx cell.gds L_TANK x.proc --s-file=emx.s3p 1e8 2e10\n'
+                                          'Frequency 1.000000e+08:\n   P1   P2   P3\n P1 1 2 3\n')
         found = pe.touchstone_ports(snp)
         self.assertEqual((found['names'], pe.file_roles(found, ['P', 'N', 'CT'])), (['P1', 'P2', 'P3'], None))
         with self._rd(q, 'L_TANK', IND), self.assertRaisesRegex(pm.ModelError, 'no Flux metadata: ports -'):
@@ -414,6 +415,55 @@ class ImportRules(unittest.TestCase):
         (self.tmp / 'run_emx.sh').write_text('emx a.gds C x.proc -p P1=L1 -p P2=L2 -p P3=CTAP --s-file=emx.s3p 1e9\n')
         self.assertEqual(pe.file_roles(pe.touchstone_ports(snp), ['P', 'N', 'CT']), ['P', 'N', 'CT'])
         self.assertIsNone(pe.touchstone_ports(self.tmp / 'missing.s3p'))
+
+    def test_unrelated_log_never_orders_the_ports(self):
+        """Review repro: a generic emx.log beside the file (another run) must not decide the column order."""
+        snp = self.tmp / 'tank.s3p'
+        synth_snp(snp, 3, [(0, 1, 1.0), (0, 2, 0.5)])
+        (self.tmp / 'emx.log').write_text('emx other.gds X x.proc --s-file=other.s3p 1e8 2e10\n'
+                                          'Frequency 1.000000e+08:\n   N   P   CT\n N 1 2 3\n')
+        self.assertIsNone(pe.touchstone_ports(snp))
+        q = copy.deepcopy(self.p)
+        with self._rd(q, 'L_TANK', IND), self.assertRaisesRegex(pm.ModelError, 'declare them'):
+            pe.import_snp(q, self.path, 'L_TANK', snp, None, None, ports=None, reference='stack_bottom')
+        # a log whose name matches only as a substring is not tied to the file either
+        (self.tmp / 'emx.log').write_text('emx a.gds X x.proc --s-file=old_tank.s3p 1e8 2e10\n'
+                                          'Frequency 1.000000e+08:\n   N   P   CT\n')
+        self.assertIsNone(pe.touchstone_ports(snp))
+        # the same log naming this very file on its EMX command line is trusted
+        (self.tmp / 'emx.log').write_text('emx a.gds X x.proc --s-file=tank.s3p 1e8 2e10\n'
+                                          'Frequency 1.000000e+08:\n   N   P   CT\n')
+        self.assertEqual(pe.touchstone_ports(snp)['names'], ['N', 'P', 'CT'])
+
+    def test_floating_shield_grounds_import_for_reference_only(self):
+        """Review repro: the EMX command leaves GND_RING undefined (floating) while the selection has the ring on:
+        protocol mismatch, kept for reference only and never enabled."""
+        snp = self.tmp / 'emx.s3p'
+        f, s3 = synth_snp(snp, 3, [(0, 1, 1.0), (0, 2, 0.5)])
+        mt.write_touchstone(snp, f, s3, comments=[
+            'emx cell.gds L_TANK x.proc --port=P=L1 --port=N=L2 --port=CT=CTAP -i P -i N -i CT '
+            '--format=touchstone --s-file=emx.s3p 1e8 2e10'])
+        q = copy.deepcopy(self.p)
+        with self._rd(q, 'L_TANK', IND):                         # IND: PGS off, ring on (absent switch)
+            blk, rows = pe.import_snp(q, self.path, 'L_TANK', snp, None, None, reference='stack_bottom')
+        self.assertEqual(blk['geometry_match'], 'reference_only')
+        self.assertEqual(blk['protocol_mismatch']['floating'], ['GND_RING'])
+        self.assertIn('protocol mismatch', blk['protocol'])
+        self.assertTrue([r for r in rows if r['check'] == 'reference' and not r['ok'] and 'mismatch' in r['message']])
+        pr = pm.problems(q, 'L_TANK', kind='em')
+        self.assertTrue(pr and 'protocol mismatch' in pr[0], pr)
+        with self.assertRaises(pm.ModelError):
+            pm.set_kind(q, 'L_TANK', 'em')
+        with self.assertRaisesRegex(pm.ModelError, 'protocol mismatch'):
+            pe.accept_em(q, 'L_TANK')
+        # with the PGS and the ring switched off there is nothing to ground: the import is usable
+        bare = copy.deepcopy(IND)
+        bare['parameters'].update(pgs_enabled=False, ring_enabled=False)
+        q = copy.deepcopy(self.p)
+        with self._rd(q, 'L_TANK', bare):
+            blk, _ = pe.import_snp(q, self.path, 'L_TANK', snp, None, None, reference='stack_bottom')
+        self.assertNotIn('protocol_mismatch', blk)
+        self.assertNotEqual(blk['geometry_match'], 'reference_only')
 
     def test_empty_touchstone_refused(self):
         snp = self.tmp / 'e.s3p'

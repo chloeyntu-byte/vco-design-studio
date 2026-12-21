@@ -277,7 +277,7 @@ def touchstone_ports(snp, nports=None):
     """Port names of a Touchstone file, in column order, and where they came from: comment lines in the file
     (``! Port 1 = P``, ``! Port names: P N CT``, or an EMX command line written with ``--include-command-line``),
     else an EMX command line (a ``*.sh`` / ``*.cmd`` / ``*.log`` beside the file that names it) or the column header
-    of an EMX log beside the file. Returns {'names', 'labels', 'grounded', 'source'} or None when the file does not
+    of an EMX log beside the file whose EMX command line names it (else the user declares the order). Returns {'names', 'labels', 'grounded', 'source'} or None when the file does not
     say. ``labels`` maps a port name to its layout label (pin) when an EMX command line gives it."""
     snp = Path(snp)
     m = re.search(r'\.s(\d+)p$', snp.name, re.I)
@@ -322,16 +322,33 @@ def touchstone_ports(snp, nports=None):
         except OSError:
             continue
         for line in body.splitlines():
-            if snp.name in line and re.search(r'(^|[\s/])emx\S*\s', line):
+            if _writes(line, snp.name):
                 cmd = emx_command_ports(line)
                 if cmd and (nports is None or len(cmd['names']) == nports):
                     return dict(cmd, source='EMX command line in %s' % side.name)
     for side in [snp.with_suffix('.log'), snp.parent / 'emx.log']:
-        if side.is_file() and nports:
+        # a log's column header counts only when the same log runs EMX on this very file (its name on the EMX
+        # command line); a generic log beside it may belong to another run: then the user declares the order
+        if side.is_file() and nports and _names_output(side, snp.name):
             names = _log_header(side, nports)
             if names:
                 return {'names': names, 'labels': {}, 'grounded': [], 'source': 'column header of %s' % side.name}
     return None
+
+
+def _names_output(log, name):
+    """Does ``log`` hold an EMX command line that writes the Touchstone file ``name``?"""
+    try:
+        text = log.read_text(errors='replace')[:200000]
+    except OSError:
+        return False
+    return any(_writes(line, name) for line in text.splitlines())
+
+
+def _writes(line, name):
+    """Is ``line`` an EMX command line that names the Touchstone file ``name`` (a whole path component)?"""
+    return bool(re.search(r'(^|[\s/])emx\S*\s', line)
+                and re.search(r'(^|[\s/=\'"])%s([\s\'"]|$)' % re.escape(name), line))
 
 
 def file_roles(found, want):
@@ -423,6 +440,16 @@ def _has_ground(project, name, lib):
     return bool(flags.get('pgs_enabled', True) or flags.get('ring_enabled', True))
 
 
+def _enabled_grounds(project, name, lib):
+    """Ground pins of the magnet cell by its selected switches: GND_PGS with the PGS on, GND_RING with the ring on
+    (an absent switch is on; both when the selection cannot be read)."""
+    try:
+        flags = _selection(project, name, lib)['flags']
+    except (pm.ModelError, ValueError, KeyError):
+        return list(GROUND_PINS)
+    return [pin for pin, key in zip(GROUND_PINS, ('pgs_enabled', 'ring_enabled')) if flags.get(key, True)]
+
+
 def import_snp(project, project_path, name, snp, lib, flux_meta=None, reference_only=False, ports=None,
                reference=None, legs_request=None, accept=False, interface=None):
     """Check a single-magnet Touchstone (docs/PASSIVE.md), copy it with its Flux metadata to
@@ -443,6 +470,7 @@ def import_snp(project, project_path, name, snp, lib, flux_meta=None, reference_
     cls = mags[name]['class']
     want = expected_roles(project, name, cls)
     ck = Checks()
+    protocol_mismatch = None                  # shield / ring grounds left floating in the EMX run
     snp = Path(snp).resolve()
     cand = job = None
     cand_path = job_path = None
@@ -529,10 +557,17 @@ def import_snp(project, project_path, name, snp, lib, flux_meta=None, reference_
         ground_pins = [g for g in (found or {}).get('grounded') or []]
         if found and found.get('labels'):
             missing = [g for g in GROUND_PINS if g not in ground_pins and g not in found['labels'].values()]
-            ck.add('reference', not missing or not _has_ground(project, name, lib), 'warning',
+            enabled = _enabled_grounds(project, name, lib)
+            missing = [g for g in missing if g in enabled]
+            floating = bool(missing)
+            ck.add('reference', not floating, 'warning',
                    'shield / ring pins held at 0 V in the EM run: %s%s' % (
-                       ', '.join(ground_pins) or 'none', ('; %s not defined as an EMX port (left floating): the '
-                                                          'protocol grounds them' % ', '.join(missing)) if missing else ''))
+                       ', '.join(ground_pins) or 'none', ('; %s not defined as an EMX port (left floating) while the '
+                                                          'PGS / ring is on: protocol mismatch, the result is kept for '
+                                                          'reference only (rerun EMX with them grounded)'
+                                                          % ', '.join(missing)) if floating else ''))
+            if floating:
+                protocol_mismatch = missing
         ck.add('reference', reference == 'stack_bottom', 'error',
                'no Flux metadata: --reference must be stack_bottom (reference at the stack bottom; GND_PGS / GND_RING '
                'held at 0 V, not S-parameter ports)')
@@ -582,8 +617,10 @@ def import_snp(project, project_path, name, snp, lib, flux_meta=None, reference_
         ck.add('status', not untrusted, 'warning', 'ports marked untrusted: %s' % ([d.get('label') for d in untrusted] or 'none'))
     if ck.failed('error'):
         raise pm.ModelError('import refused: ' + '; '.join(r['message'] for r in ck.failed('error')))
-    if reference_only:
+    if reference_only or protocol_mismatch:
         geometry = 'reference_only'
+    if protocol_mismatch:
+        proto = 'protocol mismatch: %s floating in the EMX run' % ', '.join(protocol_mismatch)
     # copy
     key = digest
     folder = pm.model_dir(base, name, key) / ('em-' + digest[:12])   # per Touchstone: never overwritten
@@ -599,6 +636,9 @@ def import_snp(project, project_path, name, snp, lib, flux_meta=None, reference_
            'imported_utc': datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')}
     if differences:
         blk['differences'] = differences
+    if protocol_mismatch:
+        blk['protocol_mismatch'] = {'floating': protocol_mismatch,
+                                    'note': 'reference only: rerun EMX with the shield / ring pins grounded'}
     if geometry in ('differs', 'unverified') and (accept or provenance == 'user_declared'):
         blk['accepted'] = {'by': 'user' if accept else 'user_declared', 'geometry_match': geometry,
                            'differences': differences}
@@ -634,6 +674,9 @@ def accept_em(project, name):
     em = rec.get('em')
     if not em:
         raise pm.ModelError('%s has no imported EM result yet' % name)
+    if em.get('protocol_mismatch'):
+        raise pm.ModelError('the EM result of %s left %s floating (protocol mismatch): reference only; rerun EMX with '
+                            'them grounded' % (name, ', '.join(em['protocol_mismatch'].get('floating') or [])))
     if em.get('geometry_match') == 'reference_only':
         raise pm.ModelError('the EM result of %s was imported for reference only: import it again without --reference-only to enable it' % name)
     if em.get('geometry_match') != 'exact' and not em.get('accepted'):

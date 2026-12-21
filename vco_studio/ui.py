@@ -1037,6 +1037,8 @@ class StudioApp:
 
     def _resolved_binding(self, binding):
         binding = self._confirm_extra_terminals(binding)
+        for message in binding.pop('mapping_conflicts', None) or ():
+            self._log('WARN', 'Resolve: ' + message)
         if binding.get('parameter_overrides'):
             self._log('INFO', 'Resolve: applied the user parameter-mapping override %s' % binding['parameter_overrides'])
         if not self.worklib.adopt_resolved(binding) and self.worklib.confirm_binding_change(binding):
@@ -1372,8 +1374,11 @@ class StudioApp:
                 'are moved to %s.' % (target.get('cell'), target.get('library'), ', '.join(orphans), destination)):
             from .cellguard import remove_cells
             try:
-                moved = remove_cells(target['library_path'], orphans, destination)
+                moved = remove_cells(target['library_path'], orphans, destination, top=target.get('cell'))
                 self._log('INFO', 'Removed %d unused cells to %s' % (len(moved), destination))
+                kept = [cell for cell in orphans if cell not in moved]
+                if kept:
+                    self._log('WARN', 'Kept (still referenced or missing): ' + ', '.join(kept))
             except OSError as error:
                 self._error(error)
 

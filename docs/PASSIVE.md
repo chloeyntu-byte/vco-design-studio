@@ -171,7 +171,8 @@ which an EM imported from that candidate is `exact`. `--reference-only` imports 
 **Without candidate metadata** DS reads the port names of the Touchstone file and shows the file's port order:
 comment lines (`! Port 1 = P`, `! Port names: P N CT`), an EMX command line written into the file with
 `--include-command-line`, an EMX command line in a script or log beside the file that names it, or the column header
-of an EMX log beside it. EMX writes the solved ports sorted by port name: `--port=P=L1 --port=N=L2 --port=CT=CTAP`
+of an EMX log beside it whose EMX command line names this file. A log that cannot be tied to the file (another run's
+`emx.log`) is ignored: then the user declares the order. EMX writes the solved ports sorted by port name: `--port=P=L1 --port=N=L2 --port=CT=CTAP`
 gives the columns CT, N, P. A port maps to a role by its layout label (`L1` -> P, `L2` -> N, `CTAP` -> CT) or by its
 own name. When the file gives the roles, `--ports` may be left out; a `--ports` that contradicts the file is
 refused, and a file that names nothing needs `--ports` (the dialog proposes nothing then, no P, N, CT default). The
@@ -181,8 +182,9 @@ reference is declared with `--reference stack_bottom` (geometry `unverified`, us
 run they are held at 0 V against the stack-bottom reference (defined as EMX ports and left out of the solve, as Flux
 does with `--port=P003=GND_PGS` without `--include=P003`). A manual run with the cell's labels:
 `emx ... --cadence-pins=1 --include-command-line -p P=L1 -p N=L2 -p CT=CTAP -p G1=GND_PGS -p G2=GND_RING -i P -i N
--i CT` (columns CT, N, P). A run that leaves a shield pin undefined (floating) is reported as a warning when the
-file's command line shows it.
+-i CT` (columns CT, N, P). When the file's command line shows a run that leaves the ground pin of a switched-on PGS
+or ring undefined (floating), the result is a protocol mismatch: it is imported for reference only and cannot be
+enabled or accepted until EMX is rerun with the pin grounded.
 
 Model files are copied content-addressed under `passive-models/<M>/`, so another project or a recomputation never
 overwrites a recorded file. `launch passive fit` fits the imported Touchstone in f0 ± 50 % (gate L <= 2 %, Q <= 10 %);

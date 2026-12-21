@@ -157,7 +157,8 @@ class CellGuardTests(unittest.TestCase):
                 'REF\tTOP\tWORK\tTOP_GM', 'REF\tTOP_TB\tWORK\tTOP', 'REF\tTOP_TB\tWORK\tTOP_REG',
                 'REF\tTOP_TR_N\tWORK\tTOP_INV_OLD', 'REF\tTOP_TR_N\tPDK\tnch',
                 'REF\tOTHER\tWORK\tTOP_GM']) + '\n')
-            orphans = cellguard.orphan_cells(scan, 'WORK', 'TOP', ['TOP', 'TOP_GM'])
+            previous = ['TOP', 'TOP_GM', 'TOP_IND_TANK_SNP', 'TOP_INV_OLD', 'TOP_TR_N', 'TOP_REG']
+            orphans = cellguard.orphan_cells(scan, 'WORK', 'TOP', ['TOP', 'TOP_GM'], previous)
             self.assertEqual(orphans, ['TOP_IND_TANK_SNP', 'TOP_INV_OLD', 'TOP_TR_N'])
             lib = Path(tmp) / 'lib'
             (lib / 'TOP_TR_N').mkdir(parents=True)
@@ -167,6 +168,92 @@ class CellGuardTests(unittest.TestCase):
             body = cellguard.reference_scan('WORK', 'TOP', Path(tmp) / 'r.tsv')
             self.assertIn('instHeaders', body)
             self.assertIn('strncmp(c~>name "TOP_" 4)', body)
+
+
+class CellGuardReviewTests(unittest.TestCase):
+    """Review repros: a failed move while replacing several cells, hand-made cells named like the design."""
+    def library(self, root, cells):
+        return CellGuardTests.library(self, root, cells)
+
+    @staticmethod
+    def failing_rename(fail_on):
+        real = Path.rename
+
+        def rename(self, target):
+            if self.name == fail_on and 'replaced-cells' in str(target):
+                raise PermissionError('cannot move ' + self.name)
+            return real(self, target)
+        return rename
+
+    def test_failed_second_move_restores_the_first(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lib = self.library(root, ['TOP', 'TOP_GM'])
+            guard = cellguard.CellGuard(lib, ['TOP', 'TOP_GM'], root / 'run', True, overwrite=True)
+            with mock.patch.object(Path, 'rename', self.failing_rename('TOP_GM')):
+                with self.assertRaises(PermissionError):
+                    guard.prepare()
+            self.assertEqual((lib / 'TOP' / 'schematic' / 'sch.oa').read_text(), 'old TOP')
+            self.assertEqual((lib / 'TOP_GM' / 'schematic' / 'sch.oa').read_text(), 'old TOP_GM')
+            self.assertEqual(guard.moved, [])
+            # a rollback after the failed prepare touches nothing that was never moved
+            self.assertEqual(guard.rollback(), {'removed_partial': [], 'restored': [], 'partial_cells': None})
+            self.assertTrue((lib / 'TOP_GM').is_dir())
+
+    def test_export_prepare_failure_is_inside_the_rollback(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lib = self.library(root, ['TOP', 'TOP_GM'])
+            graph = {'instances': [], 'subcircuits': [], 'ports': []}
+            with mock.patch.object(native, 'build_script',
+                                   return_value=('', [], {'TOP': 'TOP', 'GM': 'TOP_GM'}, str(lib))), \
+                    mock.patch.object(native, '_target_library', return_value=(lib, True)), \
+                    mock.patch.object(native, 'run_skill') as build, \
+                    mock.patch.object(native, 'load_profile', return_value={}), \
+                    mock.patch('vco_studio.pdkreg.require'), \
+                    mock.patch.object(Path, 'rename', self.failing_rename('TOP_GM')):
+                with self.assertRaises(PermissionError):
+                    native.export(graph, {'roles': {}}, {'library': 'WORK', 'cell': 'TOP', 'workspace': str(root)},
+                                  root / 'out', execute=True, confirm=lambda cells: True)
+            build.assert_not_called()
+            for cell in ('TOP', 'TOP_GM'):
+                self.assertEqual((lib / cell / 'schematic' / 'sch.oa').read_text(), 'old ' + cell)
+            receipt = json.loads((root / 'out' / 'native-receipt.json').read_text())
+            self.assertEqual(receipt['status'], 'failed')
+            self.assertEqual(receipt['rollback']['removed_partial'], [])
+            self.assertFalse((root / 'out' / 'failed-cells').exists())
+
+    def test_hand_made_cell_named_like_the_design_is_never_an_orphan(self):
+        with TemporaryDirectory() as tmp:
+            scan = Path(tmp) / 'refs.tsv'
+            scan.write_text('\n'.join(['CELL\tTOP\tschematic,symbol', 'CELL\tTOP_GM\tschematic,symbol',
+                                       'CELL\tTOP_ALT\tlayout', 'CELL\tTOP_OLD\tschematic,symbol']) + '\n')
+            # no record of an earlier generation: nothing is offered
+            self.assertEqual(cellguard.orphan_cells(scan, 'WORK', 'TOP', ['TOP', 'TOP_GM'], []), [])
+            lib = Path(tmp) / 'lib'
+            lib.mkdir()
+            self.assertEqual(cellguard.generated_cells(lib, 'TOP'), [])
+            cellguard.record_generation(lib, 'TOP', ['TOP', 'TOP_GM', 'TOP_OLD'], 'r.json')
+            previous = cellguard.generated_cells(lib, 'TOP')
+            self.assertEqual(cellguard.orphan_cells(scan, 'WORK', 'TOP', ['TOP', 'TOP_GM'], previous), ['TOP_OLD'])
+
+    def test_references_are_checked_again_before_moving(self):
+        """A cell not named after the design (skipped by the scan of a large library) still uses TOP_OLD."""
+        with TemporaryDirectory() as tmp:
+            lib = Path(tmp) / 'lib'
+            for cell in ('TOP_OLD', 'TOP_OLD2', 'OTHER', 'TOP_X'):
+                (lib / cell / 'schematic').mkdir(parents=True)
+            (lib / 'OTHER' / 'schematic' / 'sch.oa').write_bytes(b'\x00\x01WORK\x00TOP_OLD\x00symbol\x00')
+            (lib / 'TOP_X' / 'layout').mkdir()
+            (lib / 'TOP_X' / 'layout' / 'layout.oa').write_bytes(b'\x00TOP_OLD2\x00')   # layouts are not users
+            cellguard.record_generation(lib, 'TOP', ['TOP', 'TOP_OLD', 'TOP_OLD2'], 'r.json')
+            self.assertEqual(cellguard.referenced(lib, ['TOP_OLD', 'TOP_OLD2']), {'TOP_OLD': ['OTHER']})
+            moved = cellguard.remove_cells(lib, ['TOP_OLD', 'TOP_OLD2'], Path(tmp) / 'removed', top='TOP')
+            self.assertEqual(moved, ['TOP_OLD2'])
+            self.assertTrue((lib / 'TOP_OLD').is_dir())
+            self.assertEqual(cellguard.generated_cells(lib, 'TOP'), ['TOP', 'TOP_OLD'])
+            log = json.loads((Path(tmp) / 'removed' / 'removed-cells.json').read_text())
+            self.assertEqual(log['kept'], {'TOP_OLD': ['OTHER']})
 
 
 class RuntimeFolderTests(unittest.TestCase):
