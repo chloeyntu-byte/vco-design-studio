@@ -33,6 +33,20 @@ def default_runtime():
     return Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'vco-design-studio'
 
 
+def use_runtime_for_runs(runtime):
+    """Run products of this session (Resolve terminals and CDF, native workers, TB / ISF hand-offs) go under the
+    runtime folder instead of ``./vco-runs`` of the current directory, unless the user or the site chose a runs
+    root (``VCO_RUNS_ROOT`` / site ``runs_root``)."""
+    from . import site
+    try:
+        configured = site.load().get('runs_root')
+    except Exception:  # noqa: BLE001 - no site profile
+        configured = None
+    if not os.environ.get('VCO_RUNS_ROOT') and not configured:
+        os.environ['VCO_RUNS_ROOT'] = str(runtime)
+    return site.runs_root()
+
+
 def runtime_root(workspace=None, runtime=None):
     root = Path(runtime).expanduser().resolve() if runtime else ((Path(workspace).expanduser().resolve() / 'vco-design-studio_runtime') if workspace else default_runtime().expanduser().resolve())
     if root == INSTALL_ROOT or INSTALL_ROOT in root.parents or root in INSTALL_ROOT.parents:
@@ -105,6 +119,7 @@ class StudioApp:
         self.root = root
         self.runtime = runtime_root(workspace, runtime)
         self.runtime.mkdir(parents=True, exist_ok=True)
+        use_runtime_for_runs(self.runtime)
         self.window_id = uuid.uuid4().hex[:12]
         self.log_path = self.runtime / 'logs' / ('ui-' + self.window_id + '.log')
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -179,6 +194,8 @@ class StudioApp:
         r.minsize(1280, 800)
         fw.apply(r, product='vco')
         normalize_family_case(r)
+        from .ui_widgets import guard_combobox_wheel
+        guard_combobox_wheel(r)
         self.font_family = r.fw_fonts['body'][0]
         fw.header(r, 'VCO Design Studio', 'LC topology and circuit workbench',
                   right=lambda bar: [
@@ -1275,12 +1292,8 @@ class StudioApp:
             reason = 'choose a work library' if not target else 'Virtuoso is unavailable' if not profile else None
             if not reason and (self.binding.get('unresolved') or self.binding.get('status') != 'resolved'):
                 reason = 'device binding needs review'
-            if not reason and conflicts:
-                cells = ', '.join(conflicts[:12]) + (' …' if len(conflicts) > 12 else '')
-                if self.worklib.ask('Cells exist in the work library', 'Replace %s in %s?' % (cells, target['library'])):
-                    target['overwrite'] = True
-                else:
-                    reason = 'existing cells were kept'
+            # Replacement is asked during the build, after every check, for the cells it really writes.
+            confirm = self._worker_confirm(target['library']) if target else None
             if not reason:
                 target['profile'] = profile
             output = Path(project['output_root']).expanduser().resolve() / (dt.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + self.window_id + '-' + uuid.uuid4().hex[:6])
@@ -1303,12 +1316,16 @@ class StudioApp:
                 return dict(result, cancelled=True)
             if reason:
                 return dict(result, native_skipped=reason)
+            from .cellguard import CellsKept
             try:
                 with site_locked(cancel_event=cancel, log=log):
                     log('Building native cells in ' + target['library'])
-                    receipt = native.export_generated(output, target, output / 'native', execute=True, cancel_event=cancel)
+                    receipt = native.export_generated(output, target, output / 'native', execute=True,
+                                                      cancel_event=cancel, confirm=confirm)
             except (SolverInterrupted, InterruptedError):
                 return dict(result, cancelled=True)
+            except CellsKept:
+                return dict(result, native_skipped='existing cells were kept')
             except Exception as error:  # noqa: BLE001 - the generated files are already usable
                 log(str(error))
                 records = output / 'native' / 'native-receipt.json'
@@ -1324,6 +1341,41 @@ class StudioApp:
             return dict(result, native=receipt)
 
         self._start('Circuit generation' + (' / native build' if not reason else ''), work, self._generated)
+
+    def _worker_confirm(self, library):
+        """confirm(cells) for the native build thread: asks in the window and waits for the answer."""
+        def confirm(cells):
+            self.events.put(('log', self.job_token, 'Cells to replace in %s: %s' % (library, ', '.join(cells))))
+            shown = ', '.join(cells[:40]) + (' and %d more (see the log)' % (len(cells) - 40) if len(cells) > 40 else '')
+            text = ('All checks passed. The build writes these %d existing cells of %s:\n\n%s\n\nReplace them? The '
+                    'current cells are moved to the run folder and restored if the build fails.'
+                    % (len(cells), library, shown))
+            answer, done = {}, threading.Event()
+            self.events.put(('ask', self.job_token, ('Cells exist in the work library', text, answer, done)))
+            while not done.wait(.2):
+                if self.cancel_event.is_set():
+                    return False
+            return answer.get('yes', False)
+        return confirm
+
+    def _offer_orphans(self, receipt):
+        """Cells of an earlier generation the new design no longer uses: list them, offer to remove them."""
+        orphans = receipt.get('orphan_cells') or []
+        if not orphans:
+            return
+        target = receipt.get('target', {})
+        self._log('WARN', 'No longer used by %s in %s: %s' % (target.get('cell'), target.get('library'), ', '.join(orphans)))
+        destination = self.runtime / 'removed-cells' / dt.datetime.now().strftime('%Y%m%d-%H%M%S')
+        if target.get('library_path') and self.worklib.ask(
+                'Cells no longer used',
+                'The regenerated %s no longer uses these cells of %s:\n\n%s\n\nRemove them from the library? They '
+                'are moved to %s.' % (target.get('cell'), target.get('library'), ', '.join(orphans), destination)):
+            from .cellguard import remove_cells
+            try:
+                moved = remove_cells(target['library_path'], orphans, destination)
+                self._log('INFO', 'Removed %d unused cells to %s' % (len(moved), destination))
+            except OSError as error:
+                self._error(error)
 
     def _generated(self, result):
         self.generated_dir = Path(result['output'])
@@ -1350,6 +1402,12 @@ class StudioApp:
         else:
             self.status.set('Circuit files generated · inspect the native build receipt')
 
+        if receipt.get('replaced_cells'):
+            self._log('INFO', 'Replaced cells kept in ' + receipt['replaced_cells']['backup'])
+        if (receipt.get('rollback') or {}).get('restored') or (receipt.get('rollback') or {}).get('removed_partial'):
+            self._log('INFO', 'Build failed; the work library was restored: %s' % json.dumps(receipt['rollback']))
+        if receipt.get('status') == 'verified':
+            self._offer_orphans(receipt)
         if not result.get('cancelled'):
             from .cdfprobe import adoptable, equal
             edits = adoptable(receipt.get('cdf_readback', []))
@@ -1442,15 +1500,22 @@ class StudioApp:
         from . import generator, tb_launch
         folder = getattr(self, 'tbgen_folder', None) or tb_launch.discover()
         if folder is None:
-            selected = filedialog.askdirectory(parent=self.root, mustexist=True,
-                                               title='VCO TB Generator not found. Choose its folder')
+            from . import site
+            selected = filedialog.askdirectory(parent=self.root, mustexist=True, initialdir=str(site.ROOT.parent),
+                                               title='VCO TB Generator not found. Choose its folder or the folder '
+                                                     'that contains it')
             if not selected:
                 return
-            folder = tb_launch.tool_folder(selected)
+            folder = tb_launch.choose(selected)
             if folder is None:
                 self._error(ValueError('The selected folder does not contain VCO TB Generator'))
                 return
             self.tbgen_folder = folder
+            try:
+                tb_launch.remember(folder)
+            except OSError as error:
+                self._log('WARN', 'Could not remember the VCO TB Generator folder: %s' % error)
+            self._log('INFO', 'VCO TB Generator: ' + str(folder))
         try:
             project = self.collect_project()
         except Exception as error:
@@ -1503,6 +1568,7 @@ class StudioApp:
             button.configure(state='disabled')
         self.variant_box.configure(state='disabled')
         self.status.set(label + ' running')
+        self.job_label = label
         self.progress.configure(mode='indeterminate')
         self.progress.start(15)
         self._log('INFO', label + ' started; inputs frozen.')
@@ -1528,6 +1594,12 @@ class StudioApp:
                     continue
                 if kind == 'log':
                     self._log('INFO', payload)
+                elif kind == 'ask':
+                    title, text, answer, done = payload
+                    try:
+                        answer['yes'] = bool(self.worklib.ask(title, text))
+                    finally:
+                        done.set()
                 else:
                     self.busy = False
                     self.progress.stop()
@@ -1536,11 +1608,17 @@ class StudioApp:
                     for button in [self.netlist_button, self.discover_button, self.resolve_button] + list(self.family_buttons.values()) + self.tool_buttons:
                         button.configure(state='normal')
                     self.variant_box.configure(state='readonly')
+                    label = getattr(self, 'job_label', 'Task')
                     if kind == 'error':
                         self.status.set('Cancelled' if self.cancel_event.is_set() else 'Failure: ' + payload[0])
                         self._log('ERROR', payload[1])
+                        self._log('ERROR', '%s %s: %s' % (label, 'cancelled' if self.cancel_event.is_set() else 'failed',
+                                                          payload[0].splitlines()[0] if payload[0] else ''))
                     else:
                         result, done, revision = payload
+                        failed = isinstance(result, dict) and result.get('status') in ('failed', 'cancelled')
+                        self._log('WARN' if failed else 'INFO', '%s %s' % (
+                            label, 'finished: ' + str(result.get('status')) if failed else 'completed'))
                         self.status.set('Cancelled; task returned' if self.cancel_event.is_set() else 'Task returned; inspect its receipt')
                         if revision != self.revision:
                             self._log('WARN', 'Inputs changed while running; receipt retained without applying stale results.')
@@ -1643,6 +1721,17 @@ class StudioApp:
             self.job_token += 1
             self.cancel_event.set()
 
+    def terminate(self, deadline=None):
+        """SIGTERM: cancel the running task, then close (forced after 20 s)."""
+        import time
+        deadline = deadline or time.monotonic() + 20
+        if self.busy and time.monotonic() < deadline:
+            self.cancel()
+            self.root.after(200, self.terminate, deadline)
+            return
+        self._log('INFO', 'Closing on SIGTERM')
+        self.root.destroy()
+
     def close(self):
         if self.busy:
             self.cancel()
@@ -1655,6 +1744,12 @@ class StudioApp:
 
 
 def main(workspace=None, project=None, runtime=None, page=None, profile=None):
+    import signal
     root = tk.Tk()
-    StudioApp(root, workspace=workspace, project=project, runtime=runtime, page=page, profile=profile)
+    app = StudioApp(root, workspace=workspace, project=project, runtime=runtime, page=page, profile=profile)
+    # The CLI turns SIGTERM into KeyboardInterrupt, which a Tk callback only prints: close the window instead.
+    try:
+        signal.signal(signal.SIGTERM, lambda signum, frame: root.after(0, app.terminate))
+    except ValueError:          # not the main thread
+        pass
     root.mainloop()

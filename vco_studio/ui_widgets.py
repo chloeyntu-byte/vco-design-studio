@@ -43,3 +43,34 @@ def dialog_header(top, title, subtitle=''):
             setattr(top, attr, getattr(master, attr))
     top.configure(background=fw.BG)
     return fw.header(top, title, subtitle, product=None if hasattr(top, '_fw_accent') else 'vco')
+
+
+def guard_combobox_wheel(root):
+    """A combobox changes its value with the mouse wheel only while it has the keyboard focus; otherwise the wheel
+    scrolls the panel under the pointer, so scrolling the sidebar cannot change a device by accident."""
+    def scroll_parent(widget, step):
+        parent = widget.master
+        while parent is not None:
+            if parent.winfo_class() == 'Canvas' and str(parent.cget('yscrollcommand')):
+                parent.yview_scroll(3 * step, 'units')
+                return
+            parent = parent.master
+
+    def wheel(event, step=None):
+        widget = event.widget
+        if step is None:
+            step = -1 if event.delta > 0 else 1
+        try:
+            focused = widget.focus_get() is widget
+        except (KeyError, AttributeError):          # focus in a closed popdown
+            focused = False
+        if focused:
+            widget.tk.call('ttk::combobox::Scroll', widget, step)
+        else:
+            scroll_parent(widget, step)
+        return 'break'
+
+    root.bind_class('TCombobox', '<MouseWheel>', wheel)
+    root.bind_class('TCombobox', '<Button-4>', lambda e: wheel(e, -1))
+    root.bind_class('TCombobox', '<Button-5>', lambda e: wheel(e, 1))
+    return wheel

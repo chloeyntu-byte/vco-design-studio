@@ -6,7 +6,7 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 
-from . import array_scaling, cdfprobe, generator, ideal_passive, modules, pdk, tailres
+from . import array_scaling, cdfprobe, fabrication, generator, ideal_passive, modules, pdk, tailres
 from .common import format_number
 
 
@@ -46,6 +46,15 @@ def _source_label(sources):
     return 'estimate' + (' · ' + ' / '.join(sorted(sources)) if sources else '')
 
 
+def explicit_note(edits):
+    """UI text when explicit unit values decide the bits (they override the array construction)."""
+    explicit = sorted({SLOT_LABELS.get(slot, slot) for (module, slot), (param, _, _) in edits.items() if param})
+    if not explicit:
+        return ''
+    return ('Explicit sizing (%s): the value is bit 0 and every bit scales it by its weight, so it overrides the '
+            'array construction (replicate / scaled). Choose Auto to let the construction decide.' % ', '.join(explicit))
+
+
 class ArrayPanel:
     def __init__(self, app, parent):
         self.app = app
@@ -77,14 +86,18 @@ class ArrayPanel:
         box.grid(row=1, column=0, columnspan=2, sticky='ew', pady=(2, 4))
         box.bind('<<ComboboxSelected>>', lambda _event: app.bank_style.set(self.style.get().replace('-', '_')))
         app.bank_style.trace_add('write', self._style_changed)
+        self.mom_fields = []
         for row, (key, label) in enumerate([
             ('nh', 'MOM vertical fingers nh'),
             ('aspect', 'MOM aspect ratio (instead of nh)'),
             ('nf_max', 'Switch unit max fingers nf_max'),
         ], start=2):
             var = app.array_vars[key]
-            ttk.Label(array, text=label).grid(row=row, column=0, sticky='w', pady=2)
-            ttk.Entry(array, textvariable=var, width=9).grid(row=row, column=1, sticky='e', padx=(4, 0))
+            widgets = (ttk.Label(array, text=label), ttk.Entry(array, textvariable=var, width=9))
+            widgets[0].grid(row=row, column=0, sticky='w', pady=2)
+            widgets[1].grid(row=row, column=1, sticky='e', padx=(4, 0))
+            if key in ('nh', 'aspect'):
+                self.mom_fields.extend(widgets)
             var.trace_add('write', lambda *_: app._changed())
         self.devices = ttk.Frame(array)
         self.devices.bind('<Destroy>', lambda _event: self.stop_probes())
@@ -97,6 +110,9 @@ class ArrayPanel:
         self.tail_detail.grid_remove()
         ttk.Label(array, textvariable=self.cap_note, wraplength=300, style='Dim.TLabel').grid(
             row=8, column=0, columnspan=2, sticky='ew', pady=(4, 0))
+        self.explicit_note = tk.StringVar()
+        ttk.Label(array, textvariable=self.explicit_note, wraplength=300, style='Dim.TLabel').grid(
+            row=9, column=0, columnspan=2, sticky='ew', pady=(4, 0))
 
         passive = ttk.LabelFrame(parent, text='Ideal passive configuration', padding=8)
         passive.pack(fill='x', pady=4)
@@ -356,6 +372,8 @@ class ArrayPanel:
             project = self.app.collect_project(include_ideal=False, include_scaling=False)
             base_graph, base_project, rows = self._baseline(project)
             self._show_rows(rows)
+            self._show_mom_fields(fabrication.uses_mom(base_graph))
+            self.explicit_note.set(explicit_note(self.edits))
         except (ValueError, KeyError, OSError, ArithmeticError) as error:
             self.cap_note.set('Array preview unavailable. ' + str(error))
             return
@@ -482,6 +500,14 @@ class ArrayPanel:
                                                                series_copies=True)
                     rows[module, slot] = (tail['style'], default, desc, choices, secondary)
         return rows
+
+    def _show_mom_fields(self, mom):
+        """MOM finger / aspect fields only when the bound array capacitor is a MOM (not on a MIM PDK)."""
+        for widget in self.mom_fields:
+            if mom:
+                widget.grid()
+            else:
+                widget.grid_remove()
 
     def _show_rows(self, rows):
         if {key: row['data'] for key, row in self.rows.items()} != rows:

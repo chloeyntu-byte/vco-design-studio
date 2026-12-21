@@ -26,6 +26,54 @@ def tool_folder(path):
     return None
 
 
+def _version_key(path):
+    """Sort key: tool-like names first, then the highest version in the name (``...-1.2.10`` > ``...-1.2.9``)."""
+    name = path.name.lower()
+    numbers = tuple(int(x) for x in re.findall(r'\d+', name))
+    return (name.startswith(('vco-tb', 'vco-testbench', 'tbgen')), numbers, name)
+
+
+def scan(base):
+    """A folder that holds VCO TB Generator among the direct children of ``base``, found by content
+    (``vco_tbgen/__main__.py`` and the ``vco-tbgen`` script) so versioned release folders such as
+    ``vco-testbench-generator-1.2.1`` are found; the newest version wins."""
+    try:
+        children = [child for child in Path(base).iterdir() if child.is_dir()]
+    except OSError:
+        return None
+    found = [match for match in map(tool_folder, children) if match is not None]
+    return max(found, key=_version_key) if found else None
+
+
+def _choice_file():
+    return Path(os.environ.get('VCO_USER_STATE') or '~/.vco-design-studio').expanduser() / 'tool-folders.json'
+
+
+def remembered():
+    try:
+        return tool_folder(json.loads(_choice_file().read_text()).get('tbgen'))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def remember(folder):
+    """Keep the user's choice for later sessions (``~/.vco-design-studio/tool-folders.json``)."""
+    path = _choice_file()
+    try:
+        data = json.loads(path.read_text()) if path.is_file() else {}
+    except (OSError, ValueError):
+        data = {}
+    data['tbgen'] = str(folder)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_json(path, data)
+
+
+def choose(selected):
+    """The tool folder for a folder picked in the dialog: the folder itself or one of its children (one OK on
+    the parent of a versioned release folder is enough)."""
+    return tool_folder(selected) or (scan(selected) if selected else None)
+
+
 def discover(root=None):
     root = Path(root or site.ROOT).resolve()
     for folder in (root.parent / 'vco-tb-generator', root.parent / 'vco-testbench-generator',
@@ -37,7 +85,7 @@ def discover(root=None):
         match = tool_folder(folder)
         if match is not None:
             return match
-    return None
+    return remembered() or scan(root.parent) or scan(root)
 
 
 def _command(*args):
@@ -214,8 +262,7 @@ def prepare(generated, output, folder, *, open_ui=False, cancel=None, log=None):
     profile = load_profile(fallback=read_json(generated / 'binding.json').get('profile'))
     runtime = {key: profile[key] for key in ('virtuoso', 'environment_script', 'timeout_seconds', 'min_free_bytes')
                if profile.get(key)}
-    lock = site_lock()
-    lock = [arg.replace('{library}', work['library']) for arg in lock] if lock else None
+    lock = site_lock(work['library'])
     request = build_request(generated, output, classified, work, runtime=runtime, lock=lock)
     _export_dut(generated, output, work, request['dut'], profile, lock, cancel, log)
     if cancel is not None and cancel.is_set():

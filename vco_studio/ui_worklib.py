@@ -9,7 +9,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import fieldwork_tk as fw
+from . import fieldwork_tk as fw, runner
 
 KIND_TEXT = {'design': 'design library', 'pdk': 'PDK / technology', 'cadence': 'Cadence reference'}
 NO_WORKLIB = 'Choose a work library to recognize its PDK and enable the native build.'
@@ -26,6 +26,8 @@ class WorkLibPanel:
         self.registration = self.detection_status = None
         self.cds_lib = tk.StringVar()
         self.library = tk.StringVar()
+        # {library} of the site sim_lock_command follows the selected work library in every native call
+        self.library.trace_add('write', lambda *_: runner.set_lock_library(self.library.get()))
         self.info = tk.StringVar(value=NO_WORKLIB)
         self.ask = lambda title, text: messagebox.askyesno(title, text, parent=app.root)
         box = self.frame = ttk.LabelFrame(parent, text='Work library (generated cells go here)', padding=8)
@@ -236,13 +238,15 @@ class WorkLibPanel:
         app._apply_binding(app.param_overrides(binding, rec['pdk']))
         app._refresh_registered()
         review = result.get('review')
+        # the status bar reads the binding the Device binding page shows (with the user's overrides applied)
+        binding = app.binding
         remaining = [row for row in binding.get('unresolved', [])
                      if row.get('role') != 'models' and row.get('kind') != 'extra_terminals']
         if 'live' in result and remaining:
             review = 'Review the unresolved mappings on the Device binding page.'
         if review:
             messagebox.showinfo('Review device mappings', review, parent=app.root)
-        if not self.detection_status and binding.get('unresolved'):
+        if not self.detection_status and (binding.get('unresolved') or binding.get('status') != 'resolved'):
             self.detection_status = 'Review device mappings'
         if not self.detection_status and binding.get('status') == 'resolved':
             self.detection_status = 'PDK %s · CDF resolved · locked by the work library' % rec['pdk']

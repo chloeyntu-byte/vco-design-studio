@@ -31,6 +31,21 @@
   Class-B NMOS, Murphy, Lim, Du and Hegazi voltage have no VDC pin in the symbol, netlist, OA or TB request, and
   the Studio testbench has no bias source for them.
 - **Measure HB and noise** logs f0, power, PN and the positive FoM.
+- Find VCO TB Generator in versioned sibling folders by content, remember the folder chosen in the dialog, and
+  accept the folder that contains the release with one OK.
+- Replace `{library}` in the site `sim_lock_command` in every native call (build, CDF probe, discovery, Flux
+  launch, TB Generator), not only for the TB Generator.
+- Ask about replacing work-library cells only after every check has passed, and list only the cells the build
+  writes. A failed build restores the previous cells and removes partly written ones. After a regenerate, list
+  the cells the design no longer uses and offer to move them out of the library.
+- Comboboxes change with the mouse wheel only while focused; the wheel scrolls the panel otherwise.
+- Hide the MOM finger and aspect fields when the array capacitor is a MIM, and state that explicit unit sizing
+  overrides the array construction.
+- Put run products of a Studio session under its runtime folder instead of `./vco-runs`.
+- Log the completion or failure of every background task, including Resolve terminals and CDF.
+- The status bar and the Device binding page read the same binding state.
+- SIGTERM closes the Studio (after cancelling a running task).
+- The Passive structures dialog fits a 1600 px screen.
 
 ## v1.3.3
 
