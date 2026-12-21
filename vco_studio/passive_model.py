@@ -19,12 +19,14 @@ ideal, generation and hashes are byte-identical to before. A model record carrie
 the realized design digest and the legs: a changed selection or legs makes it stale (shown as a 'stale' warning).
 Mutually exclusive with ``simulation.passive_nport`` (a whole-Passive EM model).
 
-The realized design (:func:`realized_design`) is the one geometry used by the quick model, the hand-off package,
-the import check and the native views: selection -> Flux ``switch_structure`` without an interface (size mode
-footprint) or the given parameters (exact) -> leg length -> Flux ``check``.
+The realized design (:func:`realized_design`) is the default geometry DS knows for a magnet (quick model, native
+views): the structure's stock / Flux default parameters with the selected port layout, PGS / ring switches and the
+topology's taps -> leg length -> Flux ``check``. DS does not size magnets (no footprint fitting): the real geometry
+is set in Flux, and the hand-off package carries no geometry.
 """
 from __future__ import annotations
 
+import argparse
 import copy
 import hashlib
 import json
@@ -463,34 +465,9 @@ def realized_design(project, name, lib, legs_request=None, generated=None, inter
     tech = technology_file(project)
     design = ps.flux_design(fam, var, name, entry, lib)
     layers = _stock_layers(project, name, structure)
-    how = 'stock' if stock else 'exact'
-    mode = entry.get('mode', 'footprint')
-    if not stock and mode in ('footprint', 'mean_diameter'):
-        if lib.has('switch_structure'):
-            sd = ps.flux_design(fam, var, name, {'class': cls, 'structure': st['structure']}, lib)
-            shared = lib.shared()
-            for grp in ('pgs', 'ring'):
-                for short, v in (entry.get(grp) or {}).items():
-                    sd['parameters'][shared[grp][short]] = v
-            pseudo = {'name': name, 'origin': [0.0, 0.0], 'orientation': 'R0',
-                      'design': dict(sd, layers=_stock_layers(project, name, st['structure']))}
-            spec = ps.switch_specs(project, lib).get(name) or {}
-            res = lib.switch(pseudo, structure, technology=tech, mode=mode, overrides=spec.get('overrides'),
-                             layout=spec.get('layout_pref'))
-            if res and res.get('ok') and (res.get('magnet') or {}).get('design'):
-                got = res['magnet']['design']
-                design = {'model': got['model'], 'parameters': dict(got.get('parameters') or {})}
-                layers = dict(got.get('layers') or layers)
-                how = 'switch_structure %s (no interface)' % mode
-                warnings += [w.get('message', str(w)) if isinstance(w, dict) else str(w) for w in res.get('warnings') or []]
-            else:
-                # ground_port_removed etc. carry pins / fields
-                errors += ['switch_structure %s: %s%s' % (e.get('code') or '', e.get('message') or '',
-                                                          ''.join(' (%s %s)' % (k, e[k]) for k in ('pins', 'fields') if e.get(k)))
-                           if isinstance(e, dict) else str(e) for e in (res or {}).get('errors') or [{'message': 'no result'}]]
-        else:
-            how = 'exact (this Flux has no switch_structure: the given parameters)'
-            warnings.append('size mode %s needs Flux switch_structure, which this Flux lacks: the given parameters are used (exact)' % mode)
+    # DS keeps no geometry (sizes are Flux's): a switched structure is its Flux default design with the selected
+    # port layout and PGS / ring switches; no footprint / mean-diameter fitting
+    how = 'stock' if stock else 'flux defaults'
     # the DS structure decides the taps (after the switch: passive_select.flux_design rule)
     policy = ps.tap_policy(fam, var, name, lib)
     for port in ('CT', 'PCT', 'SCT'):
@@ -843,7 +820,7 @@ def warnings(project, name, rec=None, kind=None):
         em = rec.get('em') or {}
         acc = em.get('accepted')
         if acc and em.get('geometry_match') != 'exact':
-            out.append('EM geometry %s (%s)%s' % ('differs from the realized geometry' if em.get('geometry_match') == 'differs' else 'not verified',
+            out.append('EM geometry %s (%s)%s' % ('differs from the DS selection' if em.get('geometry_match') == 'differs' else 'not verified',
                                           'user declared' if acc.get('by') == 'user_declared' else 'confirmed by the user',
                                           (': ' + '; '.join((acc.get('differences') or [])[:6])) if acc.get('differences') else ''))
     if kind == 'quick' and blk.get('accepted'):
@@ -1200,11 +1177,12 @@ def cli_register(ps):
                    'out_of_domain / proxy; em / em_fit: confirm an EM whose geometry differs from the selection or is '
                    'unverified (em_fit: also a fit above its gate)')
     x.add_argument('--no-enable', action='store_true', help='quick: compute and store only, keep the current kind')
-    x = ps.add_parser('handoff', help='write the ds.flux_handoff.v1 package of a magnet (realized design) for a Flux '
-                                      'single-magnet EMX; --open-flux starts the Flux GUI')
+    x = ps.add_parser('handoff', help='write the ds.flux_handoff.v1 package of a magnet (structure, switches, leg side, '
+                                      'ports, work library, EM hint; no geometry) for a Flux single-magnet EMX; '
+                                      '--open-flux starts the Flux GUI')
     x.add_argument('project')
     x.add_argument('--magnet', required=True)
-    x.add_argument('--legs')
+    x.add_argument('--legs', help=argparse.SUPPRESS)          # old option: DS keeps no leg geometry
     x.add_argument('--interface')
     x.add_argument('--open-flux', action='store_true')
     x = ps.add_parser('import-snp', help='import and check a single-magnet Flux EMX Touchstone (docs/PASSIVE.md)')
@@ -1214,10 +1192,11 @@ def cli_register(ps):
     x.add_argument('--interface', help='External vco.interface.v1 providing leg lengths')
     x.add_argument('--flux-meta', help='Flux c<id>-candidate.json (job.json beside it in c<id>/ is read too)')
     x.add_argument('--reference-only', action='store_true', help='import for reference only (never enabled)')
-    x.add_argument('--ports', help='without --flux-meta: port roles in file order, e.g. P,N,CT (user declared)')
+    x.add_argument('--ports', help='without --flux-meta: port roles in file column order, e.g. CT,N,P (user declared); '
+                   'optional when the file names its ports (comment lines or an EMX command line beside it)')
     x.add_argument('--reference', help='without --flux-meta: the reference, must be stack_bottom')
-    x.add_argument('--legs', help='leg mode of the selected geometry to compare with (default: the stored one)')
-    x.add_argument('--accept', action='store_true', help='confirm a geometry that differs from the selection or is '
+    x.add_argument('--legs', help=argparse.SUPPRESS)          # old option: DS keeps no leg geometry
+    x.add_argument('--accept', action='store_true', help='confirm an EM structure that differs from the selection or is '
                    'unverified (the differences are recorded); then --enable works')
     x.add_argument('--enable', action='store_true', help='switch the magnet to kind em (exact, confirmed or user '
                    'declared); exit 1 with the reasons when it cannot')

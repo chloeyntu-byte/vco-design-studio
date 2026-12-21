@@ -454,6 +454,17 @@ class StudioApp:
         self.passive_dialog = PassiveDialog(self)
         return self.passive_dialog
 
+    def _drop_magnet_geometry(self):
+        """An older project's magnet sizes (magnetics.<M>.params / mode / layers, leg and shield sizes) are ignored:
+        geometry is set in Flux (docs/PASSIVE.md). One log line names them."""
+        from . import passive_select
+        sel = self.extra_project.get('magnetics')
+        dropped = passive_select.geometry_dropped(sel)
+        if not dropped:
+            return
+        self.extra_project['magnetics'] = {n: passive_select.strip_geometry(e)[0] for n, e in sel.items()}
+        self._log('INFO', 'Ignored magnet geometry from the project (sizes are set in Flux): ' + ', '.join(dropped))
+
     def set_magnetics(self, selection):
         """Write the dialog's ``magnetics`` into the project (empty = the pack's default magnets) and mark the design
         changed."""
@@ -861,6 +872,7 @@ class StudioApp:
                     getattr(self, key).set(project[key])
             self.extra_project = {key: copy.deepcopy(value) for key, value in project.items() if key not in ('switch_device', 'family', 'variant', 'binding', 'parameters', 'registers', 'workspace', 'target_library', 'target_cell', 'output_root', 'work_library')}
             self.array_panel.load(project)
+            self._drop_magnet_geometry()
             if 'switch_device' in project:
                 self.extra_project['schema'] = bank_device.PROJECT_SCHEMA
             self.extra_project.setdefault('naming', 'v1')

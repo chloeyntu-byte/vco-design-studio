@@ -1,13 +1,13 @@
 """"Electrical model (pre-simulation)" group of each magnet tab in the "Passive structures" dialog (docs/PASSIVE.md
 "Electrical model").
 
-Model kind (ideal / quick model / EM (nport) / EM fit), leg mode with one length per main leg, and the actions of
-the CLI (``launch passive model quick`` / ``handoff`` / ``import-snp`` / ``fit``): the quick model of the realized
-geometry with L / Q / k / SRF at f0 and 2 f0 against the electrical-graph target, uncertainty and prior elements;
-the hand-off package to Flux; the import check table; the fit errors; "Adopt Flux geometry" writes a candidate's geometry
-back into the selection. A kind that cannot be used now (quick not calibrated, gate failed or reference only without a
-confirmation) is shown in red and OK refuses it; a stale record or a confirmed difference is a yellow warning and
-can be used. Deviations are shown only: re-tuning the geometry or C0 to the graph target is a later iteration.
+Model kind (ideal / EM (nport) / EM fit; a quick model recorded by an older version or by the CLI is still shown) and
+the actions of the CLI (``launch passive handoff`` / ``import-snp`` / ``fit`` / ``adopt``): the hand-off package to
+Flux (no geometry: structure, switches, leg side, ports, work library, EM frequency hint), the import check table, the
+fit errors; "Adopt Flux structure" writes a candidate's structure, PGS / ring switches and port layout back into the
+selection. Sizes and leg lengths are Flux's. A kind that cannot be used now is shown in red and OK refuses it; a
+stale record or a confirmed difference is a yellow warning and can be used. Deviations from the graph target are
+shown only.
 """
 from __future__ import annotations
 
@@ -18,9 +18,7 @@ from tkinter import filedialog, ttk
 
 from . import fieldwork_tk as fw
 
-KIND_LABELS = {'ideal': 'Ideal (graph)', 'quick': 'Quick model (realized geometry)', 'em': 'EM (nport)', 'em_fit': 'EM fit'}
-LEG_LABELS = {'lead': 'Lead only', 'estimate': 'Estimate', 'plan': 'Interface file'}
-USER_LEGS = 'user values'      # passive_model.resolve_legs source of the user's own leg lengths
+KIND_LABELS = {'ideal': 'Ideal (graph)', 'quick': 'Quick model (recorded)', 'em': 'EM (nport)', 'em_fit': 'EM fit'}
 
 
 def _fmt(v, scale=1.0, unit='', nd=3):
@@ -63,32 +61,20 @@ class ModelGroup:
         row.pack(fill='x')
         self.kind = tk.StringVar(value=rec.get('kind', 'ideal'))
         for k, lab in KIND_LABELS.items():
+            if k == 'quick' and not rec.get('quick'):
+                continue                # the quick model needs a geometry, which DS no longer keeps
             ttk.Radiobutton(row, text=lab, value=k, variable=self.kind, command=self.refresh).pack(side='left', padx=(0, 8))
         self.state = tk.StringVar()
-        self.state_label = tk.Label(row, textvariable=self.state, anchor='w', bg=fw.BG, fg=fw.TEXT)
+        self.state_label = tk.Label(row, textvariable=self.state, anchor='w', bg=fw.BG, fg=fw.TEXT, wraplength=560,
+                                    justify='left')
         self.state_label.pack(side='left', padx=8)
         row = ttk.Frame(box)
         row.pack(fill='x', pady=4)
-        ttk.Label(row, text='Leg length').pack(side='left')
-        legs = rec.get('legs') or {}
-        self.leg_mode = tk.StringVar(value=LEG_LABELS.get(legs.get('mode', 'lead'), LEG_LABELS['estimate']))
-        cb = ttk.Combobox(row, textvariable=self.leg_mode, values=list(LEG_LABELS.values()), state='readonly', width=15)
-        cb.pack(side='left', padx=4)
-        self.leg_vars = {}
-        for r in pm.MAIN_LEGS[self.cls]:
-            ttk.Label(row, text=r).pack(side='left', padx=(6, 1))
-            v = tk.StringVar(value=('%g' % legs['length_um'][r]) if r in (legs.get('length_um') or {}) else '')
-            ttk.Entry(row, textvariable=v, width=7).pack(side='left')
-            self.leg_vars[r] = v
-        ttk.Label(row, text='µm (default "Lead only" = the magnet\'s own leg_length; "Estimate" uses these values)', style='Dim.TLabel').pack(side='left', padx=8)
-        row = ttk.Frame(box)
-        row.pack(fill='x', pady=4)
-        ttk.Button(row, text='Run quick model', command=self.run_quick).pack(side='left')
-        ttk.Button(row, text='Hand off to Flux for EM…', command=self.run_handoff).pack(side='left', padx=4)
-        ttk.Button(row, text='Import EM result…', command=self.run_import).pack(side='left')
-        ttk.Button(row, text='Fit EM result', command=self.run_fit).pack(side='left', padx=4)
-        ttk.Button(row, text='Adopt Flux geometry…', command=self.run_adopt).pack(side='left')
-        ttk.Button(row, text='Clear unused failed records', command=self.run_clear, style='Ghost.TButton').pack(side='left', padx=4)
+        ttk.Button(row, text='Hand off to Flux for EM…', command=self.run_handoff).pack(side='left')
+        ttk.Button(row, text='Import EM result…', command=self.run_import).pack(side='left', padx=4)
+        ttk.Button(row, text='Fit EM result', command=self.run_fit).pack(side='left')
+        ttk.Button(row, text='Adopt Flux structure…', command=self.run_adopt).pack(side='left', padx=4)
+        ttk.Button(row, text='Clear unused failed records', command=self.run_clear, style='Ghost.TButton').pack(side='left')
         self.text = tk.Text(box, height=7, wrap='word', font='TkDefaultFont', padx=8, pady=4)
         self.text.pack(fill='x', pady=(4, 0))
         for tag, color in (('error', fw.ERR), ('warning', fw.WARN), ('ok', fw.OK), ('note', fw.DIM)):
@@ -101,34 +87,6 @@ class ModelGroup:
 
     def record(self):
         return copy.deepcopy(((self.d.model_field or {}).get('magnets') or {}).get(self.name) or {'kind': 'ideal'})
-
-    def legs_request(self):
-        mode = {v: k for k, v in LEG_LABELS.items()}.get(self.leg_mode.get(), 'lead')
-        req = {'mode': mode}
-        if mode == 'estimate':
-            vals = {}
-            for r, v in self.leg_vars.items():
-                s = v.get().strip()
-                if s:
-                    vals[r] = float(s)
-            if vals:
-                req['length_um'] = vals
-        return req
-
-    def _model_inputs(self):
-        legs = self.legs_request()
-        if legs['mode'] != 'plan':
-            return {'legs_request': legs}
-        from .common import read_json
-        from .handoff import find_interface
-        generated = self.d.app.generated_dir
-        path = find_interface(generated) if generated is not None else None
-        if path is None:
-            path = filedialog.askopenfilename(title='Open external layout interface', parent=self.d.top,
-                                              filetypes=[('Interface JSON', '*.json')])
-        if path:
-            return {'legs_request': legs, 'interface': read_json(path)}
-        return None
 
     def project(self):
         """The Studio project with the dialog's current selection and model records (a working copy)."""
@@ -151,37 +109,14 @@ class ModelGroup:
 
     def _commit(self, project):
         self.d.model_field = copy.deepcopy(self.pm.field(project))
-        legs = (self.d.model_field['magnets'].get(self.name) or {}).get('legs') or {}
-        self.leg_mode.set(LEG_LABELS.get(legs.get('mode', 'lead'), LEG_LABELS['estimate']))
-        if legs.get('source') == USER_LEGS:
-            # only the user's own values go back into the fields (never a 0 fallback or a derived length)
-            for r, v in self.leg_vars.items():
-                if r in (legs.get('length_um') or {}):
-                    v.set('%g' % legs['length_um'][r])
-
-    def run_quick(self):
-        def go():
-            inputs = self._model_inputs()
-            if inputs is None:
-                return
-            p = self.project()
-            blk = self.pm.compute_quick(p, self.d.model_path(), self.name, self.d.lib, **inputs)
-            self._commit(p)
-            if blk.get('scs') and blk.get('status') == 'ok':
-                self.kind.set('quick')
-            return blk
-        self._run(go)
 
     def run_handoff(self):
         from . import passive_em as pe
         from tkinter import messagebox
 
         def go():
-            inputs = self._model_inputs()
-            if inputs is None:
-                return
             p = self.project()
-            path, package, rd = pe.handoff(p, self.d.model_path(), self.name, self.d.lib, **inputs)
+            path, package, _sel = pe.handoff(p, self.d.model_path(), self.name, self.d.lib)
             self._commit(p)
             opened = pe.open_flux(self.d.lib, path, p)
             messagebox.showinfo('Hand off to Flux for EM', '\n'.join([opened['message']] + pe.instructions(path, package)),
@@ -189,19 +124,34 @@ class ModelGroup:
             return path
         self._run(go)
 
-    def _ask_ports(self):
-        """Without Flux metadata: the port roles in file column order and the reference (stack_bottom), or None."""
+    def _ask_ports(self, snp):
+        """Without Flux metadata: the port roles in file column order and the reference (stack_bottom), or None. The
+        file's own port order is shown (comment lines / EMX command line / EMX log); roles read from it are the
+        proposal, and nothing is proposed when the file does not say (no silent P, N, CT default)."""
         from tkinter import messagebox, simpledialog
         from . import passive_em as pe
         want = pe.expected_roles(self.project(), self.name, self.cls)
+        found = pe.touchstone_ports(snp)
+        auto = pe.file_roles(found, want)
+        if found:
+            order = ', '.join('%s (%s)' % (n, found['labels'][n]) if found.get('labels', {}).get(n) not in (None, n)
+                              else n for n in found['names'])
+            head = 'File port order: %s\n(from the %s)\n' % (order, found['source'])
+            head += ('Roles read from it: %s' % ', '.join(auto)) if auto else 'The roles cannot be read from these names.'
+        else:
+            head = ('The file does not name its ports. EMX writes the solved ports sorted by port name '
+                    '(--port=P=L1 --port=N=L2 --port=CT=CTAP gives CT, N, P); add --include-command-line to the EMX '
+                    'run so the file says it.')
+        self.last_file_ports = found
         ports = simpledialog.askstring(
-            'No Flux metadata', 'Port roles in file column order (comma separated; the magnet needs %s):' % ', '.join(want),
-            initialvalue=','.join(want), parent=self.d.top)
+            'No Flux metadata', '%s\n\nPort roles in file column order (comma separated; the magnet needs %s):'
+            % (head, ', '.join(want)), initialvalue=','.join(auto) if auto else '', parent=self.d.top)
         if not ports:
             return None
-        if not messagebox.askyesno('Reference', 'Reference at the bottom of the process stack (stack_bottom), GND_PGS / '
-                                   'GND_RING grounded and not ports?\n(user declaration, recorded as '
-                                   'provenance=user_declared)', parent=self.d.top):
+        if not messagebox.askyesno('Reference', 'Reference at the bottom of the process stack (stack_bottom), with '
+                                   'GND_PGS / GND_RING held at 0 V (defined as EMX ports and left out of the solve), '
+                                   'not S-parameter ports?\n(user declaration, recorded as provenance=user_declared)',
+                                   parent=self.d.top):
             return None
         return ports.replace(' ', '')
 
@@ -219,23 +169,19 @@ class ModelGroup:
                                           filetypes=[('Flux candidate', '*-candidate.json')]) or None
         ports = None
         if meta is None:
-            ports = self._ask_ports()
+            ports = self._ask_ports(snp)
             if ports is None:
                 return
 
         def go():
-            inputs = self._model_inputs()
-            if inputs is None:
-                return
             p = self.project()
             blk, rows = pe.import_snp(p, self.d.model_path(), self.name, snp, self.d.lib, meta, False,
-                                      ports=ports, reference='stack_bottom' if meta is None else None,
-                                      **inputs)
+                                      ports=ports, reference='stack_bottom' if meta is None else None)
             if blk['geometry_match'] != 'exact' and not blk.get('accepted'):
                 diff = blk.get('differences') or [r['message'] for r in rows if r['check'] == 'geometry' and not r['ok']]
-                if messagebox.askyesno('Import EM result', 'EM geometry vs realized geometry: %s\n\n%s\n\nUse this EM '
+                if messagebox.askyesno('Import EM result', 'EM structure vs DS selection: %s\n\n%s\n\nUse this EM '
                                        'result anyway? (recorded as confirmed; the receipt lists the differences. '
-                                       '"Adopt Flux geometry" can write the Flux geometry back into the selection.)' % (
+                                       '"Adopt Flux structure" can write the Flux structure back into the selection.)' % (
                                            'different' if blk['geometry_match'] == 'differs' else 'cannot be verified',
                                            '\n'.join(diff[:12]) or '-'), parent=self.d.top):
                     pe.accept_em(p, self.name)
@@ -262,7 +208,8 @@ class ModelGroup:
         self._run(go)
 
     def run_adopt(self):
-        """Adopt Flux geometry: a Flux candidate's geometry becomes the selection (size mode exact, Flux lead legs)."""
+        """Adopt Flux structure: a Flux candidate's structure, PGS / ring switches and port layout become the selection
+        (its sizes stay in Flux)."""
         from tkinter import messagebox
         from . import passive_em as pe
         em = self.record().get('em') or {}
@@ -281,11 +228,9 @@ class ModelGroup:
             self.d.adopt_entry(self.name, res['entry'])
             if res['em_updated']:
                 self.kind.set('em' if self.kind.get() == 'ideal' else self.kind.get())
-            messagebox.showinfo('Adopt Flux geometry', 'Selection %s (%s) updated: realized geometry %s…%s' % (
-                self.name, (res['entry'] or {}).get('structure'), res['realized_design_sha256'][:12],
-                ', matches the candidate; the imported EM is now exact' if res['em_updated'] else
-                (', matches the candidate' if res['match'] else '; still differs from the candidate (%s…)' % (res['candidate_design_sha256'] or '-')[:12])),
-                parent=self.d.top)
+            messagebox.showinfo('Adopt Flux structure', 'Selection %s: %s%s' % (
+                self.name, (res['entry'] or {}).get('structure'),
+                '; the imported EM of this candidate now matches' if res['em_updated'] else ''), parent=self.d.top)
             return res
         self._run(go)
 
@@ -364,10 +309,10 @@ class ModelGroup:
                 self.text.insert('end', r + '\n', 'error')
         h = rec.get('handoff')
         if h:
-            self.text.insert('end', 'Hand-off package: %s (geometry %s…)\n' % (h['file'], (h.get('realized_design_sha256') or '')[:10]), 'note')
+            self.text.insert('end', 'Hand-off package: %s (structure %s; sizes set in Flux)\n' % (h['file'], h.get('structure') or '-'), 'note')
         em = rec.get('em')
         if em:
-            self.text.insert('end', 'EM: geometry %s%s, ports %s, reference %s, source %s, process qualification %s\n' % (
+            self.text.insert('end', 'EM: structure %s%s, ports %s, reference %s, source %s, process qualification %s\n' % (
                 em.get('geometry_match'), ' (confirmed)' if em.get('accepted') else '', em.get('port_roles'),
                 em.get('reference'), em.get('provenance') or 'flux_candidate', em.get('proc_qualification')),
                 'ok' if em.get('geometry_match') == 'exact' else 'warning')
