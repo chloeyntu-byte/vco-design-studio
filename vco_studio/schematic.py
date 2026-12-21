@@ -1481,6 +1481,25 @@ def cell_symbol(sub, spec):
     return s
 
 
+def readable_pin_labels(sym, lo=0.0625, hi=0.125, ratio=0.015):
+    """Pin names large enough to read when Virtuoso fits the symbol in a window: pin labels smaller than
+    ``ratio`` x the symbol height (at least ``lo``, at most ``hi``) are enlarged; positions are kept. A large drawn
+    symbol (Murphy, 8 grid units tall) otherwise shows its bus pins as unnamed stubs."""
+    ys = [y for sh in sym['shapes'] if sh.get('t') != 'label' for _, y in _shape_points(sh)]
+    ys += [xy[1] for xy in sym['pins'].values()]
+    if not ys:
+        return sym
+    want = min(hi, max(lo, ratio * (max(ys) - min(ys))))
+    if not any(sh.get('t') == 'label' and sh.get('layer') == 'pin' and sh.get('h', lo) < want - 1e-9
+               for sh in sym['shapes']):
+        return sym
+    s = copy.deepcopy(sym)
+    for sh in s['shapes']:
+        if sh.get('t') == 'label' and sh.get('layer') == 'pin' and sh.get('h', lo) < want:
+            sh['h'] = want
+    return s
+
+
 def drop_symbol_pins(sym, names):
     """A symbol without the pins ``names``: their pin entries, the stub lines that end on them and their pin
     labels are removed."""
@@ -2041,6 +2060,8 @@ def build_layout(packaged, full_spec, binding, geometry=None):
     else:
         top_sym = cell_symbol(top_sub, {})
     cells[packaged['name']] = {'symbol': top_sym}
+    for cell in cells.values():
+        cell['symbol'] = readable_pin_labels(cell['symbol'])
     for sub in packaged['subcircuits'] + [packaged]:
         role = cell_role(sub, masters, top=sub is packaged)
         if role is None:

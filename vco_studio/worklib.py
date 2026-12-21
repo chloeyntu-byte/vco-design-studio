@@ -1183,6 +1183,53 @@ def _write(path, value):
     return str(path)
 
 
+# ------------------------------------------------------------------------------------------------ device discovery
+DISCOVERY_SCHEMA = 'vco.device-discovery.v1'
+
+
+def discovery_cache(rec):
+    """Cache file of the device discovery of a work library's PDK and workspace mapping (one per PDK and cds.lib)."""
+    import hashlib
+    cds = str(Path(rec['cds_lib']).resolve())
+    key = '%s-%s.json' % (re.sub(r'[^A-Za-z0-9_.-]', '_', rec.get('pdk') or 'unknown'),
+                          hashlib.sha256(cds.encode()).hexdigest()[:12])
+    return Path(os.environ.get('VCO_USER_STATE') or '~/.vco-design-studio').expanduser() / 'device-discovery' / key
+
+
+def cached_discovery(rec):
+    """The cached discovery ({'libraries': [...], ...}) of ``rec``'s PDK and cds.lib, or None."""
+    try:
+        data = json.loads(discovery_cache(rec).read_text())
+    except (OSError, ValueError):
+        return None
+    if data.get('schema') != DISCOVERY_SCHEMA or data.get('cds_lib') != str(Path(rec['cds_lib']).resolve()):
+        return None
+    return data
+
+
+def discover_devices(rec, profile=None, lock=None, refresh=False):
+    """Libraries / cells / views of the work library's workspace (``pdk.discover``, a read-only Virtuoso batch),
+    once per PDK and cds.lib: a cached result is returned unless ``refresh``. Returns the discovery with
+    ``cached: True|False``."""
+    from . import pdk
+    if not refresh:
+        hit = cached_discovery(rec)
+        if hit is not None:
+            return dict(hit, cached=True)
+    found = pdk.discover(rec['cds_lib'], profile, lock=lock)
+    data = {'schema': DISCOVERY_SCHEMA, 'pdk': rec.get('pdk'), 'cds_lib': str(Path(rec['cds_lib']).resolve()),
+            'workspace': found.get('workspace'), 'libraries': found.get('libraries', [])}
+    path = discovery_cache(rec)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + '.tmp')
+        tmp.write_text(json.dumps(data))
+        tmp.replace(path)
+    except OSError:
+        pass                                    # the result is still used in this window
+    return dict(data, cached=False)
+
+
 # ------------------------------------------------------------------------------------------------ export / hand-off
 def cell_conflicts(rec, cell):
     """Cells of the work library an export named ``cell`` would touch (the cell, its ``cell__*`` sub-cells and

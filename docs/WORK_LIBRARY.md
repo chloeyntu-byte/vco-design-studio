@@ -19,6 +19,12 @@ A project can bind one **existing library of your Virtuoso workspace** as its *w
    the design, are never listed; nor is a cell with a `maestro`, `adexl` or `config` view, or one that instantiates
    the top cell (a testbench). Right before the move the library is checked again: a cell another cell's schematic,
    symbol, config or maestro view still names is kept.
+   A Virtuoso session that had replaced cells open keeps the previous cellviews in memory (an instance master stays
+   loaded after its window is closed): reopened there, a parent schematic shows the old symbol, whose terminals no
+   longer match the new schematic pins. The library on disk is consistent (the build checks it, see
+   [NATIVE.md](NATIVE.md) "Symbol and schematic consistency"). After a build that replaced cells, the log names the
+   reload command for such a session, `load("<run>/native/refresh-virtuoso.il")` in its CIW (receipt
+   `virtuoso_refresh`); **File > Refresh...** in the CIW or a new Virtuoso session does the same.
 3. **Flux hand-off.** The EM hand-off to Flux Studio names the same workspace, `cds.lib` and library.
 
 **Generate** writes circuit files. With a work library and a working native runtime, it builds cells in the
@@ -39,6 +45,12 @@ Device binding page, **Work library** panel:
   `techLibName` are seeded from their device cells and model files. Automatic bindings are stored in
   `~/.vco-design-studio/bindings` (or `VCO_USER_BINDINGS`), marked with pending CDF. First use reads and caches
   CDF when Virtuoso is available. Existing bindings and user edits are preserved.
+- Once the PDK is locked, the Studio discovers the libraries and cells of the workspace in the background (a
+  read-only Virtuoso batch, no busy state) and fills the device rows' library and cell lists; nothing to click. The
+  result is cached per PDK and `cds.lib` in `~/.vco-design-studio/device-discovery/` (`VCO_USER_STATE`), so later
+  windows use it at once. **Re-discover devices of the workspace** (folded **Library and PDK detection**) runs it
+  again, for example after adding cells to a library. A failed discovery is a log line; the rows keep the
+  technology library's own cells.
 - The work-library summary and status bar show progress and review items. A file picker opens for missing models.
   The folded **Registered PDK** chooser can override the match after confirmation.
 

@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Device discovery runs by itself once the work library locks the PDK: a read-only Virtuoso batch in the background
+  fills the device rows' library and cell lists, cached per PDK and `cds.lib` (`~/.vco-design-studio/device-discovery/`).
+  The button, in the folded Library and PDK detection section, is now **Re-discover devices of the workspace**.
+- Symbol / schematic consistency after every native build: for every generated cell the symbol terminals equal the
+  pins of each schematic view (names, directions, bus widths) and every instance connects every terminal of its
+  master to an existing net of the right width (Virtuoso readback of `cv~>terminals` / `instTerms`). A mismatch fails
+  the build with a clear message and restores the library; the receipt records `symbol_consistency`. Other cells of
+  the work library that instantiate a regenerated cell with connections that no longer match (a testbench, the
+  Active / Passive cells of an earlier split export) are named in a warning each (`symbol_consistency.users`).
+- Regenerating into the same work library: the library on disk was consistent, but a Virtuoso session that had the
+  replaced cells open kept the old symbols in memory (instance masters stay loaded after their window closes), so a
+  reopened parent schematic showed old symbol terminals that no longer matched the new pins (register width, tail
+  array, removed VDC, magnet GND pin, split). Each build that replaced cells now writes `refresh-virtuoso.il` (receipt
+  `virtuoso_refresh`) and names `load("...")` for the CIW in the log, the status bar and on stderr.
+
 ## v1.3.6
 
 - Schematic connectivity: every net of every cell is one connected piece (drawn wire or same-name label) for all

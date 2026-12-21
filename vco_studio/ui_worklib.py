@@ -24,6 +24,7 @@ class WorkLibPanel:
         self.record = None              # stored work-library record (worklib.stored) or None
         self.libs = []
         self.registration = self.detection_status = None
+        self.discovering = None         # (pdk, cds.lib) of a background device discovery in flight
         self.cds_lib = tk.StringVar()
         self.library = tk.StringVar()
         # {library} of the site sim_lock_command follows the selected work library in every native call
@@ -165,6 +166,7 @@ class WorkLibPanel:
             app.registered_pdk.set(rec['pdk'] or '')
             app.device_rows.set_libraries([])
             app.device_rows.set_cells({})
+            app.discovery = None
             path = pdkreg.binding_file(rec['pdk']) if rec['pdk'] else None
             initial = read_json(path) if path else {'schema': 'vco.binding.v1', 'roles': {}, 'status': 'unresolved'}
             if path and path.parent.resolve() == pdkreg.USER_DIR.resolve():
@@ -260,6 +262,66 @@ class WorkLibPanel:
         self._refresh()
         app.status.set(self.info.get())
         app._log('INFO', '%s (%s)' % (self.info.get(), path))
+        self.auto_discover()
+
+    # ------------------------------------------------------------------ device discovery
+    def discovery_key(self):
+        rec = self.record
+        return (rec.get('pdk'), str(Path(rec['cds_lib']).resolve())) if rec and rec.get('pdk') and rec.get('cds_lib') else None
+
+    def auto_discover(self, refresh=False):
+        """Devices of the workspace for the device rows, right after the PDK is locked: the cached discovery of this
+        PDK and cds.lib at once, else a read-only Virtuoso batch in the background (no busy state, no dialog). The
+        Re-discover button (Library and PDK detection) runs it again with ``refresh``."""
+        from . import pdk, worklib
+        key = self.discovery_key()
+        if key is None or (self.discovering == key and not refresh):
+            return False
+        app = self.app
+        if not refresh:
+            hit = worklib.cached_discovery(self.record)
+            if hit is not None:
+                self._discovered(key, dict(hit, cached=True), None)
+                return True
+        profile = pdk.virtuoso_profile()
+        if profile is None:
+            if refresh:
+                app._log('WARN', 'Device discovery needs Virtuoso (native runtime profile unavailable)')
+            return False
+        profile.setdefault('runtime_root', str(app.runtime / 'native'))
+        rec, events, lock = dict(self.record), app.events, pdk.site_lock()
+        self.discovering = key
+        app._log('INFO', 'Discovering the devices of the workspace in the background (PDK %s)' % key[0])
+
+        def run():
+            try:
+                found, error = worklib.discover_devices(rec, profile, lock=lock, refresh=refresh), None
+            except Exception as exc:  # noqa: BLE001 - reported in the log, the device rows keep the static list
+                found, error = None, str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+            events.put(('discovery', None, (key, found, error)))
+
+        threading.Thread(target=run, name='vco-device-discovery', daemon=True).start()
+        return True
+
+    def _discovered(self, key, found, error):
+        """Apply a discovery to the device rows when it still belongs to the selected work library's PDK."""
+        if self.discovering == key:
+            self.discovering = None
+        app = self.app
+        if key != self.discovery_key():
+            return
+        if error:
+            app._log('WARN', 'Automatic device discovery failed: %s (Re-discover devices in Library and PDK '
+                             'detection)' % error)
+            return
+        app.discovery = found
+        libs = [lib['name'] for lib in found.get('libraries', [])]
+        tech = self.record.get('tech_library')
+        app.device_rows.set_libraries(([tech] if tech in libs else []) + [x for x in libs if x != tech])
+        if app.device_rows.library.get().strip() in libs:
+            app.device_rows._library_chosen()
+        app._log('INFO', 'Devices of the workspace: %d libraries (%s; Re-discover in Library and PDK detection)'
+                 % (len(libs), 'cached for PDK %s' % key[0] if found.get('cached') else 'discovered'))
 
     def clear(self):
         if self.app.busy:

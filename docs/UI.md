@@ -87,7 +87,8 @@ The **Device binding** page, top to bottom:
   `lib/cell` for another library); a MOS row has a Vt list with the threshold-voltage tiers that exist in the library
   for that cell, and choosing one switches the cell to the same name with that tier. Ideal C / R are analogLib, fixed.
   [BINDINGS.md](BINDINGS.md) "Devices by module".
-- **Discover devices**, model files, **Resolve terminals and CDF** (each master read once; a MOS with more than four
+- **Re-discover devices of the workspace** (the discovery runs by itself once the work library locks the PDK, cached
+  per PDK and `cds.lib`, [WORK_LIBRARY.md](WORK_LIBRARY.md)), model files, **Resolve terminals and CDF** (each master read once; a MOS with more than four
   terminals asks before its extra terminals are wired), **Load binding** / **Save binding**, **Merge into registered
   binding** (diff against a similar binding) and **Check capabilities** (the same report as `launch pdk check`,
   [NEW_PDK.md](NEW_PDK.md)).

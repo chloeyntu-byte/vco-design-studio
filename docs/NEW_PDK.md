@@ -98,7 +98,8 @@ and `./launch pdk check demo_a --purpose simulate` exits 2 (`models.content`: th
    measured lookup: selection says so and lists the installed structures; coefficients fall back to their defaults.
 
 In the Studio, choose a work library on the **Device binding** page to recognize and register its PDK.
-Use **Discover devices**, **Resolve terminals and CDF**, **Merge into registered binding** and **Check capabilities**
+The devices of the workspace are discovered by themselves once the PDK is locked (**Re-discover devices** runs it
+again). Use **Resolve terminals and CDF**, **Merge into registered binding** and **Check capabilities**
 to review or refine the device mapping.
 Its device rows are grouped by circuit module (gm core, main and aux capacitor array); a module whose device differs
 from the global role is stored in `module_roles` (`pdk resolve --roles` accepts the same keys, `"switch@array"`).

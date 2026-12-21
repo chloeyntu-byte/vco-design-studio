@@ -290,7 +290,8 @@ class StudioApp:
         self.registered_box.pack(side='left', padx=4)
         ttk.Button(regbar, text='Load', command=self.load_registered_binding).pack(side='left')
         # the workspace is the work library's (one cds.lib field only, in the work-library panel)
-        self.discover_button = ttk.Button(detectframe, text='Discover devices of the workspace (Virtuoso)',
+        # runs by itself after the PDK lock (cached per PDK and cds.lib); the button discovers again
+        self.discover_button = ttk.Button(detectframe, text='Re-discover devices of the workspace (Virtuoso)',
                                           command=self.discover_pdk)
         self.discover_button.pack(fill='x', pady=(0, 4))
         # device rows by circuit module (gm core, main / aux capacitor array, inductor fixed): ui_devices.py
@@ -942,6 +943,10 @@ class StudioApp:
             self.workspace.set(path)
 
     def discover_pdk(self):
+        if self.worklib.discovery_key():
+            # a work library with a locked PDK: discover again, refresh its cache (background, like the automatic run)
+            self.worklib.auto_discover(refresh=True)
+            return
         workspace = self.workspace.get().strip()
         if not workspace:
             self._error(ValueError('Select a workspace before discovery'))
@@ -1420,12 +1425,24 @@ class StudioApp:
             self.status.set('Circuit files generated · native build failed: ' + result['native_error'])
         elif result.get('native', {}).get('status') == 'verified':
             self.status.set('Native connectivity and netlist verified; performance unqualified' +
-                            (' · PDK adjusted values, see the log' if receipt.get('warnings') else ''))
+                            (' · PDK adjusted values, see the log' if receipt.get('warnings') else '') +
+                            (' · reload open Virtuoso views, see the log'
+                             if (receipt.get('virtuoso_refresh') or {}).get('replaced') else ''))
         else:
             self.status.set('Circuit files generated · inspect the native build receipt')
 
         if receipt.get('replaced_cells'):
             self._log('INFO', 'Replaced cells kept in ' + receipt['replaced_cells']['backup'])
+        consistency = receipt.get('symbol_consistency')
+        if consistency and consistency.get('ok'):
+            self._log('INFO', 'Symbols match their schematics: %d cells, %d instance terminals on existing nets '
+                              '(Virtuoso readback)' % (consistency['cells'], consistency['terminals']))
+        refresh = receipt.get('virtuoso_refresh')
+        if refresh and refresh.get('replaced') and receipt.get('status') == 'verified':
+            # a session that had the replaced cells open still shows the old symbols (stale instance masters)
+            self._log('WARN', 'Virtuoso sessions that had cells of %s open still show the previous symbols and '
+                              'schematics. In their CIW run: %s (or File > Refresh..., or reopen Virtuoso)'
+                      % (receipt.get('target', {}).get('library'), refresh['ciw']))
         if (receipt.get('rollback') or {}).get('restored') or (receipt.get('rollback') or {}).get('removed_partial'):
             self._log('INFO', 'Build failed; the work library was restored: %s' % json.dumps(receipt['rollback']))
         if receipt.get('status') == 'verified':
@@ -1625,6 +1642,9 @@ class StudioApp:
         try:
             while True:
                 kind, token, payload = self.events.get_nowait()
+                if kind == 'discovery':
+                    self.worklib._discovered(*payload)
+                    continue
                 if kind == 'registry':
                     self._refresh_registered()
                     if payload:

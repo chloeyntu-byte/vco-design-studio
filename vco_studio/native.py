@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from . import bank_device, cdfprobe, cellguard, pdkparams
+from . import bank_device, cdfprobe, cellguard, pdkparams, symcheck
 from .common import si_text
 from .pdk import NativeWorkerError, ROOT, sq, run_skill, load_profile, inspect_masters, workspace_mapping
 
@@ -273,6 +273,7 @@ def build_script(graph, binding, target, folder):
         cell=mapping[g['name']]
         body += 'cv=dbOpenCellViewByType(%s %s "schematic" "" "r")\nunless(cv error("Reopen failed"))\nforeach(inst cv~>instances foreach(it inst~>instTerms fprintf(o "NET\\t%%s\\t%%s\\t%%s\\t%%s\\n" %s inst~>name it~>name it~>net~>name)))\nforeach(term cv~>terminals fprintf(o "PORT\\t%%s\\t%%s\\t%%s\\n" %s term~>name term~>direction))\ndbClose(cv)\ncv=dbOpenCellViewByType(%s %s "symbol" "" "r")\nforeach(term cv~>terminals fprintf(o "SYMBOL\\t%%s\\t%%s\\t%%s\\n" %s term~>name term~>direction))\ndbClose(cv)\n' % (sq(lib),sq(cell),sq(cell),sq(cell),sq(lib),sq(cell),sq(cell))
     body += 'close(o)\n'
+    body += symcheck.script(lib, list(mapping.values()), Path(folder) / 'symbol-consistency.tsv')
     return body,expected,mapping,str(libpath)
 
 
@@ -326,6 +327,8 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None,
     receipt['model_refs']=_model_refs(binding)
     from .packs import record_provenance
     receipt=record_provenance(receipt,graph.get('family'))
+    if existing:
+        body+=symcheck.users_script(_name(target['library']),list(mapping.values()),_name(target['cell']),folder/'cell-users.tsv')
     (folder/'native-request.json').write_text(json.dumps(receipt,indent=2))
     (folder/'build.il').write_text(body)
     (folder/'expected-connectivity.json').write_text(json.dumps(expected,indent=2))
@@ -343,6 +346,10 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None,
         receipt['build']=run_skill(workspace,body,folder/'build-worker',profile,cancel_event=cancel_event,timeout=600)
         cdf_actual = _cdf_receipt(folder, drawing_graph(graph), binding, mapping, receipt)
         receipt['readback']=_verify_readback(folder,expected,drawing_graph(graph),mapping)
+        receipt['symbol_consistency']=symcheck.require(folder/'symbol-consistency.tsv',_name(target['library']),
+                                                       mapping.values(),'native build')
+        if existing:
+            _stale_users(folder/'cell-users.tsv',receipt)
         listing, main_netlist = _netlist_layout(folder / 'netlist-worker', 'schematic', graph, binding,
                                                 target, libpath, profile, cancel_event)
         receipt['netlisting'] = listing
@@ -356,6 +363,7 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None,
         receipt['status']='verified'
         if existing:
             _record_generation(libpath,target['cell'],mapping.values(),previous,folder)
+            receipt['virtuoso_refresh']=_refresh_entry(target['library'],mapping.values(),folder,receipt)
         receipt['profile']=profile
         receipt['workspace_entry']=prepare_workspace(receipt,profile,folder/'workspace')
     except BaseException as exc:
@@ -364,6 +372,27 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None,
         raise
     (folder/'native-receipt.json').write_text(json.dumps(receipt,indent=2))
     return receipt
+
+
+def _stale_users(path, receipt):
+    """Instances of regenerated cells in other cells of the work library whose connections no longer match: a
+    warning each (the build itself is consistent; those cells are the user's or an earlier generation's)."""
+    stale = symcheck.check_users(path, receipt.get('orphan_cells') or ())
+    receipt['symbol_consistency']['users'] = stale
+    if stale:
+        receipt.setdefault('warnings', []).extend(symcheck.user_warnings(stale))
+    return stale
+
+
+def _refresh_entry(library, cells, folder, receipt):
+    """The reload script for interactive Virtuoso sessions that still hold the previous cells (symcheck)."""
+    path = Path(folder) / 'refresh-virtuoso.il'
+    command = symcheck.refresh_script(_name(library), cells, path)
+    replaced = bool(receipt.get('replaced_cells'))
+    return {'script': str(path), 'ciw': command, 'replaced': replaced,
+            'note': 'A Virtuoso session that had cells of %s open keeps the previous symbols and schematics in memory '
+                    '(instance masters stay loaded after their window is closed). Run %s in its CIW (or File > '
+                    'Refresh...) or reopen Virtuoso.' % (library, command)}
 
 
 def _record_generation(libpath, top, written, previous, folder):
@@ -617,6 +646,10 @@ def main(argv=None):
     else:
         result=prepare_workspace(args.receipt,args.profile,args.output,args.workspace,args.library_path)
     print(json.dumps(result,indent=2,ensure_ascii=False))
+    refresh=(result.get('virtuoso_refresh') or {}) if isinstance(result,dict) else {}
+    if refresh.get('replaced'):
+        import sys
+        print('Note: '+refresh['note'],file=sys.stderr)
 
 
 
@@ -1186,6 +1219,7 @@ def build_script_layout(packaged, layout, binding, target, folder):
                      'foreach(p cdf~>parameters fprintf(o "CDF\\t%%s\\t%%s\\t%%s\\n" %s p~>name p~>defValue))\n') % (
                          sq(lib), sq(cell), sq(cell))
     body += 'close(o)\n'
+    body += symcheck.script(lib, list(mapping.values()), Path(folder) / 'symbol-consistency.tsv')
     return body, expected, mapping, str(libpath)
 
 
@@ -1742,6 +1776,10 @@ def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
     scan = existing and not magnet_cells
     if scan:
         body += cellguard.reference_scan(target['library'], target['cell'], folder / 'cell-references.tsv')
+    if existing:
+        # the library's other cells (a testbench, an earlier generation) that instantiate a regenerated cell
+        body += symcheck.users_script(target['library'], list(mapping.values()), target['cell'],
+                                      folder / 'cell-users.tsv')
     (folder / 'native-request.json').write_text(json.dumps(receipt, indent=2))
     (folder / 'build.il').write_text(body)
     (folder / 'expected-connectivity.json').write_text(json.dumps(expected, indent=2))
@@ -1769,6 +1807,11 @@ def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
         markers = [row for row in rows if row.startswith('MARKER\t')]
         receipt['check_markers'] = markers
         _require_no_errors(markers)
+        # every generated cell: symbol terminals == schematic pins, every instance terminal on an existing net
+        receipt['symbol_consistency'] = symcheck.require(folder / 'symbol-consistency.tsv', target['library'],
+                                                         mapping.values(), 'native build')
+        if existing:
+            _stale_users(folder / 'cell-users.tsv', receipt)
         if flux_cells or prep.get('split') or magnet_cells:
             readback = {cell: {} for cell in flux_cells}
             for row in rows:
@@ -1865,12 +1908,18 @@ def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
                     # Passive_TOP (split) and every other cell stay ideal: only the magnet cells are rebound
                     configs['config_magnet_' + which] = 'schematic_ideal'
                     cell_bindings['config_magnet_' + which] = [(c, 'schematic_' + which) for c in cells]
+            consistency = folder / 'symbol-consistency-config.tsv'
             receipt['config_build'] = run_skill(
                 workspace, model_body + _config_script(target['library'], target['cell'], configs,
                                                         split=bool(split), ideal_fit_cells=ideal_fit_cells,
-                                                        cell_bindings=cell_bindings),
+                                                        cell_bindings=cell_bindings)
+                + symcheck.script(target['library'], list(mapping.values()), consistency),
                 worker, profile, cancel_event=cancel_event, timeout=900)
             receipt['configs'] = dict(configs)
+            # the model views of the config build (schematic_fit, schematic_nport, ...) against the symbols too
+            receipt['symbol_consistency'] = dict(symcheck.require(consistency, target['library'], mapping.values(),
+                                                                  'config build'),
+                                                 users=receipt['symbol_consistency'].get('users', []))
             if template_cells and fmp and Path(fmp).is_file() and not prep.get('segmented_fit'):
                 fit_markers = (folder / 'fit-markers.tsv').read_text().splitlines()
                 receipt['check_markers'].extend(fit_markers)
@@ -1934,6 +1983,7 @@ def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
         receipt['status'] = 'verified'
         if existing:
             _record_generation(libpath, target['cell'], mapping.values(), previous, folder)
+            receipt['virtuoso_refresh'] = _refresh_entry(target['library'], mapping.values(), folder, receipt)
         receipt['profile'] = profile
         receipt['workspace_entry'] = prepare_workspace(receipt, profile, folder / 'workspace')
     except BaseException as exc:
