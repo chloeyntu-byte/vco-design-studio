@@ -230,6 +230,237 @@ def check_ui(family, variant, spec=None):
     return {'ok': conn['ok'] and cov['ok'] and dots['ok'], 'connectivity': conn, 'coverage': cov, 'dots': dots}
 
 
+TAIL_GAP = 20          # px from the moved source pins to the source bus of the drawn tail array
+TAIL_RAIL = {'n': 'VSS', 'p': 'VDD'}
+TAIL_TOP = 100        # px: the highest glyph of a drawing with a tail array (below the notes)
+
+
+def _glyph_for(spec, name):
+    """The device glyph of a flat instance name ('MN1'): its id, or the last part of its ref ('GM/MN1')."""
+    for g in spec['glyphs']:
+        if g.get('id') == name or (g.get('ref') or '').split('/')[-1] == name:
+            return g
+    return None
+
+
+def _touches(p, w):
+    pts = [tuple(x) for x in w['pts']]
+    return p in pts or any(S._on_segment(p, a, b) for a, b in zip(pts, pts[1:]))
+
+
+def _prune_rail(spec, rail, freed):
+    """Drop the rail stubs left dead by the moved source pins (``freed``): a rail wire none of whose ends reaches a
+    device pin or another wire (only rail symbols or nothing), and a rail symbol no wire or pin touches any more."""
+    while True:
+        dev = {tuple(p) for g in spec['glyphs'] if g['g'] not in ('gnd', 'vdd', 'pin', 'kbar')
+               for p in glyph_pins(g).values()} - set(freed)
+        pins = {tuple(glyph_pins(g)['a']) for g in spec['glyphs'] if g['g'] == 'pin'}
+        dead = []
+        for w in spec['wires']:
+            if w.get('net') not in (rail, None):
+                continue
+            others = [o for o in spec['wires'] if o is not w]
+            ends = (tuple(w['pts'][0]), tuple(w['pts'][-1]))
+            if not any(e in dev or e in pins or any(_touches(e, o) for o in others) for e in ends):
+                dead.append(w)
+        rails = [g for g in spec['glyphs'] if g['g'] in ('gnd', 'vdd') and g.get('net') == rail]
+        alive = [w for w in spec['wires'] if w not in dead]
+        lone = [g for g in rails if not any(_touches(tuple(glyph_pins(g)['a']), w) for w in alive)
+                and tuple(glyph_pins(g)['a']) not in dev]
+        if not dead and not lone:
+            return
+        spec['wires'] = alive
+        spec['glyphs'] = [g for g in spec['glyphs'] if not any(g is x for x in lone)]
+
+
+def _extent_points(spec):
+    """Points a drawing occupies: glyph centres and pins (a coil's whole height), wire vertices and the ends of each
+    horizontal segment."""
+    pts = []
+    for g in spec['glyphs']:
+        if g['g'] in ('kbar',):
+            n = g.get('length', 60) / 2.0
+            pts += [(g['at'][0], g['at'][1] - n), (g['at'][0], g['at'][1] + n)]
+            continue
+        x, y = g['at']
+        pts += [(x, y), (x, y - 20), (x, y + 20), (x - 20, y), (x + 20, y)]     # plates, zigzags and labels
+        pts += [tuple(p) for p in glyph_pins(g).values()]
+        if g['g'] in ('gnd',):
+            pts.append((g['at'][0], g['at'][1] + 16))
+    for w in spec.get('wires', []):
+        ps = [tuple(p) for p in w['pts']]
+        pts += ps
+        for a, b in zip(ps, ps[1:]):
+            if a[1] == b[1]:
+                pts += [(x, a[1]) for x in range(int(min(a[0], b[0])), int(max(a[0], b[0])) + 1, 10)]
+    return pts
+
+
+def _free_spot(spec, x0, y_lo, y_hi):
+    """(x, y) of a vertical two-terminal glyph between y_lo and y_hi whose plates touch no other drawn point (right of
+    x0 first, then further right); the middle when nothing is free."""
+    pts = _extent_points(spec)
+    mid = int(round((y_lo + y_hi) / 20.0)) * 10
+    for x in range(int(x0), int(x0) + 200, 20):
+        for dy in sorted(range(-(int(y_hi - y_lo) // 2), int(y_hi - y_lo) // 2 + 1, 10), key=abs):
+            y = mid + dy
+            if not any(abs(px - x) <= 20 and abs(py - y) <= 26 for px, py in pts):
+                return x, y
+    return int(x0), mid
+
+
+def _module_pin(spec, packaged, name, term):
+    """(glyph, glyph terminal) of terminal ``term`` of flat device ``name`` that the packaged schematic puts inside a
+    module drawn as one glyph, when the terminal is a port of that module; (None, None) otherwise."""
+    if not packaged:
+        return None, None
+    subs = {s_['name']: s_ for s_ in packaged.get('subcircuits', [])}
+    for g in spec['glyphs']:
+        ref = g.get('ref')
+        if not ref or '/' in ref or g['g'] not in DEFAULT_TERMS:
+            continue
+        inst = _top_inst(packaged, ref)
+        sub = subs.get((inst or {}).get('master'))
+        member = next((i for i in (sub or {}).get('instances', []) if i['name'] == name), None)
+        if member is None:
+            continue
+        port = str(member['nodes'].get(term))
+        terms = g.get('terms', DEFAULT_TERMS[g['g']])
+        gt = next((k for k, v in terms.items() if v == port), None)
+        return (g, gt) if gt else (None, None)
+    return None, None
+
+
+def tail_overlay(spec, attach, cfg=None, nets=None, links=None, packaged=None):
+    """The drawing with the switched tail resistor array (docs/SCHEMATIC.md "Tail resistor array"): for every side of
+    the structure's attachment (design_recipe.tail_r: {'n': {'terminals': ['MN1.s', ...]}, 'p': ...}) the moved source
+    pins leave the rail and meet on a source bus (net SN / SP), which reaches the rail through the array glyph
+    (ref RTAIL_N / RTAIL_P, the generated top-level instance; terminals S and R). ``cfg``: tailres.config() of the
+    project (style and LSB for the label); ``links``: source-net pairs joined by a link capacitor
+    (tailres.link_pairs, drawn as CL_T beside the arrays); ``packaged``: the packaged graph, to find a terminal of a
+    device drawn inside a module glyph (Hegazi voltage: LT.n is pin N of the L_TAIL coil). Returns a new spec; ``spec`` is not changed. A terminal the drawing does
+    not show is skipped (the plain drawing stays)."""
+    if not spec or not attach:
+        return spec
+    out = copy.deepcopy(spec)
+    cfg = cfg or {}
+    nets = nets or {}
+    W, H = out.get('size', [1000, 760])
+    added = []
+    buses = {}
+    for side in sorted(k for k in attach if k in TAIL_RAIL):
+        rail = TAIL_RAIL[side]
+        net = nets.get(side) or ('SN' if side == 'n' else 'SP')
+        pins = []
+        for ref in (attach[side] or {}).get('terminals', []):
+            name, _, term = ref.partition('.')
+            g = _glyph_for(out, name)
+            if g is not None and g['g'] in ('nmos', 'pmos'):
+                terms = g.get('terms', DEFAULT_TERMS[g['g']])
+                gt = next((k for k, v in terms.items() if v == term), None)
+            else:
+                g, gt = _module_pin(out, packaged, name, term)
+            if g is None or gt is None:
+                continue
+            pin = tuple(glyph_pins(g)[gt])
+            if pin not in pins:
+                pins.append(pin)
+        if not pins:
+            continue
+        pinset = set(pins)
+        # the rail wires that start or end on a moved source pin leave the drawing (their rail symbol too when
+        # nothing else touches it)
+        kept, dropped = [], []
+        for w in out.get('wires', []):
+            ends = {tuple(w['pts'][0]), tuple(w['pts'][-1])}
+            (dropped if w.get('net') in (rail, None) and ends & pinset else kept).append(w)
+        out['wires'] = kept
+        if dropped:
+            _prune_rail(out, rail, pinset)
+        down = 1 if side == 'n' else -1
+        edge = max(p[1] for p in pins) if down > 0 else min(p[1] for p in pins)
+        xs = sorted(p[0] for p in pins)
+        xm = int(round((xs[0] + xs[-1]) / 2.0 / 10.0)) * 10
+        # below (NMOS) / above (PMOS) everything drawn in the columns of the array: the bus and the array never
+        # overlap another device
+        lo, hi = xs[0] - 40, xs[-1] + 40
+        ys = [y for x, y in _extent_points(out) if lo <= x <= hi and (y - edge) * down > 0]
+        y_bus = edge + down * TAIL_GAP
+        if ys:
+            far = max(ys) if down > 0 else min(ys)
+            y_bus = far + down * TAIL_GAP if (far - y_bus) * down >= 0 else y_bus
+        y_bus = int(round(y_bus / 10.0)) * 10
+        for p in pins:
+            if p[1] != y_bus:
+                out['wires'].append({'net': net, 'pts': [list(p), [p[0], y_bus]]})
+        # the bus in pieces between the stubs and the array tap (a terminal never sits on the middle of a wire)
+        stops = sorted(set(xs) | {xm})
+        for a, b in zip(stops, stops[1:]):
+            out['wires'].append({'net': net, 'pts': [[a, y_bus], [b, y_bus]]})
+        buses[side] = (stops[-1], y_bus, net)
+        inst = 'RTAIL_' + side.upper()
+        style = cfg.get('style', 'binary')
+        r = cfg.get('r_lsb_ohm_p' if side == 'p' else 'r_lsb_ohm') or cfg.get('r_lsb_ohm')
+        label = '%s · TR_%s %d-bit %s' % (inst, side.upper(), 3, style)
+        if r:
+            label += ' · LSB %g Ω' % r
+        at = [xm, y_bus + down * 30]
+        glyph = {'g': 'res', 'at': at, 'ref': inst, 'id': inst, 'terms': {'a': 'S', 'b': 'R'}, 'label': label,
+                 'tail': True}
+        if down < 0:
+            glyph['rot'] = 180
+        out['glyphs'].append(glyph)
+        rail_at = [xm, y_bus + down * 70]
+        out['wires'].append({'net': rail, 'pts': [[xm, y_bus + down * 60], rail_at]})
+        out['glyphs'].append({'g': 'gnd' if side == 'n' else 'vdd', 'at': rail_at, 'net': rail, 'tail': True})
+        added.append(inst)
+        if rail_at[1] + 30 > H:
+            H = rail_at[1] + 30
+    for k, (a, b) in enumerate(links or []):
+        if a not in buses or b not in buses:
+            continue
+        (xa, ya, na), (xb, yb, nb) = buses[a], buses[b]
+        top, bot = (buses[a], buses[b]) if ya < yb else (buses[b], buses[a])
+        xc, ym = _free_spot(out, max(xa, xb) + 60, top[1] + 30, bot[1] - 30)
+        name = 'CL_T%d' % k if k else 'CL_T'
+        out['glyphs'].append({'g': 'cap', 'at': [xc, ym], 'ref': name, 'id': name, 'label': name + ' · link',
+                              'tail': True})
+        out['wires'].append({'net': top[2], 'pts': [[top[0], top[1]], [xc, top[1]], [xc, ym - 20]]})
+        out['wires'].append({'net': bot[2], 'pts': [[bot[0], bot[1]], [xc, bot[1]], [xc, ym + 20]]})
+        added.append(name)
+    if added:
+        # notes under the drawing follow its growth; notes at the top stay
+        low = max((g['at'][1] for g in spec['glyphs']), default=0)
+        bottom = [t for t in out.get('texts', []) if t['xy'][1] > low]
+        if bottom:
+            reach = max(p[1] for p in _extent_points(out))
+            move = max(0, reach + 24 - min(t['xy'][1] for t in bottom))
+            for t in bottom:
+                t['xy'] = [t['xy'][0], t['xy'][1] + move]
+            H = max(H, max(t['xy'][1] for t in bottom) + 20)
+        # a PMOS-side array above the top rail: move the drawing down (the notes stay at the top)
+        top = min(g['at'][1] for g in out['glyphs'])
+        shift = max(0, TAIL_TOP - top) if 'RTAIL_P' in added else 0
+        if shift:
+            for g in out['glyphs']:
+                g['at'] = [g['at'][0], g['at'][1] + shift]
+            for w in out.get('wires', []):
+                w['pts'] = [[p[0], p[1] + shift] for p in w['pts']]
+            for lab in out.get('labels', []):
+                lab['xy'] = [lab['xy'][0], lab['xy'][1] + shift]
+            for t in bottom:
+                t['xy'] = [t['xy'][0], t['xy'][1] + shift]
+            H += shift
+        texts = out.setdefault('texts', [])
+        note_y = max((t['xy'][1] for t in texts), default=12) + 18
+        out['size'] = [W, max(H, note_y + 20)]
+        texts.append({'xy': [30, note_y], 'text': 'Tail resistor array on: %s in series with the '
+                                            'rail (register tail).' % ', '.join(
+                                                x for x in added if x.startswith('RTAIL'))})
+        out['tail_overlay'] = added
+    return out
+
+
 def papers_for(family, variant):
     """Paper figures of a structure: the merged paper index (core part + each installed pack's papers/index.json)."""
     from . import packs
@@ -528,6 +759,8 @@ def _tk_viewer_class():
                 self.spec = named_ui(self.spec, self.packaged)
             except Exception:
                 self.packaged = None
+            self.base_spec = self.spec
+            self.tail = None
             self.figures = papers_for(family, variant)
             title = '%s / %s' % (family, variant)
             if self.figures:
@@ -550,6 +783,27 @@ def _tk_viewer_class():
             self.render()
             self.after_idle(self.fit)
             self._show_figure()
+
+        def set_tail(self, cfg):
+            """Show (cfg = the project's tail_r option) or hide (None) the tail resistor array of the structure; the
+            drawing changes at once (tail_overlay)."""
+            from . import tailres
+            cfg = dict(cfg) if cfg else None
+            if not getattr(self, 'base_spec', None) or cfg == self.tail:
+                self.tail = cfg
+                return
+            self.tail = cfg
+            spec = self.base_spec
+            if cfg:
+                attach, _ = tailres.attachment(self.family, self.variant)
+                if attach:
+                    from .catalog import recipe
+                    rec = recipe(self.family, self.variant).get('tail_r') or {}
+                    spec = tail_overlay(spec, {k: rec[k] for k in attach}, cfg,
+                                        links=tailres.link_pairs(self.family, self.variant), packaged=self.packaged)
+            self.spec = spec
+            self.notes.configure(text='\n'.join(t['text'] for t in (self.spec or {}).get('texts', [])))
+            self.fit() if self.canvas.winfo_width() >= 50 else self.render()
 
         def render(self):
             c = self.canvas
@@ -605,7 +859,11 @@ def _tk_viewer_class():
                     where = ('module cell %s' % inst['master']) if inst['role'] == 'subckt' else ('top-level %s' % inst['role'])
                     text = '%s  -  %s\nterminal -> top-level net: %s' % (g['ref'], where, ', '.join('%s->%s' % kv for kv in nets.items()))
                 except Exception as exc:
-                    text = '%s (%s)' % (g['ref'], exc)
+                    if g.get('tail'):
+                        text = '%s  -  generated tail resistor array (register tail); terminals S (core sources) and ' \
+                               'R (rail). Its devices are in the Circuit graph and the Tuning array units rows.' % g['ref']
+                    else:
+                        text = '%s (%s)' % (g['ref'], exc)
             self.detail.configure(state='normal')
             self.detail.delete('1.0', 'end')
             self.detail.insert('1.0', text)

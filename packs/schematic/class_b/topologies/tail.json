@@ -898,6 +898,9 @@
     },
     "output_dc": "vdd",
     "gain_knobs": [],
-    "gain_knobs_note": "removed 2026-11-16 with the other recipe gain probes (never won in 35 HB verifications)"
+    "gain_knobs_note": "removed 2026-11-16 with the other recipe gain probes (never won in 35 HB verifications)",
+    "tail_r": {
+      "refused": "NMOS tail current source MB (VDC mirror) already sets the current"
+    }
   }
 }

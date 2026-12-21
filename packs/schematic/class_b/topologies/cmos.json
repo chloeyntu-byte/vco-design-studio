@@ -928,6 +928,16 @@
       "note": "reference baseline without a 2f network"
     },
     "output_dc": "half_vdd",
-    "gain_knobs": []
+    "gain_knobs": [],
+    "tail_r": {
+      "n": {
+        "terminals": [
+          "MN1.s",
+          "MN2.s"
+        ]
+      },
+      "auto_stage": false,
+      "note": "N side only: NMOS sources SN->VSS; the PMOS side keeps its top current source MBP (VDC), which sets the current, so it gets no array. Reference baseline: a designer option only, autosize does not add the tail stage (auto_stage false)"
+    }
   }
 }

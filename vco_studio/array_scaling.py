@@ -10,7 +10,7 @@ from .common import evaluate_expression
 
 SLOTS = ('switch', 'switch_p', 'cap', 'res')
 MODULES = ('array', 'aux_array', 'tail_array')
-TAIL_PARAMETERS = {'switch': ('nf', 'm', 'nfin'), 'switch_p': ('nf', 'm', 'nfin'),
+TAIL_PARAMETERS = {'switch': ('nf', 'm', 'nfin', 'w', 'l'), 'switch_p': ('nf', 'm', 'nfin', 'w', 'l'),
                    'res': ('r', 'w', 'l', 'm', 'segments', 'parallel', 'mf')}
 SERIES = {'r', 'l', 'segments'}
 COUNTS = {'m', 'nf', 'nv', 'nh', 'nfin', 'segments', 'parallel', 'mf', 'nx', 'ny'}

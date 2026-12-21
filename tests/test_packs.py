@@ -236,7 +236,8 @@ class SchematicSelftest(unittest.TestCase):
     def test_bundled_selftest_passes(self):
         st = packs.schematic_selftest(packs.get('class_b'))
         self.assertEqual(st['status'], 'ok', st)
-        self.assertEqual([c['id'] for c in st['cases']], ['nmos-demo_a', 'tail-demo_a', 'cmos-demo_a'])
+        self.assertEqual([c['id'] for c in st['cases']], ['nmos-demo_a', 'tail-demo_a', 'cmos-demo_a',
+                                                          'nmos-tail_r-demo_a', 'cmos-tail_r-demo_a'])
 
     def test_mismatch_is_reported(self):
         tmp = _tmp()

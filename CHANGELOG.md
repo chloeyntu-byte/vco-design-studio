@@ -18,6 +18,18 @@
   The final array readback warns instead of failing.
 - Values written to CDF fields are clean SI text (`60n`, not `6.000000000000001e-08`); the array UI shows the same
   form. Comparisons keep their relative tolerance.
+- Class-B NMOS and CMOS have a tail resistor attach point (NMOS sources to VSS; CMOS the NMOS side only, its PMOS
+  top current source stays). The Tuning controls checkbox appears for both; Class-B tail still refuses it. As the
+  reference baseline, Class-B offers it as a designer option only (`design_recipe.tail_r.auto_stage: false`):
+  autosize does not add the tail-code stage by itself. Pack selftests cover both variants with the array.
+- Topology tab: with the tail resistor array on, the drawing shows `RTAIL_N` / `RTAIL_P` (and the Lim link
+  capacitor) between the core sources and the rail for every structure that supports it, and follows the checkbox
+  live. The drawing passes the same connectivity check as the base drawing against the generated schematic.
+- Tuning array units: the tail switch rows also offer the switch's width and length CDF names (like the capacitor
+  array switches), so a width or length sizing follows the bit weight; before only finger and multiplier counts were
+  offered.
+- Tuning array units: a parameter the PDK's CDF callbacks change on a device of a row (probe readback) is shown as a
+  warning on that row; it never blocks generation or export.
 
 ## v1.3.4
 

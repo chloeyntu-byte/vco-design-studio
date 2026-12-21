@@ -848,6 +848,16 @@
       "note": "reference baseline without a 2f network"
     },
     "output_dc": "vdd",
-    "gain_knobs": []
+    "gain_knobs": [],
+    "tail_r": {
+      "n": {
+        "terminals": [
+          "MN1.s",
+          "MN2.s"
+        ]
+      },
+      "auto_stage": false,
+      "note": "core sources were on VSS; array SN->VSS (no bypass capacitor: the CM/2f current of the core returns through it). Reference baseline: a designer option only, autosize does not add the tail stage (auto_stage false)"
+    }
   }
 }

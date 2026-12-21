@@ -141,10 +141,16 @@ the command line use `launch project-edit P --output P2 --set tail_r=on` (LSB 10
 `--set tail_r.r_lsb_ohm=12`, `--set tail_r.style=thermometer`), or `--set 'tail_r={"r_lsb_ohm": 8}'`.
 `--set tail_r=off` (or unticking the checkbox) removes the array and its sizing `array_scaling.tail_array`.
 
-Structures with a tail attachment (`design_recipe.tail_r` in the structure pack): Murphy NMOS and CMOS, Lim
-inverse-F, Guo wideband, Du auto-tracking and Hegazi voltage-biased. Structures with a current source (Class-B
-tail and CMOS, Hegazi tail and top) refuse it; Class-B NMOS declares no attachment. The checkbox appears only for
-supported structures; `launch project-edit` names the reason for the others.
+Structures with a tail attachment (`design_recipe.tail_r` in the structure pack): Class-B NMOS and CMOS, Murphy
+NMOS and CMOS, Lim inverse-F, Guo wideband, Du auto-tracking and Hegazi voltage-biased. Class-B CMOS gets the NMOS
+side only: its PMOS side keeps the top current source. Structures whose current source sets the core current
+(Class-B tail, Hegazi tail and top) refuse it. The checkbox appears only for supported structures;
+`launch project-edit` names the reason for the others. Class-B is the reference baseline, so its attachment is a
+designer option only (`auto_stage: false`): autosize does not add the tail-code stage there by itself.
+
+With the array on, the Topology tab draws it: the moved source pins meet on the source net (`SN` / `SP`), which
+reaches the rail through `RTAIL_N` / `RTAIL_P` (and the Lim link capacitor `CL_T`). The drawing follows the checkbox
+at once and is checked against the generated schematic like the base drawing.
 Both sides follow register `tail`. A binary array has three segments with weights 1, 2 and 4. A thermometer
 array has seven segments of weight 1 and uses a decoded control input for each segment.
 
@@ -155,7 +161,10 @@ An existing dedicated `roles.res_tail` still takes precedence with `tail_r.resis
 masters, set the applicable slots `switch`, `switch_p` and `res` under `binding.module_roles.tail_array`.
 The independent resistor choice takes precedence over the legacy dedicated role.
 
-The slots in `array_scaling.tail_array` accept the same first and second settings as the tuning banks.
+The slots in `array_scaling.tail_array` accept the same first and second settings as the tuning banks. In
+**Tuning array units** the tail resistor and switch rows list the bound PDK device's CDF names, values and the PDK
+value probe like the capacitor arrays; `r_lsb_ohm` sizes the ideal fallback only when no PDK resistor is bound. A
+value the PDK's CDF callbacks change is shown as a warning on the row; it never blocks generation or export.
 Device parameters need CDF and Spectre mappings. A parallel CDF count can also be used to select a series
 split when the PDK has no series multiplier. Length and width are in metres.
 The automatic array uses identical series resistors and uniformly sized bypass switches. With an explicit

@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import array_scaling, cdfprobe, fabrication, generator, ideal_passive, modules, pdk, tailres
+from . import fieldwork_tk as fw
 from .common import format_number, si_text
 
 
@@ -336,6 +337,30 @@ class ArrayPanel:
                                 for _, inst, _ in summaries[key])
                 note = 'All bits use the first parameter.' if known else 'No known PDK limit for the first parameter.'
             row['scaling_note'].set(note)
+            warning = self._pdk_changes(summaries[key], binding)
+            row['pdk_note'].set(warning)
+            row['pdk_label'].grid() if warning else row['pdk_label'].grid_remove()
+
+    def _pdk_changes(self, members, binding):
+        """Warning text of the parameters the PDK's CDF callbacks changed on this row's devices (probe readback:
+        requested != actual) or callback failures. Display only: such a change never blocks generation or export."""
+        changes, failed = [], []
+        for _, inst, _ in members:
+            if inst.get('ideal'):
+                continue
+            device = binding['roles'].get(inst.get('binding_role') or inst['role'], {})
+            req = cdfprobe.request(inst['role'], device, inst['parameters'])
+            result = self.probe_cache.values.get(req) if req is not None else None
+            for name, pair in sorted(((result or {}).get('parameters') or {}).items()):
+                if not cdfprobe.equal(pair.get('actual'), pair.get('requested')):
+                    changes.append('%s %s → %s' % (name, pair.get('requested'), pair.get('actual')))
+            failed.extend((result or {}).get('callback_errors') or [])
+        lines = []
+        if changes:
+            lines.append('⚠ PDK changed ' + ', '.join(dict.fromkeys(changes)) + ' (warning; the PDK value is used)')
+        if failed:
+            lines.append('⚠ PDK callback failed: ' + ', '.join(dict.fromkeys(failed)))
+        return '\n'.join(lines)
 
     def _estimate(self, project, realized=None):
         key = json.dumps(project, sort_keys=True)
@@ -565,6 +590,12 @@ class ArrayPanel:
             row['scaling_note'] = tk.StringVar()
             ttk.Label(self.devices, textvariable=row['scaling_note'], style='Dim.TLabel', wraplength=300).grid(
                 row=line, column=0, columnspan=3, sticky='w')
+            line += 1
+            row['pdk_note'] = tk.StringVar()
+            warn = ttk.Label(self.devices, textvariable=row['pdk_note'], foreground=fw.WARN, wraplength=300)
+            warn.grid(row=line, column=0, columnspan=3, sticky='w')
+            warn.grid_remove()
+            row['pdk_label'] = warn
             line += 1
             readback = row['readback'] = tk.StringVar()
             if slot in ('res', 'cap'):
