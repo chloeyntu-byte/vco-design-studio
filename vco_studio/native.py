@@ -119,6 +119,9 @@ def _instance_writes(inst, device, parent_parameters, cell):
         if actual is None:
             raise ValueError('Unmapped parameter %s for %s (%s)' % (key, inst['name'], device['cell']))
         writes[actual] = _native_value(value, parent_parameters)
+    for name, value in (inst.get('cdf_fixed') or {}).items():
+        # fixed CDF fields of the module's device settings (device_params.py); a boolean stays a boolean
+        writes.setdefault(name, value if isinstance(value, bool) else _native_value(value, parent_parameters))
     if direct:
         return ''.join('dbReplaceProp(i %s "string" %s)\n' % (sq(name), sq(value))
                        for name, value in writes.items())

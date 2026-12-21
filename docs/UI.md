@@ -44,25 +44,34 @@ The main notebook has four pages, in this order; a newly chosen structure opens 
 
 ## Side panel
 
-The **Design** page holds the topology variant, design frequency, tuning controls, tuning-array construction and
-the output target. **Tuning array units** shows the actual bound parameter names and bit-zero values for the switch,
-capacitor and bias resistor. Choose an explicit parameter or edit its unit value, or select **Auto** to restore the
-construction's sizing rules. Pick the **Second** parameter from the count fields for that master. Its default
-is the multiplier when available. Studio shows the bits that use a split and says when the first parameter's PDK
-limit is unknown. Switch masters are selected under **Device binding**. The **Ideal passive configuration**
-directly below shows the calculated differential inductance and winding Q. **Recompute L** restores the estimate at
-the displayed design frequency. See [project fields and estimate assumptions](SCHEMATIC.md#array-sizing-and-ideal-passives).
+The **Design** page holds the topology variant, design frequency, tuning controls, the **Circuit modules** and the
+output target. **Circuit modules** are collapsible sections, all collapsed by default, so the whole design is
+visible at a glance: **gm core** (NMOS W / L), **Main array** and **Aux array** (C_LSB and the all-on C_total),
+**Tail R array** (R_LSB and the all-codes R_total, only with `tail_r` enabled) and **Inductor** (L and Q). Click a
+header to expand it. An expanded module lists its bound devices, one line each: role and cell, the first and second
+scaling parameter (actual CDF names, `(Auto)` when the construction decides), the PDK value read back for a
+capacitor or resistor, the fixed parameters, and a **Settings…** button. The main array also holds the array
+construction (shared by every bank), the MOM / switch unit fields and the capacitance estimate; the inductor section
+holds the differential L, the winding Q and **Recompute L**, which restores the estimate at the displayed design
+frequency. See [project fields and estimate assumptions](SCHEMATIC.md#array-sizing-and-ideal-passives).
+
+**Settings…** opens the device settings dialog (one window per device). **Binary scaling** (array devices only):
+the first parameter (or **Auto** for the construction's sizing rules) with its bit-0 value, and the **Second**
+parameter from the master's count fields (default: the multiplier). Only these change per bit. **CDF parameters**
+lists every CDF parameter of the bound master with its prompt, units and the value the generator writes for bit 0;
+the per-bit scaling parameters are read-only. Edit a field to fix it for every bit of the module (marked ●;
+**Reset** returns to the generated value). With a Virtuoso workspace attached, the PDK's CDF callbacks run on the
+edited values in the background; the **PDK value** column shows what the PDK keeps and a clamp is shown as a
+warning. Nothing blocks: the PDK value is used at export. **Apply** / **OK** store the settings in the project
+(`device_parameters`, [SCHEMATIC.md](SCHEMATIC.md#fixed-device-parameters)); **Cancel** drops them.
 
 **Tuning controls** holds the register widths and, for a structure with a tail attachment, the **Tail resistor
-array** checkbox with its LSB (Ω) and style (binary or thermometer); see
-[which structures support it](SCHEMATIC.md#tail-resistor-array). Unticking it removes the array and its sizing.
-The Passive structures dialog leaves it unchanged.
-
-With `tail_r` enabled, **Tuning array units** also shows **Tail resistor array**. The bypass MOS and resistor rows
-show the actual CDF names and bit-zero values. Select a parameter or edit its value to set the sizing explicitly.
-The tail section reports the resistor LSB and resistance of the selected series segments for all eight codes,
-per side. It labels the CDF source or the sizing estimate, including when a generic sheet resistance is used.
-See [tail weighting and estimates](SCHEMATIC.md#tail-resistor-array).
+array** checkbox with its style (binary or thermometer); see
+[which structures support it](SCHEMATIC.md#tail-resistor-array). The array uses PDK devices; its ideal LSB stays a
+project / CLI value. Unticking it removes the array, its sizing and its fixed device parameters. The Passive
+structures dialog leaves it unchanged. With `tail_r` enabled, **Tail R array** lists the bypass MOS and resistor
+devices and reports the resistor LSB and the resistance of the selected series segments for all eight codes, per
+side, labelling the CDF source or the sizing estimate. See [tail weighting and estimates](SCHEMATIC.md#tail-resistor-array).
 
 The **Device binding** page, top to bottom:
 

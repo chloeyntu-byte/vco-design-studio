@@ -75,9 +75,13 @@ def geometry_fields(device, fields=None):
 
 def write_sequence(role, parameters, cell, instance, *, fallback=''):
     """Write actual CDF names, invoke callbacks, then read the instance properties."""
-    pairs = 'list(' + ' '.join('list(%s %s)' % (pdk.sq(name), pdk.sq(value))
+    def text(value):
+        return ('t' if value else 'nil') if isinstance(value, bool) else value
+    pairs = 'list(' + ' '.join('list(%s %s)' % (pdk.sq(name), pdk.sq(text(value)))
                                for name, value in parameters.items()) + ')'
-    body = ''.join('dbReplaceProp(i %s "string" %s)\n' % (pdk.sq(name), pdk.sq(value))
+    # a boolean CDF field (device settings) is written as a boolean property, everything else as CDF text
+    body = ''.join('dbReplaceProp(i %s "boolean" %s)\n' % (pdk.sq(name), text(value)) if isinstance(value, bool)
+                   else 'dbReplaceProp(i %s "string" %s)\n' % (pdk.sq(name), pdk.sq(value))
                    for name, value in parameters.items())
     body += 'fprintf(cdfOut "INSTANCE\\t%%s\\t%%s\\t%%s\\n" %s %s %s)\n' % (
         pdk.sq(cell), pdk.sq(instance), pdk.sq(role))
@@ -115,9 +119,16 @@ def read_rows(path):
     return rows
 
 
+_BOOLEAN = {'t': True, 'true': True, 'nil': False, 'false': False}
+
+
 def equal(actual, requested):
     if actual is None:
         return actual == requested
+    # a boolean CDF field reads back as TRUE / FALSE for a written t / nil
+    a, b = str(actual).strip().lower(), str(requested).strip().lower()
+    if a in _BOOLEAN and b in _BOOLEAN:
+        return _BOOLEAN[a] == _BOOLEAN[b]
     a, b = pdkparams._number(actual), pdkparams._number(requested)
     return str(actual) == str(requested) or (
         a is not None and b is not None and math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-30))

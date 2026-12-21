@@ -1,3 +1,20 @@
+# VCO Design Studio v1.3.6
+
+- **Schematic connectivity fixed** for 3-terminal PDK resistors in the switched-capacitor unit (their bulk terminal
+  was left unwired: "VSS is split into … pieces"), extra MOS terminals and pin escapes; a node can no longer share
+  the base name of a control bus. Checked for every structure × tail resistor × 2/3-terminal passives.
+- **Hand off to Flux** reports why Flux did not open (command, exit code, Flux's error and log tail) instead of
+  claiming success; relative design paths and version-sorted Flux folders fixed.
+- **PDK values the design does not scale** (e.g. a MOS length the PDK only allows at its own value) are adopted
+  quietly (info line only); changes to scaling parameters still warn.
+- **Design tab**: collapsible circuit modules (all collapsed by default, each header shows its key numbers: W/L,
+  C_LSB · C_total, R_LSB · R_total, L · Q); each bound device has a **Settings…** dialog with all its CDF parameters,
+  the PDK callback results and the first / second scaling parameters — binary scaling changes only those two, every
+  other parameter comes from the dialog (`device_parameters` in the project). The tail resistor's ideal value field
+  is gone (PDK devices are used).
+
+Pairs with VCO TB Generator 1.2.2 and Flux Studio 1.3.3. See CHANGELOG.md.
+
 # VCO Design Studio v1.3.5
 
 - **PDK model found by itself** in larger model trees (`models/<date>/spectre/toplevel.scs`): Spectre folders and the
