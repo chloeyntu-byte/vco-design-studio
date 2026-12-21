@@ -1,3 +1,19 @@
+# VCO Design Studio v1.3.7
+
+- **Devices discovered by themselves** after the work library locks the PDK (also when a project is reopened); the
+  cache follows the cds.lib and its INCLUDE chain; one background worker per PDK, cancelled and reaped on exit.
+- **Symbol and schematic always agree.** Every native build reads back each generated cell: symbol terminals match
+  the schematic pins (name, direction, bus width), every required view exists, every instance terminal is connected,
+  config bindings are as generated; a mismatch fails the build and restores the library. If a Virtuoso session has the
+  old cells open, load the generated `refresh-virtuoso.il` in the CIW (the Studio prints the command).
+- **Safe regeneration.** Every cell and view a build writes — including split and model-view auxiliary cells — is
+  listed and confirmed before writing, backed up, and restored on failure; a rollback only moves cells this build
+  wrote.
+- **Tidier schematics**: Active_TOP on one centre axis, fixed capacitors horizontal with their pins left and right,
+  tail resistor arrays as MSB-to-LSB columns (tap on top, resistor in the middle, switch at the bottom).
+
+Pairs with VCO TB Generator 1.2.2 and Flux Studio 1.3.3. See CHANGELOG.md.
+
 # VCO Design Studio v1.3.6
 
 - **Schematic connectivity fixed** for 3-terminal PDK resistors in the switched-capacitor unit (their bulk terminal

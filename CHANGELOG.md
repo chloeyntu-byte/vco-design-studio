@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.3.7
 
 - Work library transaction: each native run starts by recording which of the export's cells exist
   (`cell-transaction-*.tsv`); a failed build moves aside only the cells this export created, while their folder is
