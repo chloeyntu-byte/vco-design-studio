@@ -6,6 +6,7 @@
   Active_TOP / Passive_TOP split view with its naming, the control words and the naming v1 view. `launch to-layout`
   writes it beside the profile (`design.packaged`); `launch schematic packaged` writes it for an existing design.
   A packaging problem is recorded and never refuses the design. See docs/INTERFACE_V1.md "Packaged graph".
+- `launch schematic cdl --hierarchy flat|split` selects the source CDL hierarchy.
 
 ## v1.3.7
 

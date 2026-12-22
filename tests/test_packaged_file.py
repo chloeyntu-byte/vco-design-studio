@@ -51,6 +51,25 @@ class PackagedFileTests(unittest.TestCase):
         self.assertEqual(split['cells']['ACTIVE'], 'VCO_DUT_ACTIVE')
         self.assertEqual(split['names']['hierarchy'], 'split')
 
+    def test_split_cdl_matches_the_packaged_split_view(self):
+        out = self.root / 'cdl' / 'split.cdl'
+        args = cli.build_parser().parse_args(['schematic', 'cdl', str(self.design), '--out', str(out),
+                                              '--hierarchy', 'split'])
+        self.assertEqual(args.hierarchy, 'split')
+        with patch.object(lvs_cdl, 'write', return_value={'hierarchy_mode': 'split'}) as write:
+            self.assertEqual(cli.dispatch(args)[1], 0)
+        self.assertEqual(write.call_args.kwargs['hierarchy'], 'split')
+        self.assertIsNone(cli.build_parser().parse_args(['schematic', 'cdl', 'd', '--out', 'f']).hierarchy)
+        # the demo binding has no CDL device mapping: write the connectivity with the ideal-device allowance
+        res = lvs_cdl.write(self.design, out, hierarchy=args.hierarchy, allow_ideal=True)
+        self.assertEqual(res['hierarchy_mode'], 'split')
+        text = out.read_text()
+        self.assertEqual(_ports(text, 'VCO_DUT_ACTIVE'), self.doc['split']['active_ports'])
+        self.assertEqual(_ports(text, 'VCO_DUT_PASSIVE'), self.doc['split']['passive_ports'])
+        flat = lvs_cdl.write(self.design, self.root / 'cdl' / 'flat.cdl', hierarchy='flat', allow_ideal=True)
+        self.assertEqual(flat['hierarchy_mode'], 'flat')
+        self.assertNotIn('VCO_DUT_ACTIVE', (self.root / 'cdl' / 'flat.cdl').read_text())
+
     def test_cli_writes_the_packaged_file_for_an_existing_design(self):
         out = self.root / 'cli' / 'packaged.json'
         res, code = cli.dispatch(cli.build_parser().parse_args(

@@ -2472,6 +2472,9 @@ def cli_register(sub):
     c.add_argument('--svrf', help='cdl: LVS BOX fragment file (default <out stem>.lvsbox.svrf)')
     c.add_argument('--decap-from', help='cdl: a vco.layout.decap.v1 file whose DECAP configuration (units, columns) the '
                                        'DECAP subcircuit follows')
+    c.add_argument('--hierarchy', choices=('flat', 'split'),
+                   help='cdl: flat, or split for the Active_TOP / Passive_TOP hierarchy (default: the design\'s own); '
+                        'with split, a vco.interface.v1 --decap-from also supplies the magnet roles and shields')
     c.add_argument('--interface', help='packaged: vco.interface.v1 file whose magnet roles and shields shape the split view')
     c.add_argument('--spec', help='packaging spec file (default: the family pack, packs/schematic/<family>/schematic/<variant>.json)')
     c.add_argument('--naming', choices=('v1', 'v2'), help='describe/check/preview: override project naming version')
@@ -2492,7 +2495,8 @@ def cli_dispatch(args):
         if not args.out:
             raise ValueError('cdl needs --out F')
         from .lvs_cdl import write
-        return write(args.family, args.out, cell=args.cell, svrf=args.svrf, decap=args.decap_from), EXIT_OK
+        return write(args.family, args.out, cell=args.cell, svrf=args.svrf, decap=args.decap_from,
+                     hierarchy=args.hierarchy), EXIT_OK
     if args.action == 'packaged':
         if not args.out:
             raise ValueError('packaged needs --out F')

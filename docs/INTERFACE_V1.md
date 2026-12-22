@@ -51,6 +51,15 @@ The split view without an interface is the logical split: every magnet counts as
 `PGS_GND`. With an interface, its magnet roles and shield switches apply. The file is not part of any design
 identity.
 
+The LVS source of the same split comes from
+
+    ./launch schematic cdl example-design --out source.cdl --hierarchy split --cell VCO
+
+`--hierarchy split` writes `<cell>` with the `Active_TOP` and `Passive_TOP` instances, `<cell>_ACTIVE` with one port
+per connection point and the control words expanded to `MAIN<k>`, and `<cell>_PASSIVE` as a black box; `flat` writes
+the design hierarchy. Without the option the design's own hierarchy applies. A `vco.interface.v1` given to
+`--decap-from` also supplies the magnet roles and shields of the split.
+
 ## External layout tool to Design Studio
 
 Supply a [`vco.interface.v1` document](../data/schemas/vco.interface.v1.schema.json) for the exported graph and

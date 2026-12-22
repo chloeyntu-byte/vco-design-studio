@@ -236,7 +236,7 @@ then built as MIM and the receipt says so). Bindings without fabrication rules k
 ./launch schematic check    <family> <variant> [--spec F]   # equivalence + connectivity
 ./launch schematic preview  <family> <variant> [--spec F] --out DIR [--all]
 ./launch topology  check    <family> <variant>              # UI drawing vs packaged schematic
-./launch schematic cdl <generated_dir> --out F [--cell C] [--decap-from R]
+./launch schematic cdl <generated_dir> --out F [--cell C] [--hierarchy flat|split] [--decap-from R]
                                                             # LVS source netlist (CDL) of a generated design
 ./launch schematic packaged <generated_dir> --out F [--cell C] [--interface I]
                                                             # packaged graph file (docs/INTERFACE_V1.md)
