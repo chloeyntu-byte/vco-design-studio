@@ -1,0 +1,250 @@
+{
+ "cdf_limits": {
+  "pdklib/mim_cap/symbol": {
+   "_grid": {
+    "mfg": 5e-09
+   },
+   "_ties": {
+    "lt": [
+     "wt"
+    ]
+   },
+   "lt": {
+    "max": 9.999999999999999e-05
+   }
+  },
+  "pdklib/nsw_lvt/symbol": {
+   "_grid": {
+    "mfg": 5e-09
+   }
+  },
+  "pdklib/nmos_core/symbol": {
+   "_grid": {
+    "mfg": 5e-09
+   }
+  },
+  "pdklib/pmos_core/symbol": {
+   "_grid": {
+    "mfg": 5e-09
+   }
+  },
+  "pdklib/poly_res/symbol": {
+   "_grid": {
+    "mfg": 5e-09
+   }
+  }
+ },
+ "pdk": {
+  "id": "pilot_pdk"
+ },
+ "roles": {
+  "cap": {
+   "cell": "mim_cap",
+   "derived_parameters": {
+    "mf": {
+     "cdf": "total_m",
+     "netlist": "mf",
+     "product": [
+      "m",
+      "nx",
+      "ny"
+     ]
+    }
+   },
+   "library": "pdklib",
+   "limits": {},
+   "netlist_parameter_map": {
+    "l": "lt",
+    "lay": "lay",
+    "mf": "mf",
+    "mimflag": "mimflag",
+    "mismatchflag": "mismatchflag",
+    "w": "wt"
+   },
+   "parameter_map": {
+    "c": "c",
+    "l": "lt",
+    "lay": "lay",
+    "layer": "lay",
+    "lt": "lt",
+    "m": "m",
+    "mf": "total_m",
+    "mimflag": "mimflag",
+    "mismatchflag": "mismatchflag",
+    "nx": "aryX",
+    "ny": "aryY",
+    "w": "wt",
+    "wt": "wt"
+   },
+   "terminals": {
+    "b": "BULK",
+    "n": "MINUS",
+    "p": "PLUS"
+   },
+   "view": "symbol"
+  },
+  "ind": {
+   "cell": "ind",
+   "library": "analogLib",
+   "netlist_parameter_map": {
+    "l": "l"
+   },
+   "parameter_map": {
+    "l": "l"
+   },
+   "terminals": {
+    "n": "MINUS",
+    "p": "PLUS"
+   },
+   "view": "symbol"
+  },
+  "nmos": {
+   "cell": "nmos_core",
+   "library": "pdklib",
+   "limits": {},
+   "netlist_parameter_map": {
+    "l": "lr",
+    "m": "m",
+    "mismatchflag": "mismatchflag",
+    "nf": "nr",
+    "sigma": "sigma",
+    "w": "wr"
+   },
+   "parameter_map": {
+    "l": "lr",
+    "lr": "lr",
+    "m": "m",
+    "mismatchflag": "mismatchflag",
+    "nf": "nr",
+    "nr": "nr",
+    "sigma": "sigma",
+    "total_w": "totalW",
+    "w": "wr",
+    "wr": "wr"
+   },
+   "terminals": {
+    "b": "B",
+    "d": "D",
+    "g": "G",
+    "s": "S"
+   },
+   "view": "symbol"
+  },
+  "nmos@array": {
+   "cell": "nsw_lvt",
+   "derived_parameters": {
+    "total_w": {
+     "cdf": "wf",
+     "netlist": "w",
+     "product": [
+      "w",
+      "nf"
+     ]
+    }
+   },
+   "library": "pdklib",
+   "limits": {},
+   "netlist_parameter_map": {
+    "ad": "ad",
+    "as": "as",
+    "l": "l",
+    "m": "m",
+    "nf": "nf",
+    "nrd": "nrd",
+    "nrs": "nrs",
+    "pd": "pd",
+    "ps": "ps",
+    "sa": "sa",
+    "sb": "sb",
+    "sca": "sca",
+    "scb": "scb",
+    "scc": "scc",
+    "sd": "sd",
+    "total_w": "w"
+   },
+   "parameter_map": {
+    "ad": "ad",
+    "as": "as",
+    "l": "l",
+    "m": "simM",
+    "nf": "fingers",
+    "nrd": "nrd",
+    "nrs": "nrs",
+    "pd": "pd",
+    "ps": "ps",
+    "sa": "sa",
+    "sb": "sb",
+    "sca": "sca",
+    "scb": "scb",
+    "scc": "scc",
+    "sd": "sd",
+    "total_w": "wf",
+    "w": "w"
+   },
+   "terminals": {
+    "b": "B",
+    "d": "D",
+    "g": "G",
+    "s": "S"
+   },
+   "view": "symbol"
+  },
+  "pmos": {
+   "cell": "pmos_core",
+   "library": "pdklib",
+   "limits": {},
+   "netlist_parameter_map": {
+    "l": "lr",
+    "m": "m",
+    "mismatchflag": "mismatchflag",
+    "nf": "nr",
+    "sigma": "sigma",
+    "w": "wr"
+   },
+   "parameter_map": {
+    "l": "lr",
+    "lr": "lr",
+    "m": "m",
+    "mismatchflag": "mismatchflag",
+    "nf": "nr",
+    "nr": "nr",
+    "sigma": "sigma",
+    "total_w": "totalW",
+    "w": "wr",
+    "wr": "wr"
+   },
+   "terminals": {
+    "b": "B",
+    "d": "D",
+    "g": "G",
+    "s": "S"
+   },
+   "view": "symbol"
+  },
+  "res": {
+   "cell": "poly_res",
+   "library": "pdklib",
+   "limits": {},
+   "netlist_parameter_map": {
+    "l": "l",
+    "m": "m",
+    "mismatchflag": "mismatchflag",
+    "w": "w"
+   },
+   "parameter_map": {
+    "l": "l",
+    "m": "m",
+    "mismatchflag": "mismatchflag",
+    "r": "r",
+    "w": "w"
+   },
+   "terminals": {
+    "b": "BULK",
+    "n": "MINUS",
+    "p": "PLUS"
+   },
+   "view": "symbol"
+  }
+ },
+ "schema": "vco.binding.v1"
+}

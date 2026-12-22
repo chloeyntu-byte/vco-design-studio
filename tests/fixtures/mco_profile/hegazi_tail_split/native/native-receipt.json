@@ -1,0 +1,33 @@
+{
+ "hierarchy": {
+  "ACTIVE": "HZ_SPLIT_ACTIVE",
+  "BIAS": "HZ_SPLIT_BIAS",
+  "CTB0_AUX": "HZ_SPLIT_CTB0_AUX",
+  "CTB0_MAIN": "HZ_SPLIT_CTB0_MAIN",
+  "CTB1_AUX": "HZ_SPLIT_CTB1_AUX",
+  "CTB1_MAIN": "HZ_SPLIT_CTB1_MAIN",
+  "CTB2_AUX": "HZ_SPLIT_CTB2_AUX",
+  "CTB2_MAIN": "HZ_SPLIT_CTB2_MAIN",
+  "CTB3_AUX": "HZ_SPLIT_CTB3_AUX",
+  "CTB3_MAIN": "HZ_SPLIT_CTB3_MAIN",
+  "CT_AUX": "HZ_SPLIT_CT_AUX",
+  "CT_MAIN": "HZ_SPLIT_CT_MAIN",
+  "DECAP": "HZ_SPLIT_DECAP",
+  "GM": "HZ_SPLIT_GM",
+  "IND_TAIL": "HZ_SPLIT_IND_TAIL",
+  "IND_TANK": "HZ_SPLIT_IND_TANK",
+  "INV": "HZ_SPLIT_INV",
+  "INV_X2": "HZ_SPLIT_INV_X2",
+  "INV_X4": "HZ_SPLIT_INV_X4",
+  "INV_X8": "HZ_SPLIT_INV_X8",
+  "PASSIVE": "HZ_SPLIT_PASSIVE",
+  "VCO_R3_Hegazi_tail": "HZ_SPLIT"
+ },
+ "hierarchy_mode": "split",
+ "schema": "vco.native.v2",
+ "status": "verified",
+ "target": {
+  "cell": "HZ_SPLIT",
+  "library": "PILOT_LIB"
+ }
+}

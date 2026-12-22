@@ -48,3 +48,39 @@ session's CIW to reload the regenerated cellviews it holds (read-only, unmodifie
 build wrote, not a hand-made view of a regenerated cell) and redraw its windows. It reloads nothing in a session whose
 library of that name is another physical library (another workspace). The
 Studio log and the command line (on stderr) name the command after a build that replaced cells.
+
+## MCO variable profile
+
+Every native export also writes `mco-variables.json` (schema `ds.mco_variables.v1`, `vco_studio/mco_profile.py`) next
+to `native-receipt.json` and records it in the receipt as `mco_variables` (path, digest, design directory, counts). A
+testbench generator reads it to give the MCO optimizer of the Maestro view its variables, links and corners. Regenerate
+it from an existing export directory, optionally with the task spec and the adopted code table:
+
+    ./launch mco-variables native-out --spec task.json --lut delivery/lut.json
+
+The profile is derived from the export's own data, with no per-family rules: the packaged graph (hierarchy, roles,
+values, bank bit cells, registers), `names.json` (paths, net pairs, split/flat path aliases), the receipt (OA cell
+names, library, cell), the binding (CDF names from `parameter_map`, `limits`, `fabrication.grid`, derived CDF fields)
+and the project (VDC, per-code bias table, structure recipe).
+
+- `variables`: one entry per tuned instance parameter (path below the DUT instance, OA cell and instance, master,
+  CDF name, value, min / max / step, unit, `link_group` and `link_ratio`, `effects` among pn / f0 / power /
+  loop_gain, `role`, the `derived` CDF fields the PDK callback recomputes from it). Tuned: core and bias MOS (w, nf,
+  l), fixed and bias capacitors, the unit capacitor, switch (w, nf) and bias resistor (w) of every bit of every bank,
+  plus VDC as a design variable when it is a plain value (a per-code bias table makes it an expression of the code:
+  skipped).
+- Links: P/N mirror devices (same cell, same device and values, nodes swapped by the net pairs) and the same device of
+  every bit of a bank register share a group. Each member's min / max / step is the base member's times its ratio to
+  the base value, so every member has the same number of steps. Ratios that are not integers on a gridded parameter
+  make the group continuous (no step, warning).
+- Range: the current value x [0.5, 2], clipped to the limits of every member (binding limits, CDF probe limits,
+  fabrication grid ranges), anchored on the current value with the PDK grid step (MOM finger counts even).
+- `registers`: bits, code variable, active level (from the circuit: switch type and inverters between the bit pin and
+  the gate; the declared level otherwise), the codes with every capacitor on / off, the center code 2^(N-1), the
+  follower registers and the main code's LUT when a `vco.lut.v1` table is available.
+- `spec`: band ends, power limit, PN targets and the FoM targets computed from them at the band center and the power
+  limit; null with the reason when no spec is found (`task.json` / `spec.json` above the export, or `--spec`).
+- `skipped`: inductor / transformer cells, cells instantiated more than once (switch drivers, DECAP), supply
+  decoupling capacitors, bank driver logic, kept parameters, each with its reason.
+
+A missing input gives a warning; the export itself never fails because of the profile.

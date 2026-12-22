@@ -1,0 +1,865 @@
+{
+ "cells": [
+  {
+   "graph": "VCO_R3_Hegazi_tail",
+   "suffix": ""
+  },
+  {
+   "graph": null,
+   "suffix": "ACTIVE"
+  },
+  {
+   "graph": "CT_R3_main",
+   "suffix": "CT_MAIN"
+  },
+  {
+   "graph": "CT_R3B0_main",
+   "suffix": "CTB0_MAIN"
+  },
+  {
+   "graph": "inv",
+   "suffix": "INV"
+  },
+  {
+   "graph": "CT_R3B1_main",
+   "suffix": "CTB1_MAIN"
+  },
+  {
+   "graph": "inv_x2",
+   "suffix": "INV_X2"
+  },
+  {
+   "graph": "CT_R3B2_main",
+   "suffix": "CTB2_MAIN"
+  },
+  {
+   "graph": "inv_x4",
+   "suffix": "INV_X4"
+  },
+  {
+   "graph": "CT_R3B3_main",
+   "suffix": "CTB3_MAIN"
+  },
+  {
+   "graph": "inv_x8",
+   "suffix": "INV_X8"
+  },
+  {
+   "graph": null,
+   "suffix": "GM"
+  },
+  {
+   "graph": null,
+   "suffix": "BIAS"
+  },
+  {
+   "graph": "CT_R3_aux",
+   "suffix": "CT_AUX"
+  },
+  {
+   "graph": "CT_R3B0_aux",
+   "suffix": "CTB0_AUX"
+  },
+  {
+   "graph": "CT_R3B1_aux",
+   "suffix": "CTB1_AUX"
+  },
+  {
+   "graph": "CT_R3B2_aux",
+   "suffix": "CTB2_AUX"
+  },
+  {
+   "graph": "CT_R3B3_aux",
+   "suffix": "CTB3_AUX"
+  },
+  {
+   "graph": "DECAP",
+   "suffix": "DECAP"
+  },
+  {
+   "graph": null,
+   "suffix": "PASSIVE"
+  },
+  {
+   "graph": null,
+   "suffix": "IND_TANK"
+  },
+  {
+   "graph": null,
+   "suffix": "IND_TAIL"
+  }
+ ],
+ "family": "hegazi",
+ "hierarchy": "split",
+ "naming": "v2",
+ "nets": [
+  {
+   "aliases": [],
+   "class": "tank",
+   "name": "OUTN",
+   "path": "",
+   "semantic": "out_n"
+  },
+  {
+   "aliases": [],
+   "class": "tank",
+   "name": "OUTP",
+   "path": "",
+   "semantic": "out_p"
+  },
+  {
+   "aliases": [
+    "main_B3"
+   ],
+   "class": "ctrl",
+   "name": "MAIN_B3",
+   "path": "",
+   "semantic": "main_b3"
+  },
+  {
+   "aliases": [
+    "main_B2"
+   ],
+   "class": "ctrl",
+   "name": "MAIN_B2",
+   "path": "",
+   "semantic": "main_b2"
+  },
+  {
+   "aliases": [
+    "main_B1"
+   ],
+   "class": "ctrl",
+   "name": "MAIN_B1",
+   "path": "",
+   "semantic": "main_b1"
+  },
+  {
+   "aliases": [
+    "main_B0"
+   ],
+   "class": "ctrl",
+   "name": "MAIN_B0",
+   "path": "",
+   "semantic": "main_b0"
+  },
+  {
+   "aliases": [
+    "aux_B3"
+   ],
+   "class": "ctrl",
+   "name": "AUX_B3",
+   "path": "",
+   "semantic": "aux_b3"
+  },
+  {
+   "aliases": [
+    "aux_B2"
+   ],
+   "class": "ctrl",
+   "name": "AUX_B2",
+   "path": "",
+   "semantic": "aux_b2"
+  },
+  {
+   "aliases": [
+    "aux_B1"
+   ],
+   "class": "ctrl",
+   "name": "AUX_B1",
+   "path": "",
+   "semantic": "aux_b1"
+  },
+  {
+   "aliases": [
+    "aux_B0"
+   ],
+   "class": "ctrl",
+   "name": "AUX_B0",
+   "path": "",
+   "semantic": "aux_b0"
+  },
+  {
+   "aliases": [],
+   "class": "bias",
+   "name": "VDC",
+   "path": "",
+   "semantic": "bias_input"
+  },
+  {
+   "aliases": [],
+   "class": "dc",
+   "dc_terminals": [
+    "PORT:VDD",
+    "BB_Passive_TOP_L_TANK_CT"
+   ],
+   "name": "VDD",
+   "path": "",
+   "semantic": "supply"
+  },
+  {
+   "aliases": [],
+   "class": "dc",
+   "dc_terminals": [
+    "PORT:VSS",
+    "Active_TOP/ISRC/MB.S",
+    "BB_Passive_TOP_L_TANK_GND",
+    "BB_Passive_TOP_L_TAIL_GND"
+   ],
+   "name": "VSS",
+   "path": "",
+   "semantic": "ground_rail"
+  },
+  {
+   "aliases": [],
+   "class": "tank",
+   "name": "OUTN__B0",
+   "path": "",
+   "semantic": "out_n"
+  },
+  {
+   "aliases": [],
+   "class": "tank",
+   "name": "OUTN__B1",
+   "path": "",
+   "semantic": "out_n"
+  },
+  {
+   "aliases": [],
+   "class": "tank",
+   "name": "OUTN__B2",
+   "path": "",
+   "semantic": "out_n"
+  },
+  {
+   "aliases": [],
+   "class": "tank",
+   "name": "OUTN__B3",
+   "path": "",
+   "semantic": "out_n"
+  },
+  {
+   "aliases": [],
+   "class": "tank",
+   "name": "OUTN__C0",
+   "path": "",
+   "semantic": "out_n"
+  },
+  {
+   "aliases": [],
+   "class": "tank",
+   "name": "OUTP__B0",
+   "path": "",
+   "semantic": "out_p"
+  },
+  {
+   "aliases": [],
+   "class": "tank",
+   "name": "OUTP__B1",
+   "path": "",
+   "semantic": "out_p"
+  },
+  {
+   "aliases": [],
+   "class": "tank",
+   "name": "OUTP__B2",
+   "path": "",
+   "semantic": "out_p"
+  },
+  {
+   "aliases": [],
+   "class": "tank",
+   "name": "OUTP__B3",
+   "path": "",
+   "semantic": "out_p"
+  },
+  {
+   "aliases": [],
+   "class": "tank",
+   "name": "OUTP__C0",
+   "path": "",
+   "semantic": "out_p"
+  },
+  {
+   "aliases": [],
+   "class": "dc",
+   "dc_terminals": [
+    "BB_Passive_TOP_L_TAIL_P"
+   ],
+   "name": "SN__AUX",
+   "path": "",
+   "semantic": "gm_source_n"
+  },
+  {
+   "aliases": [],
+   "class": "dc",
+   "dc_terminals": [
+    "Active_TOP/GM/MN1.S",
+    "Active_TOP/GM/MN2.S"
+   ],
+   "name": "SN__GM",
+   "path": "",
+   "semantic": "gm_source_n"
+  },
+  {
+   "aliases": [],
+   "class": "dc",
+   "dc_terminals": [
+    "Active_TOP/ISRC/MB.D",
+    "BB_Passive_TOP_L_TAIL_N"
+   ],
+   "name": "TAIL__ISRC",
+   "path": "",
+   "semantic": "tail_node"
+  },
+  {
+   "aliases": [],
+   "class": "tank",
+   "name": "OUTN__OUT",
+   "path": "",
+   "semantic": "out_n"
+  },
+  {
+   "aliases": [],
+   "class": "tank",
+   "name": "OUTP__OUT",
+   "path": "",
+   "semantic": "out_p"
+  }
+ ],
+ "pairs": [
+  [
+   "OUTP",
+   "OUTN"
+  ],
+  [
+   "DP",
+   "DN"
+  ],
+  [
+   "BOT_P",
+   "BOT_N"
+  ]
+ ],
+ "path_aliases": [
+  {
+   "flat": "CT_MAIN",
+   "split": "Active_TOP/CT_MAIN"
+  },
+  {
+   "flat": "CT_MAIN/IB0",
+   "split": "Active_TOP/CT_MAIN/IB0"
+  },
+  {
+   "flat": "CT_MAIN/IB0/MSW",
+   "split": "Active_TOP/CT_MAIN/IB0/MSW"
+  },
+  {
+   "flat": "CT_MAIN/IB0/RBN",
+   "split": "Active_TOP/CT_MAIN/IB0/RBN"
+  },
+  {
+   "flat": "CT_MAIN/IB0/RBP",
+   "split": "Active_TOP/CT_MAIN/IB0/RBP"
+  },
+  {
+   "flat": "CT_MAIN/IB0/INV",
+   "split": "Active_TOP/CT_MAIN/IB0/INV"
+  },
+  {
+   "flat": "CT_MAIN/IB0/INV/MP",
+   "split": "Active_TOP/CT_MAIN/IB0/INV/MP"
+  },
+  {
+   "flat": "CT_MAIN/IB0/INV/MN",
+   "split": "Active_TOP/CT_MAIN/IB0/INV/MN"
+  },
+  {
+   "flat": "CT_MAIN/IB0/CN",
+   "split": "Active_TOP/CT_MAIN/IB0/CN"
+  },
+  {
+   "flat": "CT_MAIN/IB0/CP",
+   "split": "Active_TOP/CT_MAIN/IB0/CP"
+  },
+  {
+   "flat": "CT_MAIN/IB1",
+   "split": "Active_TOP/CT_MAIN/IB1"
+  },
+  {
+   "flat": "CT_MAIN/IB1/MSW",
+   "split": "Active_TOP/CT_MAIN/IB1/MSW"
+  },
+  {
+   "flat": "CT_MAIN/IB1/RBN",
+   "split": "Active_TOP/CT_MAIN/IB1/RBN"
+  },
+  {
+   "flat": "CT_MAIN/IB1/RBP",
+   "split": "Active_TOP/CT_MAIN/IB1/RBP"
+  },
+  {
+   "flat": "CT_MAIN/IB1/INV",
+   "split": "Active_TOP/CT_MAIN/IB1/INV"
+  },
+  {
+   "flat": "CT_MAIN/IB1/INV/MP",
+   "split": "Active_TOP/CT_MAIN/IB1/INV/MP"
+  },
+  {
+   "flat": "CT_MAIN/IB1/INV/MN",
+   "split": "Active_TOP/CT_MAIN/IB1/INV/MN"
+  },
+  {
+   "flat": "CT_MAIN/IB1/CN",
+   "split": "Active_TOP/CT_MAIN/IB1/CN"
+  },
+  {
+   "flat": "CT_MAIN/IB1/CP",
+   "split": "Active_TOP/CT_MAIN/IB1/CP"
+  },
+  {
+   "flat": "CT_MAIN/IB2",
+   "split": "Active_TOP/CT_MAIN/IB2"
+  },
+  {
+   "flat": "CT_MAIN/IB2/MSW",
+   "split": "Active_TOP/CT_MAIN/IB2/MSW"
+  },
+  {
+   "flat": "CT_MAIN/IB2/RBN",
+   "split": "Active_TOP/CT_MAIN/IB2/RBN"
+  },
+  {
+   "flat": "CT_MAIN/IB2/RBP",
+   "split": "Active_TOP/CT_MAIN/IB2/RBP"
+  },
+  {
+   "flat": "CT_MAIN/IB2/INV",
+   "split": "Active_TOP/CT_MAIN/IB2/INV"
+  },
+  {
+   "flat": "CT_MAIN/IB2/INV/MP",
+   "split": "Active_TOP/CT_MAIN/IB2/INV/MP"
+  },
+  {
+   "flat": "CT_MAIN/IB2/INV/MN",
+   "split": "Active_TOP/CT_MAIN/IB2/INV/MN"
+  },
+  {
+   "flat": "CT_MAIN/IB2/CN",
+   "split": "Active_TOP/CT_MAIN/IB2/CN"
+  },
+  {
+   "flat": "CT_MAIN/IB2/CP",
+   "split": "Active_TOP/CT_MAIN/IB2/CP"
+  },
+  {
+   "flat": "CT_MAIN/IB3",
+   "split": "Active_TOP/CT_MAIN/IB3"
+  },
+  {
+   "flat": "CT_MAIN/IB3/MSW",
+   "split": "Active_TOP/CT_MAIN/IB3/MSW"
+  },
+  {
+   "flat": "CT_MAIN/IB3/RBN",
+   "split": "Active_TOP/CT_MAIN/IB3/RBN"
+  },
+  {
+   "flat": "CT_MAIN/IB3/RBP",
+   "split": "Active_TOP/CT_MAIN/IB3/RBP"
+  },
+  {
+   "flat": "CT_MAIN/IB3/INV",
+   "split": "Active_TOP/CT_MAIN/IB3/INV"
+  },
+  {
+   "flat": "CT_MAIN/IB3/INV/MP",
+   "split": "Active_TOP/CT_MAIN/IB3/INV/MP"
+  },
+  {
+   "flat": "CT_MAIN/IB3/INV/MN",
+   "split": "Active_TOP/CT_MAIN/IB3/INV/MN"
+  },
+  {
+   "flat": "CT_MAIN/IB3/CN",
+   "split": "Active_TOP/CT_MAIN/IB3/CN"
+  },
+  {
+   "flat": "CT_MAIN/IB3/CP",
+   "split": "Active_TOP/CT_MAIN/IB3/CP"
+  },
+  {
+   "flat": "C0",
+   "split": "Active_TOP/C0"
+  },
+  {
+   "flat": "GM",
+   "split": "Active_TOP/GM"
+  },
+  {
+   "flat": "GM/MN1",
+   "split": "Active_TOP/GM/MN1"
+  },
+  {
+   "flat": "GM/MN2",
+   "split": "Active_TOP/GM/MN2"
+  },
+  {
+   "flat": "ISRC",
+   "split": "Active_TOP/ISRC"
+  },
+  {
+   "flat": "ISRC/MB",
+   "split": "Active_TOP/ISRC/MB"
+  },
+  {
+   "flat": "ISRC/CB",
+   "split": "Active_TOP/ISRC/CB"
+  },
+  {
+   "flat": "CT_AUX",
+   "split": "Active_TOP/CT_AUX"
+  },
+  {
+   "flat": "CT_AUX/IB0",
+   "split": "Active_TOP/CT_AUX/IB0"
+  },
+  {
+   "flat": "CT_AUX/IB0/MSW",
+   "split": "Active_TOP/CT_AUX/IB0/MSW"
+  },
+  {
+   "flat": "CT_AUX/IB0/RBP",
+   "split": "Active_TOP/CT_AUX/IB0/RBP"
+  },
+  {
+   "flat": "CT_AUX/IB0/INV",
+   "split": "Active_TOP/CT_AUX/IB0/INV"
+  },
+  {
+   "flat": "CT_AUX/IB0/INV/MP",
+   "split": "Active_TOP/CT_AUX/IB0/INV/MP"
+  },
+  {
+   "flat": "CT_AUX/IB0/INV/MN",
+   "split": "Active_TOP/CT_AUX/IB0/INV/MN"
+  },
+  {
+   "flat": "CT_AUX/IB0/CP",
+   "split": "Active_TOP/CT_AUX/IB0/CP"
+  },
+  {
+   "flat": "CT_AUX/IB1",
+   "split": "Active_TOP/CT_AUX/IB1"
+  },
+  {
+   "flat": "CT_AUX/IB1/MSW",
+   "split": "Active_TOP/CT_AUX/IB1/MSW"
+  },
+  {
+   "flat": "CT_AUX/IB1/RBP",
+   "split": "Active_TOP/CT_AUX/IB1/RBP"
+  },
+  {
+   "flat": "CT_AUX/IB1/INV",
+   "split": "Active_TOP/CT_AUX/IB1/INV"
+  },
+  {
+   "flat": "CT_AUX/IB1/INV/MP",
+   "split": "Active_TOP/CT_AUX/IB1/INV/MP"
+  },
+  {
+   "flat": "CT_AUX/IB1/INV/MN",
+   "split": "Active_TOP/CT_AUX/IB1/INV/MN"
+  },
+  {
+   "flat": "CT_AUX/IB1/CP",
+   "split": "Active_TOP/CT_AUX/IB1/CP"
+  },
+  {
+   "flat": "CT_AUX/IB2",
+   "split": "Active_TOP/CT_AUX/IB2"
+  },
+  {
+   "flat": "CT_AUX/IB2/MSW",
+   "split": "Active_TOP/CT_AUX/IB2/MSW"
+  },
+  {
+   "flat": "CT_AUX/IB2/RBP",
+   "split": "Active_TOP/CT_AUX/IB2/RBP"
+  },
+  {
+   "flat": "CT_AUX/IB2/INV",
+   "split": "Active_TOP/CT_AUX/IB2/INV"
+  },
+  {
+   "flat": "CT_AUX/IB2/INV/MP",
+   "split": "Active_TOP/CT_AUX/IB2/INV/MP"
+  },
+  {
+   "flat": "CT_AUX/IB2/INV/MN",
+   "split": "Active_TOP/CT_AUX/IB2/INV/MN"
+  },
+  {
+   "flat": "CT_AUX/IB2/CP",
+   "split": "Active_TOP/CT_AUX/IB2/CP"
+  },
+  {
+   "flat": "CT_AUX/IB3",
+   "split": "Active_TOP/CT_AUX/IB3"
+  },
+  {
+   "flat": "CT_AUX/IB3/MSW",
+   "split": "Active_TOP/CT_AUX/IB3/MSW"
+  },
+  {
+   "flat": "CT_AUX/IB3/RBP",
+   "split": "Active_TOP/CT_AUX/IB3/RBP"
+  },
+  {
+   "flat": "CT_AUX/IB3/INV",
+   "split": "Active_TOP/CT_AUX/IB3/INV"
+  },
+  {
+   "flat": "CT_AUX/IB3/INV/MP",
+   "split": "Active_TOP/CT_AUX/IB3/INV/MP"
+  },
+  {
+   "flat": "CT_AUX/IB3/INV/MN",
+   "split": "Active_TOP/CT_AUX/IB3/INV/MN"
+  },
+  {
+   "flat": "CT_AUX/IB3/CP",
+   "split": "Active_TOP/CT_AUX/IB3/CP"
+  },
+  {
+   "flat": "DECAP",
+   "split": "Active_TOP/DECAP"
+  },
+  {
+   "flat": "DECAP/C0",
+   "split": "Active_TOP/DECAP/C0"
+  },
+  {
+   "flat": "DECAP/C1",
+   "split": "Active_TOP/DECAP/C1"
+  },
+  {
+   "flat": "DECAP/C2",
+   "split": "Active_TOP/DECAP/C2"
+  },
+  {
+   "flat": "DECAP/C3",
+   "split": "Active_TOP/DECAP/C3"
+  },
+  {
+   "flat": "DECAP/C4",
+   "split": "Active_TOP/DECAP/C4"
+  },
+  {
+   "flat": "DECAP_1",
+   "split": "Active_TOP/DECAP_1"
+  },
+  {
+   "flat": "DECAP_1/C0",
+   "split": "Active_TOP/DECAP_1/C0"
+  },
+  {
+   "flat": "DECAP_1/C1",
+   "split": "Active_TOP/DECAP_1/C1"
+  },
+  {
+   "flat": "DECAP_1/C2",
+   "split": "Active_TOP/DECAP_1/C2"
+  },
+  {
+   "flat": "DECAP_1/C3",
+   "split": "Active_TOP/DECAP_1/C3"
+  },
+  {
+   "flat": "DECAP_1/C4",
+   "split": "Active_TOP/DECAP_1/C4"
+  },
+  {
+   "flat": "DECAP_2",
+   "split": "Active_TOP/DECAP_2"
+  },
+  {
+   "flat": "DECAP_2/C0",
+   "split": "Active_TOP/DECAP_2/C0"
+  },
+  {
+   "flat": "DECAP_2/C1",
+   "split": "Active_TOP/DECAP_2/C1"
+  },
+  {
+   "flat": "DECAP_2/C2",
+   "split": "Active_TOP/DECAP_2/C2"
+  },
+  {
+   "flat": "DECAP_2/C3",
+   "split": "Active_TOP/DECAP_2/C3"
+  },
+  {
+   "flat": "DECAP_2/C4",
+   "split": "Active_TOP/DECAP_2/C4"
+  },
+  {
+   "flat": "DECAP_3",
+   "split": "Active_TOP/DECAP_3"
+  },
+  {
+   "flat": "DECAP_3/C0",
+   "split": "Active_TOP/DECAP_3/C0"
+  },
+  {
+   "flat": "DECAP_3/C1",
+   "split": "Active_TOP/DECAP_3/C1"
+  },
+  {
+   "flat": "DECAP_3/C2",
+   "split": "Active_TOP/DECAP_3/C2"
+  },
+  {
+   "flat": "DECAP_3/C3",
+   "split": "Active_TOP/DECAP_3/C3"
+  },
+  {
+   "flat": "DECAP_3/C4",
+   "split": "Active_TOP/DECAP_3/C4"
+  },
+  {
+   "flat": "L_TANK",
+   "split": "Passive_TOP/L_TANK"
+  },
+  {
+   "flat": "L_TANK/RSLDA",
+   "split": "Passive_TOP/L_TANK/RSLDA"
+  },
+  {
+   "flat": "L_TANK/LDA",
+   "split": "Passive_TOP/L_TANK/LDA"
+  },
+  {
+   "flat": "L_TANK/RPLDA",
+   "split": "Passive_TOP/L_TANK/RPLDA"
+  },
+  {
+   "flat": "L_TANK/RSLDB",
+   "split": "Passive_TOP/L_TANK/RSLDB"
+  },
+  {
+   "flat": "L_TANK/LDB",
+   "split": "Passive_TOP/L_TANK/LDB"
+  },
+  {
+   "flat": "L_TANK/RPLDB",
+   "split": "Passive_TOP/L_TANK/RPLDB"
+  },
+  {
+   "flat": "L_TANK/KDADB",
+   "split": "Passive_TOP/L_TANK/KDADB"
+  },
+  {
+   "flat": "L_TAIL",
+   "split": "Passive_TOP/L_TAIL"
+  },
+  {
+   "flat": "L_TAIL/RSLT",
+   "split": "Passive_TOP/L_TAIL/RSLT"
+  },
+  {
+   "flat": "L_TAIL/LT",
+   "split": "Passive_TOP/L_TAIL/LT"
+  },
+  {
+   "flat": "L_TAIL/RPLT",
+   "split": "Passive_TOP/L_TAIL/RPLT"
+  }
+ ],
+ "ports": [
+  {
+   "class": "tank",
+   "dir": "output",
+   "name": "OUTN",
+   "semantic": "out_n"
+  },
+  {
+   "class": "tank",
+   "dir": "output",
+   "name": "OUTP",
+   "semantic": "out_p"
+  },
+  {
+   "class": "ctrl",
+   "dir": "input",
+   "name": "MAIN_B3",
+   "semantic": "main_b3"
+  },
+  {
+   "class": "ctrl",
+   "dir": "input",
+   "name": "MAIN_B2",
+   "semantic": "main_b2"
+  },
+  {
+   "class": "ctrl",
+   "dir": "input",
+   "name": "MAIN_B1",
+   "semantic": "main_b1"
+  },
+  {
+   "class": "ctrl",
+   "dir": "input",
+   "name": "MAIN_B0",
+   "semantic": "main_b0"
+  },
+  {
+   "class": "ctrl",
+   "dir": "input",
+   "name": "AUX_B3",
+   "semantic": "aux_b3"
+  },
+  {
+   "class": "ctrl",
+   "dir": "input",
+   "name": "AUX_B2",
+   "semantic": "aux_b2"
+  },
+  {
+   "class": "ctrl",
+   "dir": "input",
+   "name": "AUX_B1",
+   "semantic": "aux_b1"
+  },
+  {
+   "class": "ctrl",
+   "dir": "input",
+   "name": "AUX_B0",
+   "semantic": "aux_b0"
+  },
+  {
+   "class": "bias",
+   "dir": "input",
+   "name": "VDC",
+   "semantic": "bias_input"
+  },
+  {
+   "class": "dc",
+   "dir": "inout",
+   "name": "VDD",
+   "semantic": "supply"
+  },
+  {
+   "class": "dc",
+   "dir": "inout",
+   "name": "VSS",
+   "semantic": "ground_rail"
+  }
+ ],
+ "schema": "vco.names.v2",
+ "top": "HZ_SPLIT",
+ "variant": "tail"
+}

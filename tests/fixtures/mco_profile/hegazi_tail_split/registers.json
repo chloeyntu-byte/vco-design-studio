@@ -1,0 +1,30 @@
+[
+ {
+  "active_level": "low",
+  "bits": 4,
+  "controllable": true,
+  "default": 8,
+  "name": "main",
+  "pins_msb_first": [
+   "MAIN_B3",
+   "MAIN_B2",
+   "MAIN_B1",
+   "MAIN_B0"
+  ],
+  "role": "main_tuning"
+ },
+ {
+  "active_level": "low",
+  "bits": 4,
+  "controllable": true,
+  "default": 8,
+  "name": "aux",
+  "pins_msb_first": [
+   "AUX_B3",
+   "AUX_B2",
+   "AUX_B1",
+   "AUX_B0"
+  ],
+  "role": "second_harmonic_tuning"
+ }
+]

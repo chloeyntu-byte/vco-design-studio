@@ -2368,8 +2368,15 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
         if project.get('cdf_parameter_overrides'):
             # the PDK values the preflight adopted: the project of the resolved design carries them
             res['cdf_parameter_overrides'] = project['cdf_parameter_overrides']
-    if isinstance(res, dict) and (adjusted is not None or preflight_notes or preflight_info):
-        write_json(Path(output_dir) / 'native-receipt.json', res)
+    if isinstance(res, dict) and res.get('status') != 'failed':
+        # MCO variable profile next to the receipt (docs/NATIVE.md "MCO variable profile"); never blocks the export
+        from . import mco_profile
+        mco_profile.attach(res, output_dir, generated, binding=binding)
+    receipt_file = Path(output_dir) / 'native-receipt.json'
+    if isinstance(res, dict) and (adjusted is not None or preflight_notes or preflight_info
+                                  or (res.get('mco_variables') and res.get('status') == 'verified')):
+        from .common import write_json
+        write_json(receipt_file, res)
     return res
 
 

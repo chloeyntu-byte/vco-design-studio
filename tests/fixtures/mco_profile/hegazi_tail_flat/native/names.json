@@ -1,0 +1,332 @@
+{
+ "cells": [
+  {
+   "graph": "VCO_R3_Hegazi_tail",
+   "suffix": ""
+  },
+  {
+   "graph": null,
+   "suffix": "IND_TANK"
+  },
+  {
+   "graph": "CT_R3_main",
+   "suffix": "CT_MAIN"
+  },
+  {
+   "graph": "CT_R3B0_main",
+   "suffix": "CTB0_MAIN"
+  },
+  {
+   "graph": "inv",
+   "suffix": "INV"
+  },
+  {
+   "graph": "CT_R3B1_main",
+   "suffix": "CTB1_MAIN"
+  },
+  {
+   "graph": "inv_x2",
+   "suffix": "INV_X2"
+  },
+  {
+   "graph": "CT_R3B2_main",
+   "suffix": "CTB2_MAIN"
+  },
+  {
+   "graph": "inv_x4",
+   "suffix": "INV_X4"
+  },
+  {
+   "graph": "CT_R3B3_main",
+   "suffix": "CTB3_MAIN"
+  },
+  {
+   "graph": "inv_x8",
+   "suffix": "INV_X8"
+  },
+  {
+   "graph": null,
+   "suffix": "GM"
+  },
+  {
+   "graph": null,
+   "suffix": "IND_TAIL"
+  },
+  {
+   "graph": null,
+   "suffix": "BIAS"
+  },
+  {
+   "graph": "CT_R3_aux",
+   "suffix": "CT_AUX"
+  },
+  {
+   "graph": "CT_R3B0_aux",
+   "suffix": "CTB0_AUX"
+  },
+  {
+   "graph": "CT_R3B1_aux",
+   "suffix": "CTB1_AUX"
+  },
+  {
+   "graph": "CT_R3B2_aux",
+   "suffix": "CTB2_AUX"
+  },
+  {
+   "graph": "CT_R3B3_aux",
+   "suffix": "CTB3_AUX"
+  }
+ ],
+ "family": "hegazi",
+ "hierarchy": "flat",
+ "naming": "v2",
+ "nets": [
+  {
+   "aliases": [],
+   "class": "tank",
+   "name": "OUTN",
+   "path": "",
+   "semantic": "out_n"
+  },
+  {
+   "aliases": [],
+   "class": "tank",
+   "name": "OUTP",
+   "path": "",
+   "semantic": "out_p"
+  },
+  {
+   "aliases": [
+    "MAIN_B3",
+    "main_B3"
+   ],
+   "class": "ctrl",
+   "name": "MAIN<3>",
+   "path": "",
+   "semantic": "main_b3"
+  },
+  {
+   "aliases": [
+    "MAIN_B2",
+    "main_B2"
+   ],
+   "class": "ctrl",
+   "name": "MAIN<2>",
+   "path": "",
+   "semantic": "main_b2"
+  },
+  {
+   "aliases": [
+    "MAIN_B1",
+    "main_B1"
+   ],
+   "class": "ctrl",
+   "name": "MAIN<1>",
+   "path": "",
+   "semantic": "main_b1"
+  },
+  {
+   "aliases": [
+    "MAIN_B0",
+    "main_B0"
+   ],
+   "class": "ctrl",
+   "name": "MAIN<0>",
+   "path": "",
+   "semantic": "main_b0"
+  },
+  {
+   "aliases": [
+    "AUX_B3",
+    "aux_B3"
+   ],
+   "class": "ctrl",
+   "name": "AUX<3>",
+   "path": "",
+   "semantic": "aux_b3"
+  },
+  {
+   "aliases": [
+    "AUX_B2",
+    "aux_B2"
+   ],
+   "class": "ctrl",
+   "name": "AUX<2>",
+   "path": "",
+   "semantic": "aux_b2"
+  },
+  {
+   "aliases": [
+    "AUX_B1",
+    "aux_B1"
+   ],
+   "class": "ctrl",
+   "name": "AUX<1>",
+   "path": "",
+   "semantic": "aux_b1"
+  },
+  {
+   "aliases": [
+    "AUX_B0",
+    "aux_B0"
+   ],
+   "class": "ctrl",
+   "name": "AUX<0>",
+   "path": "",
+   "semantic": "aux_b0"
+  },
+  {
+   "aliases": [],
+   "class": "bias",
+   "name": "VDC",
+   "path": "",
+   "semantic": "bias_input"
+  },
+  {
+   "aliases": [],
+   "class": "dc",
+   "dc_terminals": [
+    "PORT:VDD",
+    "BB_L_TANK_CT"
+   ],
+   "name": "VDD",
+   "path": "",
+   "semantic": "supply"
+  },
+  {
+   "aliases": [],
+   "class": "dc",
+   "dc_terminals": [
+    "PORT:VSS",
+    "ISRC/MB.S"
+   ],
+   "name": "VSS",
+   "path": "",
+   "semantic": "ground_rail"
+  },
+  {
+   "aliases": [
+    "S"
+   ],
+   "class": "dc",
+   "dc_terminals": [
+    "GM/MN1.S",
+    "GM/MN2.S",
+    "BB_L_TAIL_P"
+   ],
+   "name": "SN",
+   "path": "",
+   "semantic": "gm_source_n"
+  },
+  {
+   "aliases": [
+    "BIAS"
+   ],
+   "class": "dc",
+   "dc_terminals": [
+    "BB_L_TAIL_N",
+    "ISRC/MB.D"
+   ],
+   "name": "TAIL",
+   "path": "",
+   "semantic": "tail_node"
+  }
+ ],
+ "pairs": [
+  [
+   "OUTP",
+   "OUTN"
+  ],
+  [
+   "DP",
+   "DN"
+  ],
+  [
+   "BOT_P",
+   "BOT_N"
+  ]
+ ],
+ "ports": [
+  {
+   "class": "tank",
+   "dir": "output",
+   "name": "OUTN",
+   "semantic": "out_n"
+  },
+  {
+   "class": "tank",
+   "dir": "output",
+   "name": "OUTP",
+   "semantic": "out_p"
+  },
+  {
+   "class": "ctrl",
+   "dir": "input",
+   "name": "MAIN<3>",
+   "semantic": "main_b3"
+  },
+  {
+   "class": "ctrl",
+   "dir": "input",
+   "name": "MAIN<2>",
+   "semantic": "main_b2"
+  },
+  {
+   "class": "ctrl",
+   "dir": "input",
+   "name": "MAIN<1>",
+   "semantic": "main_b1"
+  },
+  {
+   "class": "ctrl",
+   "dir": "input",
+   "name": "MAIN<0>",
+   "semantic": "main_b0"
+  },
+  {
+   "class": "ctrl",
+   "dir": "input",
+   "name": "AUX<3>",
+   "semantic": "aux_b3"
+  },
+  {
+   "class": "ctrl",
+   "dir": "input",
+   "name": "AUX<2>",
+   "semantic": "aux_b2"
+  },
+  {
+   "class": "ctrl",
+   "dir": "input",
+   "name": "AUX<1>",
+   "semantic": "aux_b1"
+  },
+  {
+   "class": "ctrl",
+   "dir": "input",
+   "name": "AUX<0>",
+   "semantic": "aux_b0"
+  },
+  {
+   "class": "bias",
+   "dir": "input",
+   "name": "VDC",
+   "semantic": "bias_input"
+  },
+  {
+   "class": "dc",
+   "dir": "inout",
+   "name": "VDD",
+   "semantic": "supply"
+  },
+  {
+   "class": "dc",
+   "dir": "inout",
+   "name": "VSS",
+   "semantic": "ground_rail"
+  }
+ ],
+ "schema": "vco.names.v2",
+ "top": "HZ_FLAT",
+ "variant": "tail"
+}

@@ -1,0 +1,32 @@
+{
+ "bank_style": "replicate_mcap",
+ "family": "hegazi",
+ "hierarchy": "split",
+ "naming": "v2",
+ "parameters": {
+  "L_scale": 1,
+  "aux_cap_scale": 1,
+  "bank_cap_scale": 1,
+  "core_width_scale": 1,
+  "frequency_guess_ghz": 9,
+  "k_scale": 1,
+  "loss_scale": 1,
+  "temp_c": 27,
+  "vdc": 0.54,
+  "vdd": 1.0
+ },
+ "registers": {
+  "aux": {
+   "bits": 4,
+   "value": 8
+  },
+  "main": {
+   "bits": 4,
+   "value": 8
+  }
+ },
+ "schema": "vco.project.v2",
+ "target_cell": "HZ_SPLIT",
+ "target_library": "PILOT_LIB",
+ "variant": "tail"
+}

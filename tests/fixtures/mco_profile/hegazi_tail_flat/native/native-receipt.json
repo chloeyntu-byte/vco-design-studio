@@ -1,0 +1,29 @@
+{
+ "hierarchy": {
+  "BIAS": "HZ_FLAT_BIAS",
+  "CTB0_AUX": "HZ_FLAT_CTB0_AUX",
+  "CTB0_MAIN": "HZ_FLAT_CTB0_MAIN",
+  "CTB1_AUX": "HZ_FLAT_CTB1_AUX",
+  "CTB1_MAIN": "HZ_FLAT_CTB1_MAIN",
+  "CTB2_AUX": "HZ_FLAT_CTB2_AUX",
+  "CTB2_MAIN": "HZ_FLAT_CTB2_MAIN",
+  "CTB3_AUX": "HZ_FLAT_CTB3_AUX",
+  "CTB3_MAIN": "HZ_FLAT_CTB3_MAIN",
+  "CT_AUX": "HZ_FLAT_CT_AUX",
+  "CT_MAIN": "HZ_FLAT_CT_MAIN",
+  "GM": "HZ_FLAT_GM",
+  "IND_TAIL": "HZ_FLAT_IND_TAIL",
+  "IND_TANK": "HZ_FLAT_IND_TANK",
+  "INV": "HZ_FLAT_INV",
+  "INV_X2": "HZ_FLAT_INV_X2",
+  "INV_X4": "HZ_FLAT_INV_X4",
+  "INV_X8": "HZ_FLAT_INV_X8",
+  "VCO_R3_Hegazi_tail": "HZ_FLAT"
+ },
+ "schema": "vco.native.v2",
+ "status": "verified",
+ "target": {
+  "cell": "HZ_FLAT",
+  "library": "PILOT_FLAT"
+ }
+}

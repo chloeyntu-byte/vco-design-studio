@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- MCO variable profile: every native export writes `mco-variables.json` (`ds.mco_variables.v1`) next to the receipt:
+  the device parameters that change PN, f0, power or start-up gain with ranges on the PDK grid, P/N and bank-bit link
+  groups with equal step counts, VDC, the register codes of the all-on / center / all-off corners and the spec limits
+  with FoM targets. `launch mco-variables <export>` regenerates it (docs/NATIVE.md "MCO variable profile").
+
 ## v1.3.7
 
 - Work library transaction: each native run starts by recording which of the export's cells exist
