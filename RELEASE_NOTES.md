@@ -1,3 +1,25 @@
+# VCO Design Studio v1.3.8
+
+Interfaces for the separate layout tool and the toolchain contract v1.5; nothing changes in generated designs.
+
+- **`packaged.json`** (ds.packaged.v1) next to every generated design and optimizer profile: packaged graph, module
+  and naming tables, the Active / Passive split view, control ports and bit aliases (`launch schematic packaged` adds it
+  to an existing design); **`launch schematic cdl --hierarchy split`**.
+- **Tool contract v1.5**: `launch describe --json` lists the commands with their inputs and outputs and probes the
+  optional tools; native export and postcal write `status.json` (heartbeat, cancel); exit code 3 means cancelled only;
+  external commands can be wrapped with `--command-wrapper` / `VCO_COMMAND_WRAPPER`.
+- **Cross-tool rules are warnings**: EM freshness (`em_status` in the receipt), magnet selection vs interface,
+  CDF preflight infrastructure (`--no-cdf-preflight`), stale / unknown EM in the n-port pre-simulation.
+- `to-layout` writes design facts only; the magnetic-model tool is asked for its capabilities (`info --json`) instead
+  of being inspected; active-cells.json has a schema; the Flux hand-off says `geometry: none`.
+- **Shared toolchain library** vco-shared 0.1.1 vendored (`_vendor/vco_shared`): interface hashing and naming,
+  cds.lib parsing (Virtuoso rules: `#` and `--` only as whole words, SOFTDEFINE), Touchstone passivity.
+- Optional generator keys for column-style capacitor units and a gm source decoupling capacitor (off by default).
+- **MCO variable profile**: every native export writes `mco-variables.json` (ds.mco_variables.v1) for the circuit
+  optimizer.
+
+Pairs with VCO TB Generator 1.2.2 and Flux Studio 1.3.3. See CHANGELOG.md.
+
 # VCO Design Studio v1.3.7
 
 - **Devices discovered by themselves** after the work library locks the PDK (also when a project is reopened); the

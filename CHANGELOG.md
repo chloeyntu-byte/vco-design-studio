@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.3.8
 
 - Vendored vco-shared 0.1.1 (`_vendor/vco_shared`, README "Vendored libraries"; golden vectors not shipped,
   `tests/test_vendored.py` runs them with `VCO_SHARED_GOLDEN`). The interface hash rule, canonical JSON,
