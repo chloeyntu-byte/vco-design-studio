@@ -1,12 +1,17 @@
 """Command line interface of the VCO design system.
 
-Exit codes (stable contract for agents and scripts):
+Exit codes (tool contract v1.5, stable for agents and scripts):
   0   success
-  1   operational error (unexpected exception)            -> JSON error on stderr
-  2   invalid request (bad arguments, spec, paths, state) -> JSON error on stderr
-  3   the solver ran but the measurement failed (status != measured, or any sweep point failed)
+  1   failure: an operational error (JSON error on stderr), or the solver ran but the measurement failed
+      (status != measured, or any sweep point failed)
+  2   invalid request or missing dependency (bad arguments, spec, paths, state) -> JSON error on stderr
+  3   cancelled (SIGTERM to the process group, or the run's control/cancel file); children are stopped first
   4   solver timeout
-  130 interrupted (Ctrl-C / SIGTERM); solver process groups are terminated first
+  130 interrupted from the keyboard (Ctrl-C); solver process groups are terminated first
+
+--command-wrapper PREFIX (anywhere before a `--`; or the environment variable VCO_COMMAND_WRAPPER) runs the
+external Virtuoso and Spectre commands under PREFIX, a lock command line such as "my-lock run eda --", in place of
+the site sim_lock_command; an empty PREFIX runs them without a wrapper.
 """
 import argparse
 import json
@@ -17,8 +22,11 @@ import sys
 from pathlib import Path
 
 from .common import read_json, write_json, ROOT
+from .runner import SolverInterrupted
 
-EXIT_OK, EXIT_ERROR, EXIT_INVALID, EXIT_MEASURE_FAILED, EXIT_TIMEOUT, EXIT_INTERRUPTED = 0, 1, 2, 3, 4, 130
+EXIT_OK, EXIT_ERROR, EXIT_INVALID, EXIT_CANCELLED, EXIT_TIMEOUT, EXIT_INTERRUPTED = 0, 1, 2, 3, 4, 130
+EXIT_MEASURE_FAILED = EXIT_ERROR      # contract v1.5: a failed measurement is a failure; 3 means cancelled
+COMMAND_WRAPPER_ENV = 'VCO_COMMAND_WRAPPER'
 
 
 class InvalidRequest(ValueError):
@@ -557,6 +565,40 @@ def _sigterm(signum, frame):
     raise KeyboardInterrupt('SIGTERM')
 
 
+def interrupt_code(exc):
+    """Exit code of an interruption: 3 (cancelled) for SIGTERM / a cancel file, 130 for Ctrl-C."""
+    if isinstance(exc, KeyboardInterrupt) and exc.args[:1] != ('SIGTERM',):
+        return EXIT_INTERRUPTED
+    return EXIT_CANCELLED
+
+
+def take_command_wrapper(argv):
+    """Remove ``--command-wrapper PREFIX`` / ``--command-wrapper=PREFIX`` (before any ``--``) from argv and export
+    it as VCO_COMMAND_WRAPPER, which replaces the site sim_lock_command for this process and its children."""
+    import os
+    out, wrapper, i = [], None, 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == '--':
+            out.extend(argv[i:])
+            break
+        if arg == '--command-wrapper':
+            if i + 1 >= len(argv):
+                raise InvalidRequest('--command-wrapper needs a command prefix (use "" for none)')
+            wrapper, i = argv[i + 1], i + 2
+            continue
+        if arg.startswith('--command-wrapper='):
+            wrapper, i = arg.split('=', 1)[1], i + 1
+            continue
+        out.append(arg)
+        i += 1
+    if wrapper is not None:
+        os.environ[COMMAND_WRAPPER_ENV] = wrapper
+        from . import site
+        site.reset_cache()
+    return out
+
+
 def _error(kind, exc, code):
     message = ('missing field or item: %s' % exc) if isinstance(exc, KeyError) else (str(exc) or repr(exc))
     payload = {'status': 'error', 'type': type(exc).__name__, 'message': message, 'exit_code': code}
@@ -576,16 +618,25 @@ def main(argv=None):
         pass
     parser = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        argv = take_command_wrapper(argv)
+    except InvalidRequest as exc:
+        return _error('invalid_request', exc, EXIT_INVALID)
     tail = None
     if argv[:1] == ['postcal']:
         from . import postcal
-        return postcal.main(argv[1:]) or EXIT_OK
+        try:
+            return postcal.main(argv[1:]) or EXIT_OK
+        except (KeyboardInterrupt, SolverInterrupted) as exc:
+            return _error('cancelled', exc, interrupt_code(exc))
     if argv[:1] == ['native']:
         # `launch native export|workspace ...`: the native Virtuoso schematic export (docs/SCHEMATIC.md),
         # the same as `python -m vco_studio.native ...`
         from . import native
         try:
             return native.main(argv[1:]) or EXIT_OK
+        except (KeyboardInterrupt, SolverInterrupted) as exc:
+            return _error('cancelled', exc, interrupt_code(exc))
         except (ValueError, FileExistsError, FileNotFoundError, KeyError) as exc:
             return _error('invalid_request', exc, EXIT_INVALID)
         except Exception as exc:  # noqa: BLE001 - CLI boundary
@@ -597,11 +648,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if tail is not None:
         args.argv = list(args.argv or []) + tail
-    from .runner import SolverInterrupted
     try:
         payload, code = dispatch(args)
     except (KeyboardInterrupt, SolverInterrupted) as exc:
-        return _error('interrupted', exc, EXIT_INTERRUPTED)
+        code = interrupt_code(exc)
+        return _error('cancelled' if code == EXIT_CANCELLED else 'interrupted', exc, code)
     except StopIteration as exc:
         return _error('invalid_request', ValueError('referenced item not found (check candidate/task ids)'), EXIT_INVALID)
     except (InvalidRequest, ValueError, FileExistsError, FileNotFoundError, KeyError, IsADirectoryError,

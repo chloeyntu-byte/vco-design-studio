@@ -1,0 +1,65 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "ds.packaged.v1",
+  "title": "Packaged graph of a generated design (docs/INTERFACE_V1.md \"Packaged graph\")",
+  "description": "Written by launch generate (packaged.json in the generated directory), launch to-layout (beside the profile) and launch schematic packaged. The external layout tool reads it instead of the Studio's packaging code. Fields are only added; readers ignore unknown fields.",
+  "type": "object",
+  "required": ["schema", "producer", "family", "variant", "naming", "cell", "graph_hash", "packaged", "modules", "names",
+               "equivalent", "control_ports", "control_bit_aliases", "split", "views"],
+  "definitions": {
+    "graph": {
+      "type": "object",
+      "required": ["name", "ports", "instances", "subcircuits"],
+      "properties": {
+        "name": {"type": "string"},
+        "ports": {"type": "array", "items": {"type": "object", "required": ["name"]}},
+        "instances": {"type": "array", "items": {"type": "object", "required": ["name", "role", "nodes"]}},
+        "subcircuits": {"type": "array", "items": {"type": "object", "required": ["name", "ports", "instances"]}}
+      }
+    },
+    "view": {
+      "type": "object",
+      "required": ["packaged", "modules", "names", "equivalent"],
+      "properties": {"packaged": {"$ref": "#/definitions/graph"}, "modules": {"type": "array"},
+                     "names": {"type": "object"}, "equivalent": {"type": "boolean"}}
+    }
+  },
+  "properties": {
+    "schema": {"const": "ds.packaged.v1"},
+    "producer": {"type": "object", "required": ["tool", "version"],
+                 "properties": {"tool": {"const": "ds"}, "version": {"type": "string"}}},
+    "family": {"type": "string"},
+    "variant": {"type": "string"},
+    "naming": {"enum": ["v1", "v2"]},
+    "cell": {"type": "string", "description": "top cell the names table and split cell names use; CDL cells are <cell>_<subcircuit>"},
+    "graph_hash": {"type": "string", "description": "manifest graph_hash of the generated design"},
+    "packaged": {"$ref": "#/definitions/graph"},
+    "modules": {"type": "array", "description": "schematic module table: name, cell, kind, members, ports, port_order"},
+    "names": {"type": "object", "description": "names table (docs/NAMING.md), the same as the generated names.json for the top cell"},
+    "equivalent": {"type": "boolean"},
+    "control_ports": {"type": "object", "description": "OA control port to MSB-first CDL members",
+                      "additionalProperties": {"type": "array", "items": {"type": "string"}}},
+    "control_bit_aliases": {"type": "object", "description": "Studio control net to OA/CDL member name",
+                            "additionalProperties": {"type": "string"}},
+    "split": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": {"enum": ["ok", "unsupported", "error"]},
+        "reason": {"type": "string"},
+        "source": {"enum": ["logical", "interface"]},
+        "packaged": {"$ref": "#/definitions/graph"},
+        "names": {"type": "object"},
+        "cells": {"type": "object", "additionalProperties": {"type": "string"}},
+        "active_ports": {"type": "array", "items": {"type": "string"}},
+        "passive_ports": {"type": "array", "items": {"type": "string"}},
+        "contacts": {"type": "object", "additionalProperties": {"type": "array"}},
+        "outputs": {"type": "array", "items": {"type": "string"}},
+        "feeds": {"type": "array", "items": {"type": "array"}},
+        "port_points": {"type": "object", "additionalProperties": {"type": "string"}},
+        "control_ports": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}}
+      }
+    },
+    "views": {"type": "object", "properties": {"v1": {"$ref": "#/definitions/view"}}}
+  }
+}

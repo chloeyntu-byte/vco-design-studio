@@ -284,6 +284,35 @@ def apply_decap(packaged, binding, decap):
     return {'rows': int(decap['rows']), 'columns': len(cols)}
 
 
+def split_view(prep, graph, binding, project, cell='VCO_DUT', interface=None):
+    """The Active_TOP / Passive_TOP view of a prepared design: (split packaged graph, split record, names table,
+    CDL build result). ``interface``: a vco.interface.v1 document whose magnet roles and shields (Passive_TOP PGS_GND
+    only with a shielded magnet) apply; without it the logical split assumes every magnet shielded."""
+    from . import hierarchy as hier, interface_v1
+    from .names_table import build_names
+    from .schematic_bus import control_ports, member_name
+    from .split_schematic import partition
+    roles, shielded = {}, None
+    if (interface or {}).get('schema') == interface_v1.SCHEMA:
+        magnets = (interface.get('passive') or {}).get('magnets') or []
+        roles = {m['name']: m.get('role') for m in magnets}
+        shielded = hier.interface_shielded(interface)     # magnetic port revision 2: PGS_GND only when shielded
+    pk, split = partition(prep['packaged'], cell, roles, shielded)
+    res = build(pk, binding, cell)
+    active = pk['subcircuits'][-2]
+    passive_nodes = pk['instances'][1]['nodes']
+    pin_nets = {name: point[0] for name, point in split['contacts'].items()}
+    for name in passive_nodes:
+        pin_nets.setdefault(name, 'VSS' if name == hier.PGS_PIN else name.split('__', 1)[0])
+    pk['interface_nets'] = pin_nets
+    names = build_names(graph, pk, prep['spec'], binding, project['family'], project['variant'], top=res['top'])
+    names.update(hierarchy='split', interface_pins=[
+        {'name': name, 'net': net, 'top_net': passive_nodes[name]} for name, net in pin_nets.items()])
+    split['active'] = [member_name(port) for port in split['active']]
+    split['control_ports'] = control_ports(active)
+    return pk, split, names, res
+
+
 def write(generated, out, cell='VCO_DUT', svrf=None, allow_ideal=False, decap=None, hierarchy=None):
     """Write <out> (CDL), <svrf> (default <out stem>.lvsbox.svrf) and <out stem>.hcells for a generated dir.
 
@@ -299,8 +328,8 @@ def write(generated, out, cell='VCO_DUT', svrf=None, allow_ideal=False, decap=No
     from .resistors import require_faithful_export
     require_faithful_export(graph, binding)
     project = json.loads((generated / 'project.json').read_text())
-    from .names_table import build_names, receipt_aliases
-    from .schematic_bus import control_ports, member_name
+    from .names_table import receipt_aliases
+    from .schematic_bus import member_name
     if isinstance(decap, (str, Path)):
         decap = json.loads(Path(decap).read_text())
     prep = prepare(project['family'], project['variant'], graph=graph, binding=binding, decap=decap_from(decap))
@@ -318,30 +347,13 @@ def write(generated, out, cell='VCO_DUT', svrf=None, allow_ideal=False, decap=No
         res['problems'].append('graph has no applied fabrication rules (%s): geometry not on the PDK grid' % fab.get('status', 'missing'))
     if res['problems'] and not allow_ideal:
         raise ValueError('not an LVS source: ' + '; '.join(res['problems'][:8]))
-    from . import hierarchy as hier, interface_v1
+    from . import hierarchy as hier
     split = None
     if hier.mode_of(graph, hierarchy) == hier.SPLIT:
         if names['naming'] != 'v2':
             raise ValueError('hierarchy split needs naming v2 (NAMING.md 12.1)')
-        roles, shielded = {}, None
-        if (decap or {}).get('schema') == interface_v1.SCHEMA:
-            magnets = (decap.get('passive') or {}).get('magnets') or []
-            roles = {m['name']: m.get('role') for m in magnets}
-            shielded = hier.interface_shielded(decap)     # magnetic port revision 2: PGS_GND only when shielded
-        from .split_schematic import partition
-        pk, split = partition(prep['packaged'], cell, roles, shielded)
-        res = dict(build(pk, binding, cell), problems=res['problems'])
-        active = pk['subcircuits'][-2]
-        passive_nodes = pk['instances'][1]['nodes']
-        pin_nets = {name: point[0] for name, point in split['contacts'].items()}
-        for name in passive_nodes:
-            pin_nets.setdefault(name, 'VSS' if name == hier.PGS_PIN else name.split('__', 1)[0])
-        pk['interface_nets'] = pin_nets
-        names = build_names(graph, pk, prep['spec'], binding, project['family'], project['variant'], top=res['top'])
-        names.update(hierarchy='split', interface_pins=[
-            {'name': name, 'net': net, 'top_net': passive_nodes[name]} for name, net in pin_nets.items()])
-        split['active'] = [member_name(port) for port in split['active']]
-        split['control_ports'] = control_ports(active)
+        pk, split, names, built = split_view(prep, graph, binding, project, cell, decap)
+        res = dict(built, problems=res['problems'])
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(res['text'])

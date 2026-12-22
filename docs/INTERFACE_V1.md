@@ -6,7 +6,7 @@ layout tool. The other tool owns physical layout, technology rules, GDS and phys
 ## Design Studio to the layout tool and Layout RCopt
 
 `vco.run.profile.v1` points to the generated directory and records its graph hash, technology, structure and
-layout variant, requested cell, tool revisions, frequency band, EM intent and run root. The directory contains
+layout variant, requested cell, the Studio's own revision, frequency band, EM intent and run root. The directory contains
 `project.json`, `manifest.json`, `graph.json` and `binding.json`. Keep the graph and binding with the profile.
 The [profile schema](../data/schemas/vco.run.profile.v1.schema.json) defines the complete record.
 
@@ -17,12 +17,50 @@ Use **Save layout profile** in the Design hand-off page to write the same file. 
 to the profile when it is under the profile directory. `--layout-variant` forwards an external variant, including
 layout-only variants, and `--interface` records an existing interface. A null `layout.template` delegates template
 selection to the external tool. An externally registered pack can supply a logical `pack:` template reference.
-When configured through `tools.layout_gen.root`, the external tool has its own provenance entry.
+The profile holds design facts only. Run policy (`layout.hierarchy`, `layout.drc`, `run.name`) and the other
+tools' locations and pinned revisions (`tools.flux`, `tools.rcannot`, `tools.layout_gen`, ...) are added by Layout
+RCopt (`lrcopt profile new --from-ds`); the Studio no longer reads the external layout tool's configuration.
 
 Open the profile in the Layout RCopt Flow page, or configure `tools.lrcopt.root` and omit `--no-launch` to open
 it from the command line. `--no-emx` sets `passive.emx` to `none` for geometry-only work. Profiles draw their
 frequency and freeze information from the available design evidence. A magnetic selection is forwarded in
 `passive.selection` and `passive.switch` for the external tool to apply.
+
+## Packaged graph and source CDL for the layout tool
+
+The layout tool reads the packaged hierarchy from a file instead of importing the Studio's packaging code.
+`launch generate` writes `packaged.json` into every generated directory and lists it in `manifest.json` `files`;
+`manifest.json` `packaged` names the file, or holds `{"error": ...}` when the design could not be packaged (the design
+is still generated). `launch to-layout` and **Save layout profile** write a fresh copy beside the profile for the
+requested cell and interface and record it in the profile as `design.packaged` (`path`, `sha256`, `split`,
+`interface`), or `{"error": ...}` as a hand-off warning. `launch schematic packaged <generated_dir> --out F
+[--cell C] [--interface I]` writes it for an existing directory.
+
+The file uses schema `ds.packaged.v1` ([schema](../data/schemas/ds.packaged.v1.schema.json)):
+
+| Field | Content |
+|---|---|
+| `schema`, `producer` | `ds.packaged.v1`; `{"tool": "ds", "version"}` |
+| `family`, `variant`, `naming`, `graph_hash` | the design and its manifest `graph_hash` |
+| `cell` | top cell the names use; CDL cells are `<cell>_<subcircuit>` |
+| `packaged` | packaged graph in the design naming: `name`, `ports`, `parameters`, `instances` (`name`, `role`, `master`, `nodes`, `parameters`), `subcircuits` |
+| `modules`, `names`, `equivalent` | schematic module table (`name`, `cell`, `kind`, `members`, `ports`, `port_order`), names table ([Naming](NAMING.md)) and the packaging equivalence verdict |
+| `control_ports`, `control_bit_aliases` | OA control port to MSB-first members, and Studio control net to OA/CDL member name (see "Control ports") |
+| `split` | `status` `ok`, `unsupported` (structure without a split) or `error` with `reason`. With `ok`: `source` (`logical` or `interface`), `packaged` (TOP = `Active_TOP` + `Passive_TOP`), `names`, `cells` (subcircuit to CDL cell), `active_ports`, `passive_ports`, `contacts` (connection point to `[net, device.terminal]`), `outputs`, `feeds`, `port_points`, `control_ports` of Active_TOP |
+| `views.v1` | naming v2 designs only: the same design packaged under its naming v1 names (`packaged`, `modules`, `names`, `equivalent`) |
+
+The split view without an interface is the logical split: every magnet counts as shielded, so Passive_TOP has
+`PGS_GND`. With an interface, its magnet roles and shield switches apply. The file is not part of any design
+identity.
+
+The LVS source of the same split comes from
+
+    ./launch schematic cdl example-design --out source.cdl --hierarchy split --cell VCO
+
+`--hierarchy split` writes `<cell>` with the `Active_TOP` and `Passive_TOP` instances, `<cell>_ACTIVE` with one port
+per connection point and the control words expanded to `MAIN<k>`, and `<cell>_PASSIVE` as a black box; `flat` writes
+the design hierarchy. Without the option the design's own hierarchy applies. A `vco.interface.v1` given to
+`--decap-from` also supplies the magnet roles and shields of the split.
 
 ## External layout tool to Design Studio
 
@@ -46,11 +84,33 @@ to select logical split even when the generated directory contains an interface.
 - `--decap-from` takes an interface or an existing DECAP receipt. The DECAP settings must agree when both are supplied.
 - `native netlist-post` takes the interface and a verified split export receipt. It preserves the extracted Active view and checks the frozen Passive model before netlisting. `postcal` accepts the resulting Spectre deck.
 
+## Active cells and the extracted Active view
+
+A split native export with an auCdl netlist writes `active-cells.json` beside `native-receipt.json`, which names it in
+`active_cells`. The extraction tool reads it to extract Active_TOP and its modules
+([schema](../data/schemas/ds.active_cells.v1.schema.json), `ds.active_cells.v1`):
+
+| Field | Content |
+|---|---|
+| `schema` | `ds.active_cells.v1` (absent in files written before the field existed) |
+| `lib` | target OA library |
+| `top` | the Active_TOP cell, `<cell>_ACTIVE` |
+| `modules` | one entry per cell of the Active hierarchy, Active_TOP first: `cell`, `scope` (`active_top` or `module`) and `cdl`, the absolute path of a complete native CDL of that cell and every cell under it (`active-cdl/<cell>.cdl`) |
+| `hcells` | the module cells, sorted |
+| `cdl` | the Active_TOP scope CDL (`modules[0].cdl`) |
+| `sim_subckt` | the subcircuit name the post-layout netlist uses for Active_TOP |
+
+`native netlist-post` needs the extracted Active view: the extraction tool writes view `av_extracted` of the
+Active_TOP cell into the export's target library (`<library>/<cell>_ACTIVE/av_extracted`). The export's
+`config_post` binds Active_TOP to that view; until it exists the receipt reports it as pending, and netlist-post is
+blocked with that reason.
+
 ## Design Studio to Flux
 
 A per-magnet hand-off uses `ds.flux_handoff.v1` and carries no geometry: the structure, its PGS / GND ring and tap
-switches, the port layout (leg side), port roles, work library, technology id and EM frequency hint. Sizes are set in
-Flux. See [Passive models](PASSIVE.md).
+switches, the port layout (leg side), port roles, work library, technology id and EM frequency hint. Its
+`ds_handoff.geometry` is `none`, the value Flux reads as a hand-off without geometry. Sizes are set in Flux. See
+[Passive models](PASSIVE.md).
 
 ## Control ports
 

@@ -89,7 +89,7 @@ def handoff(project, project_path, name, lib, legs_request=None, interface=None)
     package = {'schema': HANDOFF_SCHEMA, 'design': design, 'ds_handoff': {
         'id': str(uuid.uuid4()), 'created_utc': datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ'),
         'project': str(Path(project_path).resolve()), 'family': project['family'], 'variant': project['variant'],
-        'magnet': name, 'class': cls, 'geometry': 'flux',
+        'magnet': name, 'class': cls, 'geometry': 'none',          # the value Flux reads as "no geometry"
         'geometry_note': 'DS sends no geometry: the structure defaults or your own sizes in Flux apply',
         'structure': sel['structure'], 'pgs': groups['pgs'], 'ring': groups['ring'],
         'taps': {p: bool(r['on']) for p, r in ps.tap_policy(project['family'], project['variant'], name, lib).items()},

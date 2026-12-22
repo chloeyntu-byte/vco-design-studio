@@ -1102,12 +1102,21 @@ def generate(project,output_dir):
         (tmp/'circuit.scs').write_text(circuit)
         (tmp/'tb.scs').write_text(tb)
         (tmp/'models.scs').write_text('\n'.join(includes)+'\n')
+        # packaged graph file for the external layout tool (docs/INTERFACE_V1.md "Packaged graph"); optional, so a
+        # packaging problem is recorded in the manifest instead of refusing the design
+        try:
+            from .packaged_file import build as packaged_doc, FILENAME as packaged_name
+            write_json(tmp/packaged_name, packaged_doc(graph, binding, project, graph_hash=electrical_hash(graph)))
+            packaged_state = packaged_name
+        except Exception as exc:  # noqa: BLE001
+            packaged_state = {'error': '%s: %s' % (type(exc).__name__, exc)}
         (tmp/'README.md').write_text('# '+project['family']+' / '+project['variant']+'\n\nGenerated from one shared graph. main and aux are independent static bit inputs; bank switches/inverters are PDK devices. No auxiliary register exists for fixed/auto-tracking families.\n\nModel includes and transistor geometry are seed values; native binding and current-condition AC/HB/noise verification are separate. Fixed capacitors keep their target value; with a PDK binding that declares fabrication rules they are PDK MIM devices and every geometry is on the PDK grid (fabrication.json). TB bias source is explicit and power must include VDD, bias and active control sources. A changed bit width invalidates historical LUT/performance.\n\nUse the Studio `simulate` command for isolated execution; never overwrite this evidence directory.\n')
         files={f.name:sha256(f) for f in tmp.iterdir() if f.is_file()}
         physical = physical_hash(project, graph, binding, files['circuit.scs'], model_files, passive_identity, closure=model_closure,
                                  passive_model=model_identity)
         manifest={'schema':'vco.generated.v1','graph_hash':electrical_hash(graph),'physical_identity':physical,'model_files':model_files,'binding_hash':_binding_hash(binding,model_files,model_closure),'model_identity':_model_identity(binding,model_files),'model_closure':model_closure,'family':project['family'],'variant':project['variant'],'output_dir':str(dest),'files':files,'qualification':'generated_not_simulation_qualified','provenance':graph['provenance']}
         manifest.update(naming=naming.version(graph), aliases=aliases, names='names.json', names_sha256=files['names.json'])
+        manifest['packaged'] = packaged_state
         if passive_identity:
             manifest['passive_nport'] = passive_identity
         if model_identity:

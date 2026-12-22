@@ -6,6 +6,24 @@
   the device parameters that change PN, f0, power or start-up gain with ranges on the PDK grid, P/N and bank-bit link
   groups with equal step counts, VDC, the register codes of the all-on / center / all-off corners and the spec limits
   with FoM targets. `launch mco-variables <export>` regenerates it (docs/NATIVE.md "MCO variable profile").
+- `launch generate` writes `packaged.json` (`ds.packaged.v1`): the packaged graph, module and names tables, the
+  Active_TOP / Passive_TOP split view with its naming, the control words and the naming v1 view. `launch to-layout`
+  writes it beside the profile (`design.packaged`); `launch schematic packaged` writes it for an existing design.
+  A packaging problem is recorded and never refuses the design. See docs/INTERFACE_V1.md "Packaged graph".
+- `launch schematic cdl --hierarchy flat|split` selects the source CDL hierarchy.
+- `launch to-layout` writes design facts only: the profile no longer carries `layout.hierarchy`, `layout.drc`,
+  `run.name` or other tools' entries, and the Studio no longer reads the site `layout_profile` for Flux and
+  rc-annot pins. Layout RCopt adds run policy and tool pins (`lrcopt profile new --from-ds`).
+- Tool contract v1.5: `launch describe --json` lists the native export, netlist-post, postcal and passive commands
+  with their input and output files, the stages with their kind, the exit codes and probes of the optional tools.
+  `native export` and `postcal` keep `<output>/status.json` with a heartbeat; SIGTERM or `<output>/control/cancel`
+  cancels them. Exit code 3 now means cancelled only: a failed measurement or an incomplete post-layout calibration
+  exits with 1 (was 3). `--command-wrapper PREFIX` / `VCO_COMMAND_WRAPPER` runs Virtuoso and Spectre under the
+  caller's lock prefix in place of the site `sim_lock_command`. See docs/TOOL_INTEGRATIONS.md.
+- `active-cells.json` carries `schema: ds.active_cells.v1`; its fields and the extracted `av_extracted` view the
+  extraction tool writes for `native netlist-post` are documented in docs/INTERFACE_V1.md "Active cells".
+- `ds.flux_handoff.v1`: `ds_handoff.geometry` is `none` (was `flux`), the value Flux reads as a hand-off without
+  geometry.
 
 ## v1.3.7
 
