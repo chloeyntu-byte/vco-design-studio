@@ -124,6 +124,16 @@ class SplitExport(unittest.TestCase):
         self.assertTrue(any('main.MSW.fingers' in w for w in self.doc['warnings']))
         self.assertLessEqual(max(float(v['max']) for v in sw), 32 + 1e-9)
 
+    def test_default_selection_and_callback_note(self):
+        for name, members in groups(self.doc).items():
+            expected = not name.endswith('.fingers')
+            self.assertEqual({v['default_selected'] for v in members}, {expected}, name)
+        self.assertTrue(self.v['VDC']['default_selected'])
+        self.assertTrue(self.v['/Active_TOP/ISRC/MB:wr']['default_selected'])
+        self.assertIn('redundant', self.v['/Active_TOP/CT_MAIN/IB0/MSW:fingers']['reason'])
+        self.assertIn('totalW', self.v['/Active_TOP/GM/MN1:wr']['note'])
+        self.assertTrue(any('without the PDK CDF callbacks' in w for w in self.doc['warnings']))
+
     def test_vdc_and_effects(self):
         vdc = self.v['VDC']
         self.assertEqual((vdc['kind'], vdc['value'], vdc['min'], vdc['max']), ('design_variable', '0.54', '0.2', '1'))

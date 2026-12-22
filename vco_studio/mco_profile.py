@@ -500,6 +500,7 @@ class _Builder:
                               'value': value, 'bank': bank, 'category': category, 'effects': effects,
                               'limits': self._limits(inst, key, actual), 'step': self._step(inst, key, actual, kind)})
         variables = self._group(items, mirrors)
+        self._selection(variables)
         variables += self._design_variables()
         return {
             'schema': SCHEMA,
@@ -516,6 +517,26 @@ class _Builder:
                       'link': 'P/N mirrors (names.json pairs net swap) and the same device of every bit of a bank '
                       'register; member min/max/step = base x link_ratio (equal step counts)'},
         }
+
+    def _selection(self, variables):
+        """default_selected: a switch sized by both w and a finger count has one redundant degree of freedom (total
+        width): the w group stays selected, the count group is offered unselected. Every entry with derived CDF
+        fields gets the callback note."""
+        widths = {v['path'] for v in variables if v.get('role', '').endswith('.switch') and v['canonical'] == 'w'}
+        for v in variables:
+            v['default_selected'] = True
+            if v.get('role', '').endswith('.switch') and v['canonical'] in ('nf', 'nfin') and v['path'] in widths:
+                v['default_selected'] = False
+                geometry = '/'.join(d for d in v['derived'] if d in MOS_GEOMETRY) or 'none'
+                v['reason'] = ('not selected by default: redundant with the w group in the total switch width, and '
+                               'the derived fields (%s) are not recomputed' % geometry)
+            if v.get('derived'):
+                v['note'] = ('MCO writes the instance parameter without the PDK CDF callback: %s are not recomputed'
+                             % ', '.join(v['derived']))
+        if any(v.get('derived') for v in variables):
+            self.warnings.append('MCO changes instance parameters directly, without the PDK CDF callbacks: the '
+                                 'fields listed in each variable\'s "derived" are not recomputed (tbgen / MCO decide '
+                                 'how to handle them: callback-driven writes or updating the derived fields)')
 
     def _cell_path(self, path, chain, cell):
         """Packaged path of the instance of subcircuit ``cell`` on the way to ``path``."""
@@ -675,7 +696,7 @@ class _Builder:
         except Exception as exc:          # no pack / project: the VDD bound only
             self.warnings.append('VDC range without the structure recipe: %s' % exc)
         lo, hi = min(0.2, vdc), max(vdd, top, vdc)
-        out.append({'id': 'VDC', 'kind': 'design_variable', 'name': 'VDC', 'value': _txt(vdc), 'unit': 'V',
+        out.append({'id': 'VDC', 'kind': 'design_variable', 'default_selected': True, 'name': 'VDC', 'value': _txt(vdc), 'unit': 'V',
                     'value_type': 'real', 'min': _txt(lo), 'max': _txt(hi), 'step': '0.005', 'link_group': None,
                     'link_ratio': 1.0, 'effects': ['power', 'pn', 'loop_gain'], 'role': 'bias',
                     'reason': 'tail / bias gate voltage (testbench source VDC); range: ' + source})
