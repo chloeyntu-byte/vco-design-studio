@@ -104,10 +104,13 @@ def _y_from_s(s, z0):
 
 
 def passivity(s):
-    """(max singular value, index) over the samples."""
-    sv = np.linalg.svd(s, compute_uv=False)[:, 0]
-    i = int(np.argmax(sv))
-    return float(sv[i]), i
+    """The vendored vco-shared ``touchstone.passivity`` of the samples: {'passive' (min eig(I - S^H S) >=
+    -PASSIVITY_TOL at every sample), 'min_eig', 'max_singular' (arrays), 'worst_index', 'tolerance'}."""
+    from .vendored import touchstone
+    ts = touchstone()
+    out = ts.passivity(s)
+    out['tolerance'] = ts.PASSIVITY_TOL
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ differential Z

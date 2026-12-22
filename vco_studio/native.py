@@ -11,7 +11,8 @@ import shutil
 import subprocess
 import tempfile
 from . import bank_device, cdfprobe, cellguard, pdkparams, symcheck
-from .common import si_text, strip_cds_comment
+from .common import si_text
+from .vendored import cdslib
 from .pdk import NativeWorkerError, ROOT, sq, run_skill, load_profile, inspect_masters, workspace_mapping
 
 IDEAL = {
@@ -1392,40 +1393,21 @@ def _require_no_errors(markers):
         raise RuntimeError('Schematic check reported errors: ' + '; '.join(errors[:5]))
 
 
-def cds_libraries(cds_lib, _seen=None):
-    """{library: path} of a cds.lib: DEFINE (quoted or not, $VARS expanded, relative to the file), UNDEFINE,
-    INCLUDE / SOFTINCLUDE followed; a missing SOFTINCLUDE is skipped."""
-    import shlex
-    path = Path(os.path.expandvars(str(cds_lib))).expanduser()
-    seen = _seen if _seen is not None else set()
-    out = {}
+def cds_libraries(cds_lib):
+    """{library: path} of a cds.lib tree, read with the vendored vco-shared ``cdslib.read`` (Virtuoso IC 6.1.8 rules:
+    DEFINE / SOFTDEFINE / UNDEFINE, INCLUDE / SOFTINCLUDE followed, $VARS expanded, paths relative to the file as
+    named, '#' a comment only where Virtuoso treats it as one); paths resolved (realpath). A missing file gives {};
+    an INCLUDEd file that is missing or cannot be read is skipped (its libraries are not offered); an unreadable
+    top-level file raises ValueError('cannot read ...'), as worklib.cds_entries does."""
+    path = os.path.expanduser(os.path.expandvars(str(cds_lib)))
+    if not os.path.isfile(path):
+        return {}
     try:
-        key = path.resolve()
-    except OSError:
-        return out
-    if key in seen or not path.is_file():
-        return out
-    seen.add(key)
-    for raw in path.read_text(errors='replace').splitlines():
-        line = strip_cds_comment(raw).strip()     # '#' only as a stand-alone comment word
-        if not line or line.startswith('--'):
-            continue
-        try:
-            words = shlex.split(line)
-        except ValueError:
-            continue
-        head = words[0].upper()
-
-        def full(x):
-            q = Path(os.path.expandvars(x)).expanduser()
-            return q if q.is_absolute() else path.parent / q
-        if head == 'DEFINE' and len(words) >= 3:
-            out[words[1]] = str(full(words[2]).resolve())
-        elif head == 'UNDEFINE' and len(words) >= 2:
-            out.pop(words[1], None)
-        elif head in ('INCLUDE', 'SOFTINCLUDE') and len(words) >= 2:
-            out.update(cds_libraries(full(words[1]), seen))
-    return out
+        doc = cdslib.read(path)
+    except cdslib.CdsLibError as error:
+        cause = getattr(error.__context__, 'strerror', None)
+        raise ValueError('cannot read %s (%s)' % (path, cause or error)) from error
+    return {name: os.path.realpath(lib) for name, lib in doc['libs'].items()}
 
 
 def existing_library(workspace, library):
@@ -2133,6 +2115,8 @@ def netlist_post(receipt_file, interface_file, output, *, dry_run=False):
     attached = post_status(interface, interface_file.parent, snp=post['snp'] or None,
                            av_extracted=(active / 'master.tag').is_file(), em=em)
     cross = {'em_status': em['em_status'], 'warnings': list(em['warnings'])}
+    if reduction:
+        cross['warnings'] += [w for w in identity.get('warnings', ()) if w not in cross['warnings']]
     if attached['status'] == 'blocked':
         raise ValueError(attached['reason'])
     selected = _nport_sim_view(reduction) if reduction else attached['passive_view']

@@ -4,16 +4,27 @@ import hashlib
 import io
 import os
 import tempfile
+import warnings
 from pathlib import Path
 
 import numpy as np
 
 from .common import read_json, sha256
 from . import hierarchy as hier, interface_v1
+from .vendored import touchstone
 from .split_schematic import package, passive_open_ports, supports_split, touchstone_identity, validate_active_identity
 
 OPEN_FORMULA = 'Scc + Sco (I - Soo)^-1 Soc'
+# Passivity (vendored vco-shared touchstone.passivity, the rule every EM producer applies): passive when
+# min eig(I - S^H S) >= -PASSIVITY_TOL at every sample. A model that misses it only by the former DS margin
+# (sigma_max <= PASSIVITY_LIMIT, twice as loose) is accepted with a warning (cross-tool rule: a borderline producer
+# result warns, it does not block); above PASSIVITY_LIMIT it is refused as before.
+PASSIVITY_TOL = touchstone().PASSIVITY_TOL
 PASSIVITY_LIMIT = 1 + 1e-6
+
+
+class PassivityWarning(UserWarning):
+    """A Passive Touchstone that misses the shared passivity rule by less than the refusal limit."""
 
 
 def pilot_ict_order(graph, bank, contacts):
@@ -220,23 +231,33 @@ def _reduce(matrices, order, open_ports):
 
 
 def _passivity(freqs, matrices):
+    """(receipt record, warning or None) of the passivity check of every sample (module constants)."""
     if not np.isfinite(matrices).all():
         raise ValueError('Non-finite Passive Touchstone response')
-    maxima = np.linalg.svd(matrices, compute_uv=False)[:, 0]
+    shared = touchstone().passivity(matrices)
+    maxima = shared['max_singular']
     worst = int(np.argmax(maxima))
     maximum = float(maxima[worst])
     if maximum > PASSIVITY_LIMIT:
         raise ValueError('Passive Touchstone failed passivity at %g Hz (sigma_max=%g)' %
                          (freqs[worst], maximum))
+    warning = None
+    if not shared['passive']:
+        i = shared['worst_index']
+        warning = ('Passive Touchstone is slightly non-passive at %g Hz: min eig(I - S^H S) = %.3g < -%g '
+                   '(sigma_max=%.9g, within the %g refusal limit); check the EM model' %
+                   (freqs[i], shared['min_eig'][i], PASSIVITY_TOL, shared['max_singular'][i], PASSIVITY_LIMIT))
     return {'samples': len(freqs), 'max_singular_value': maximum,
-            'worst_frequency_hz': float(freqs[worst]), 'limit': PASSIVITY_LIMIT, 'passed': True}
+            'worst_frequency_hz': float(freqs[worst]), 'limit': PASSIVITY_LIMIT, 'passed': True}, warning
 
 
 def open_response(path, order, open_ports):
     """Use a_open = b_open to eliminate unloaded ports at each sampled frequency."""
     freqs, matrices = read_ri(path, len(order))
     reduced = _reduce(matrices, order, open_ports)
-    _passivity(freqs, reduced)
+    _, warning = _passivity(freqs, reduced)
+    if warning:
+        warnings.warn(warning, PassivityWarning, stacklevel=2)
     return freqs, reduced
 
 
@@ -277,7 +298,10 @@ def freeze_open_model(source, identity, open_ports, *, frozen=None, legacy=None)
         raise ValueError('Passive Touchstone SHA-256 changed while deriving solver model')
     freqs, matrices = _read_ri(content, len(order))
     reduced = _reduce(matrices, order, open_ports)
-    check = _passivity(freqs, reduced)
+    check, warning = _passivity(freqs, reduced)
+    if warning and warning not in identity.setdefault('warnings', []):
+        # kept out of the receipt: a receipt frozen before this check existed must still compare equal
+        identity['warnings'].append(warning)
     opened = [pin for pin in order if pin in open_ports]
     kept = [pin for pin in order if pin not in open_ports]
     solver = source

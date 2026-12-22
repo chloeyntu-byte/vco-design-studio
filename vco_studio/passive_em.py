@@ -684,8 +684,11 @@ def import_snp(project, project_path, name, snp, lib, flux_meta=None, reference_
            % (f[0] / 1e9, f[-1] / 1e9, 0.5 * lo / 1e9, 3 * hi / 1e9))
     ck.add('band', f[0] <= LOW_F_HZ, 'warning', 'lowest frequency %.4g GHz (needs <= 0.2 GHz or 0 Hz)' % (f[0] / 1e9))
     # 7. passivity
-    sv, i = passivity(s)
-    ck.add('passivity', sv <= 1 + 1e-6, 'warning', 'largest singular value %.6g (%.4g GHz)' % (sv, f[i] / 1e9))
+    pv = passivity(s)
+    i = pv['worst_index']
+    sv = float(max(pv['max_singular']))
+    ck.add('passivity', pv['passive'], 'warning', 'min eig(I - S^H S) %.3g at %.4g GHz (passive at >= -%g); largest '
+           'singular value %.9g' % (pv['min_eig'][i], f[i] / 1e9, pv['tolerance'], sv))
     # 8. status
     if cand is not None:
         st = cand.get('status')

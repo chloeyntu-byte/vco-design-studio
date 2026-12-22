@@ -22,6 +22,7 @@ from pathlib import Path
 
 from .common import sha256, write_json
 from .modules import base_role
+from .vendored import vcoif
 
 def pin_text_layers(binding):
     """[(layer name, layer number, connect layer)] of the black-box port text layers, from the binding's
@@ -56,7 +57,8 @@ def parse_number(text):
 
 
 def is_magnetic(sub):
-    return sub.get('kind') in ('inductor', 'passive_top') or str(sub['name']).startswith('IND')
+    """A packaged subcircuit that belongs to Passive_TOP (the vendored vco-shared rule, vcoif.is_magnetic)."""
+    return vcoif.is_magnetic(sub)
 
 
 def build(packaged, binding, cell='VCO_DUT'):

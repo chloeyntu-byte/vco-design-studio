@@ -40,7 +40,7 @@ def em_check(interface):
     {'em_status': missing|current|stale|unknown, 'em_stale': [reasons], 'warnings': [text]}; ``unknown`` when Flux
     is not available to evaluate the EM dependency."""
     stale = interface_v1.em_stale_sections(interface)
-    status = interface_v1._status_of_stale(stale)
+    status = interface_v1.status_of(stale)
     warnings = []
     if status == 'unknown':
         warnings.append('EM freshness not checked: Flux is unavailable to evaluate the EM dependency '
@@ -327,8 +327,8 @@ def _logical_rows(pk, split):
     active, passive = pk['subcircuits'][-2:]
     active_nets = {net for inst in active['instances'] for net in inst['nodes'].values()}
     active_nets.update(net for net, _ in split['contacts'].values())
-    legs = hier._magnet_roles(passive['instances'], active_nets,
-                             {p['name'] for p in pk['ports']})['legs']
+    legs = hier.partition_magnet_terminals(passive['instances'], active_nets,
+                                          {p['name'] for p in pk['ports']})['legs']
     nodes = pk['instances'][1]['nodes']
     rows = []
 

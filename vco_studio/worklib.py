@@ -28,10 +28,10 @@ import hashlib
 import json
 import os
 import re
-import shlex
 from pathlib import Path
 
-from .common import read_json, strip_cds_comment
+from .common import read_json
+from .vendored import cdslib
 
 SCHEMA = 'vco.worklib.v1'
 STORED = ('cds_lib', 'workspace', 'library', 'library_path', 'tech_library', 'tech_source', 'pdk', 'pdk_match', 'locked')
@@ -114,22 +114,47 @@ def readable_dir(p):
     return _is_dir(p) and os.access(str(p), os.R_OK | os.X_OK)
 
 
-def cds_entries(cds_lib, _seen=None, _depth=0):
-    """[{'name', 'path', 'file', 'exists'}] of a cds.lib in definition order: DEFINE (quoted or not, $VARS, relative
-    to the defining file), UNDEFINE, INCLUDE / SOFTINCLUDE followed (a missing SOFTINCLUDE is skipped; a missing
-    INCLUDE is reported as an entry with name None). A later DEFINE of the same name replaces the earlier one."""
-    path = Path(os.path.expandvars(str(cds_lib))).expanduser()
-    seen = _seen if _seen is not None else set()
+def _cds_statements(text):
+    """(keyword, words) of each complete statement of a cds.lib text. The line grammar (quotes, '#' / '--' comments,
+    keywords) is the vendored vco-shared ``cdslib.split_cadence`` (what Virtuoso IC 6.1.8 does): ``./#models``,
+    ``DEFINE L #models``, ``./lib#1`` and quoted ``"./q # 1"`` are paths; ``./d #note`` and any word starting with
+    ``--`` start a comment; single quotes are ordinary characters. Unparsable or incomplete lines are skipped."""
+    for raw in text.splitlines():
+        try:
+            words = cdslib.split_cadence(raw)
+        except ValueError:
+            continue
+        if words and len(words) > _CDS_ARGS.get(words[0].upper(), 99):
+            yield words[0].upper(), words
+
+
+_CDS_ARGS = {'DEFINE': 2, 'SOFTDEFINE': 2, 'UNDEFINE': 1, 'INCLUDE': 1, 'SOFTINCLUDE': 1}
+
+
+def _cds_path(text, base):
+    """A cds.lib path: $VARS (an unset one stays as written) and ~ expanded, relative to ``base`` (the directory of
+    the cds.lib as named, links not resolved), normalised (vendored ``cdslib`` rules)."""
+    q = os.path.expanduser(os.path.expandvars(text))
+    return os.path.normpath(q if os.path.isabs(q) else os.path.join(base, q))
+
+
+def cds_entries(cds_lib, _chain=(), _depth=0):
+    """[{'name', 'path', 'file', 'exists'}] of a cds.lib in definition order: DEFINE / SOFTDEFINE (quoted or not,
+    $VARS, relative to the defining file; SOFTDEFINE only for an existing directory), UNDEFINE, INCLUDE / SOFTINCLUDE
+    followed (a missing SOFTINCLUDE is skipped; a missing INCLUDE is reported as an entry with name None, an
+    unreadable included file as one with ``unreadable``; an INCLUDE cycle is cut). A later DEFINE of the same name
+    replaces the earlier one. The library mapping equals the vendored ``cdslib.read`` (native.cds_libraries); the
+    paths are resolved (realpath)."""
+    path = Path(os.path.abspath(os.path.expanduser(os.path.expandvars(str(cds_lib)))))
     out = []
     try:
         key = path.resolve()
     except OSError:
         return out
-    if key in seen or _depth > 20:
+    if key in _chain or _depth > 20:
         return out
     if not _is_file(path):
         return out
-    seen.add(key)
     try:
         text = path.read_text(errors='replace')
     except OSError as error:
@@ -137,36 +162,23 @@ def cds_entries(cds_lib, _seen=None, _depth=0):
         if _depth == 0:
             raise ValueError('cannot read %s (%s)' % (path, error.strerror or error))
         return [{'name': None, 'path': str(path), 'file': str(path), 'exists': False, 'unreadable': True}]
-
-    def full(x):
-        q = Path(os.path.expandvars(x)).expanduser()
-        return q if q.is_absolute() else path.parent / q
-    for raw in text.splitlines():
-        line = strip_cds_comment(raw).strip()     # '#' only as a stand-alone comment word
-        if not line or line.startswith('--'):
-            continue
-        try:
-            words = shlex.split(line)
-        except ValueError:
-            continue
-        head = words[0].upper()
-        if head == 'DEFINE' and len(words) >= 3:
-            lib = full(words[2])
+    base = str(path.parent)
+    for head, words in _cds_statements(text):
+        if head in ('DEFINE', 'SOFTDEFINE'):
+            lib = _cds_path(words[2], base)
+            if head == 'SOFTDEFINE' and not _is_dir(lib):
+                continue
             out = [e for e in out if e['name'] != words[1]]
-            try:
-                libp = str(lib.resolve())
-            except OSError:
-                libp = str(lib)
-            out.append({'name': words[1], 'path': libp, 'file': str(path), 'exists': _is_dir(lib)})
-        elif head == 'UNDEFINE' and len(words) >= 2:
+            out.append({'name': words[1], 'path': os.path.realpath(lib), 'file': str(path), 'exists': _is_dir(lib)})
+        elif head == 'UNDEFINE':
             out = [e for e in out if e['name'] != words[1]]
-        elif head in ('INCLUDE', 'SOFTINCLUDE') and len(words) >= 2:
-            inc = full(words[1])
+        elif head in ('INCLUDE', 'SOFTINCLUDE'):
+            inc = _cds_path(words[1], base)
             if not _is_file(inc):
                 if head == 'INCLUDE':
-                    out.append({'name': None, 'path': str(inc), 'file': str(path), 'exists': False, 'missing_include': True})
+                    out.append({'name': None, 'path': inc, 'file': str(path), 'exists': False, 'missing_include': True})
                 continue
-            sub = cds_entries(inc, seen, _depth + 1)
+            sub = cds_entries(inc, tuple(_chain) + (key,), _depth + 1)
             names = {e['name'] for e in sub}
             out = [e for e in out if e['name'] not in names] + sub
     return out
@@ -1213,15 +1225,9 @@ def mapping_fingerprint(cds_lib):
             return
         digest.update(('FILE\t%s\t%d\t%d\t%s\n' % (key, st.st_size, st.st_mtime_ns,
                                                      hashlib.sha256(data).hexdigest())).encode())
-        for raw in data.decode(errors='replace').splitlines():
-            line = strip_cds_comment(raw).strip()     # '#' only as a stand-alone comment word
-            try:
-                words = shlex.split(line) if line and not line.startswith('--') else []
-            except ValueError:
-                continue
-            if len(words) >= 2 and words[0].upper() in ('INCLUDE', 'SOFTINCLUDE'):
-                inc = Path(os.path.expandvars(words[1])).expanduser()
-                walk(inc if inc.is_absolute() else key.parent / inc, depth + 1)
+        for head, words in _cds_statements(data.decode(errors='replace')):
+            if head in ('INCLUDE', 'SOFTINCLUDE'):
+                walk(_cds_path(words[1], str(path.parent)), depth + 1)
     walk(cds_lib, 0)
     try:
         entries = cds_entries(cds_lib)

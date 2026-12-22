@@ -5,3 +5,5 @@
 README.md:^rf-fieldwork\.com$
 README.zh-CN.md:^rf-fieldwork\.com$
 RELEASE_NOTES.md:^rf-fieldwork\.com$
+# Vendored vco-shared (never edited): ROOT_TOKEN is the '<root>' placeholder of the golden cds.lib cases, not a secret.
+_vendor/vco_shared/goldenlib.py:^TOKEN = .<root>$

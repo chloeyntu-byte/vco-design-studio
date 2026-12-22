@@ -273,6 +273,20 @@ logical split or supply an external `vco.interface.v1` file to replay the physic
 The layout generator is a separate tool. Studio writes file-based hand-offs for it, Layout RCopt and Flux.
 See the [interface contract](docs/INTERFACE_V1.md).
 
+## Vendored libraries
+
+`_vendor/vco_shared` is a verbatim copy of **vco-shared 0.1.1**: the `vco.interface.v1` hash rule and split naming
+(`vcoif`), the cds.lib reader (`edautil.cdslib`) and Touchstone passivity (`touchstone`) shared with the layout tool,
+Flux and the other tools of the chain. DS imports it through `vco_studio/vendored.py`, which adds `_vendor` to
+`sys.path` once and refuses any other copy. The golden vectors are not shipped; `tests/test_vendored.py` runs them
+when `VCO_SHARED_GOLDEN` points at a vco-shared `golden/` folder (or a vco-shared checkout of the same version sits
+next to this repository) and skips that check otherwise.
+
+To update: in a vco-shared checkout at the new tag run
+`python3 tools/vendor.py <DS>/_vendor/vco_shared --no-golden --force`, then
+`python3 <DS>/_vendor/vco_shared/check_vendor.py <DS>/_vendor/vco_shared --expect-version <version> --golden golden`,
+set `VCO_SHARED_VERSION` in `vco_studio/vendored.py` and run the tests. Never edit the copy itself.
+
 ## Validation scope
 
 The example binding supports offline circuit generation and logical split. Device

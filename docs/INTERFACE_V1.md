@@ -72,6 +72,13 @@ Coordinates use the TOP frame in micrometres. Preserve the named contacts, order
 hashes across hand-offs. Hashes use canonical JSON with top-level `revision` and `hash` omitted and floats
 snapped to the interface grid. Supply `versions.graph_hash` from the generated design.
 
+The hash rule, the split naming (`split_packaged`, connection-point pin names) and the schema are those of the
+vendored **vco-shared 0.1.1** (`_vendor/vco_shared`, the `vcoif` package), so DS, the layout tool and Flux compute
+bit-identical hashes and names. cds.lib files are read with its `cdslib` rules (measured on Virtuoso IC 6.1.8) and
+Passive Touchstone passivity uses its `touchstone.passivity` rule: passive when `min eig(I - S^H S) >= -1e-6` at
+every sample; a model that misses this but keeps `sigma_max <= 1 + 1e-6` is used with a warning, a larger
+violation is refused. See README "Vendored libraries".
+
     ./launch native export example-design --hierarchy split --interface interface.json \
         --library Demo --cell VCO --workspace . --output native-out
 

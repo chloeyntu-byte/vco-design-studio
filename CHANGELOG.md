@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Vendored vco-shared 0.1.1 (`_vendor/vco_shared`, README "Vendored libraries"; golden vectors not shipped,
+  `tests/test_vendored.py` runs them with `VCO_SHARED_GOLDEN`). The interface hash rule, canonical JSON,
+  shared-ground normalisation, schema and the split naming (`split_packaged`, pin / feed names, magnet roles,
+  `is_magnetic`) are now the vendored `vcoif`; `hierarchy.py` and `interface_v1.py` re-export them (same results).
+  cds.lib files are read with the vendored `cdslib` rules measured on Virtuoso IC 6.1.8: `./#models`,
+  `DEFINE L #models` and `"./q # 1"` stay paths as before; now also `SOFTDEFINE` is read, a word starting with `--`
+  is always a comment (`DEFINE L --models` defines nothing, `INCLUDE --x.cds` includes nothing) and single quotes
+  are ordinary characters, as in Virtuoso; an INCLUDEd file that cannot be read is skipped with a note (only the chosen
+  work library must be readable). Passive Touchstone passivity uses the shared rule
+  `min eig(I - S^H S) >= -1e-6` (the EM producer's): a model between that and the former
+  `sigma_max <= 1 + 1e-6` limit is accepted with a warning (pre-simulation identity and `netlist-post` warnings),
+  above it is refused as before; the EM import check (`passive import`) warns on the shared rule.
+
 - MCO variable profile: every native export writes `mco-variables.json` (`ds.mco_variables.v1`) next to the receipt:
   the device parameters that change PN, f0, power or start-up gain with ranges on the PDK grid, P/N and bank-bit link
   groups with equal step counts, VDC, the register codes of the all-on / center / all-off corners and the spec limits

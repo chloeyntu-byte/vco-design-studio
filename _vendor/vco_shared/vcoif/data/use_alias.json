@@ -1,0 +1,9 @@
+{
+  "schema": "vco.shared.use_alias.v1",
+  "description": "Instance / device name -> connection-point use (NAMING.md 12.4). core first, then packs in id order; the first definition of a key wins. Packs that are loaded at run time add their net_vocab.USE_ALIAS through vco_shared.vcoif.merge_use_alias.",
+  "core": {"ISRC": "ISRC"},
+  "packs": {
+    "class_b.layout": {"MB": "ISRC"},
+    "hegazi.layout": {"MB": "ISRC", "BIAS": "ISRC"}
+  }
+}
