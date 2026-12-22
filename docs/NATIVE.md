@@ -69,6 +69,13 @@ and the project (VDC, per-code bias table, structure recipe).
   l), fixed and bias capacitors, the unit capacitor, switch (w, nf) and bias resistor (w) of every bit of every bank,
   plus VDC as a design variable when it is a plain value (a per-code bias table makes it an expression of the code:
   skipped).
+- `derived`: the CDF fields the PDK callback recomputes from that parameter (a MOS total width, a resistor's
+  summed length / width, a switch's diffusion area / perimeter / squares). MCO writes instance parameters without the
+  callbacks, so these fields are not recomputed; each such entry carries a `note` saying so, and one warning repeats
+  it. The testbench generator / MCO decide how to handle them (callback-driven writes or updating the fields).
+- `default_selected`: whether the optimizer selects the entry by default. A bank switch sized by both w and a finger
+  count has one redundant degree of freedom (its total width): the w group is selected, the finger-count group is
+  offered unselected (its `reason` says why). Every other entry, VDC included, is selected.
 - Links: P/N mirror devices (same cell, same device and values, nodes swapped by the net pairs) and the same device of
   every bit of a bank register share a group. Each member's min / max / step is the base member's times its ratio to
   the base value, so every member has the same number of steps. Ratios that are not integers on a gridded parameter
