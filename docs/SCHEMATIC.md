@@ -229,6 +229,25 @@ missing group = `mim`); `--set capacitor=mom`, `launch schematic ... --capacitor
 ([NEW_PDK.md](NEW_PDK.md)); a PDK without a MOM device may declare `fabrication.mom_fallback: "mim"` (MOM requests are
 then built as MIM and the receipt says so). Bindings without fabrication rules keep ideal capacitors.
 
+### Capacitor unit
+
+Project option `capacitor_unit` (MOM banks only): `{"nh": N}` (even LSB finger count) or `{"aspect": a}` (body H / W),
+optional `"tol"` (largest relative C error of the unit, default 0.01). Without the key the LSB follows the binding's
+`fabrication.mom.bank_unit_nh`. The receipt `fabrication.bank_caps.unit` lists the chosen units.
+
+### Layout-support project keys
+
+Keys used by the column layouts of the external layout tool. All are absent by default; a project without them
+generates byte for byte as before (graph, netlists, receipts).
+
+| Key | Value | Effect |
+|---|---|---|
+| `capacitor_unit.scale_axis` | `nh` (default) or `nv` | the axis a `scaled` bit grows along; `nv` keeps the LSB's `nh` (one column height) |
+| `capacitor_unit.main_only` | boolean | the unit applies to the main bank only; the auxiliary bank keeps the `bank_unit_nh` rule |
+| `capacitor_unit.aux_nh` | positive even integer | the auxiliary bank's LSB finger count (same `tol`); not with `main_only` |
+| `aux_capacitor_unit` | same shape as `capacitor_unit` | a full unit of its own for the auxiliary bank; needs an auxiliary bank; not with `main_only` / `aux_nh` |
+| `layout.gm_src_decap` | `true` or `{"nv": N, "nh": N}` | adds one generated MOM `CGMSRC` (VDD-VSS, layout role `GM_SRC_DECAP`) beside the gm source; `true` = 30 x 288 fingers; Du or Lim with MOM decap; receipt `fabrication.gm_src_decap` |
+
 ## Commands
 
 ```bash

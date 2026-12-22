@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Layout-support project keys for the external layout tool's column layouts (docs/SCHEMATIC.md "Layout-support
+  project keys"): `capacitor_unit.scale_axis` / `main_only` / `aux_nh`, `aux_capacitor_unit` and
+  `layout.gm_src_decap` (a generated MOM `CGMSRC`). All default off: existing designs generate byte for byte as
+  before. The UI keeps these keys when the bank unit fields are edited.
+
 ## v1.3.7
 
 - Work library transaction: each native run starts by recording which of the export's cells exist

@@ -801,8 +801,10 @@ class StudioApp:
         previous = project.pop('capacitor_unit', None) or {}
         cap = {key: values[key] for key in ('nh', 'aspect') if key in values}
         if cap:
-            if 'tol' in previous:
-                cap['tol'] = previous['tol']
+            # tol and the layout-support keys (scale_axis, main_only, aux_nh) have no field here: kept as they were
+            for key in ('tol', 'scale_axis', 'main_only', 'aux_nh'):
+                if key in previous:
+                    cap[key] = previous[key]
             parsed = capacitor_unit({'capacitor_unit': cap})
             if 'nh' in parsed and (parsed['nh'] <= 0 or parsed['nh'] % 2):
                 raise ValueError('capacitor_unit.nh must be a positive even number')
