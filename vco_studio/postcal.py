@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 import re
 import shutil
+import threading
 
 from . import calibration, pn_check, site
 from .common import read_json, sha256, write_json
@@ -16,6 +17,7 @@ from .spec import validate
 PATH_REF = re.compile(r'(?m)(^\s*(?:include|ahdl_include)\s+|\bnport\s+file\s*=\s*)"([^"]+)"')
 INSTANCE = r'(?m)^%s\s*\(([^)]*)\)\s+\S+'
 NAME = re.compile(r'[a-zA-Z_][\w.:!]*\Z')
+CANCEL = threading.Event()        # set when the run is cancelled: running Spectre children stop, queued points never start
 
 
 def read_deck(path):
@@ -134,7 +136,7 @@ def solve(dest, deck, fixture, timeout, kind='hb_pn'):
         raise ValueError('Spectre must be available in the site profile')
     argv = [solver, '-64', 'tb.scs', '+mt=1', '-format', 'psfascii', '-raw', 'psf', '+log', 'spectre.log']
     cmd = list(lock or []) + wrap_env(argv, site.cadence_env(), 'postcal')
-    outcome = run_bounded(cmd, dest, timeout, dest / 'stdout.log', solver_kind=kind)
+    outcome = run_bounded(cmd, dest, timeout, dest / 'stdout.log', solver_kind=kind, cancel_event=CANCEL)
     if outcome['exit_code'] or outcome['stop_reason']:
         raise ValueError('Spectre: ' + str(outcome['stop_reason'] or outcome['exit_code']))
     log = (dest / 'spectre.log').read_text(errors='replace')
@@ -339,6 +341,14 @@ def main(argv=None):
         args.output.mkdir(parents=True)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         cli.error(str(exc))
+    from .toolstatus import Run
+    CANCEL.clear()
+    with Run(args.output, 'postcal', stages=[('measure', 'Measure aux-code candidates', 'sim'),
+                                             ('select', 'Select codes', 'sim')]) as run:
+        return _measure_all(args, deck, source, jobs, baselines, widths, ports, tail, drains, vdd_bank, spec, run)
+
+
+def _measure_all(args, deck, source, jobs, baselines, widths, ports, tail, drains, vdd_bank, spec, run):
     source['guesses_sha256'] = sha256(args.frequency_guesses)
     if args.lut:
         source['lut_sha256'] = sha256(args.lut)
@@ -346,6 +356,8 @@ def main(argv=None):
         if path:
             source[label + '_sha256'] = sha256(path)
     write_json(args.output / 'source.json', source)
+    done = [0]
+    run.stage('measure', 'running', total=len(jobs))
 
     def execute(job):
         main_code, aux, pre, guess, vdc = job
@@ -362,12 +374,23 @@ def main(argv=None):
             record = measure(retry, deck, project, tail, drains,
                              record['metrics']['frequency_hz'], args.tstab_ns, args.timeout, args.keep_raw)
         print(name, record['status'], record.get('error', ''), flush=True)
+        done[0] += 1
+        run.update(message='%d of %d candidates measured' % (done[0], len(jobs)),
+                   progress=round(0.9 * done[0] / len(jobs), 3))
         return {'main': main_code, 'aux': aux, 'aux_pre': pre, 'status': record['status'],
                 **(record['metrics'] if record['status'] == 'measured' else {}),
                 'error': record.get('error') or ('pn_anomaly' if 'pn_anomalies' in record else '')}
 
-    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+    pool = ThreadPoolExecutor(max_workers=args.workers)
+    try:
         rows = sorted(pool.map(execute, jobs), key=lambda row: (row['main'], row['aux']))
+    except BaseException:
+        CANCEL.set()                      # cancelled or failed: stop the running points, drop the queued ones
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    pool.shutdown(wait=True)
+    run.stage('measure', 'done')
+    run.stage('select', 'running')
     fields = list(dict.fromkeys(key for row in rows for key in row))
     with (args.output / 'evidence.csv').open('w', newline='') as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
@@ -383,13 +406,17 @@ def main(argv=None):
                             'measured_candidates': sum(row['status'] == 'measured' for row in group),
                             'attempted_candidates': len(group)}
     write_json(args.output / 'lut-delta.json', delta)
+    run.stage('select', 'done')
     incomplete = any(value['selected'] is None or value['baseline']['status'] != 'measured'
                      for value in delta.values())
     if spec:
         joint = joint_selection(rows, widths, spec)
         write_json(args.output / 'joint-rf-selection.json', joint)
         incomplete |= not joint['spec_pass']
-    return 3 if incomplete else 0
+    if incomplete:
+        run.finish('failed', 'Some main codes have no measured baseline or selection', 'Incomplete calibration')
+    run.output(evidence=args.output / 'evidence.csv', lut_delta=args.output / 'lut-delta.json')
+    return 1 if incomplete else 0          # contract v1.5: 1 = failed (3 is reserved for cancelled)
 
 
 if __name__ == '__main__':

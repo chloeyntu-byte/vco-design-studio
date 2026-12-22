@@ -10,6 +10,12 @@
 - `launch to-layout` writes design facts only: the profile no longer carries `layout.hierarchy`, `layout.drc`,
   `run.name` or other tools' entries, and the Studio no longer reads the site `layout_profile` for Flux and
   rc-annot pins. Layout RCopt adds run policy and tool pins (`lrcopt profile new --from-ds`).
+- Tool contract v1.5: `launch describe --json` lists the native export, netlist-post, postcal and passive commands
+  with their input and output files, the stages with their kind, the exit codes and probes of the optional tools.
+  `native export` and `postcal` keep `<output>/status.json` with a heartbeat; SIGTERM or `<output>/control/cancel`
+  cancels them. Exit code 3 now means cancelled only: a failed measurement or an incomplete post-layout calibration
+  exits with 1 (was 3). `--command-wrapper PREFIX` / `VCO_COMMAND_WRAPPER` runs Virtuoso and Spectre under the
+  caller's lock prefix in place of the site `sim_lock_command`. See docs/TOOL_INTEGRATIONS.md.
 
 ## v1.3.7
 

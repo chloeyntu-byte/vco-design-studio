@@ -132,9 +132,10 @@ class SimulateExitCodeTests(unittest.TestCase):
         for f in ('fail.sh', 'slow.sh'):
             os.chmod(cls.tmp / f, 0o755)
 
-    def test_failure_exit_3(self):
+    def test_failure_exit_1(self):
+        # contract v1.5: a failed measurement exits 1; 3 is reserved for a cancelled run
         code, out, _ = run_cli('simulate', str(self.tmp / 'gen'), '--output', str(self.tmp / 'r1'), env={'VCO_SPECTRE': str(self.tmp / 'fail.sh'), 'VCO_CADENCE_ENV': '/nonexistent'})
-        self.assertEqual(code, 3)
+        self.assertEqual(code, 1)
         d = json.loads(out)
         self.assertEqual(d['failure_class'], 'solver_error')
 
@@ -143,7 +144,7 @@ class SimulateExitCodeTests(unittest.TestCase):
         self.assertEqual(code, 4)
         self.assertEqual(json.loads(out)['failure_class'], 'timeout')
 
-    def test_sigterm_exit_130_and_no_orphan(self):
+    def test_sigterm_exit_3_cancelled_and_no_orphan(self):
         e = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', VCO_SPECTRE=str(self.tmp / 'slow.sh'), VCO_CADENCE_ENV='/nonexistent')
         p = subprocess.Popen([LAUNCH, 'simulate', str(self.tmp / 'gen'), '--output', str(self.tmp / 'r3'), '--timeout', '60'],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=e)
@@ -154,7 +155,7 @@ class SimulateExitCodeTests(unittest.TestCase):
         receipt = json.loads((self.tmp / 'r3' / 'receipt.json').read_text())
         p.send_signal(signal.SIGTERM)
         p.wait(timeout=20)
-        self.assertEqual(p.returncode, 130)
+        self.assertEqual(p.returncode, 3)          # contract v1.5: SIGTERM cancels (Ctrl-C stays 130)
         time.sleep(0.3)
         with self.assertRaises(ProcessLookupError):
             os.killpg(receipt['pid'], 0)

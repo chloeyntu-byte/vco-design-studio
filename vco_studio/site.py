@@ -46,6 +46,13 @@ def load():
     data.setdefault('legacy_prefixes', {})
     data.setdefault('tools', {})
     data.setdefault('kb', {})
+    wrapper = os.environ.get('VCO_COMMAND_WRAPPER')
+    if wrapper is not None:
+        # tool contract v1.5: the caller's lock prefix (--command-wrapper) replaces the site sim_lock_command for the
+        # external commands (Virtuoso, Spectre); an empty value runs them without a wrapper
+        data['site_sim_lock_command'] = data.get('sim_lock_command')
+        data['sim_lock_command'] = shlex.split(wrapper) or None
+        data['command_wrapper'] = 'VCO_COMMAND_WRAPPER'
     return data
 
 

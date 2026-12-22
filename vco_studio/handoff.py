@@ -577,27 +577,143 @@ def apply_profile(app, profile_path):
 
 # ------------------------------------------------------------------------------------------------ CLI
 
-def describe():
-    """``launch describe --json``: the tool self-description of the contract v1."""
-    from .site import version
+def _probe(fn):
     try:
-        lrcopt = lrcopt_config()
-        rcopt = {'configured': True, 'bin': lrcopt['bin']}
+        return fn()
+    except Exception as exc:  # noqa: BLE001 - a probe never fails describe
+        return {'available': False, 'reason': '%s: %s' % (type(exc).__name__, exc)}
+
+
+def _probe_flux():
+    from . import fluxlink
+    found = fluxlink.discover()
+    if not found.get('path'):
+        return {'available': False, 'reason': fluxlink.NOT_FOUND,
+                'needed_by': ['passive handoff', 'passive adopt', 'passive quick']}
+    return {'available': True, 'path': str(found['path']), 'source': found.get('source'),
+            'commit': _git(found['path'], 'rev-parse', 'HEAD'),
+            'needed_by': ['passive handoff', 'passive adopt', 'passive quick']}
+
+
+def _probe_fmp():
+    from . import site
+    value = os.environ.get('VCO_FMP') or site.tool_path('fmp')
+    if not value:
+        return {'available': False, 'reason': 'no fmp (set $VCO_FMP or site tools.fmp)',
+                'needed_by': ['passive fit', 'native export schematic_fit / config_fit']}
+    return {'available': Path(value).expanduser().exists(), 'path': str(value),
+            'needed_by': ['passive fit', 'native export schematic_fit / config_fit']}
+
+
+def _probe_executable(name, finder, needed_by):
+    path = finder()
+    return {'available': bool(path), 'path': str(path) if path else None, 'needed_by': needed_by}
+
+
+def _probe_rcopt():
+    try:
+        cfg = lrcopt_config()
     except NotConfigured as exc:
-        rcopt = {'configured': False, 'reason': str(exc)}
+        return {'available': False, 'reason': str(exc), 'needed_by': ['to-layout without --no-launch']}
+    return {'available': True, 'bin': cfg['bin'], 'needed_by': ['to-layout without --no-launch']}
+
+
+def optional_tools():
+    """Cheap probes of the optional tools (no tool is started): {name: {available, path | reason, needed_by}}."""
+    from . import pdk, site
+    return {'flux': _probe(_probe_flux), 'fmp': _probe(_probe_fmp),
+            'virtuoso': _probe(lambda: _probe_executable('virtuoso', lambda: pdk._cadence_tool('virtuoso'),
+                                                         ['native export --execute', 'native netlist-post'])),
+            'spectre': _probe(lambda: _probe_executable('spectre', site.spectre,
+                                                        ['simulate', 'postcal', 'flow-measure'])),
+            'lrcopt': _probe(_probe_rcopt)}
+
+
+COMMANDS = {
+    'gui': {'usage': 'launch gui [--profile P] [--page %s] [--workspace W] [--project J] [--runtime R]',
+            'inputs': ['profile (vco.run.profile.v1)'], 'outputs': []},
+    'generate': {'usage': 'launch generate PROJECT --output DIR',
+                 'inputs': ['project.json'], 'outputs': ['DIR/manifest.json', 'DIR/graph.json', 'DIR/packaged.json',
+                                                         'DIR/circuit.scs']},
+    'to_layout': {'usage': 'launch to-layout --design D [--layout-variant V] [--interface I] '
+                           '[--out-root O | --profile-out P] [--run-root R] [--page P] [--no-launch] [--no-emx]',
+                  'inputs': ['generated design directory', 'interface.json (vco.interface.v1, optional)'],
+                  'outputs': ['profile.json (vco.run.profile.v1)', 'packaged.json (ds.packaged.v1)']},
+    'schematic_cdl': {'usage': 'launch schematic cdl GENERATED --out F [--cell C] [--hierarchy flat|split] [--decap-from R]',
+                      'inputs': ['generated design directory', 'DECAP receipt or interface.json (optional)'],
+                      'outputs': ['F (CDL)', 'F stem .lvsbox.svrf', '.hcells', '.names.json', '.mos_models.json']},
+    'schematic_packaged': {'usage': 'launch schematic packaged GENERATED --out F [--cell C] [--interface I]',
+                           'inputs': ['generated design directory', 'interface.json (optional)'],
+                           'outputs': ['F (ds.packaged.v1)']},
+    'native_export': {'usage': 'launch native export GENERATED --cell C --output O [--library L] [--workspace W] '
+                               '[--hierarchy flat|split] [--interface I] [--snp S] [--segmented-fit M] '
+                               '[--flux-interface F] [--decap-from R] [--magnet-views V] [--no-layout] [--execute]',
+                      'inputs': ['generated design directory', 'interface.json (vco.interface.v1)', 'Touchstone',
+                                 'segmented-fit model.json', 'DECAP receipt'],
+                      'outputs': ['O/native-receipt.json', 'O/active-cells.json (split)', 'O/status.json'],
+                      'status': True},
+    'native_netlist_post': {'usage': 'launch native netlist-post RECEIPT --interface I --output O [--dry-run]',
+                            'inputs': ['native-receipt.json (verified split export)',
+                                       'interface.json with the Active extraction and Passive nport',
+                                       'Active_TOP av_extracted view (written by the extraction tool)'],
+                            'outputs': ['O (Spectre netlist of config_post)']},
+    'native_workspace': {'usage': 'launch native workspace RECEIPT [--output O] [--workspace W] [--profile P]',
+                         'inputs': ['native-receipt.json'], 'outputs': ['O (Virtuoso workspace entry)']},
+    'postcal': {'usage': 'launch postcal --netlist N --frequency-guesses G --main K... --vdd V --output O '
+                         '[--project J] [--lut L] [--vdc X | --bias-table B] [--spec S] [--workers W] [--dry-run]',
+                'inputs': ['split Spectre deck', 'frequency guesses JSON', 'LUT JSON', 'project.json'],
+                'outputs': ['O/evidence.csv', 'O/lut-delta.json', 'O/source.json', 'O/status.json'],
+                'status': True},
+    'passive_handoff': {'usage': 'launch passive handoff PROJECT --magnet M [--interface I] [--open-flux]',
+                        'inputs': ['project.json'], 'outputs': ['ds.flux_handoff.v1 package'], 'requires': ['flux']},
+    'passive_import_snp': {'usage': 'launch passive import-snp PROJECT SNP --magnet M [--flux-meta C | --ports P,N,CT --reference R] '
+                                    '[--accept] [--enable]',
+                           'inputs': ['Touchstone', 'Flux candidate JSON (optional)'], 'outputs': ['project.json']},
+    'passive_adopt': {'usage': 'launch passive adopt PROJECT --magnet M --from F',
+                      'inputs': ['Flux candidate or design JSON'], 'outputs': ['project.json'], 'requires': ['flux']},
+    'passive_fit': {'usage': 'launch passive fit PROJECT --magnet M [--accept] [--enable]', 'inputs': ['Touchstone'], 'outputs': ['segmented model'],
+                    'requires': ['fmp']},
+    'describe': {'usage': 'launch describe --json', 'inputs': [], 'outputs': []},
+}
+
+
+def describe():
+    """``launch describe --json``: the tool self-description of the contract v1.5."""
+    from . import site
+    from .cli import COMMAND_WRAPPER_ENV
+    from .site import version
+    tools = optional_tools()
+    commands = {k: dict(v, usage=v['usage'] % '|'.join(GUI_PAGES) if k == 'gui' else v['usage'])
+                for k, v in COMMANDS.items()}
+    wrapper = os.environ.get(COMMAND_WRAPPER_ENV)
     return {
         'tool': 'ds', 'name': 'VCO Design Studio', 'version': version(),
-        'commit': _git(ROOT, 'rev-parse', 'HEAD'), 'contract': CONTRACT,
-        'commands': {'gui': 'launch gui [--profile P] [--page %s] [--workspace W] [--project J] [--runtime R]' % '|'.join(GUI_PAGES),
-                     'to_layout': 'launch to-layout --design D [--layout-variant V] [--interface I] '
-                                  '[--out-root O | --profile-out P] [--run-root R] [--page P] [--no-launch] '
-                                  '[--no-emx]',
-                     'describe': 'launch describe --json'},
+        'commit': _git(ROOT, 'rev-parse', 'HEAD'), 'contract': CONTRACT, 'contract_revision': 'v1.5',
+        'commands': commands,
         'pages': list(GUI_PAGES),
-        'stages': [],
-        'requires': {'profile_fields': ['schema', 'design.generated_dir']},
+        # kind sim: started by the console or the user only; schematic: a native Virtuoso export, not a simulation
+        'stages': [{'id': 'native_export', 'label': 'Native schematic export', 'kind': 'schematic',
+                    'command': 'native_export'},
+                   {'id': 'netlist_post', 'label': 'Post-layout netlist (config_post)', 'kind': 'sim',
+                    'command': 'native_netlist_post'},
+                   {'id': 'postcal', 'label': 'Post-layout code calibration', 'kind': 'sim', 'command': 'postcal'}],
+        'requires': {'profile_fields': ['schema', 'design.generated_dir'], 'optional_tools': tools},
+        'capabilities': {'packaged_graph': 'ds.packaged.v1', 'cdl_hierarchy': ['flat', 'split'],
+                         'flux_handoff': 'ds.flux_handoff.v1', 'active_cells': 'ds.active_cells.v1',
+                         'status_file': [k for k, v in COMMANDS.items() if v.get('status')]},
+        'exit_codes': {'0': 'done', '1': 'failed (including a failed measurement)',
+                       '2': 'invalid input or missing dependency', '3': 'cancelled', '4': 'solver timeout',
+                       '130': 'interrupted from the keyboard'},
+        'status': {'schema': STATUS_SCHEMA, 'file': '<output>/status.json', 'heartbeat_s': 5,
+                   'cancel': ['SIGTERM to pgid', '<output>/control/cancel']},
+        'command_wrapper': {'option': '--command-wrapper', 'env': COMMAND_WRAPPER_ENV,
+                            'site_fallback': 'sim_lock_command', 'wraps': ['virtuoso', 'spectre'],
+                            'active': 'option or env' if wrapper is not None else
+                                      ('site' if site.load().get('sim_lock_command') else None)},
         'profile_schema': PROFILE_SCHEMA,
-        'handoff': {'rcopt': rcopt},
+        'handoff': {'rcopt': {'configured': tools['lrcopt'].get('available', False),
+                              **({'bin': tools['lrcopt']['bin']} if tools['lrcopt'].get('bin') else
+                                 {'reason': tools['lrcopt'].get('reason')})}},
     }
 
 

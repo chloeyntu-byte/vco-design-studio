@@ -668,10 +668,17 @@ def main(argv=None):
             parser.error('no workspace: give --workspace (or set site pdk_workspaces.<pdk>)')
         if args.profile:target['profile']=args.profile
         if args.overwrite:target['overwrite']=True
-        result=export_generated(generated,target,args.output,args.execute,decap_from=args.decap_from,
-                                hierarchy=args.hierarchy, interface=args.interface, snp=args.snp,
-                                segmented_fit=args.segmented_fit, flux_interface=args.flux_interface,
-                                magnet_views=args.magnet_views, no_layout=args.no_layout)
+        from .toolstatus import Run
+        # contract v1.5: <output>/status.json with heartbeat; SIGTERM or <output>/control/cancel cancels (exit 3)
+        with Run(args.output,'native export',stages=[('native_export','Native schematic export','schematic')]) as run:
+            run.stage('native_export','running',execute=bool(args.execute))
+            result=export_generated(generated,target,args.output,args.execute,decap_from=args.decap_from,
+                                    hierarchy=args.hierarchy, interface=args.interface, snp=args.snp,
+                                    segmented_fit=args.segmented_fit, flux_interface=args.flux_interface,
+                                    magnet_views=args.magnet_views, no_layout=args.no_layout)
+            run.stage('native_export','done',status=result.get('status'))
+            receipt=Path(args.output)/'native-receipt.json'
+            run.output(receipt=receipt if receipt.is_file() else None)
     elif args.command == 'netlist-post':
         try:
             result = netlist_post(args.receipt, args.interface, args.output, dry_run=args.dry_run)
