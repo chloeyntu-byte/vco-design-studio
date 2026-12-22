@@ -22,6 +22,7 @@ give warnings, never an exception from ``attach`` (the export is never blocked).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -201,7 +202,7 @@ def _load_lut(lut, export_dir, registers):
 class _Builder:
     def __init__(self, export_dir, design_dir, receipt, spec, lut, binding=None):
         self.export_dir = Path(export_dir)
-        self.warnings, self.skipped = [], []
+        self.warnings, self.skipped, self.errors = [], [], []
         self.unbounded = set()
         self.receipt = receipt if receipt is not None else (
             _read(self.export_dir / 'native-receipt.json') or _read(self.export_dir / 'native-request.json') or {})
@@ -218,8 +219,12 @@ class _Builder:
             raise ValueError('no packaged-graph.json in %s and no design graph.json' % self.export_dir)
         self.binding = binding or _read(self.export_dir / 'resolved-binding.json') or (
             _read(d / 'binding.json') if d else None) or (self.project or {}).get('binding') or {}
+        if d is None:
+            self.errors.append('generated design directory not found (no project.json in the receipt record, the '
+                               'resolved design or the parent of %s): pass --design <design dir>' % self.export_dir)
         if not self.binding.get('roles'):
-            self.warnings.append('no PDK binding: CDF names equal canonical names, no limits / grid')
+            self.errors.append('no PDK binding (resolved-binding.json in the export or binding.json of the design): '
+                               'CDF names, masters, limits and grid are unknown; pass --design <design dir>')
         self.names = _read(self.export_dir / 'names.json') or {}
         if not self.names:
             self.warnings.append('no names.json: no net pairs, P/N mirror devices are not linked')
@@ -233,6 +238,7 @@ class _Builder:
         top = self.graph['name']
         self.graphs = graphs
         self.count = {}
+        self.parents = {}
         self.leaves = []
         base = [tuple(p) for p in self.names.get('pairs', []) if len(p) == 2]
         self.pairs = {}
@@ -250,6 +256,7 @@ class _Builder:
                         self.warnings.append('subcircuit %s of %s not in the graph' % (child, path))
                         continue
                     self.count[child] = self.count.get(child, 0) + mult
+                    self.parents.setdefault(child, set()).add(name)
                     sub = _Pairs(base)
                     nodes = list((inst.get('nodes') or {}).items())
                     for i, (pa, na) in enumerate(nodes):
@@ -273,13 +280,16 @@ class _Builder:
         return self.cell_names.get(sub, sub)
 
     def _banks(self):
-        """packaged subcircuit name -> (register, bit) of every bank bit cell."""
+        """packaged subcircuit name -> (register, bit) of every bank bit cell; bit None for the unit cell of a
+        replicated bank (every bit instantiates the same cell)."""
         suffix_of = {c.get('graph'): c.get('suffix') for c in self.names.get('cells', []) if c.get('graph')}
         out = {}
         for reg, rec in (self.graph.get('bank_style') or {}).items():
-            for i, cell in enumerate(rec.get('cells') or []):
+            cells = rec.get('cells') or []
+            unit = not cells
+            for i, cell in enumerate(cells or ['CT_R3U_' + reg]):
                 m = re.search(r'B(\d+)_', cell)
-                bit = int(m.group(1)) if m else i
+                bit = None if unit else int(m.group(1)) if m else i
                 for name in {cell, suffix_of.get(cell)} - {None}:
                     if name in self.graphs:
                         out[name] = (reg, bit)
@@ -441,6 +451,9 @@ class _Builder:
                 seen_skip.add((what, reason))
                 self.skipped.append({'what': what, 'reason': reason})
 
+        # unit cell of a replicated bank: instantiated only by its register's bank cell -> master-scope variables
+        units = {c for c, (_, bit) in banks.items() if bit is None and len(self.parents.get(c, ())) == 1}
+        seen_master, seen_shared = set(), set()
         items = []          # tuned parameters before grouping
         for leaf in self.leaves:
             inst, path, chain = leaf['inst'], leaf['path'], leaf['chain']
@@ -451,9 +464,12 @@ class _Builder:
                 continue
             if inst['role'] in NOT_DEVICES:
                 continue
-            shared = next((c for c in chain if self.count.get(c, 1) > 1), None)
+            shared = next((c for c in chain if self.count.get(c, 1) > 1 and c not in units), None)
             if shared:
-                skip(self._cell_path(path, chain, shared) + ' (%s)' % self._oa_cell(shared),
+                if shared in seen_shared:
+                    continue
+                seen_shared.add(shared)
+                skip(self._cell_path(path, chain, shared) + ' (%s, every copy)' % self._oa_cell(shared),
                      'cell instantiated %d times: an instance parameter would change every copy' % self.count[shared])
                 continue
             bank_idx = next((i for i, c in enumerate(chain) if c in banks), None)
@@ -461,6 +477,12 @@ class _Builder:
             if bank and bank_idx != len(chain) - 1:
                 skip(self._cell_path(path, chain, chain[bank_idx + 1]), 'bank driver logic (switch driver)')
                 continue
+            if bank and chain[bank_idx] in units:
+                key = (chain[bank_idx], inst['name'])
+                if key in seen_master:
+                    continue            # one master-scope variable for every copy of the unit cell
+                seen_master.add(key)
+                leaf['master'] = self.count[chain[bank_idx]]
             nodes = inst.get('nodes') or {}
             terms = [n for t, n in nodes.items() if t not in ('b', 'B', 'bulk', 'BULK')]
             if inst['role'] == 'cap' and terms and all(n in rails for n in terms):
@@ -504,6 +526,8 @@ class _Builder:
         variables += self._design_variables()
         return {
             'schema': SCHEMA,
+            'status': 'incomplete' if self.errors else 'complete',
+            'errors': self.errors,
             'generator': _version(),
             'design': self._design(),
             'registers': self._registers(),
@@ -577,7 +601,7 @@ class _Builder:
         out = []
         for members in sorted(groups.values(), key=lambda m: min(m)):
             rows = [items[i] for i in members]
-            rows.sort(key=lambda it: ((it['bank'] or ('', -1))[1],
+            rows.sort(key=lambda it: ((it['bank'] or ('', -1))[1] if (it['bank'] or ('', -1))[1] is not None else -1,
                                       not self.pairs[it['leaf']['cell']].p_side(it['leaf']['inst'].get('nodes') or {}),
                                       it['leaf']['path']))
             out += self._ranges(rows)
@@ -632,6 +656,9 @@ class _Builder:
             st = None if continuous or not step else step * r
             integer = it['key'] in COUNTS and st is not None and abs(st - round(st)) < 1e-9
             master = it['device'] or {}
+            if leaf.get('master'):
+                out.append(self._master_entry(it, leaf, inst, master, lo * r, hi * r, st, integer, group, r))
+                continue
             out.append({
                 'id': '/' + leaf['path'] + ':' + it['actual'],
                 'kind': 'instance',
@@ -660,6 +687,35 @@ class _Builder:
                 'derived': self._derived(master, inst, it['key']),
             })
         return out
+
+    def _master_entry(self, it, leaf, inst, master, lo, hi, st, integer, group, r):
+        """A parameter of a device in the unit cell of a replicated bank: one master-scope row for all its copies
+        (MCO master scope: parameter_id m_<sha1 of ["master", lib, cell, view, instance, name]>)."""
+        lib = (self.receipt.get('target') or {}).get('library')
+        cell = self._oa_cell(leaf['cell'])
+        pid = master_parameter_id(lib, cell, 'schematic', inst['name'], it['actual']) if lib and cell else None
+        reg = it['bank'][0]
+        return {
+            'id': pid or 'master:%s/%s:%s' % (cell, inst['name'], it['actual']),
+            'parameter_id': pid,
+            'kind': 'master',
+            'implementation_library': lib, 'implementation_cell': cell, 'implementation_view': 'schematic',
+            'implementation_instance': inst['name'], 'name': it['actual'],
+            'path': '/' + leaf['path'], 'path_note': 'first of %d copies; the value applies to every copy' % leaf['master'],
+            'occurrences': leaf['master'],
+            'cell_library': lib, 'cell': cell, 'instance': inst['name'],
+            'master_library': master.get('library'), 'master_cell': master.get('cell'),
+            'param': it['actual'], 'canonical': it['key'], 'value': _txt(it['value']),
+            'unit': UNITS.get(it['key'], ''), 'value_type': 'int' if integer else 'real',
+            'min': _txt(lo), 'max': _txt(hi), 'step': _txt(st),
+            'link_group': group, 'link_ratio': round(r, 12) if group else 1.0,
+            'effects': it['effects'], 'role': it['category'],
+            'device_role': inst.get('binding_role') or inst['role'],
+            'bank': {'register': reg, 'bit': None, 'factor': None, 'unit_cell': True},
+            'limits': [_txt(x) for x in it['limits']],
+            'reason': _REASON.get(it['category'].split('.')[-1], '') + ' (unit cell of every bit: one value for all copies)',
+            'derived': self._derived(master, inst, it['key']),
+        }
 
     def _scope(self, leaf):
         return leaf['cell'] if leaf['cell'] != self.graph['name'] else 'TOP'
@@ -898,6 +954,12 @@ _REASON = {
 }
 
 
+def master_parameter_id(library, cell, view, instance, name):
+    """MCO master-scope parameter id: 'm_' + sha1 of the compact JSON ["master", lib, cell, view, instance, name]."""
+    data = json.dumps(['master', library, cell, view, instance, name], ensure_ascii=False, separators=(',', ':'))
+    return 'm_' + hashlib.sha1(data.encode('utf-8')).hexdigest()
+
+
 def _same_values(a, b):
     a, b = a or {}, b or {}
     if set(a) != set(b):
@@ -925,7 +987,8 @@ def write(export_dir, design_dir=None, *, output=None, receipt=None, spec=None, 
     doc = build(export_dir, design_dir, receipt=receipt, spec=spec, lut=lut, binding=binding)
     path = Path(output) if output else export_dir / FILE
     write_json(path, doc)
-    entry = {'path': str(path), 'sha256': sha256(path), 'schema': SCHEMA, 'design_dir': doc['inputs']['design_dir'],
+    entry = {'path': str(path), 'sha256': sha256(path), 'schema': SCHEMA, 'status': doc['status'],
+             'design_dir': doc['inputs']['design_dir'],
              'variables': len(doc['variables']), 'warnings': len(doc['warnings'])}
     receipt_path = export_dir / 'native-receipt.json'
     if update_receipt and receipt is None and receipt_path.is_file():
@@ -942,6 +1005,8 @@ def attach(receipt, output_dir, generated=None, binding=None):
     try:
         _, doc, entry = write(output_dir, generated, receipt=receipt, binding=binding, update_receipt=False)
         receipt['mco_variables'] = entry
+        if doc['status'] != 'complete':
+            receipt.setdefault('warnings', []).append('mco-variables.json is incomplete: ' + '; '.join(doc['errors']))
         if doc['warnings']:
             entry['warning_text'] = doc['warnings'][:20]
     except Exception as exc:                 # the export itself is never blocked by the profile
@@ -965,9 +1030,11 @@ def cli_register(sub):
 def cli_dispatch(args):
     if args.command != 'mco-variables':
         return None
-    from .cli import EXIT_OK
+    from .cli import EXIT_ERROR, EXIT_OK
     path, doc, entry = write(args.export_dir, args.design, output=args.output, spec=args.spec, lut=args.lut,
                              update_receipt=not args.no_receipt)
     groups = {v['link_group'] for v in doc['variables'] if v.get('link_group')}
-    return {'status': 'ok', 'path': str(path), 'variables': len(doc['variables']), 'link_groups': len(groups),
-            'skipped': len(doc['skipped']), 'warnings': doc['warnings']}, EXIT_OK
+    out = {'status': 'ok' if doc['status'] == 'complete' else 'incomplete', 'path': str(path),
+           'variables': len(doc['variables']), 'link_groups': len(groups), 'skipped': len(doc['skipped']),
+           'errors': doc['errors'], 'warnings': doc['warnings']}
+    return out, (EXIT_OK if doc['status'] == 'complete' else EXIT_ERROR)

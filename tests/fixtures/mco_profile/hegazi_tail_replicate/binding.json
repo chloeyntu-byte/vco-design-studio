@@ -1,0 +1,632 @@
+{
+ "fabrication": {
+  "grid": {
+   "bank_switch_lvt": {
+    "l": {
+     "grid": 5e-09,
+     "range": [
+      6e-08,
+      2.4e-07
+     ]
+    },
+    "m": {
+     "integer": "round",
+     "range": [
+      1,
+      null
+     ]
+    },
+    "nf": {
+     "integer": "round",
+     "range": [
+      1,
+      32
+     ]
+    },
+    "w": {
+     "grid": 1e-08,
+     "range": [
+      2e-07,
+      6e-06
+     ]
+    }
+   },
+   "cap": {
+    "_order": "l>=w",
+    "l": {
+     "grid": 1e-08,
+     "range": [
+      4e-06,
+      0.0001
+     ]
+    },
+    "m": {
+     "integer": "round",
+     "range": [
+      1,
+      null
+     ]
+    },
+    "w": {
+     "grid": 1e-08,
+     "range": [
+      4e-06,
+      0.0001
+     ]
+    }
+   },
+   "cap_mom": {
+    "m": {
+     "integer": "round",
+     "range": [
+      1,
+      null
+     ]
+    },
+    "nh": {
+     "integer": "even",
+     "range": [
+      6,
+      288
+     ]
+    },
+    "nv": {
+     "integer": "even",
+     "range": [
+      6,
+      288
+     ]
+    },
+    "s": {
+     "grid": 5e-09,
+     "range": [
+      1e-07,
+      1.6e-07
+     ]
+    },
+    "w": {
+     "grid": 5e-09,
+     "range": [
+      1e-07,
+      1.6e-07
+     ]
+    }
+   },
+   "nmos": {
+    "l": {
+     "grid": 5e-09,
+     "range": [
+      6e-08,
+      2.4e-07
+     ]
+    },
+    "m": {
+     "integer": "round",
+     "range": [
+      1,
+      null
+     ]
+    },
+    "nf": {
+     "integer": "round",
+     "range": [
+      1,
+      32
+     ]
+    },
+    "w": {
+     "grid": 1e-08,
+     "range": [
+      6e-07,
+      6e-06
+     ]
+    }
+   },
+   "pmos": {
+    "l": {
+     "grid": 5e-09,
+     "range": [
+      6e-08,
+      2.4e-07
+     ]
+    },
+    "m": {
+     "integer": "round",
+     "range": [
+      1,
+      null
+     ]
+    },
+    "nf": {
+     "integer": "round",
+     "range": [
+      1,
+      32
+     ]
+    },
+    "w": {
+     "grid": 1e-08,
+     "range": [
+      6e-07,
+      6e-06
+     ]
+    }
+   },
+   "res": {
+    "l": {
+     "grid": 5e-09,
+     "range": [
+      8e-07,
+      2.5e-05
+     ]
+    },
+    "m": {
+     "integer": "round",
+     "range": [
+      1,
+      null
+     ]
+    },
+    "w": {
+     "grid": 5e-09,
+     "range": [
+      4e-07,
+      1e-05
+     ]
+    }
+   },
+   "res_tail": {
+    "l": {
+     "grid": 5e-09,
+     "range": [
+      4e-07,
+      5e-05
+     ]
+    },
+    "m": {
+     "integer": "round",
+     "range": [
+      1,
+      null
+     ]
+    },
+    "w": {
+     "grid": 5e-09,
+     "range": [
+      2e-06,
+      1e-05
+     ]
+    }
+   }
+  },
+  "mom": {
+   "n_range": [
+    6,
+    288
+   ]
+  },
+  "rails": [
+   "VDD",
+   "VSS",
+   "VDDB",
+   "0"
+  ]
+ },
+ "pdk": {
+  "id": null
+ },
+ "roles": {
+  "bank_switch_lvt": {
+   "cell": "nsw_lvt",
+   "library": "pdklib",
+   "limits": {
+    "l": [
+     6e-08,
+     2.4e-07
+    ],
+    "nf": [
+     1,
+     32
+    ],
+    "w": [
+     2e-07,
+     6e-06
+    ]
+   },
+   "native_derived": {
+    "totalM": {
+     "product": [
+      "nf",
+      "m"
+     ]
+    },
+    "wf": {
+     "product": [
+      "w",
+      "nf"
+     ]
+    }
+   },
+   "netlist_parameter_map": {
+    "ad": "ad",
+    "as": "as",
+    "l": "l",
+    "m": "multi",
+    "mismatchflag": "mismatchflag",
+    "nf": "nf",
+    "nrd": "nrd",
+    "nrs": "nrs",
+    "pd": "pd",
+    "ps": "ps",
+    "sa": "sa",
+    "sb": "sb",
+    "sca": "sca",
+    "scb": "scb",
+    "scc": "scc",
+    "sd": "sd",
+    "sigma": "sigma",
+    "total_w": "w"
+   },
+   "parameter_map": {
+    "ad": "ad",
+    "as": "as",
+    "l": "l",
+    "m": "simM",
+    "mismatchflag": "mismatchflag",
+    "nf": "fingers",
+    "nrd": "nrd",
+    "nrs": "nrs",
+    "pd": "pd",
+    "ps": "ps",
+    "sa": "sa",
+    "sb": "sb",
+    "sca": "sca",
+    "scb": "scb",
+    "scc": "scc",
+    "sd": "sd",
+    "sigma": "sigma",
+    "w": "w"
+   },
+   "terminals": {
+    "b": "B",
+    "d": "D",
+    "g": "G",
+    "s": "S"
+   },
+   "view": "symbol"
+  },
+  "cap": {
+   "cell": "mim_cap",
+   "library": "pdklib",
+   "limits": {
+    "l": [
+     4e-06,
+     0.0001
+    ],
+    "w": [
+     4e-06,
+     0.0001
+    ]
+   },
+   "native_derived": {
+    "capacitor": {
+     "from": "mimflag",
+     "map": {
+      "1": "MIM_1.0fF",
+      "2": "MIM_1.5fF",
+      "3": "MIM_2.0fF"
+     }
+    }
+   },
+   "netlist_parameter_map": {
+    "l": "lt",
+    "lay": "lay",
+    "layer": "lay",
+    "lt": "lt",
+    "m": "m",
+    "mimflag": "mimflag",
+    "mismatchflag": "mismatchflag",
+    "w": "wt",
+    "wt": "wt"
+   },
+   "parameter_map": {
+    "c": "c",
+    "l": "lt",
+    "lay": "lay",
+    "layer": "lay",
+    "lt": "lt",
+    "m": "m",
+    "mimflag": "mimflag",
+    "mismatchflag": "mismatchflag",
+    "w": "wt",
+    "wt": "wt"
+   },
+   "terminals": {
+    "b": "BULK",
+    "n": "MINUS",
+    "p": "PLUS"
+   },
+   "view": "symbol"
+  },
+  "cap_mom": {
+   "cell": "mom_cap",
+   "library": "pdklib",
+   "limits": {
+    "nh": [
+     6,
+     288
+    ],
+    "nv": [
+     6,
+     288
+    ],
+    "s": [
+     1e-07,
+     1.6e-07
+    ],
+    "spm": [
+     3,
+     7
+    ],
+    "stm": [
+     1,
+     5
+    ],
+    "w": [
+     1e-07,
+     1.6e-07
+    ]
+   },
+   "netlist_parameter_map": {
+    "m": "m",
+    "mismatchflag": "mismatchflag",
+    "nh": "nh",
+    "nv": "nv",
+    "s": "s",
+    "spm": "spm",
+    "stm": "stm",
+    "w": "w"
+   },
+   "parameter_map": {
+    "m": "m",
+    "mismatchflag": "mismatchflag",
+    "nh": "nh",
+    "nv": "nv",
+    "s": "sp",
+    "spm": "StopMn",
+    "stm": "StartMn",
+    "w": "w"
+   },
+   "terminals": {
+    "b": "BULK",
+    "n": "MINUS",
+    "p": "PLUS"
+   },
+   "view": "symbol"
+  },
+  "ind": {
+   "cell": "ind",
+   "library": "analogLib",
+   "limits": {},
+   "netlist_parameter_map": {
+    "ic": "ic",
+    "isnoisy": "isnoisy",
+    "l": "l",
+    "m": "m",
+    "r": "r",
+    "tc1": "tc1",
+    "tc2": "tc2",
+    "trise": "trise"
+   },
+   "parameter_map": {
+    "ic": "ic",
+    "isnoisy": "isnoisy",
+    "l": "l",
+    "m": "m",
+    "r": "r",
+    "tc1": "tc1",
+    "tc2": "tc2",
+    "trise": "trise"
+   },
+   "terminals": {
+    "n": "MINUS",
+    "p": "PLUS"
+   },
+   "view": "symbol"
+  },
+  "nmos": {
+   "cell": "nmos_core",
+   "library": "pdklib",
+   "limits": {
+    "l": [
+     6e-08,
+     2.4e-07
+    ],
+    "nf": [
+     1,
+     32
+    ],
+    "w": [
+     6e-07,
+     6e-06
+    ]
+   },
+   "native_derived": {
+    "totalW": {
+     "product": [
+      "w",
+      "nf"
+     ]
+    }
+   },
+   "netlist_parameter_map": {
+    "l": "lr",
+    "lr": "lr",
+    "m": "m",
+    "mismatchflag": "mismatchflag",
+    "nf": "nr",
+    "nr": "nr",
+    "sigma": "sigma",
+    "w": "wr",
+    "wr": "wr"
+   },
+   "parameter_map": {
+    "l": "lr",
+    "lr": "lr",
+    "m": "m",
+    "mismatchflag": "mismatchflag",
+    "nf": "nr",
+    "nr": "nr",
+    "sigma": "sigma",
+    "w": "wr",
+    "wr": "wr"
+   },
+   "terminals": {
+    "b": "B",
+    "d": "D",
+    "g": "G",
+    "s": "S"
+   },
+   "view": "symbol"
+  },
+  "pmos": {
+   "cell": "pmos_core",
+   "library": "pdklib",
+   "limits": {
+    "l": [
+     6e-08,
+     2.4e-07
+    ],
+    "nf": [
+     1,
+     32
+    ],
+    "w": [
+     6e-07,
+     6e-06
+    ]
+   },
+   "native_derived": {
+    "totalW": {
+     "product": [
+      "w",
+      "nf"
+     ]
+    }
+   },
+   "netlist_parameter_map": {
+    "l": "lr",
+    "lr": "lr",
+    "m": "m",
+    "mismatchflag": "mismatchflag",
+    "nf": "nr",
+    "nr": "nr",
+    "sigma": "sigma",
+    "w": "wr",
+    "wr": "wr"
+   },
+   "parameter_map": {
+    "l": "lr",
+    "lr": "lr",
+    "m": "m",
+    "mismatchflag": "mismatchflag",
+    "nf": "nr",
+    "nr": "nr",
+    "sigma": "sigma",
+    "w": "wr",
+    "wr": "wr"
+   },
+   "terminals": {
+    "b": "B",
+    "d": "D",
+    "g": "G",
+    "s": "S"
+   },
+   "view": "symbol"
+  },
+  "res": {
+   "cell": "poly_res",
+   "library": "pdklib",
+   "limits": {
+    "l": [
+     8e-07,
+     2.5e-05
+    ],
+    "w": [
+     4e-07,
+     1e-05
+    ]
+   },
+   "native_derived": {
+    "sumL": {
+     "copy": "l"
+    },
+    "sumW": {
+     "copy": "w"
+    }
+   },
+   "netlist_parameter_map": {
+    "l": "l",
+    "m": "m",
+    "mf": "mf",
+    "mismatchflag": "mismatchflag",
+    "w": "w"
+   },
+   "parameter_map": {
+    "l": "l",
+    "m": "m",
+    "mf": "mf",
+    "mismatchflag": "mismatchflag",
+    "r": "res",
+    "w": "w"
+   },
+   "terminals": {
+    "n": "MINUS",
+    "p": "PLUS"
+   },
+   "view": "symbol"
+  },
+  "res_tail": {
+   "cell": "poly_res_t",
+   "library": "pdklib",
+   "limits": {
+    "l": [
+     4e-07,
+     5e-05
+    ],
+    "w": [
+     2e-06,
+     1e-05
+    ]
+   },
+   "native_derived": {
+    "sumL": {
+     "copy": "l"
+    },
+    "sumW": {
+     "copy": "w"
+    }
+   },
+   "netlist_parameter_map": {
+    "l": "l",
+    "m": "m",
+    "mf": "mf",
+    "mismatchflag": "mismatchflag",
+    "w": "w"
+   },
+   "parameter_map": {
+    "l": "l",
+    "m": "m",
+    "mf": "mf",
+    "mismatchflag": "mismatchflag",
+    "w": "w"
+   },
+   "terminals": {
+    "n": "MINUS",
+    "p": "PLUS"
+   },
+   "view": "symbol"
+  }
+ },
+ "schema": "vco.binding.v1"
+}

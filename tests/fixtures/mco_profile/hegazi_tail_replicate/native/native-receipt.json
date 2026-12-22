@@ -1,0 +1,24 @@
+{
+ "hierarchy": {
+  "ACTIVE": "HZ_REP_ACTIVE",
+  "BIAS": "HZ_REP_BIAS",
+  "CTU_AUX": "HZ_REP_CTU_AUX",
+  "CTU_MAIN": "HZ_REP_CTU_MAIN",
+  "CT_AUX": "HZ_REP_CT_AUX",
+  "CT_MAIN": "HZ_REP_CT_MAIN",
+  "DECAP": "HZ_REP_DECAP",
+  "GM": "HZ_REP_GM",
+  "IND_TAIL": "HZ_REP_IND_TAIL",
+  "IND_TANK": "HZ_REP_IND_TANK",
+  "INV": "HZ_REP_INV",
+  "PASSIVE": "HZ_REP_PASSIVE",
+  "VCO_R3_Hegazi_tail": "HZ_REP"
+ },
+ "hierarchy_mode": "split",
+ "schema": "vco.native.v2",
+ "status": "verified",
+ "target": {
+  "cell": "HZ_REP",
+  "library": "PILOT_REP"
+ }
+}

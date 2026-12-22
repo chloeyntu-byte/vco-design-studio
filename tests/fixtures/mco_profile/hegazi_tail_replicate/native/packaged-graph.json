@@ -1,0 +1,1885 @@
+{
+ "bank_style": {
+  "aux": {
+   "style": "replicate"
+  },
+  "main": {
+   "style": "replicate"
+  }
+ },
+ "family": "hegazi",
+ "instances": [
+  {
+   "master": "ACTIVE",
+   "name": "Active_TOP",
+   "nodes": {
+    "AUX_B0": "AUX_B0",
+    "AUX_B1": "AUX_B1",
+    "AUX_B2": "AUX_B2",
+    "AUX_B3": "AUX_B3",
+    "MAIN_B0": "MAIN_B0",
+    "MAIN_B1": "MAIN_B1",
+    "MAIN_B2": "MAIN_B2",
+    "MAIN_B3": "MAIN_B3",
+    "OUTN__B0": "OUTN__B0",
+    "OUTN__B1": "OUTN__B1",
+    "OUTN__B2": "OUTN__B2",
+    "OUTN__B3": "OUTN__B3",
+    "OUTN__C0": "OUTN__C0",
+    "OUTN__GM": "OUTN",
+    "OUTP__B0": "OUTP__B0",
+    "OUTP__B1": "OUTP__B1",
+    "OUTP__B2": "OUTP__B2",
+    "OUTP__B3": "OUTP__B3",
+    "OUTP__C0": "OUTP__C0",
+    "OUTP__GM": "OUTP",
+    "SN__AUX": "SN__AUX",
+    "SN__GM": "SN__GM",
+    "TAIL__ISRC": "TAIL__ISRC",
+    "VDC": "VDC",
+    "VDD": "VDD",
+    "VDDB": "VDDB",
+    "VSS": "VSS"
+   },
+   "role": "subckt"
+  },
+  {
+   "master": "PASSIVE",
+   "name": "Passive_TOP",
+   "nodes": {
+    "OUTN__B0": "OUTN__B0",
+    "OUTN__B1": "OUTN__B1",
+    "OUTN__B2": "OUTN__B2",
+    "OUTN__B3": "OUTN__B3",
+    "OUTN__C0": "OUTN__C0",
+    "OUTN__GM": "OUTN",
+    "OUTN__OUT": "OUTN__OUT",
+    "OUTP__B0": "OUTP__B0",
+    "OUTP__B1": "OUTP__B1",
+    "OUTP__B2": "OUTP__B2",
+    "OUTP__B3": "OUTP__B3",
+    "OUTP__C0": "OUTP__C0",
+    "OUTP__GM": "OUTP",
+    "OUTP__OUT": "OUTP__OUT",
+    "PGS_GND": "VSS",
+    "SN__AUX": "SN__AUX",
+    "SN__GM": "SN__GM",
+    "TAIL__ISRC": "TAIL__ISRC",
+    "VDD__CT": "VDD"
+   },
+   "role": "subckt"
+  }
+ ],
+ "name": "VCO_R3_Hegazi_tail",
+ "parameters": {
+  "L_scale": 6.727007,
+  "aux_cap_scale": 1.043476,
+  "bank_bias_r_scale": 1.025527,
+  "bank_cap_scale": 0.772945,
+  "bank_supply_separate": 1,
+  "bank_switch_scale": 1.0,
+  "core_width_scale": 1,
+  "frequency_guess_ghz": 5.0,
+  "k_scale": 1,
+  "loss_scale": 1.003728,
+  "temp_c": 27,
+  "vdc": 0.416287,
+  "vdd": 1.0,
+  "vdd_bank": 1.0
+ },
+ "ports": [
+  {
+   "direction": "output",
+   "name": "OUTN"
+  },
+  {
+   "direction": "output",
+   "name": "OUTP"
+  },
+  {
+   "direction": "input",
+   "name": "MAIN_B3"
+  },
+  {
+   "direction": "input",
+   "name": "MAIN_B2"
+  },
+  {
+   "direction": "input",
+   "name": "MAIN_B1"
+  },
+  {
+   "direction": "input",
+   "name": "MAIN_B0"
+  },
+  {
+   "direction": "input",
+   "name": "AUX_B3"
+  },
+  {
+   "direction": "input",
+   "name": "AUX_B2"
+  },
+  {
+   "direction": "input",
+   "name": "AUX_B1"
+  },
+  {
+   "direction": "input",
+   "name": "AUX_B0"
+  },
+  {
+   "direction": "input",
+   "name": "VDC"
+  },
+  {
+   "direction": "inputOutput",
+   "name": "VDD"
+  },
+  {
+   "direction": "inputOutput",
+   "name": "VSS"
+  },
+  {
+   "direction": "inputOutput",
+   "name": "VDDB"
+  }
+ ],
+ "registers": [
+  {
+   "active_level": "low",
+   "bits": 4,
+   "controllable": true,
+   "default": 10,
+   "name": "main",
+   "pins_msb_first": [
+    "MAIN_B3",
+    "MAIN_B2",
+    "MAIN_B1",
+    "MAIN_B0"
+   ],
+   "role": "main_tuning"
+  },
+  {
+   "active_level": "low",
+   "bits": 4,
+   "controllable": true,
+   "default": 9,
+   "name": "aux",
+   "pins_msb_first": [
+    "AUX_B3",
+    "AUX_B2",
+    "AUX_B1",
+    "AUX_B0"
+   ],
+   "role": "second_harmonic_tuning"
+  }
+ ],
+ "schema": "vco.graph.v1",
+ "subcircuits": [
+  {
+   "instances": [
+    {
+     "name": "MP",
+     "nodes": {
+      "b": "VDD",
+      "d": "OUT",
+      "g": "IN",
+      "s": "VDD"
+     },
+     "parameters": {
+      "l": 6e-08,
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nf": 1.0,
+      "sigma": 1.0,
+      "w": 1.5e-06
+     },
+     "role": "pmos",
+     "source_model": "pmos_core"
+    },
+    {
+     "name": "MN",
+     "nodes": {
+      "b": "VSS",
+      "d": "OUT",
+      "g": "IN",
+      "s": "VSS"
+     },
+     "parameters": {
+      "l": 6e-08,
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nf": 1.0,
+      "sigma": 1.0,
+      "w": 1.5e-06
+     },
+     "role": "nmos",
+     "source_model": "nmos_core"
+    }
+   ],
+   "name": "INV",
+   "parameters": {},
+   "ports": [
+    {
+     "direction": "input",
+     "name": "IN"
+    },
+    {
+     "direction": "output",
+     "name": "OUT"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "VDD"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "VSS"
+    }
+   ]
+  },
+  {
+   "instances": [
+    {
+     "binding_role": "bank_switch_lvt",
+     "name": "MSW",
+     "nodes": {
+      "b": "VSS",
+      "d": "BOT_N",
+      "g": "SWG",
+      "s": "BOT_P"
+     },
+     "parameters": {
+      "ad": 5.279999999999999e-12,
+      "as": 5.279999999999999e-12,
+      "l": 6e-08,
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nf": 13.0,
+      "nrd": 0.0020032051282051285,
+      "nrs": 0.0020032051282051285,
+      "pd": 5.650999999999999e-05,
+      "ps": 5.650999999999999e-05,
+      "sa": 1.75e-07,
+      "sb": 1.75e-07,
+      "sca": 0,
+      "scb": 0,
+      "scc": 0,
+      "sd": 2e-07,
+      "sigma": 1.0,
+      "w": 3.84e-06
+     },
+     "role": "nmos",
+     "source_model": "nmos_core",
+     "target_model": "nsw_lvt"
+    },
+    {
+     "name": "RBN",
+     "nodes": {
+      "n": "BOT_N",
+      "p": "SW"
+     },
+     "parameters": {
+      "l": 1.494e-05,
+      "m": 1.0,
+      "mf": 1,
+      "mismatchflag": 0.0,
+      "w": 1e-06
+     },
+     "role": "res",
+     "source_model": "poly_res"
+    },
+    {
+     "name": "RBP",
+     "nodes": {
+      "n": "BOT_P",
+      "p": "SW"
+     },
+     "parameters": {
+      "l": 1.494e-05,
+      "m": 1.0,
+      "mf": 1,
+      "mismatchflag": 0.0,
+      "w": 1e-06
+     },
+     "role": "res",
+     "source_model": "poly_res"
+    },
+    {
+     "master": "INV",
+     "name": "INV",
+     "nodes": {
+      "IN": "SW",
+      "OUT": "SWG",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt",
+     "source_model": "inv"
+    },
+    {
+     "binding_role": "cap_mom",
+     "name": "CN",
+     "nodes": {
+      "b": "VSS",
+      "n": "BOT_N",
+      "p": "N"
+     },
+     "parameters": {
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nh": 20,
+      "nv": 28,
+      "s": 1e-07,
+      "spm": 7,
+      "stm": 1,
+      "w": 1e-07
+     },
+     "role": "cap",
+     "source_model": "mom_cap"
+    },
+    {
+     "binding_role": "cap_mom",
+     "name": "CP",
+     "nodes": {
+      "b": "VSS",
+      "n": "BOT_P",
+      "p": "P"
+     },
+     "parameters": {
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nh": 20,
+      "nv": 28,
+      "s": 1e-07,
+      "spm": 7,
+      "stm": 1,
+      "w": 1e-07
+     },
+     "role": "cap",
+     "source_model": "mom_cap"
+    }
+   ],
+   "name": "CTU_MAIN",
+   "parameters": {},
+   "ports": [
+    {
+     "direction": "inputOutput",
+     "name": "P"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "N"
+    },
+    {
+     "direction": "input",
+     "name": "SW"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "VDD"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "VSS"
+    }
+   ]
+  },
+  {
+   "instances": [
+    {
+     "master": "CTU_MAIN",
+     "name": "U0_0",
+     "nodes": {
+      "N": "B0_N",
+      "P": "B0_P",
+      "SW": "B0",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_MAIN",
+     "name": "U1_0",
+     "nodes": {
+      "N": "B1_N",
+      "P": "B1_P",
+      "SW": "B1",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_MAIN",
+     "name": "U1_1",
+     "nodes": {
+      "N": "B1_N",
+      "P": "B1_P",
+      "SW": "B1",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_MAIN",
+     "name": "U2_0",
+     "nodes": {
+      "N": "B2_N",
+      "P": "B2_P",
+      "SW": "B2",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_MAIN",
+     "name": "U2_1",
+     "nodes": {
+      "N": "B2_N",
+      "P": "B2_P",
+      "SW": "B2",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_MAIN",
+     "name": "U2_2",
+     "nodes": {
+      "N": "B2_N",
+      "P": "B2_P",
+      "SW": "B2",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_MAIN",
+     "name": "U2_3",
+     "nodes": {
+      "N": "B2_N",
+      "P": "B2_P",
+      "SW": "B2",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_MAIN",
+     "name": "U3_0",
+     "nodes": {
+      "N": "B3_N",
+      "P": "B3_P",
+      "SW": "B3",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_MAIN",
+     "name": "U3_1",
+     "nodes": {
+      "N": "B3_N",
+      "P": "B3_P",
+      "SW": "B3",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_MAIN",
+     "name": "U3_2",
+     "nodes": {
+      "N": "B3_N",
+      "P": "B3_P",
+      "SW": "B3",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_MAIN",
+     "name": "U3_3",
+     "nodes": {
+      "N": "B3_N",
+      "P": "B3_P",
+      "SW": "B3",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_MAIN",
+     "name": "U3_4",
+     "nodes": {
+      "N": "B3_N",
+      "P": "B3_P",
+      "SW": "B3",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_MAIN",
+     "name": "U3_5",
+     "nodes": {
+      "N": "B3_N",
+      "P": "B3_P",
+      "SW": "B3",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_MAIN",
+     "name": "U3_6",
+     "nodes": {
+      "N": "B3_N",
+      "P": "B3_P",
+      "SW": "B3",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_MAIN",
+     "name": "U3_7",
+     "nodes": {
+      "N": "B3_N",
+      "P": "B3_P",
+      "SW": "B3",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    }
+   ],
+   "name": "CT_MAIN",
+   "parameters": {},
+   "ports": [
+    {
+     "name": "B3_P"
+    },
+    {
+     "name": "B3_N"
+    },
+    {
+     "name": "B2_P"
+    },
+    {
+     "name": "B2_N"
+    },
+    {
+     "name": "B1_P"
+    },
+    {
+     "name": "B1_N"
+    },
+    {
+     "name": "B0_P"
+    },
+    {
+     "name": "B0_N"
+    },
+    {
+     "direction": "input",
+     "name": "B3"
+    },
+    {
+     "direction": "input",
+     "name": "B2"
+    },
+    {
+     "direction": "input",
+     "name": "B1"
+    },
+    {
+     "direction": "input",
+     "name": "B0"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "VDD"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "VSS"
+    }
+   ]
+  },
+  {
+   "instances": [
+    {
+     "binding_role": "bank_switch_lvt",
+     "name": "MSW",
+     "nodes": {
+      "b": "VSS",
+      "d": "BOT_P",
+      "g": "SWG",
+      "s": "RTN"
+     },
+     "parameters": {
+      "ad": 1.56375e-12,
+      "as": 1.56375e-12,
+      "l": 6e-08,
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nf": 3.0,
+      "nrd": 0.007993605115907274,
+      "nrs": 0.007993605115907274,
+      "pd": 1.743e-05,
+      "ps": 1.743e-05,
+      "sa": 1.75e-07,
+      "sb": 1.75e-07,
+      "sca": 0,
+      "scb": 0,
+      "scc": 0,
+      "sd": 2e-07,
+      "sigma": 1.0,
+      "w": 4.17e-06
+     },
+     "role": "nmos",
+     "source_model": "nmos_core",
+     "target_model": "nsw_lvt"
+    },
+    {
+     "name": "RBP",
+     "nodes": {
+      "n": "BOT_P",
+      "p": "SW"
+     },
+     "parameters": {
+      "l": 1.494e-05,
+      "m": 1.0,
+      "mf": 1,
+      "mismatchflag": 0.0,
+      "w": 1e-06
+     },
+     "role": "res",
+     "source_model": "poly_res"
+    },
+    {
+     "master": "INV",
+     "name": "INV",
+     "nodes": {
+      "IN": "SW",
+      "OUT": "SWG",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt",
+     "source_model": "inv"
+    },
+    {
+     "binding_role": "cap_mom",
+     "name": "CP",
+     "nodes": {
+      "b": "VSS",
+      "n": "BOT_P",
+      "p": "P"
+     },
+     "parameters": {
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nh": 24,
+      "nv": 8,
+      "s": 1e-07,
+      "spm": 7,
+      "stm": 1,
+      "w": 1e-07
+     },
+     "role": "cap",
+     "source_model": "mom_cap"
+    }
+   ],
+   "name": "CTU_AUX",
+   "parameters": {},
+   "ports": [
+    {
+     "direction": "inputOutput",
+     "name": "P"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "RTN"
+    },
+    {
+     "direction": "input",
+     "name": "SW"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "VDD"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "VSS"
+    }
+   ]
+  },
+  {
+   "instances": [
+    {
+     "master": "CTU_AUX",
+     "name": "U0_0",
+     "nodes": {
+      "P": "P",
+      "RTN": "RTN",
+      "SW": "B0",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_AUX",
+     "name": "U1_0",
+     "nodes": {
+      "P": "P",
+      "RTN": "RTN",
+      "SW": "B1",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_AUX",
+     "name": "U1_1",
+     "nodes": {
+      "P": "P",
+      "RTN": "RTN",
+      "SW": "B1",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_AUX",
+     "name": "U2_0",
+     "nodes": {
+      "P": "P",
+      "RTN": "RTN",
+      "SW": "B2",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_AUX",
+     "name": "U2_1",
+     "nodes": {
+      "P": "P",
+      "RTN": "RTN",
+      "SW": "B2",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_AUX",
+     "name": "U2_2",
+     "nodes": {
+      "P": "P",
+      "RTN": "RTN",
+      "SW": "B2",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_AUX",
+     "name": "U2_3",
+     "nodes": {
+      "P": "P",
+      "RTN": "RTN",
+      "SW": "B2",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_AUX",
+     "name": "U3_0",
+     "nodes": {
+      "P": "P",
+      "RTN": "RTN",
+      "SW": "B3",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_AUX",
+     "name": "U3_1",
+     "nodes": {
+      "P": "P",
+      "RTN": "RTN",
+      "SW": "B3",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_AUX",
+     "name": "U3_2",
+     "nodes": {
+      "P": "P",
+      "RTN": "RTN",
+      "SW": "B3",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_AUX",
+     "name": "U3_3",
+     "nodes": {
+      "P": "P",
+      "RTN": "RTN",
+      "SW": "B3",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_AUX",
+     "name": "U3_4",
+     "nodes": {
+      "P": "P",
+      "RTN": "RTN",
+      "SW": "B3",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_AUX",
+     "name": "U3_5",
+     "nodes": {
+      "P": "P",
+      "RTN": "RTN",
+      "SW": "B3",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_AUX",
+     "name": "U3_6",
+     "nodes": {
+      "P": "P",
+      "RTN": "RTN",
+      "SW": "B3",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CTU_AUX",
+     "name": "U3_7",
+     "nodes": {
+      "P": "P",
+      "RTN": "RTN",
+      "SW": "B3",
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    }
+   ],
+   "name": "CT_AUX",
+   "parameters": {},
+   "ports": [
+    {
+     "direction": "inputOutput",
+     "name": "P"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "RTN"
+    },
+    {
+     "direction": "input",
+     "name": "B3"
+    },
+    {
+     "direction": "input",
+     "name": "B2"
+    },
+    {
+     "direction": "input",
+     "name": "B1"
+    },
+    {
+     "direction": "input",
+     "name": "B0"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "VDD"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "VSS"
+    }
+   ]
+  },
+  {
+   "instances": [
+    {
+     "binding_role": "cap_mom",
+     "name": "C0",
+     "nodes": {
+      "b": "VSS",
+      "n": "VSS",
+      "p": "VDD"
+     },
+     "parameters": {
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nh": 90,
+      "nv": 102,
+      "s": 1e-07,
+      "spm": 7,
+      "stm": 1,
+      "w": 1e-07
+     },
+     "role": "cap",
+     "source_model": "mom_cap"
+    },
+    {
+     "binding_role": "cap_mom",
+     "name": "C1",
+     "nodes": {
+      "b": "VSS",
+      "n": "VSS",
+      "p": "VDD"
+     },
+     "parameters": {
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nh": 90,
+      "nv": 102,
+      "s": 1e-07,
+      "spm": 7,
+      "stm": 1,
+      "w": 1e-07
+     },
+     "role": "cap",
+     "source_model": "mom_cap"
+    },
+    {
+     "binding_role": "cap_mom",
+     "name": "C2",
+     "nodes": {
+      "b": "VSS",
+      "n": "VSS",
+      "p": "VDD"
+     },
+     "parameters": {
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nh": 90,
+      "nv": 102,
+      "s": 1e-07,
+      "spm": 7,
+      "stm": 1,
+      "w": 1e-07
+     },
+     "role": "cap",
+     "source_model": "mom_cap"
+    },
+    {
+     "binding_role": "cap_mom",
+     "name": "C3",
+     "nodes": {
+      "b": "VSS",
+      "n": "VSS",
+      "p": "VDD"
+     },
+     "parameters": {
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nh": 90,
+      "nv": 102,
+      "s": 1e-07,
+      "spm": 7,
+      "stm": 1,
+      "w": 1e-07
+     },
+     "role": "cap",
+     "source_model": "mom_cap"
+    },
+    {
+     "binding_role": "cap_mom",
+     "name": "C4",
+     "nodes": {
+      "b": "VSS",
+      "n": "VSS",
+      "p": "VDD"
+     },
+     "parameters": {
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nh": 90,
+      "nv": 102,
+      "s": 1e-07,
+      "spm": 7,
+      "stm": 1,
+      "w": 1e-07
+     },
+     "role": "cap",
+     "source_model": "mom_cap"
+    },
+    {
+     "binding_role": "cap_mom",
+     "name": "C5",
+     "nodes": {
+      "b": "VSS",
+      "n": "VSS",
+      "p": "VDD"
+     },
+     "parameters": {
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nh": 90,
+      "nv": 102,
+      "s": 1e-07,
+      "spm": 7,
+      "stm": 1,
+      "w": 1e-07
+     },
+     "role": "cap",
+     "source_model": "mom_cap"
+    },
+    {
+     "binding_role": "cap_mom",
+     "name": "C6",
+     "nodes": {
+      "b": "VSS",
+      "n": "VSS",
+      "p": "VDD"
+     },
+     "parameters": {
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nh": 90,
+      "nv": 102,
+      "s": 1e-07,
+      "spm": 7,
+      "stm": 1,
+      "w": 1e-07
+     },
+     "role": "cap",
+     "source_model": "mom_cap"
+    },
+    {
+     "binding_role": "cap_mom",
+     "name": "C7",
+     "nodes": {
+      "b": "VSS",
+      "n": "VSS",
+      "p": "VDD"
+     },
+     "parameters": {
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nh": 90,
+      "nv": 102,
+      "s": 1e-07,
+      "spm": 7,
+      "stm": 1,
+      "w": 1e-07
+     },
+     "role": "cap",
+     "source_model": "mom_cap"
+    }
+   ],
+   "name": "DECAP",
+   "parameters": {},
+   "ports": [
+    {
+     "direction": "inputOutput",
+     "name": "VDD"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "VSS"
+    }
+   ]
+  },
+  {
+   "instances": [
+    {
+     "ideal": true,
+     "name": "RSLDA",
+     "nodes": {
+      "n": "zLDA",
+      "p": "P"
+     },
+     "parameters": {
+      "r": 1.9218541283441017
+     },
+     "role": "res",
+     "source_model": "resistor"
+    },
+    {
+     "ideal": true,
+     "name": "LDA",
+     "nodes": {
+      "n": "CT",
+      "p": "zLDA"
+     },
+     "parameters": {
+      "l": 1.2842467909084794e-09
+     },
+     "role": "ind",
+     "source_model": "inductor"
+    },
+    {
+     "ideal": true,
+     "name": "RPLDA",
+     "nodes": {
+      "n": "CT",
+      "p": "P"
+     },
+     "parameters": {
+      "r": 6640.371324403298
+     },
+     "role": "res",
+     "source_model": "resistor"
+    },
+    {
+     "ideal": true,
+     "name": "RSLDB",
+     "nodes": {
+      "n": "zLDB",
+      "p": "N"
+     },
+     "parameters": {
+      "r": 1.9218541283441017
+     },
+     "role": "res",
+     "source_model": "resistor"
+    },
+    {
+     "ideal": true,
+     "name": "LDB",
+     "nodes": {
+      "n": "CT",
+      "p": "zLDB"
+     },
+     "parameters": {
+      "l": 1.2842467909084794e-09
+     },
+     "role": "ind",
+     "source_model": "inductor"
+    },
+    {
+     "ideal": true,
+     "name": "RPLDB",
+     "nodes": {
+      "n": "CT",
+      "p": "N"
+     },
+     "parameters": {
+      "r": 6640.371324403298
+     },
+     "role": "res",
+     "source_model": "resistor"
+    },
+    {
+     "ideal": true,
+     "name": "KDADB",
+     "nodes": {},
+     "parameters": {
+      "coupling": -0.1,
+      "ind1": "LDA",
+      "ind2": "LDB"
+     },
+     "role": "mutual",
+     "source_model": "mutual_inductor"
+    }
+   ],
+   "name": "IND_TANK",
+   "parameters": {},
+   "ports": [
+    {
+     "direction": "inputOutput",
+     "name": "P"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "N"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "CT"
+    }
+   ]
+  },
+  {
+   "instances": [
+    {
+     "name": "MN1",
+     "nodes": {
+      "b": "VSS",
+      "d": "DP",
+      "g": "DN",
+      "s": "S"
+     },
+     "parameters": {
+      "l": 6e-08,
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nf": 8.0,
+      "sigma": 1.0,
+      "w": 2e-06
+     },
+     "role": "nmos",
+     "source_model": "nmos_core"
+    },
+    {
+     "name": "MN2",
+     "nodes": {
+      "b": "VSS",
+      "d": "DN",
+      "g": "DP",
+      "s": "S"
+     },
+     "parameters": {
+      "l": 6e-08,
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nf": 8.0,
+      "sigma": 1.0,
+      "w": 2e-06
+     },
+     "role": "nmos",
+     "source_model": "nmos_core"
+    }
+   ],
+   "name": "GM",
+   "parameters": {},
+   "ports": [
+    {
+     "direction": "inputOutput",
+     "name": "DP"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "DN"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "S"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "VSS"
+    }
+   ]
+  },
+  {
+   "instances": [
+    {
+     "ideal": true,
+     "name": "RSLT",
+     "nodes": {
+      "n": "zLT",
+      "p": "P"
+     },
+     "parameters": {
+      "r": 2.8474818309800995
+     },
+     "role": "res",
+     "source_model": "resistor"
+    },
+    {
+     "ideal": true,
+     "name": "LT",
+     "nodes": {
+      "n": "N",
+      "p": "zLT"
+     },
+     "parameters": {
+      "l": 1.2108612600000001e-09
+     },
+     "role": "ind",
+     "source_model": "inductor"
+    },
+    {
+     "ideal": true,
+     "name": "RPLT",
+     "nodes": {
+      "n": "N",
+      "p": "P"
+     },
+     "parameters": {
+      "r": 9838.590982689031
+     },
+     "role": "res",
+     "source_model": "resistor"
+    }
+   ],
+   "name": "IND_TAIL",
+   "parameters": {},
+   "ports": [
+    {
+     "direction": "inputOutput",
+     "name": "P"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "N"
+    }
+   ]
+  },
+  {
+   "instances": [
+    {
+     "name": "MB",
+     "nodes": {
+      "b": "VSS",
+      "d": "OUT",
+      "g": "VG",
+      "s": "VSS"
+     },
+     "parameters": {
+      "l": 2.4e-07,
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nf": 27.0,
+      "sigma": 1.0,
+      "w": 2e-06
+     },
+     "role": "nmos",
+     "source_model": "nmos_core"
+    },
+    {
+     "binding_role": "cap_mom",
+     "name": "CB",
+     "nodes": {
+      "b": "VSS",
+      "n": "VSS",
+      "p": "OUT"
+     },
+     "parameters": {
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nh": 270,
+      "nv": 272,
+      "s": 1e-07,
+      "spm": 7,
+      "stm": 1,
+      "w": 1e-07
+     },
+     "role": "cap",
+     "source_model": "mom_cap"
+    }
+   ],
+   "name": "BIAS",
+   "parameters": {},
+   "ports": [
+    {
+     "direction": "output",
+     "name": "OUT"
+    },
+    {
+     "direction": "input",
+     "name": "VG"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "VSS"
+    }
+   ]
+  },
+  {
+   "instances": [
+    {
+     "master": "CT_MAIN",
+     "name": "CT_MAIN",
+     "nodes": {
+      "B0": "MAIN_B0",
+      "B0_N": "OUTN__B0",
+      "B0_P": "OUTP__B0",
+      "B1": "MAIN_B1",
+      "B1_N": "OUTN__B1",
+      "B1_P": "OUTP__B1",
+      "B2": "MAIN_B2",
+      "B2_N": "OUTN__B2",
+      "B2_P": "OUTP__B2",
+      "B3": "MAIN_B3",
+      "B3_N": "OUTN__B3",
+      "B3_P": "OUTP__B3",
+      "VDD": "VDDB",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt",
+     "source_model": "CT_R3_main"
+    },
+    {
+     "binding_role": "cap_mom",
+     "name": "C0",
+     "nodes": {
+      "b": "VSS",
+      "n": "OUTN__C0",
+      "p": "OUTP__C0"
+     },
+     "parameters": {
+      "m": 1.0,
+      "mismatchflag": 0.0,
+      "nh": 38,
+      "nv": 10,
+      "s": 1e-07,
+      "spm": 7,
+      "stm": 1,
+      "w": 1e-07
+     },
+     "role": "cap",
+     "source_model": "mom_cap"
+    },
+    {
+     "master": "GM",
+     "name": "GM",
+     "nodes": {
+      "DN": "OUTN__GM",
+      "DP": "OUTP__GM",
+      "S": "SN__GM",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "BIAS",
+     "name": "ISRC",
+     "nodes": {
+      "OUT": "TAIL__ISRC",
+      "VG": "VDC",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "CT_AUX",
+     "name": "CT_AUX",
+     "nodes": {
+      "B0": "AUX_B0",
+      "B1": "AUX_B1",
+      "B2": "AUX_B2",
+      "B3": "AUX_B3",
+      "P": "SN__AUX",
+      "RTN": "VSS",
+      "VDD": "VDDB",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt",
+     "source_model": "CT_R3_aux"
+    },
+    {
+     "generated": true,
+     "master": "DECAP",
+     "name": "DECAP",
+     "nodes": {
+      "VDD": "VDD",
+      "VSS": "VSS"
+     },
+     "parameters": {},
+     "role": "subckt"
+    }
+   ],
+   "name": "ACTIVE",
+   "ports": [
+    {
+     "direction": "inputOutput",
+     "name": "OUTN__B0"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "OUTN__B1"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "OUTN__B2"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "OUTN__B3"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "OUTN__C0"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "OUTN__GM"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "OUTP__B0"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "OUTP__B1"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "OUTP__B2"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "OUTP__B3"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "OUTP__C0"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "OUTP__GM"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "SN__AUX"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "SN__GM"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "TAIL__ISRC"
+    },
+    {
+     "direction": "input",
+     "name": "MAIN_B3"
+    },
+    {
+     "direction": "input",
+     "name": "MAIN_B2"
+    },
+    {
+     "direction": "input",
+     "name": "MAIN_B1"
+    },
+    {
+     "direction": "input",
+     "name": "MAIN_B0"
+    },
+    {
+     "direction": "input",
+     "name": "AUX_B3"
+    },
+    {
+     "direction": "input",
+     "name": "AUX_B2"
+    },
+    {
+     "direction": "input",
+     "name": "AUX_B1"
+    },
+    {
+     "direction": "input",
+     "name": "AUX_B0"
+    },
+    {
+     "direction": "input",
+     "name": "VDC"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "VDD"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "VSS"
+    },
+    {
+     "direction": "inputOutput",
+     "name": "VDDB"
+    }
+   ]
+  },
+  {
+   "instances": [
+    {
+     "master": "IND_TANK",
+     "name": "L_TANK",
+     "nodes": {
+      "CT": "VDD__CT",
+      "N": "OUTN__OUT",
+      "P": "OUTP__OUT"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "master": "IND_TAIL",
+     "name": "L_TAIL",
+     "nodes": {
+      "N": "TAIL__ISRC",
+      "P": "SN__GM"
+     },
+     "parameters": {},
+     "role": "subckt"
+    },
+    {
+     "ideal": true,
+     "name": "SHORT_OUTN__B3",
+     "nodes": {
+      "n": "OUTN__B3",
+      "p": "OUTN__OUT"
+     },
+     "parameters": {},
+     "role": "short"
+    },
+    {
+     "ideal": true,
+     "name": "SHORT_OUTN__B2",
+     "nodes": {
+      "n": "OUTN__B2",
+      "p": "OUTN__OUT"
+     },
+     "parameters": {},
+     "role": "short"
+    },
+    {
+     "ideal": true,
+     "name": "SHORT_OUTN__B1",
+     "nodes": {
+      "n": "OUTN__B1",
+      "p": "OUTN__OUT"
+     },
+     "parameters": {},
+     "role": "short"
+    },
+    {
+     "ideal": true,
+     "name": "SHORT_OUTN__B0",
+     "nodes": {
+      "n": "OUTN__B0",
+      "p": "OUTN__OUT"
+     },
+     "parameters": {},
+     "role": "short"
+    },
+    {
+     "ideal": true,
+     "name": "SHORT_OUTN__C0",
+     "nodes": {
+      "n": "OUTN__C0",
+      "p": "OUTN__OUT"
+     },
+     "parameters": {},
+     "role": "short"
+    },
+    {
+     "ideal": true,
+     "name": "SHORT_OUTN__GM",
+     "nodes": {
+      "n": "OUTN__GM",
+      "p": "OUTN__OUT"
+     },
+     "parameters": {},
+     "role": "short"
+    },
+    {
+     "ideal": true,
+     "name": "SHORT_OUTP__B3",
+     "nodes": {
+      "n": "OUTP__B3",
+      "p": "OUTP__OUT"
+     },
+     "parameters": {},
+     "role": "short"
+    },
+    {
+     "ideal": true,
+     "name": "SHORT_OUTP__B2",
+     "nodes": {
+      "n": "OUTP__B2",
+      "p": "OUTP__OUT"
+     },
+     "parameters": {},
+     "role": "short"
+    },
+    {
+     "ideal": true,
+     "name": "SHORT_OUTP__B1",
+     "nodes": {
+      "n": "OUTP__B1",
+      "p": "OUTP__OUT"
+     },
+     "parameters": {},
+     "role": "short"
+    },
+    {
+     "ideal": true,
+     "name": "SHORT_OUTP__B0",
+     "nodes": {
+      "n": "OUTP__B0",
+      "p": "OUTP__OUT"
+     },
+     "parameters": {},
+     "role": "short"
+    },
+    {
+     "ideal": true,
+     "name": "SHORT_OUTP__C0",
+     "nodes": {
+      "n": "OUTP__C0",
+      "p": "OUTP__OUT"
+     },
+     "parameters": {},
+     "role": "short"
+    },
+    {
+     "ideal": true,
+     "name": "SHORT_OUTP__GM",
+     "nodes": {
+      "n": "OUTP__GM",
+      "p": "OUTP__OUT"
+     },
+     "parameters": {},
+     "role": "short"
+    },
+    {
+     "ideal": true,
+     "name": "SHORT_SN__AUX",
+     "nodes": {
+      "n": "SN__AUX",
+      "p": "SN__GM"
+     },
+     "parameters": {},
+     "role": "short"
+    }
+   ],
+   "name": "PASSIVE",
+   "ports": [
+    {
+     "name": "OUTP__B3"
+    },
+    {
+     "name": "OUTN__B3"
+    },
+    {
+     "name": "OUTP__B2"
+    },
+    {
+     "name": "OUTN__B2"
+    },
+    {
+     "name": "OUTP__B1"
+    },
+    {
+     "name": "OUTN__B1"
+    },
+    {
+     "name": "OUTP__B0"
+    },
+    {
+     "name": "OUTN__B0"
+    },
+    {
+     "name": "OUTP__C0"
+    },
+    {
+     "name": "OUTN__C0"
+    },
+    {
+     "name": "OUTP__GM"
+    },
+    {
+     "name": "OUTN__GM"
+    },
+    {
+     "name": "SN__GM"
+    },
+    {
+     "name": "TAIL__ISRC"
+    },
+    {
+     "name": "SN__AUX"
+    },
+    {
+     "name": "OUTN__OUT"
+    },
+    {
+     "name": "OUTP__OUT"
+    },
+    {
+     "name": "VDD__CT"
+    },
+    {
+     "name": "PGS_GND"
+    }
+   ]
+  }
+ ],
+ "variant": "tail"
+}

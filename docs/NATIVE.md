@@ -82,6 +82,15 @@ and the project (VDC, per-code bias table, structure recipe).
   make the group continuous (no step, warning).
 - Range: the current value x [0.5, 2], clipped to the limits of every member (binding limits, CDF probe limits,
   fabrication grid ranges), anchored on the current value with the PDK grid step (MOM finger counts even).
+- Replicated banks (`bank_style` replicate: every bit instantiates one unit cell, and only that register's bank cell
+  instantiates it): each unit-cell parameter is one `kind: "master"` row for all copies, in the MCO master scope
+  (`parameter_id` = `m_` + sha1 of the compact JSON `["master", library, cell, "schematic", instance, name]`, with
+  `implementation_library` / `_cell` / `_view` / `_instance` and `name`, `occurrences`). P/N mirrors inside the unit
+  cell share a link group; no bit links (the unit is every bit). Cells reused for other functions (switch drivers,
+  DECAP) stay skipped. Per-bit cells (scaled, replicate_mcap) give per-instance rows as above.
+- `status`: `complete`, or `incomplete` with `errors` when the generated design directory or the PDK binding is not
+  found (an export kept away from its design: pass `--design`). The CLI then exits 1; the export hook still writes
+  the file and adds a receipt warning.
 - `registers`: bits, code variable, active level (from the circuit: switch type and inverters between the bit pin and
   the gate; the declared level otherwise), the codes with every capacitor on / off, the center code 2^(N-1), the
   follower registers and the main code's LUT when a `vco.lut.v1` table is available.

@@ -1,0 +1,45 @@
+{
+ "bank_style": "replicate",
+ "bias_table": {
+  "param": "vdc",
+  "points": {
+   "0": 0.43683,
+   "15": 0.407005,
+   "8": 0.42
+  },
+  "register": "main"
+ },
+ "family": "hegazi",
+ "hierarchy": "split",
+ "naming": "v2",
+ "parameters": {
+  "L_scale": 6.727007,
+  "aux_cap_scale": 1.043476,
+  "bank_bias_r_scale": 1.025527,
+  "bank_cap_scale": 0.772945,
+  "bank_supply_separate": 1,
+  "bank_switch_scale": 1.0,
+  "core_width_scale": 1,
+  "frequency_guess_ghz": 5.0,
+  "k_scale": 1,
+  "loss_scale": 1.003728,
+  "temp_c": 27,
+  "vdc": 0.416287,
+  "vdd": 1.0,
+  "vdd_bank": 1.0
+ },
+ "registers": {
+  "aux": {
+   "bits": 4,
+   "value": 9
+  },
+  "main": {
+   "bits": 4,
+   "value": 10
+  }
+ },
+ "schema": "vco.project.v2",
+ "target_cell": "HZ_REP",
+ "target_library": "PILOT_REP",
+ "variant": "tail"
+}

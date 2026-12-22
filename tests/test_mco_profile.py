@@ -14,7 +14,7 @@ import fixture_env  # noqa: F401 - no user site / packs
 from vco_studio import mco_profile
 
 FIX = Path(__file__).parent / 'fixtures' / 'mco_profile'
-SPLIT, FLAT = FIX / 'hegazi_tail_split', FIX / 'hegazi_tail_flat'
+SPLIT, FLAT, REPLICATE = FIX / 'hegazi_tail_split', FIX / 'hegazi_tail_flat', FIX / 'hegazi_tail_replicate'
 
 
 def by_id(doc):
@@ -264,6 +264,79 @@ class Inputs(unittest.TestCase):
         self.assertEqual(receipt['mco_variables']['design_dir'], str(d))
         # attach leaves the receipt file to the exporter
         self.assertEqual(json.loads((d / 'native' / 'native-receipt.json').read_text()), on_disk)
+
+
+class ReplicateExport(unittest.TestCase):
+    """bank_style replicate: every bit instantiates one unit cell -> one master-scope row per unit parameter."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.doc = mco_profile.build(REPLICATE / 'native')
+
+    def test_master_scope_rows(self):
+        self.assertEqual(self.doc['status'], 'complete')
+        masters = [v for v in self.doc['variables'] if v['kind'] == 'master']
+        got = {(v['implementation_cell'], v['implementation_instance'], v['name']) for v in masters}
+        main, aux = 'HZ_REP_CTU_MAIN', 'HZ_REP_CTU_AUX'
+        expected = {(main, i, p) for i in ('CP', 'CN') for p in ('nv', 'nh')}
+        expected |= {(main, 'MSW', 'w'), (main, 'MSW', 'fingers'), (main, 'RBP', 'w'), (main, 'RBN', 'w')}
+        expected |= {(aux, 'CP', 'nv'), (aux, 'CP', 'nh'), (aux, 'MSW', 'w'), (aux, 'MSW', 'fingers'), (aux, 'RBP', 'w')}
+        self.assertEqual(got, expected)
+        for v in masters:
+            self.assertEqual((v['implementation_library'], v['implementation_view'], v['occurrences']),
+                             ('PILOT_REP', 'schematic', 15))
+            key = json.dumps(['master', 'PILOT_REP', v['implementation_cell'], 'schematic', v['implementation_instance'],
+                              v['name']], separators=(',', ':'))
+            self.assertEqual(v['parameter_id'], 'm_' + __import__('hashlib').sha1(key.encode()).hexdigest())
+            self.assertEqual(v['id'], v['parameter_id'])
+            self.assertTrue(v['bank']['unit_cell'])
+        # no per-copy rows; P/N pairs inside the unit cell are linked, no cross-bit links
+        self.assertFalse([v for v in self.doc['variables'] if v['kind'] == 'instance' and '/CT_' in v['path']])
+        g = groups(self.doc)
+        self.assertEqual({v['implementation_instance'] for v in g['main.CP.nv']}, {'CP', 'CN'})
+        self.assertEqual({v['implementation_instance'] for v in g['main.RBP.w']}, {'RBP', 'RBN'})
+        self.assertTrue(all(len(m) == 2 for name, m in g.items() if name.startswith(('main.', 'aux.'))))
+        sw = {v['name']: v['default_selected'] for v in masters if v['implementation_cell'] == main
+              and v['implementation_instance'] == 'MSW'}
+        self.assertEqual(sw, {'w': True, 'fingers': False})
+
+    def test_shared_helpers_still_skipped(self):
+        inv = [s for s in self.doc['skipped'] if '_INV' in s['what']]
+        self.assertEqual(len(inv), 1)                        # one entry for the shared driver cell
+        self.assertIn('instantiated', inv[0]['reason'])
+        self.assertTrue(any(s['what'] == 'VDC' for s in self.doc['skipped']))    # per-code bias table
+        self.assertEqual(self.doc['registers'][0]['all_caps_on_code'], 0)
+
+
+class MissingDesign(unittest.TestCase):
+    def _native_only(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        shutil.copytree(REPLICATE / 'native', tmp / 'chain' / 'export')
+        return tmp / 'chain' / 'export'
+
+    def test_incomplete_status_and_cli_exit(self):
+        import argparse
+        from vco_studio.cli import EXIT_ERROR, EXIT_OK
+        export = self._native_only()
+        doc = mco_profile.build(export)
+        self.assertEqual(doc['status'], 'incomplete')
+        self.assertTrue(any('--design' in e for e in doc['errors']))
+        args = argparse.Namespace(command='mco-variables', export_dir=str(export), design=None, spec=None, lut=None,
+                                  output=None, no_receipt=True)
+        out, code = mco_profile.cli_dispatch(args)
+        self.assertEqual((out['status'], code), ('incomplete', EXIT_ERROR))
+        args.design = str(REPLICATE)
+        out, code = mco_profile.cli_dispatch(args)
+        self.assertEqual((out['status'], code), ('ok', EXIT_OK))
+
+    def test_hook_records_incomplete_without_blocking(self):
+        export = self._native_only()
+        receipt = json.loads((export / 'native-receipt.json').read_text())
+        mco_profile.attach(receipt, export, None)
+        self.assertEqual(receipt['mco_variables']['status'], 'incomplete')
+        self.assertTrue(any('incomplete' in w for w in receipt['warnings']))
+        self.assertEqual(json.loads((export / mco_profile.FILE).read_text())['status'], 'incomplete')
 
 
 class ExportHook(unittest.TestCase):
