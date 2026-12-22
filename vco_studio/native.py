@@ -1748,6 +1748,8 @@ def _config_plan(prep, binding, target, folder, mapping, flux_cells, magnet_cell
     if magnet_cells:
         from .passive_model import fmp_tool
         ftool = fmp_tool()
+        if ftool.get('warnings'):
+            receipt.setdefault('warnings', []).extend(w for w in ftool['warnings'] if w not in receipt['warnings'])
         mfmp = ftool.get('script') or target.get('fmp') or site.tool_path('fmp')
         writers = receipt['magnet_models'].setdefault('writers', {})
         for which in ('nport', 'fit', 'quick'):

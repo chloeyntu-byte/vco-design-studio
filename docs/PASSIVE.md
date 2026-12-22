@@ -141,6 +141,13 @@ size that matters is set in Flux. Shown at f0 and 2 f0: L / Q / k / SRF, deviati
 uncertainty. It is available only when the project's binding declares `magnetics.quick_calibrated: true`
 (docs [NEW_PDK.md](NEW_PDK.md)); otherwise the status is `unsupported_technology` and the EM path is the way.
 
+**fmp features.** DS learns what the fmp in use can do from its CLI only: `fmp info --json` returns `capabilities`,
+a list of subcommands and subcommand options (`"quick-model"`, `"views:--snp-ports"`; a `{name: bool}` map is read
+too). DS uses `quick-model`, `segleg-fit`, `segleg-fit:--flux-candidate`, `views:--snp-ports`, `views:--open-pin`,
+`segleg-cell:--open-pin`, `quick-cell` and `views:--nport-read`; a missing one turns the matching feature off (the DS
+writers are the fallback). An fmp without `info` is probed through its `--help` texts, with a warning (`launch
+passive status` field `fmp.warnings`, native receipt `warnings`). DS never reads fmp's source files.
+
 **EM.** `launch passive handoff` writes `passive-models/<M>/handoff-<d8>.json` (`ds.flux_handoff.v1`, no geometry:
 structure, PGS / GND ring and tap switches, port layout and port sides, expected ports and roles, work library, EM
 frequency hint, technology id). `--open-flux` (the Studio button **Hand off to Flux for EM…**) only opens the Flux

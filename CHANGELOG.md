@@ -11,6 +11,8 @@
   interface whose magnet structures differ from the selection is exported with `passive_selection.applied:
   mismatch` and the differences as warnings. `launch native export --no-cdf-preflight` skips a CDF preflight that
   cannot run, with a warning; the preflight failure names this escape.
+- fmp features come from `fmp info --json` (its capability list) instead of reading fmp's source files; an fmp
+  without `info` is probed through its CLI help, with a warning (docs/PASSIVE.md "fmp features").
 
 ## v1.3.7
 
