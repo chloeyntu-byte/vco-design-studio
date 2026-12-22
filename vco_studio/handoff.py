@@ -1,8 +1,8 @@
 """Hand a generated design over to the layout side (Layout RCopt) through the tool contract v1.
 
 * :func:`build_profile` writes a run profile (schema ``vco.run.profile.v1``, data/schemas/) for one generated design:
-  structure (family / variant / installed packs), design directory, layout inputs, EMX f_max, tool repositories and
-  commits, run root. Paths are absolute; templates are logical ``pack:`` references when an external layout pack is registered.
+  design facts only - structure (family / variant / installed packs), design directory, layout inputs, EMX f_max,
+  the Studio's own identity, run root. Run policy and other tools' pins are added by Layout RCopt. Paths are absolute; templates are logical ``pack:`` references when an external layout pack is registered.
 * :func:`launch_rcopt` starts ``lrcopt gui --profile P --page flow`` in its own session (setsid): it never blocks the
   caller and survives the Studio window.
 * :func:`read_status` reads the ``vco.tool.status.v1`` file RCopt keeps in its run directory (read only).
@@ -81,18 +81,6 @@ def _repo(root, **extra):
     return out
 
 
-def _layout_profile():
-    s = _site()
-    rel = s.get('layout_profile')
-    if not rel:
-        return {}
-    p = Path(_abs(rel))
-    try:
-        return json.loads(p.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return {}
-
-
 def lrcopt_config():
     """{'root', 'bin', 'python'} of the configured Layout RCopt, or raise NotConfigured with the reason."""
     entry = _tool_entry('lrcopt')
@@ -107,41 +95,13 @@ def lrcopt_config():
 
 
 def tools_section():
-    """The profile ``tools`` section: repositories with their commits (read-only git queries)."""
+    """The profile ``tools`` section: the Studio's own identity only (repository and commit, Python, site file).
+
+    Other tools' locations, pinned revisions and run policy are not design facts: Layout RCopt adds them
+    (``lrcopt profile new --from-ds``), and each tool reports its own identity through ``describe``."""
     from . import site
     s = site.load()
-    lp = _layout_profile()
-    tools = {'ds': _repo(ROOT)}
-    layout = _tool_entry('layout_gen')
-    if layout.get('root'):
-        tools['layout_gen'] = _repo(_abs(layout['root']), bin=_abs(layout.get('bin')),
-                                    python=_abs(layout.get('python')))
-    flux = lp.get('flux') or {}
-    if flux.get('source'):
-        # Preserve the external tool's configured Flux revision in the profile.
-        tools['flux'] = {'root': str(flux['source']), 'commit': flux.get('revision'), 'pinned': True,
-                         'pinned_by': s.get('layout_profile')}
-    else:
-        flux = _tool_entry('flux')
-        if flux.get('root'):
-            tools['flux'] = _repo(_abs(flux['root']))
-    fmp = _tool_entry('fmp')
-    if fmp.get('root'):
-        script = Path(_abs(fmp['root']))
-        root = fmp.get('repo') or _git(script if script.is_dir() else script.parent, 'rev-parse', '--show-toplevel')
-        tools['fmp'] = _repo(root or str(script), script=str(script) if script.is_file() else None,
-                             quick_pack=_abs(fmp.get('quick_pack') or (s.get('tools') or {}).get('fmp_quick_pack')))
-    rc = _tool_entry('rcannot')
-    pinned = lp.get('rcannot') or {}
-    rc_root = _abs(rc.get('root')) if rc.get('root') else pinned.get('root')
-    if rc_root:
-        tools['rcannot'] = _repo(rc_root, pinned_revision=pinned.get('revision'), python=_abs(rc.get('python')))
-    try:
-        cfg = lrcopt_config()
-        tools['lrcopt'] = _repo(cfg['root'], bin=cfg['bin'], python=cfg['python'])
-    except NotConfigured:
-        pass
-    tools['python'] = site.python()
+    tools = {'ds': _repo(ROOT), 'python': site.python()}
     if s.get('_file'):
         tools['site'] = s['_file']
     return {k: v for k, v in tools.items() if v}
@@ -397,13 +357,13 @@ def build_profile(generated_dir, run_root, variant=None, interface=None, cell=DE
         'created': dt.datetime.now(dt.timezone.utc).astimezone().isoformat(timespec='seconds'),
         'structure': structure,
         'design': {'generated_dir': facts['generated_dir'], 'graph_hash': facts['graph_hash'], 'pdk': design_pdk(facts['project'])[0]},
+        # design facts only: run policy (hierarchy, DRC, run name) and tool pins are added by Layout RCopt
         'layout': {'interface': iface, 'template': ref, 'template_source': tsource, 'template_path': tpath,
-                   'options': None, 'cell': cell or DEFAULT_CELL, 'hierarchy': 'split',
-                   'drc': True},                                   # contract v1.1: DS hand-off runs DRC in the ring
+                   'options': None, 'cell': cell or DEFAULT_CELL},
         'passive': dict({'reuse': None, 'tune': None}, **({'emx': 'none'} if no_emx else {})),
         'emx': {'f_max_hz': f_max, 'f_max_source': f_src, 'f_max_file': f_file, 'f_min_hz': f_min, 'f0_hz': f0,
                 'options': None},
-        'run': {'root': str(Path(run_root).expanduser().resolve()), 'name': '%s-%s' % (family, variant)},
+        'run': {'root': str(Path(run_root).expanduser().resolve())},
         'tools': tools_section(),
         'contract': dict(CONTRACT_FIELDS),
         'freeze': freeze_state(facts['generated_dir']),

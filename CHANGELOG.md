@@ -7,6 +7,9 @@
   writes it beside the profile (`design.packaged`); `launch schematic packaged` writes it for an existing design.
   A packaging problem is recorded and never refuses the design. See docs/INTERFACE_V1.md "Packaged graph".
 - `launch schematic cdl --hierarchy flat|split` selects the source CDL hierarchy.
+- `launch to-layout` writes design facts only: the profile no longer carries `layout.hierarchy`, `layout.drc`,
+  `run.name` or other tools' entries, and the Studio no longer reads the site `layout_profile` for Flux and
+  rc-annot pins. Layout RCopt adds run policy and tool pins (`lrcopt profile new --from-ds`).
 
 ## v1.3.7
 

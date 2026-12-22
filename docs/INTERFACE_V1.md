@@ -6,7 +6,7 @@ layout tool. The other tool owns physical layout, technology rules, GDS and phys
 ## Design Studio to the layout tool and Layout RCopt
 
 `vco.run.profile.v1` points to the generated directory and records its graph hash, technology, structure and
-layout variant, requested cell, tool revisions, frequency band, EM intent and run root. The directory contains
+layout variant, requested cell, the Studio's own revision, frequency band, EM intent and run root. The directory contains
 `project.json`, `manifest.json`, `graph.json` and `binding.json`. Keep the graph and binding with the profile.
 The [profile schema](../data/schemas/vco.run.profile.v1.schema.json) defines the complete record.
 
@@ -17,7 +17,9 @@ Use **Save layout profile** in the Design hand-off page to write the same file. 
 to the profile when it is under the profile directory. `--layout-variant` forwards an external variant, including
 layout-only variants, and `--interface` records an existing interface. A null `layout.template` delegates template
 selection to the external tool. An externally registered pack can supply a logical `pack:` template reference.
-When configured through `tools.layout_gen.root`, the external tool has its own provenance entry.
+The profile holds design facts only. Run policy (`layout.hierarchy`, `layout.drc`, `run.name`) and the other
+tools' locations and pinned revisions (`tools.flux`, `tools.rcannot`, `tools.layout_gen`, ...) are added by Layout
+RCopt (`lrcopt profile new --from-ds`); the Studio no longer reads the external layout tool's configuration.
 
 Open the profile in the Layout RCopt Flow page, or configure `tools.lrcopt.root` and omit `--no-launch` to open
 it from the command line. `--no-emx` sets `passive.emx` to `none` for geometry-only work. Profiles draw their

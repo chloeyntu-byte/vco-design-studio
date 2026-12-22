@@ -31,6 +31,27 @@ class LayoutHandoffTests(unittest.TestCase):
         self.assertIsNone(profile['layout']['template'])
         self.assertNotIn('layout_gen', profile['tools'])
         self.assertEqual(profile['run']['root_rel'], 'rcopt')
+        # design facts only: run policy and other tools' pins come from Layout RCopt
+        self.assertNotIn('hierarchy', profile['layout'])
+        self.assertNotIn('drc', profile['layout'])
+        self.assertNotIn('name', profile['run'])
+        self.assertLessEqual(set(profile['tools']), {'ds', 'python', 'site'})
+
+    def test_profile_never_reads_other_tools_configuration(self):
+        design = self.root / 'design'
+        generator.generate(catalog.default_project('class_b', 'cmos'), design)
+        layout_profile = self.root / 'layout-profile.json'
+        write_json(layout_profile, {'flux': {'source': str(self.root / 'flux'), 'revision': 'abc1234'},
+                                    'rcannot': {'root': str(self.root / 'rc'), 'revision': 'def5678'}})
+        site = {'layout_profile': str(layout_profile), 'tools': {
+            'flux': {'root': str(self.root / 'flux')}, 'rcannot': {'root': str(self.root / 'rc')},
+            'layout_gen': {'root': str(self.root / 'layout')}, 'fmp': {'root': str(self.root / 'fmp')}}}
+        with patch.object(handoff, '_site', return_value=site), \
+                patch('vco_studio.site.load', return_value=site):
+            profile = handoff.build_profile(design, self.root / 'run')
+        self.assertEqual(set(profile['tools']) - {'python', 'site'}, {'ds'})
+        self.assertNotIn('abc1234', json.dumps(profile))
+        self.assertEqual(handoff.validate(profile), [])
 
     def test_profile_passes_external_layout_variant_and_interface(self):
         design = self.root / 'design'
