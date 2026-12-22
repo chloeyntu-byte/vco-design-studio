@@ -159,7 +159,7 @@ def _cdf_receipt(folder, graph, binding, mapping, receipt, source_graph=None):
     rows, warnings = cdfprobe.receipt(Path(folder) / 'cdf-readback.tsv', devices, scaling=scaling, notes=notes)
     receipt['cdf_readback'] = rows
     if warnings:
-        receipt['warnings'] = warnings
+        receipt.setdefault('warnings', []).extend(warnings)
     if notes:
         receipt.setdefault('notes', []).extend(notes)
     for row in rows:
@@ -642,6 +642,8 @@ def main(argv=None):
                         'config_magnet_fit / config_magnet_quick from the project simulation.passive_model (both = nport '
                         '+ fit, all = the three; docs/PASSIVE.md); flat or logical split, no interface')
     c.add_argument('--no-layout', action='store_true', help='split: logical split without physical layout')
+    c.add_argument('--no-cdf-preflight', action='store_true',
+                   help='skip the PDK CDF preflight (escape when its Virtuoso probe cannot run); recorded as a warning')
     c.add_argument('--overwrite', action='store_true', help='export into an existing library of the workspace: replace '
                    'cells of the same names (default: refuse them)')
     c=commands.add_parser('netlist-post')
@@ -671,7 +673,8 @@ def main(argv=None):
         result=export_generated(generated,target,args.output,args.execute,decap_from=args.decap_from,
                                 hierarchy=args.hierarchy, interface=args.interface, snp=args.snp,
                                 segmented_fit=args.segmented_fit, flux_interface=args.flux_interface,
-                                magnet_views=args.magnet_views, no_layout=args.no_layout)
+                                magnet_views=args.magnet_views, no_layout=args.no_layout,
+                                no_cdf_preflight=args.no_cdf_preflight)
     elif args.command == 'netlist-post':
         try:
             result = netlist_post(args.receipt, args.interface, args.output, dry_run=args.dry_run)
@@ -1884,6 +1887,11 @@ def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
     if prep.get('magnet_ports'):
         # magnetic port revision (docs/PASSIVE.md "GND pin"): a shielded magnet cell has GND (flat: VSS, split: PGS_GND)
         receipt['magnet_ports'] = prep['magnet_ports']
+    if prep.get('em_status'):
+        # cross-tool EM freshness as Flux reports it (missing / current / stale / unknown): recorded, not enforced
+        receipt['em_status'] = prep['em_status']
+    if prep.get('cross_tool_warnings'):
+        receipt.setdefault('warnings', []).extend(prep['cross_tool_warnings'])
     if prep.get('passive_selection'):
         # docs/PASSIVE.md: the magnetic structure selection, its own digest (not in any identity)
         receipt['passive_selection'] = prep['passive_selection']
@@ -2088,7 +2096,7 @@ def netlist_post(receipt_file, interface_file, output, *, dry_run=False):
     if not receipt.get('interface'):
         raise ValueError('config_post needs a physical interface; this export is schematic-only')
     interface = read_json(interface_file)
-    validate_active_identity(interface)
+    em = validate_active_identity(interface)       # EM freshness: warning + em_status (cross-tool, principle 3)
     frozen_interface = Path(receipt['interface'])
     old = read_json(frozen_interface)
     post = receipt['post']
@@ -2113,7 +2121,8 @@ def netlist_post(receipt_file, interface_file, output, *, dry_run=False):
     libpath = Path(target['library_path'])
     active = libpath / receipt['hierarchy']['ACTIVE'] / 'av_extracted'
     attached = post_status(interface, interface_file.parent, snp=post['snp'] or None,
-                           av_extracted=(active / 'master.tag').is_file())
+                           av_extracted=(active / 'master.tag').is_file(), em=em)
+    cross = {'em_status': em['em_status'], 'warnings': list(em['warnings'])}
     if attached['status'] == 'blocked':
         raise ValueError(attached['reason'])
     selected = _nport_sim_view(reduction) if reduction else attached['passive_view']
@@ -2121,13 +2130,13 @@ def netlist_post(receipt_file, interface_file, output, *, dry_run=False):
         raise ValueError('config_post Passive view changed. Regenerate native views for this Touchstone file.')
     if dry_run:
         return {'status': 'ready', 'view': selected, 'output': str(Path(output).resolve()),
-                'active': str(active), 'reduction': reduction}
+                'active': str(active), 'reduction': reduction, **cross}
     binding = {'model_includes': receipt.get('model_includes', [])}
     listing, path = _netlist_layout(Path(output).resolve(), 'config_post', packaged, binding,
                                     target, libpath, receipt['profile'], None,
                                     receipt.get('config_model_overrides', {}).get('av_extracted', ()))
     _require_views(path, 'av_extracted', [receipt['hierarchy']['ACTIVE']])
-    result = {'status': 'verified', 'path': str(path), 'worker': listing}
+    result = {'status': 'verified', 'path': str(path), 'worker': listing, **cross}
     if reduction:
         split = {'nport_order': identity['port_order'],
                  'nport_reference': identity['ring']['nport_reference']}
@@ -2142,22 +2151,24 @@ def netlist_post(receipt_file, interface_file, output, *, dry_run=False):
 
 
 def _selection_applied(specs, interface, project):
-    """Report whether an external interface implements the selected magnet structures."""
+    """Report whether an external interface implements the selected magnet structures: (applied, mismatches).
+    A difference between the selection and what the layout drew is a cross-tool rule (principle 3): the export
+    goes on with the interface's magnets, applied = 'mismatch' and each difference listed (the caller warns)."""
     if not specs:
-        return 'stock'
+        return 'stock', []
     if interface is None:
-        return 'not_applied'
+        return 'not_applied', []
     drawn = {m['name']: m.get('structure') or (m.get('design') or {}).get('model')
              for m in (interface.get('passive') or {}).get('magnets') or []}
     wrong = {k: (v['structure'], drawn.get(k)) for k, v in specs.items() if drawn.get(k) != v['structure']}
     if wrong:
-        raise ValueError('The layout interface does not draw the selected magnet structures: %s'
-                         % ', '.join('%s selected %s / interface %s' % (k, a, b) for k, (a, b) in sorted(wrong.items())))
+        return 'mismatch', ['the layout interface does not draw the selected magnet structure: %s selected %s / '
+                            'interface %s' % (k, a, b) for k, (a, b) in sorted(wrong.items())]
     from . import passive_select
     bad = passive_select.interface_mismatch(project, specs, interface)
     if bad:
-        raise ValueError('The layout interface differs from the magnetic selection: ' + '; '.join(bad))
-    return 'interface'
+        return 'mismatch', ['the layout interface differs from the magnetic selection: ' + x for x in bad]
+    return 'interface', []
 
 
 def _magnetic_requests(report):
@@ -2186,9 +2197,10 @@ def _passive_selection(project):
 
 def export_generated(generated, target, output_dir, execute=False, cancel_event=None, flat=False, decap_from=None,
                      hierarchy=None, interface=None, snp=None, segmented_fit=None, flux_interface=None,
-                     magnet_views=None, no_layout=False, confirm=None):
+                     magnet_views=None, no_layout=False, confirm=None, no_cdf_preflight=False):
     """Export a generated design directory. Uses the packaged hierarchy (schematic.py) when the
     family/variant has a packaging spec, else the legacy flat tile export."""
+    from .common import write_json
     from .identities import graph_hashes
     from .lvs_cdl import decap_from as read_decap
     from .schematic import prepare
@@ -2202,8 +2214,12 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
     adjusted = None
     preflight_notes = []
     preflight_info = []
-    if execute:
-        from .common import electrical_hash, write_json
+    cross_warnings = []             # cross-tool rules (principle 3): warnings in the receipt, never a refusal
+    if execute and no_cdf_preflight:
+        preflight_notes.append('CDF preflight skipped (--no-cdf-preflight): array and device CDF values were not '
+                               'probed in the PDK; the schematic uses the generated values')
+    elif execute:
+        from .common import electrical_hash
         from .generator import generate
         from .pdkreg import workspace_of
 
@@ -2219,7 +2235,10 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
                                                               notes=preflight_info)
             except (ValueError, OSError, RuntimeError) as error:
                 write_json(out / 'native-receipt.json', {'status': 'failed', 'stage': 'array CDF preflight',
-                                                        'error': str(error)})
+                                                        'error': str(error), 'escape': '--no-cdf-preflight'})
+                if error.args and isinstance(error.args[0], str):
+                    error.args = (error.args[0] + ' (the CDF preflight could not run; --no-cdf-preflight exports '
+                                  'without it, with a warning)',) + error.args[1:]
                 raise
             if electrical_hash(revised) != electrical_hash(graph):
                 from uuid import uuid4
@@ -2286,6 +2305,7 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
             if interface is None and (generated / 'interface.json').is_file():
                 interface = generated / 'interface.json'
         interface_dir = None
+        em = None
         if isinstance(interface, (str, Path)):
             path = Path(interface).resolve()
             interface = json.loads(path.read_text())
@@ -2293,7 +2313,7 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
         if interface is not None:
             if mode != 'split':
                 raise ValueError('The schematic interface requires hierarchy split')
-            split_schematic.validate_interface(interface, graph, target['cell'], binding=binding)
+            em = split_schematic.validate_interface(interface, graph, target['cell'], binding=binding)
         logical_split = mode == 'split' and interface is None
         requests = {}
         geometry_source = 'Ideal magnetic graph'
@@ -2314,7 +2334,7 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
             if flux_interface is not None:
                 from .common import read_json
                 flux = read_json(flux_interface) if isinstance(flux_interface, (str, Path)) else flux_interface
-                split_schematic.validate_active_identity(interface, flux)
+                em = split_schematic.validate_active_identity(interface, flux)
             delivered_decap = read_decap(interface)
             if decap is not None and decap != delivered_decap:
                 raise ValueError('Layout DECAP receipt differs from interface.active.decap')
@@ -2338,7 +2358,7 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
             prep['registers'] = project.get('registers', {})
             geometry_source = ('Passive geometry and leg constraints from the layout interface' if interface
                                else 'Ideal magnetic graph and logical split contacts')
-            prep['post'] = (split_schematic.post_status(interface, interface_dir, snp) if interface else
+            prep['post'] = (split_schematic.post_status(interface, interface_dir, snp, em=em) if interface else
                             {'status': 'blocked', 'reason': 'Supply vco.interface.v1 from the external layout tool for post-layout netlisting.',
                              'passive_view': 'schematic_fit', 'snp': ''})
             if prep['post']['snp']:
@@ -2351,8 +2371,17 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
             prep['magnet_models'] = magnet_models
         if no_layout:
             prep['no_layout'] = True
+        if em is not None:
+            # cross-tool EM freshness (principle 3): recorded, never refused here
+            prep['em_status'] = em['em_status']
+            cross_warnings.extend(em['warnings'])
+        if cross_warnings:
+            prep['cross_tool_warnings'] = list(dict.fromkeys(cross_warnings))
         if selection is not None:
-            selection['applied'] = _selection_applied(switch_specs, interface, project)
+            selection['applied'], mismatch = _selection_applied(switch_specs, interface, project)
+            if mismatch:
+                selection['mismatch'] = mismatch
+                cross_warnings.extend('Passive selection: ' + x for x in mismatch)
             prep['passive_selection'] = selection
         res = export_layout(prep, target, output_dir, execute, cancel_event, confirm=confirm)
     if over and isinstance(res, dict) and res.get('hierarchy_mode') != 'split':

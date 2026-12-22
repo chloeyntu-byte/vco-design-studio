@@ -6,6 +6,11 @@
   project keys"): `capacitor_unit.scale_axis` / `main_only` / `aux_nh`, `aux_capacitor_unit` and
   `layout.gm_src_decap` (a generated MOM `CGMSRC`). All default off: existing designs generate byte for byte as
   before. The UI keeps these keys when the bank unit fields are edited.
+- Cross-tool rules are warnings (docs/NATIVE.md "Cross-tool checks are warnings"): native export and netlist-post no
+  longer refuse a stale or unchecked EM result; they record `em_status` (`unknown` without Flux) and a warning. An
+  interface whose magnet structures differ from the selection is exported with `passive_selection.applied:
+  mismatch` and the differences as warnings. `launch native export --no-cdf-preflight` skips a CDF preflight that
+  cannot run, with a warning; the preflight failure names this escape.
 
 ## v1.3.7
 

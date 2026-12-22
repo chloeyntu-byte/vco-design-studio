@@ -242,7 +242,9 @@ with that message.
 `launch native export <generated> --library L --cell C --workspace W --output DIR [--execute]
 [--magnet-views nport|fit|quick|both|all]` exports the packaged hierarchy ([SCHEMATIC.md](SCHEMATIC.md)). The
 magnetic selection is recorded in the receipt. The external layout tool applies the switch request. Supply its
-`vco.interface.v1` file to native export. Studio checks the delivered structures, shielding and selected parameters.
+`vco.interface.v1` file to native export. Studio compares the delivered structures, shielding and selected
+parameters with the selection; a difference is a warning (`passive_selection.applied: mismatch`, docs/NATIVE.md
+"Cross-tool checks are warnings").
 
 `--magnet-views` adds per-magnet views from `simulation.passive_model` (both = nport + fit, all = the three):
 `schematic_nport` for a magnet with a usable EM, `schematic_fit` for a usable fit, `schematic_quick` for a quick model
