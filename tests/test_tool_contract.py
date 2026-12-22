@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from vco_studio import catalog, cli, generator, handoff, runner, site, toolstatus
+from vco_studio import catalog, cli, generator, handoff, native, runner, schemacheck, site, toolstatus
 from vco_studio.common import write_json
 
 LAUNCH = str(Path(__file__).resolve().parents[1] / 'launch')
@@ -179,6 +179,27 @@ class StatusFileTests(unittest.TestCase):
         doc = json.loads((out / 'status.json').read_text())
         self.assertEqual((doc['state'], doc['command'], doc['stages'][0]['status']),
                          ('done', 'native export', 'prepared'))
+
+
+
+class ActiveCellsTests(unittest.TestCase):
+    def test_active_cells_file_follows_its_schema(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            packaged = {'subcircuits': [
+                {'name': 'GM', 'ports': [], 'instances': [{'name': 'M1', 'role': 'nmos'}]},
+                {'name': 'ACTIVE', 'ports': [], 'instances': [{'name': 'XGM', 'role': 'subckt', 'master': 'GM'}]}]}
+            mapping = {'ACTIVE': 'VCO_ACTIVE', 'GM': 'VCO_GM'}
+            cdl = folder / 'native.cdl'
+            cdl.write_text('.SUBCKT VCO_GM a b\nM1 a b b b n\n.ENDS\n.SUBCKT VCO_ACTIVE a b\nXGM a b VCO_GM\n.ENDS\n')
+            index = Path(native._active_scopes(folder, {'library': 'demo_lib'}, packaged, mapping, cdl))
+            doc = json.loads(index.read_text())
+            self.assertEqual(schemacheck.validate(doc, schemacheck.load('ds.active_cells.v1')), [])
+            self.assertEqual((doc['schema'], doc['top'], doc['sim_subckt']), ('ds.active_cells.v1', 'VCO_ACTIVE', 'VCO_ACTIVE'))
+            self.assertEqual([m['scope'] for m in doc['modules']], ['active_top', 'module'])
+            self.assertIn('.SUBCKT VCO_GM', Path(doc['cdl']).read_text())
+            legacy = {k: v for k, v in doc.items() if k != 'schema'}       # files written before the schema field
+            self.assertEqual(schemacheck.validate(legacy, schemacheck.load('ds.active_cells.v1')), [])
 
 
 if __name__ == '__main__':

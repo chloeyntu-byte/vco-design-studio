@@ -902,7 +902,8 @@ def _active_scopes(folder, target, packaged, mapping, native_cdl):
         modules.append({'cell': cell, 'scope': 'active_top' if name == 'ACTIVE' else 'module',
                         'cdl': str(path)})
     index = folder / 'active-cells.json'
-    write_json(index, {'lib': target['library'], 'top': mapping['ACTIVE'], 'modules': modules,
+    # ds.active_cells.v1 (docs/INTERFACE_V1.md "Active cells"; data/schemas/ds.active_cells.v1.schema.json)
+    write_json(index, {'schema': 'ds.active_cells.v1', 'lib': target['library'], 'top': mapping['ACTIVE'], 'modules': modules,
                        'hcells': sorted(m['cell'] for m in modules), 'cdl': modules[0]['cdl'],
                        'sim_subckt': mapping['ACTIVE']})
     return str(index)

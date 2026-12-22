@@ -265,7 +265,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(h['legs']['ports'], {'P': ['bottom', -1], 'N': ['bottom', 1]})
         self.assertEqual(h['expected_ports']['roles'], ['P', 'N', 'CT'])
         self.assertEqual(h['expected_ports']['pins'], ['L1', 'L2', 'CTAP'])
-        self.assertEqual(h['geometry'], 'flux')
+        self.assertEqual(h['geometry'], 'none')          # Flux reads 'none' as a hand-off without geometry
         self.assertGreater(h['em_hint']['f_max_hz'], h['em_hint']['f0_hz'])
         text = json.dumps(package)
         for key in ('turns', 'width', 'inner_diameter', 'leg_length', 'realized_design_sha256', 'layers'):

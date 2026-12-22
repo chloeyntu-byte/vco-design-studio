@@ -16,6 +16,10 @@
   cancels them. Exit code 3 now means cancelled only: a failed measurement or an incomplete post-layout calibration
   exits with 1 (was 3). `--command-wrapper PREFIX` / `VCO_COMMAND_WRAPPER` runs Virtuoso and Spectre under the
   caller's lock prefix in place of the site `sim_lock_command`. See docs/TOOL_INTEGRATIONS.md.
+- `active-cells.json` carries `schema: ds.active_cells.v1`; its fields and the extracted `av_extracted` view the
+  extraction tool writes for `native netlist-post` are documented in docs/INTERFACE_V1.md "Active cells".
+- `ds.flux_handoff.v1`: `ds_handoff.geometry` is `none` (was `flux`), the value Flux reads as a hand-off without
+  geometry.
 
 ## v1.3.7
 

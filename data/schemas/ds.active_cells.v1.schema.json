@@ -1,0 +1,24 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "ds.active_cells.v1",
+  "title": "Active cells of a split native export (docs/INTERFACE_V1.md \"Active cells\")",
+  "description": "Written by launch native export (split, with an auCdl netlist) as <output>/active-cells.json and named in native-receipt.json active_cells. The extraction tool reads it to extract Active_TOP and its modules. Fields are only added; readers ignore unknown fields. Files written before the schema field existed have no schema key.",
+  "type": "object",
+  "required": ["lib", "top", "modules", "hcells", "cdl", "sim_subckt"],
+  "properties": {
+    "schema": {"const": "ds.active_cells.v1"},
+    "lib": {"type": "string", "description": "target OA library of the export"},
+    "top": {"type": "string", "description": "the Active_TOP cell (<cell>_ACTIVE)"},
+    "modules": {"type": "array", "minItems": 1, "items": {
+      "type": "object", "required": ["cell", "scope", "cdl"],
+      "properties": {
+        "cell": {"type": "string"},
+        "scope": {"enum": ["active_top", "module"], "description": "active_top: the Active_TOP cell itself (first entry); module: a cell under it"},
+        "cdl": {"type": "string", "description": "absolute path of a complete, independently usable native CDL of this cell and every cell under it"}
+      }
+    }},
+    "hcells": {"type": "array", "items": {"type": "string"}, "description": "sorted cells of modules (hierarchical cells for LVS)"},
+    "cdl": {"type": "string", "description": "the Active_TOP scope CDL (modules[0].cdl)"},
+    "sim_subckt": {"type": "string", "description": "subcircuit name the post-layout netlist instantiates for Active_TOP"}
+  }
+}

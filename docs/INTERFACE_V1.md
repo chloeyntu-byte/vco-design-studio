@@ -84,11 +84,33 @@ to select logical split even when the generated directory contains an interface.
 - `--decap-from` takes an interface or an existing DECAP receipt. The DECAP settings must agree when both are supplied.
 - `native netlist-post` takes the interface and a verified split export receipt. It preserves the extracted Active view and checks the frozen Passive model before netlisting. `postcal` accepts the resulting Spectre deck.
 
+## Active cells and the extracted Active view
+
+A split native export with an auCdl netlist writes `active-cells.json` beside `native-receipt.json`, which names it in
+`active_cells`. The extraction tool reads it to extract Active_TOP and its modules
+([schema](../data/schemas/ds.active_cells.v1.schema.json), `ds.active_cells.v1`):
+
+| Field | Content |
+|---|---|
+| `schema` | `ds.active_cells.v1` (absent in files written before the field existed) |
+| `lib` | target OA library |
+| `top` | the Active_TOP cell, `<cell>_ACTIVE` |
+| `modules` | one entry per cell of the Active hierarchy, Active_TOP first: `cell`, `scope` (`active_top` or `module`) and `cdl`, the absolute path of a complete native CDL of that cell and every cell under it (`active-cdl/<cell>.cdl`) |
+| `hcells` | the module cells, sorted |
+| `cdl` | the Active_TOP scope CDL (`modules[0].cdl`) |
+| `sim_subckt` | the subcircuit name the post-layout netlist uses for Active_TOP |
+
+`native netlist-post` needs the extracted Active view: the extraction tool writes view `av_extracted` of the
+Active_TOP cell into the export's target library (`<library>/<cell>_ACTIVE/av_extracted`). The export's
+`config_post` binds Active_TOP to that view; until it exists the receipt reports it as pending, and netlist-post is
+blocked with that reason.
+
 ## Design Studio to Flux
 
 A per-magnet hand-off uses `ds.flux_handoff.v1` and carries no geometry: the structure, its PGS / GND ring and tap
-switches, the port layout (leg side), port roles, work library, technology id and EM frequency hint. Sizes are set in
-Flux. See [Passive models](PASSIVE.md).
+switches, the port layout (leg side), port roles, work library, technology id and EM frequency hint. Its
+`ds_handoff.geometry` is `none`, the value Flux reads as a hand-off without geometry. Sizes are set in Flux. See
+[Passive models](PASSIVE.md).
 
 ## Control ports
 
