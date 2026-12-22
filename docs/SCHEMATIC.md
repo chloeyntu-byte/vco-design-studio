@@ -236,7 +236,10 @@ then built as MIM and the receipt says so). Bindings without fabrication rules k
 ./launch schematic check    <family> <variant> [--spec F]   # equivalence + connectivity
 ./launch schematic preview  <family> <variant> [--spec F] --out DIR [--all]
 ./launch topology  check    <family> <variant>              # UI drawing vs packaged schematic
-./launch schematic cdl <generated_dir> --out F [--cell C]     # LVS source netlist (CDL) of a generated design
+./launch schematic cdl <generated_dir> --out F [--cell C] [--decap-from R]
+                                                            # LVS source netlist (CDL) of a generated design
+./launch schematic packaged <generated_dir> --out F [--cell C] [--interface I]
+                                                            # packaged graph file (docs/INTERFACE_V1.md)
 ```
 
 The check extracts nets from the generated geometry using the editor's junction and label rules. It also checks

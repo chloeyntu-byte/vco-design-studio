@@ -2463,14 +2463,16 @@ if __name__ == '__main__':
 def cli_register(sub):
     h = 'schematic packaging of a variant: describe the top level, check equivalence/connectivity, render previews'
     c = sub.add_parser('schematic', help=h, description=h)
-    c.add_argument('action', choices=['describe', 'check', 'preview', 'cdl'],
-                   help='cdl: LVS source of a generated design (`schematic cdl <generated_dir> --out F`)')
-    c.add_argument('family', help='family, or the generated design directory for cdl')
+    c.add_argument('action', choices=['describe', 'check', 'preview', 'cdl', 'packaged'],
+                   help='cdl: LVS source of a generated design (`schematic cdl <generated_dir> --out F`); packaged: '
+                        'the ds.packaged.v1 file of a generated design (`schematic packaged <generated_dir> --out F`)')
+    c.add_argument('family', help='family, or the generated design directory for cdl / packaged')
     c.add_argument('variant', nargs='?')
     c.add_argument('--cell', default='VCO_DUT', help='cdl: top cell name (as given to the native export)')
     c.add_argument('--svrf', help='cdl: LVS BOX fragment file (default <out stem>.lvsbox.svrf)')
     c.add_argument('--decap-from', help='cdl: a vco.layout.decap.v1 file whose DECAP configuration (units, columns) the '
                                        'DECAP subcircuit follows')
+    c.add_argument('--interface', help='packaged: vco.interface.v1 file whose magnet roles and shields shape the split view')
     c.add_argument('--spec', help='packaging spec file (default: the family pack, packs/schematic/<family>/schematic/<variant>.json)')
     c.add_argument('--naming', choices=('v1', 'v2'), help='describe/check/preview: override project naming version')
     c.add_argument('--project', help='describe/check/preview: project JSON (default: the variant default project)')
@@ -2491,6 +2493,11 @@ def cli_dispatch(args):
             raise ValueError('cdl needs --out F')
         from .lvs_cdl import write
         return write(args.family, args.out, cell=args.cell, svrf=args.svrf, decap=args.decap_from), EXIT_OK
+    if args.action == 'packaged':
+        if not args.out:
+            raise ValueError('packaged needs --out F')
+        from . import packaged_file
+        return packaged_file.write(args.family, args.out, cell=args.cell, interface=args.interface), EXIT_OK
     if not args.variant:
         raise ValueError('%s needs <family> <variant>' % args.action)
     if args.action == 'preview' and not args.out:

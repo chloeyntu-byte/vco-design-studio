@@ -456,10 +456,37 @@ def write_profile(generated_dir, out_root=None, profile_out=None, run_root=None,
         profile['run']['root_rel'] = Path(profile['run']['root']).relative_to(path.parent).as_posix()
     except ValueError:
         pass
+    profile['design']['packaged'] = write_packaged(facts['generated_dir'], path, profile['layout']['cell'],
+                                                   profile['layout']['interface'])
+    errors = validate(profile)
+    if errors:
+        raise ValueError('Profile does not satisfy %s: %s' % (PROFILE_SCHEMA, '; '.join(errors[:8])))
     tmp = path.with_name('.' + path.name + '.tmp')
     tmp.write_text(json.dumps(profile, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     os.replace(tmp, path)
     return path, profile
+
+
+def write_packaged(generated_dir, profile_path, cell, interface=None):
+    """Write the design's ds.packaged.v1 file beside the profile (``packaged.json``, or ``<stem>.packaged.json`` next
+    to a profile with another name) for the external layout tool: the split view follows ``interface`` when it can be
+    read, else the logical split. Returns {'path', 'sha256', 'split'} or {'error'}; never blocks the hand-off."""
+    from . import packaged_file
+    profile_path = Path(profile_path)
+    out = profile_path.with_name(packaged_file.FILENAME if profile_path.name == 'profile.json'
+                                 else profile_path.stem + '.' + packaged_file.FILENAME)
+    doc = None
+    if interface:
+        try:
+            doc = _read(interface)
+        except (OSError, ValueError):
+            doc = None
+    try:
+        info = packaged_file.write(generated_dir, out, cell=cell, interface=doc)
+    except Exception as exc:  # noqa: BLE001 - recorded in the profile, the hand-off goes on
+        return {'error': '%s: %s' % (type(exc).__name__, exc)}
+    return {'path': info['path'], 'sha256': info['sha256'], 'split': info['split'],
+            'interface': bool(doc)}
 
 
 def read_profile(path):
@@ -647,7 +674,10 @@ def cli_to_layout(args):
            'structure': profile['structure'], 'f_max_hz': profile['emx']['f_max_hz'],
            'f_max_source': profile['emx']['f_max_source'], 'freeze': profile['freeze'],
            'passive_emx': profile['passive'].get('emx', 'solve'),
+           'packaged': profile['design'].get('packaged'),
            'warnings': handoff_notes(profile['design']['generated_dir'])}
+    if (profile['design'].get('packaged') or {}).get('error'):
+        out['warnings'].append('The packaged graph file was not written: %s' % profile['design']['packaged']['error'])
     if profile.get('forced'):
         out['forced'] = profile['forced']
     if not args.no_launch:

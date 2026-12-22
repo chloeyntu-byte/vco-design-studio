@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `launch generate` writes `packaged.json` (`ds.packaged.v1`): the packaged graph, module and names tables, the
+  Active_TOP / Passive_TOP split view with its naming, the control words and the naming v1 view. `launch to-layout`
+  writes it beside the profile (`design.packaged`); `launch schematic packaged` writes it for an existing design.
+  A packaging problem is recorded and never refuses the design. See docs/INTERFACE_V1.md "Packaged graph".
+
 ## v1.3.7
 
 - Work library transaction: each native run starts by recording which of the export's cells exist

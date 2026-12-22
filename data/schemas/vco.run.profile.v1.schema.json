@@ -33,7 +33,11 @@
                      "control_ports": {"type": "object", "description": "OA control port to ordered CDL members, MSB first",
                                        "additionalProperties": {"type": "array", "items": {"type": "string"}}},
                      "control_bit_aliases": {"type": "object", "description": "DS Spectre control net to OA/CDL member name",
-                                             "additionalProperties": {"type": "string"}}}
+                                             "additionalProperties": {"type": "string"}},
+                     "packaged": {"type": ["object", "null"], "description": "ds.packaged.v1 file written beside the profile: {path, sha256, split, interface} or {error}",
+                                  "properties": {"path": {"type": "string"}, "sha256": {"type": "string"},
+                                                 "split": {"enum": ["ok", "unsupported", "error"]},
+                                                 "interface": {"type": "boolean"}, "error": {"type": "string"}}}}
     },
     "layout": {
       "type": "object",

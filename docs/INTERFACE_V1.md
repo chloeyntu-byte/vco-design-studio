@@ -24,6 +24,33 @@ it from the command line. `--no-emx` sets `passive.emx` to `none` for geometry-o
 frequency and freeze information from the available design evidence. A magnetic selection is forwarded in
 `passive.selection` and `passive.switch` for the external tool to apply.
 
+## Packaged graph and source CDL for the layout tool
+
+The layout tool reads the packaged hierarchy from a file instead of importing the Studio's packaging code.
+`launch generate` writes `packaged.json` into every generated directory and lists it in `manifest.json` `files`;
+`manifest.json` `packaged` names the file, or holds `{"error": ...}` when the design could not be packaged (the design
+is still generated). `launch to-layout` and **Save layout profile** write a fresh copy beside the profile for the
+requested cell and interface and record it in the profile as `design.packaged` (`path`, `sha256`, `split`,
+`interface`), or `{"error": ...}` as a hand-off warning. `launch schematic packaged <generated_dir> --out F
+[--cell C] [--interface I]` writes it for an existing directory.
+
+The file uses schema `ds.packaged.v1` ([schema](../data/schemas/ds.packaged.v1.schema.json)):
+
+| Field | Content |
+|---|---|
+| `schema`, `producer` | `ds.packaged.v1`; `{"tool": "ds", "version"}` |
+| `family`, `variant`, `naming`, `graph_hash` | the design and its manifest `graph_hash` |
+| `cell` | top cell the names use; CDL cells are `<cell>_<subcircuit>` |
+| `packaged` | packaged graph in the design naming: `name`, `ports`, `parameters`, `instances` (`name`, `role`, `master`, `nodes`, `parameters`), `subcircuits` |
+| `modules`, `names`, `equivalent` | schematic module table (`name`, `cell`, `kind`, `members`, `ports`, `port_order`), names table ([Naming](NAMING.md)) and the packaging equivalence verdict |
+| `control_ports`, `control_bit_aliases` | OA control port to MSB-first members, and Studio control net to OA/CDL member name (see "Control ports") |
+| `split` | `status` `ok`, `unsupported` (structure without a split) or `error` with `reason`. With `ok`: `source` (`logical` or `interface`), `packaged` (TOP = `Active_TOP` + `Passive_TOP`), `names`, `cells` (subcircuit to CDL cell), `active_ports`, `passive_ports`, `contacts` (connection point to `[net, device.terminal]`), `outputs`, `feeds`, `port_points`, `control_ports` of Active_TOP |
+| `views.v1` | naming v2 designs only: the same design packaged under its naming v1 names (`packaged`, `modules`, `names`, `equivalent`) |
+
+The split view without an interface is the logical split: every magnet counts as shielded, so Passive_TOP has
+`PGS_GND`. With an interface, its magnet roles and shield switches apply. The file is not part of any design
+identity.
+
 ## External layout tool to Design Studio
 
 Supply a [`vco.interface.v1` document](../data/schemas/vco.interface.v1.schema.json) for the exported graph and
