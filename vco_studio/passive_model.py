@@ -193,10 +193,95 @@ def design_band(project):
 
 
 # ------------------------------------------------------------------------------------------------ fmp discovery
+# DS feature -> the fmp CLI capability it needs: a subcommand ("quick-model") or a subcommand option
+# ("views:--snp-ports"). fmp reports its capabilities with ``fmp info --json``; DS never reads fmp's source files.
+FMP_FEATURES = {
+    'quick': 'quick-model',
+    'segleg': 'segleg-fit',
+    'flux_candidate': 'segleg-fit:--flux-candidate',
+    'views_snp': 'views:--snp-ports',
+    # newer fmp: gnd! reference and open pins for owned cells, quick-cell
+    'views_ref': 'views:--open-pin',
+    'segleg_ref': 'segleg-cell:--open-pin',
+    'quick_cell': 'quick-cell',
+    # newer fmp: nport read parameters (the Spectre nport primitive for every port count)
+    'nport_read': 'views:--nport-read',
+}
+FMP_INFO_TIMEOUT = 60
+_FMP_CAPS = {}          # (script, mtime_ns) -> capability record: one probe per fmp script per process
+
+
+def _fmp_cli(script, root, args):
+    r = subprocess.run([str(script), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=FMP_INFO_TIMEOUT,
+                       check=False, cwd=str(root), env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+    return r.returncode, r.stdout.decode(errors='replace'), r.stderr.decode(errors='replace')
+
+
+def _caps_of_info(doc):
+    """The capability names of an ``fmp info --json`` document: ``capabilities`` as a list of names or a
+    {name: bool} map. None when the document has no capability list."""
+    caps = doc.get('capabilities') if isinstance(doc, dict) else None
+    if isinstance(caps, dict):
+        return {str(k) for k, v in caps.items() if v}
+    if isinstance(caps, list) and all(isinstance(c, str) for c in caps):
+        return set(caps)
+    return None
+
+
+def _caps_of_help(script, root):
+    """Fallback for an fmp without ``info``: the capabilities its public CLI help lists (subcommands and options)."""
+    import re
+    code, out, err = _fmp_cli(script, root, ['--help'])
+    text = out + err
+    m = re.search(r'\{([a-z0-9_,-]+)\}', text)
+    if not m:
+        return set()
+    commands = set(m.group(1).split(','))
+    caps = set(commands)
+    for cmd in sorted({need.split(':')[0] for need in FMP_FEATURES.values() if ':' in need} & commands):
+        code, out, err = _fmp_cli(script, root, [cmd, '--help'])
+        caps.update('%s:%s' % (cmd, opt) for opt in re.findall(r'(?<![\w-])(--[a-z0-9][a-z0-9-]*)', out + err))
+    return caps
+
+
+def fmp_capabilities(script, root):
+    """{'source': 'info' | 'cli-help' | 'none', 'capabilities': [...], 'version', 'commit', 'warnings': [...]} of
+    the fmp CLI at ``script``. ``fmp info --json`` is the contract; an fmp without it is probed through its CLI help
+    with a warning (update fmp for the capability list)."""
+    try:
+        key = (str(script), Path(script).stat().st_mtime_ns)
+    except OSError:
+        key = (str(script), None)
+    if key in _FMP_CAPS:
+        return _FMP_CAPS[key]
+    rec = {'source': 'none', 'capabilities': [], 'warnings': []}
+    try:
+        code, out, err = _fmp_cli(script, root, ['info', '--json'])
+        try:
+            doc = json.loads(out) if code == 0 and out.strip() else None
+        except ValueError:
+            doc = None
+        caps = _caps_of_info(doc)
+        if caps is not None:
+            rec.update(source='info', capabilities=sorted(caps),
+                       **{k: doc[k] for k in ('version', 'commit') if doc.get(k) is not None})
+        else:
+            caps = _caps_of_help(script, root)
+            rec.update(source='cli-help', capabilities=sorted(caps))
+            rec['warnings'].append('fmp at %s has no `fmp info --json` capability list: its features were read from '
+                                   'its CLI help (update fmp)' % root)
+    except (OSError, subprocess.SubprocessError) as exc:
+        rec['warnings'].append('fmp at %s could not report its capabilities (%s): its optional features are off'
+                               % (root, exc))
+    _FMP_CAPS[key] = rec
+    return rec
+
+
 def fmp_tool():
     """The fmp CLI DS calls: ``$VCO_FMP`` (scripts/fmp or the checkout) wins over site ``tools.fmp``. Returns
-    {script, root, source, quick, flux_candidate, views_snp, segleg} (features by the files of that checkout) or
-    {script: None, reason} when there is none."""
+    {script, root, source, <feature>: bool for each FMP_FEATURES key, capabilities: {source, ...}, warnings} -- the
+    features from ``fmp info --json`` (CLI help as a warned fallback) -- or {script: None, reason} when there is
+    none."""
     from . import site
     env = os.environ.get('VCO_FMP')
     cand = [(env, 'env VCO_FMP')] if env else []
@@ -209,24 +294,14 @@ def fmp_tool():
         root = script.resolve().parent.parent if script.is_file() else None
         if root is None:
             return {'script': None, 'source': source, 'reason': '%s=%s is not an fmp checkout' % (source, value)}
-
-        def has(rel, text=None):
-            f = root / rel
-            try:
-                return f.is_file() and (text is None or text in f.read_text(errors='replace'))
-            except OSError:
-                return False
-        return {'script': str(script), 'root': str(root), 'source': source,
-                'quick': has('modelpack/quick/netmodel.py'),
-                'flux_candidate': has('modelpack/segleg.py', 'port_meta_from_flux_candidate'),
-                'segleg': has('modelpack/segleg.py'),
-                'views_snp': has('modelpack/views.py', 'snp-ports') or has('modelpack/views.py', 'snp_ports'),
-                # newer fmp: gnd! reference and open pins for owned cells, quick-cell
-                'views_ref': has('modelpack/views.py', "'--open-pin'"),
-                'segleg_ref': has('modelpack/segleg_cli.py', "'--open-pin'"),
-                'quick_cell': has('modelpack/quick/virtuoso_cell.py', "'quick-cell'"),
-                # newer fmp: nport read parameters (the Spectre nport primitive for every port count)
-                'nport_read': has('modelpack/views.py', "'--nport-read'")}
+        caps = fmp_capabilities(script, root)
+        have = set(caps['capabilities'])
+        out = {'script': str(script), 'root': str(root), 'source': source,
+               **{feature: need in have for feature, need in FMP_FEATURES.items()},
+               'capabilities': {k: v for k, v in caps.items() if k != 'warnings'}}
+        if caps['warnings']:
+            out['warnings'] = list(caps['warnings'])
+        return out
     return {'script': None, 'reason': 'no fmp (set $VCO_FMP or site tools.fmp)'}
 
 
@@ -585,7 +660,7 @@ def quick_model(project, name, lib, rd, f0, timeout=300):
         return res
     if not tool.get('quick'):
         return {'status': 'fmp_unavailable', 'reasons': ['fmp quick-model unavailable: %s' % (
-            tool.get('reason') or '%s has no modelpack/quick/netmodel.py (point $VCO_FMP at an fmp with the quick model)' % tool.get('root'))],
+            tool.get('reason') or 'the fmp at %s reports no quick-model (point $VCO_FMP at an fmp with the quick model)' % tool.get('root'))],
             'ds_call': None}
     facts = _leg_facts(lib, design, rd.get('technology'), cls)
     spec = {'structure': design['model'], 'params': design['parameters'], 'f_hz': f_hz, 'f0': f0,

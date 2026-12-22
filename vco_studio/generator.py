@@ -817,8 +817,12 @@ def make_graph(project):
     if wants_mom and fabrication:
         cells={reg:(rec if rec.get('cells') else {'style':rec['style'],'cells':['CT_R3U_'+reg] if 'CT_R3U_'+reg in byname else []}) for reg,rec in g['bank_style'].items()}
         explicit_caps = {reg for reg in styles if getattr(scaling.get(array_scaling.module_for(reg), {}).get('cap'), 'param', None)}
-        rec={};mom_banks(g,cells,p['binding'],styles,rec,unit=capacitor_unit(p),explicit_caps=explicit_caps);g['bank_caps']=rec['bank_caps']
-    elif capacitor_unit(p) is not None:
+        # layout-support key (docs/SCHEMATIC.md "Layout-support project keys"): absent = unchanged design
+        aux_unit=capacitor_unit({'capacitor_unit':p.get('aux_capacitor_unit')})
+        if aux_unit and not cells.get('aux',{}).get('cells'):
+            raise ValueError('aux_capacitor_unit requires an auxiliary bank')
+        rec={};mom_banks(g,cells,p['binding'],styles,rec,unit=capacitor_unit(p),explicit_caps=explicit_caps,aux_unit=aux_unit);g['bank_caps']=rec['bank_caps']
+    elif capacitor_unit(p) is not None or p.get('aux_capacitor_unit'):
         raise ValueError('capacitor_unit sets the MOM bank unit: it needs capacitor.array = mom (and a binding with fabrication.mom)')
     tail_scaling = scaling.pop('tail_array', {})
     array_scaling.apply(g,p['binding'],scaling,sw_unit)

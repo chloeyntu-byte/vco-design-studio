@@ -24,6 +24,21 @@
   extraction tool writes for `native netlist-post` are documented in docs/INTERFACE_V1.md "Active cells".
 - `ds.flux_handoff.v1`: `ds_handoff.geometry` is `none` (was `flux`), the value Flux reads as a hand-off without
   geometry.
+- Layout-support project keys for the external layout tool's column layouts (docs/SCHEMATIC.md "Layout-support
+  project keys"): `capacitor_unit.scale_axis` / `main_only` / `aux_nh`, `aux_capacitor_unit` and
+  `layout.gm_src_decap` (a generated MOM `CGMSRC`). All default off: existing designs generate byte for byte as
+  before. The UI keeps these keys when the bank unit fields are edited.
+- Cross-tool rules are warnings (docs/NATIVE.md "Cross-tool checks are warnings"): native export and netlist-post no
+  longer refuse a stale or unchecked EM result; they record `em_status` (`unknown` without Flux) and a warning. An
+  interface whose magnet structures differ from the selection is exported with `passive_selection.applied:
+  mismatch` and the differences as warnings. `launch native export --no-cdf-preflight` skips a CDF preflight that
+  cannot run, with a warning; the preflight failure names this escape.
+- fmp features come from `fmp info --json` (its capability list) instead of reading fmp's source files; an fmp
+  without `info` is probed through its CLI help, with a warning (docs/PASSIVE.md "fmp features").
+- cds.lib parsing: `#` / `--` start a comment only at the start of a line or as a stand-alone word outside quotes
+  (native export library lookup, work-library list and its mapping fingerprint). `./#models` was cut to `./` and a
+  quoted path with `#` dropped its library. The unused non-grid-snapping `hierarchy.canonical` / `section_hash` are
+  removed (`interface_v1.section_hash` is the interface hash).
 
 ## v1.3.7
 

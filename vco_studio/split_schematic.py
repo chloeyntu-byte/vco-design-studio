@@ -18,6 +18,8 @@ def supports_split(graph):
 
 
 def validate_interface(interface, graph, cell, *, binding=None):
+    """Self-consistency of an external interface against this design (refused when it does not match). Returns
+    the EM record of ``em_check`` (cross-tool: warnings only)."""
     interface_v1.validate_schematic_fields(interface)
     top = interface['top']
     if top['structure'] != '%s/%s' % (graph['family'], graph['variant']) or top['cell'] != cell:
@@ -25,35 +27,62 @@ def validate_interface(interface, graph, cell, *, binding=None):
     for key, suffix, instance in (('active', 'ACTIVE', 'Active_TOP'), ('passive', 'PASSIVE', 'Passive_TOP')):
         if (interface[key]['cell'], interface[key]['instance']) != (cell + '_' + suffix, instance):
             raise ValueError('Interface %s cell or instance does not follow the hierarchy contract' % key)
-    validate_active_identity(interface)
+    em = validate_active_identity(interface)
     identity = interface.get('versions', {}).get('graph_hash')
     if identity not in graph_hashes(graph, binding):
         raise ValueError('Interface graph_hash differs from the generated design')
+    return em
+
+
+def em_check(interface):
+    """EM freshness of an interface as a cross-tool warning (principle 3; contract §18): Flux is the only judge of
+    whether its EM result is current, so the schematic side records what it can see and never refuses. Returns
+    {'em_status': missing|current|stale|unknown, 'em_stale': [reasons], 'warnings': [text]}; ``unknown`` when Flux
+    is not available to evaluate the EM dependency."""
+    stale = interface_v1.em_stale_sections(interface)
+    status = interface_v1._status_of_stale(stale)
+    warnings = []
+    if status == 'unknown':
+        warnings.append('EM freshness not checked: Flux is unavailable to evaluate the EM dependency '
+                        '(em_status unknown); a caller policy decides whether that blocks')
+    elif status == 'stale':
+        warnings.append('Passive EM data is stale for: %s (em_status stale); a caller policy decides whether that '
+                        'blocks' % ', '.join(stale))
+    return {'em_status': status, 'em_stale': list(stale or []), 'warnings': warnings}
 
 
 def validate_active_identity(interface, flux_interface=None):
+    """The Active section must match its own hash (refused otherwise). Returns ``em_check(interface)``: the EM
+    freshness is a warning, not a refusal. With ``flux_interface`` (the user's explicit cross-check) the Active
+    section must match the one Flux solved: a different EM dependency is refused; Flux being unavailable to evaluate
+    it is a warning."""
     active = interface['active']
     if active.get('hash') and active['hash'] != interface_v1.section_hash(active):
         raise ValueError('Interface active section hash differs from its contents')
-    stale = interface_v1.em_stale_sections(interface) or []
-    if 'flux_unavailable' in stale:
-        raise ValueError('Cannot verify the Flux EM dependency: configured Flux is unavailable')
-    if 'em_dep' in stale or 'active' in stale:
-        raise ValueError('Interface EM dependency differs from the Flux EM interface')
+    em = em_check(interface)
     if flux_interface is not None:
         if flux_interface.get('schema') != interface_v1.SCHEMA:
             raise ValueError('Expected vco.interface.v1 for the Flux interface')
         for key in ('cell', 'structure'):
             if flux_interface['top'][key] != interface['top'][key]:
                 raise ValueError('Flux interface belongs to a different top cell or structure')
-        validate_active_identity(flux_interface)
-        if active.get('hash') and active['hash'] == flux_interface['active'].get('hash'):
-            return
-        em = flux_interface['passive'].get('em') or {}
-        if not em.get('em_dep_hash'):
+        flux_active = flux_interface['active']
+        if flux_active.get('hash') and flux_active['hash'] != interface_v1.section_hash(flux_active):
+            raise ValueError('Flux interface active section hash differs from its contents')
+        if active.get('hash') and active['hash'] == flux_active.get('hash'):
+            return em
+        solved = flux_interface['passive'].get('em') or {}
+        if not solved.get('em_dep_hash'):
             raise ValueError('Interface Active hash differs from the supplied Flux interface')
         # Compare only the substituted Active section against the supplied solve.
-        validate_active_identity(dict(flux_interface, active=active))
+        stale = interface_v1.em_stale_sections(dict(flux_interface, active=active)) or []
+        if 'em_dep' in stale or 'active' in stale:
+            raise ValueError('Interface EM dependency differs from the Flux EM interface')
+        if 'flux_unavailable' in stale:
+            em = dict(em, warnings=em['warnings'] + [
+                'Active section not cross-checked against --flux-interface: Flux is unavailable to evaluate the '
+                'EM dependency'])
+    return em
 
 
 def magnetic_requests(interface, packaged):
@@ -125,23 +154,25 @@ def magnetic_requests(interface, packaged):
                       'sha256': interface_v1.section_hash(requests), 'cases': cases}
 
 
-def post_status(interface, directory=None, snp=None, av_extracted=False):
-    """Preflight of the artifacts consumed by config_post."""
+def post_status(interface, directory=None, snp=None, av_extracted=False, em=None):
+    """Preflight of the artifacts consumed by config_post. A stale or unknown EM result is a warning (``em``:
+    the ``em_check`` record, computed here when not given); the result carries em_status and warnings."""
     versions = interface.get('versions', {})
     active, passive = (versions.get(k) for k in ('active_extraction', 'passive_nport'))
     def identity(record):
         return tuple(record.get(k) for k in ('interface_version', 'interface_hash'))
     if active and passive and all(identity(active)) and all(identity(passive)) and identity(active) != identity(passive):
         raise ValueError('config_post: Active extraction and Passive nport interface version/hash differ')
-    em = interface['passive'].get('em') or {}
-    path = snp or em.get('touchstone')
-    if em and path:
-        if em.get('port_order') != interface['passive']['port_order']:
+    record = interface['passive'].get('em') or {}
+    path = snp or record.get('touchstone')
+    warnings = []
+    if record and path:
+        if record.get('port_order') != interface['passive']['port_order']:
             raise ValueError('Passive EM port order differs from interface.passive.port_order')
-        stale = interface_v1.em_stale_sections(interface)
-        if stale:       # stale, or unknown (flux_unavailable: the EM dependency could not be checked, contract §18)
-            raise ValueError('Passive EM data is %s for: %s' % ('unknown' if stale == ['flux_unavailable'] else 'stale',
-                                                                ', '.join(stale)))
+        # stale, or unknown (flux_unavailable: the EM dependency could not be checked, contract §18): cross-tool,
+        # recorded as a warning; whether it blocks is the caller's policy
+        em = em if em is not None else em_check(interface)
+        warnings = list(em['warnings'])
     if path:
         path = Path(path)
         if not snp and directory is not None and not path.is_absolute():
@@ -158,8 +189,13 @@ def post_status(interface, directory=None, snp=None, av_extracted=False):
         reason = 'config_post Touchstone file is missing: ' + path
     else:
         reason = None
-    return {'status': 'blocked' if reason else 'ready', 'reason': reason,
-            'passive_view': 'schematic_nport' if ready else 'schematic_fit', 'snp': path or ''}
+    out = {'status': 'blocked' if reason else 'ready', 'reason': reason,
+           'passive_view': 'schematic_nport' if ready else 'schematic_fit', 'snp': path or ''}
+    if em is not None:
+        out['em_status'] = em['em_status']
+    if warnings:
+        out['warnings'] = warnings
+    return out
 
 
 def nport_term_order(order):

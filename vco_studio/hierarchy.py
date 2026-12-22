@@ -1,7 +1,5 @@
 """Hierarchy selection and shared magnetic ground rules."""
 import copy
-import hashlib
-import json
 import re
 
 FLAT, SPLIT = 'flat', 'split'
@@ -30,17 +28,6 @@ def shielded(params):
     means on. Decided from the magnet's parameters only (never its structure or PDK)."""
     params = params or {}
     return bool(params.get('pgs_enabled', True)) or bool(params.get('ring_enabled', True))
-
-
-def canonical(obj):
-    """Canonical JSON of a record section: ``revision`` / ``hash`` dropped at the top level, sorted keys, compact."""
-    if isinstance(obj, dict):
-        obj = {k: v for k, v in obj.items() if k not in ('revision', 'hash')}
-    return json.dumps(obj, sort_keys=True, separators=(',', ':'), default=str)
-
-
-def section_hash(obj):
-    return hashlib.sha256(canonical(obj).encode()).hexdigest()
 
 
 class SplitError(ValueError):

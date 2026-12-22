@@ -141,6 +141,13 @@ size that matters is set in Flux. Shown at f0 and 2 f0: L / Q / k / SRF, deviati
 uncertainty. It is available only when the project's binding declares `magnetics.quick_calibrated: true`
 (docs [NEW_PDK.md](NEW_PDK.md)); otherwise the status is `unsupported_technology` and the EM path is the way.
 
+**fmp features.** DS learns what the fmp in use can do from its CLI only: `fmp info --json` returns `capabilities`,
+a list of subcommands and subcommand options (`"quick-model"`, `"views:--snp-ports"`; a `{name: bool}` map is read
+too). DS uses `quick-model`, `segleg-fit`, `segleg-fit:--flux-candidate`, `views:--snp-ports`, `views:--open-pin`,
+`segleg-cell:--open-pin`, `quick-cell` and `views:--nport-read`; a missing one turns the matching feature off (the DS
+writers are the fallback). An fmp without `info` is probed through its `--help` texts, with a warning (`launch
+passive status` field `fmp.warnings`, native receipt `warnings`). DS never reads fmp's source files.
+
 **EM.** `launch passive handoff` writes `passive-models/<M>/handoff-<d8>.json` (`ds.flux_handoff.v1`, no geometry:
 structure, PGS / GND ring and tap switches, port layout and port sides, expected ports and roles, work library, EM
 frequency hint, technology id). `--open-flux` (the Studio button **Hand off to Flux for EM…**) only opens the Flux
@@ -242,7 +249,9 @@ with that message.
 `launch native export <generated> --library L --cell C --workspace W --output DIR [--execute]
 [--magnet-views nport|fit|quick|both|all]` exports the packaged hierarchy ([SCHEMATIC.md](SCHEMATIC.md)). The
 magnetic selection is recorded in the receipt. The external layout tool applies the switch request. Supply its
-`vco.interface.v1` file to native export. Studio checks the delivered structures, shielding and selected parameters.
+`vco.interface.v1` file to native export. Studio compares the delivered structures, shielding and selected
+parameters with the selection; a difference is a warning (`passive_selection.applied: mismatch`, docs/NATIVE.md
+"Cross-tool checks are warnings").
 
 `--magnet-views` adds per-magnet views from `simulation.passive_model` (both = nport + fit, all = the three):
 `schematic_nport` for a magnet with a usable EM, `schematic_fit` for a usable fit, `schematic_quick` for a quick model

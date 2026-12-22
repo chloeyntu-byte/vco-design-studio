@@ -20,6 +20,23 @@ Use native netlist-post with a verified split receipt and an interface carrying 
 Passive data. It checks the port order and source digests before exporting the composite netlist. Use postcal --dry-run
 to inspect the control sweep and fixture ports before running extracted-netlist calibration.
 
+### Cross-tool checks are warnings
+
+The exporter refuses only what makes its own output wrong (an interface of another design or top cell, an Active
+section that does not match its hash, a changed frozen release in netlist-post, mismatched extraction and n-port
+identities). Rules that belong to other tools are recorded, never enforced here; a caller policy (the optimizer
+workbench, a script) decides whether they block:
+
+- **EM freshness.** Flux is the only judge of whether its EM result is current. native export and netlist-post
+  record `em_status` (`missing` / `current` / `stale` / `unknown`) in the receipt (netlist-post: in its result) with
+  a line in `warnings[]`. Without Flux the status is `unknown` and the export goes on. With `--flux-interface` the
+  delivered Active section must still match the one Flux solved; Flux being unavailable for that check is a warning.
+- **Magnet structure selection.** When the interface draws other magnet structures than the project selection, the
+  export uses the interface; `passive_selection.applied` is `mismatch`, `passive_selection.mismatch` lists the
+  differences and each is a warning.
+- **CDF preflight.** When the PDK CDF probe itself cannot run (Virtuoso batch failure, incomplete readback),
+  `--no-cdf-preflight` exports without it; the receipt carries a warning. PDK callback results are warnings as before.
+
 ## Symbol and schematic consistency
 
 Every native build reads the generated cells back from OA (`vco_studio/symcheck.py`) against its generation

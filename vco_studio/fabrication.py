@@ -429,18 +429,37 @@ UNIT_TOL_DEFAULT = 0.01         # capacitor_unit: largest |C_unit / C_target - 1
 
 def capacitor_unit(project):
     """project['capacitor_unit'] (docs/SCHEMATIC.md "Capacitor unit"): None (key absent: the bank_unit_nh rule) or
-    {'nh': even int} | {'aspect': float}, optional 'tol' (default UNIT_TOL_DEFAULT). Raises ValueError on a bad shape."""
+    {'nh': even int} | {'aspect': float}, optional 'tol' (default UNIT_TOL_DEFAULT). Raises ValueError on a bad shape.
+    Layout-support keys (docs/SCHEMATIC.md "Layout-support project keys"; absent = unchanged design):
+    'scale_axis' (nv | nh: the axis a scaled bit grows along, default nh), 'main_only' (bool: the unit applies to
+    the main bank only) and 'aux_nh' (positive even int: the auxiliary bank's LSB finger count)."""
     raw = project.get('capacitor_unit') if isinstance(project, dict) else None
     if raw in (None, {}, ''):
         return None
     if not isinstance(raw, dict):
         raise ValueError('capacitor_unit must be {"nh": N} or {"aspect": a} (optional "tol"), got %r' % (raw,))
-    unknown = set(raw) - {'nh', 'aspect', 'tol'}
+    unknown = set(raw) - {'nh', 'aspect', 'tol', 'scale_axis', 'main_only', 'aux_nh'}
     if unknown:
-        raise ValueError('capacitor_unit: unknown keys %s (use nh | aspect, tol)' % sorted(unknown))
+        raise ValueError('capacitor_unit: unknown keys %s (use nh | aspect, tol; optional scale_axis, main_only, '
+                         'aux_nh)' % sorted(unknown))
     if ('nh' in raw) == ('aspect' in raw):
         raise ValueError('capacitor_unit: give exactly one of nh (LSB finger count along y) or aspect (body H / W)')
     out = {'tol': float(raw.get('tol', UNIT_TOL_DEFAULT))}
+    if 'aux_nh' in raw:
+        if raw.get('main_only'):
+            raise ValueError('capacitor_unit.aux_nh conflicts with main_only')
+        v = raw['aux_nh']
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or float(v) != int(v) or v <= 0 or int(v) % 2:
+            raise ValueError('capacitor_unit.aux_nh must be a positive even integer, got %r' % (v,))
+        out['aux_nh'] = int(v)
+    if 'main_only' in raw:
+        if not isinstance(raw['main_only'], bool):
+            raise ValueError('capacitor_unit.main_only must be boolean, got %r' % (raw['main_only'],))
+        out['main_only'] = raw['main_only']
+    if 'scale_axis' in raw:
+        if raw['scale_axis'] not in ('nv', 'nh'):
+            raise ValueError('capacitor_unit.scale_axis must be nv or nh, got %r' % (raw['scale_axis'],))
+        out['scale_axis'] = raw['scale_axis']
     if not 0 < out['tol'] <= 0.2:
         raise ValueError('capacitor_unit.tol must be in (0, 0.2], got %r' % raw.get('tol'))
     if 'nh' in raw:
@@ -546,7 +565,7 @@ def require_mom_rules(fab):
         raise ValueError('capacitor.array = mom requires a fabrication.mom section in the PDK binding')
 
 
-def mom_banks(graph, subcircuits, binding, styles, receipt, unit=None, explicit_caps=()):
+def mom_banks(graph, subcircuits, binding, styles, receipt, unit=None, explicit_caps=(), aux_unit=None):
     """Bank capacitors (PDK MIM in the bank unit / per-bit cells) -> finger MOMs of the same modelled capacitance.
     The LSB / unit geometry: nh within +-25 % of mom['bank_unit_nh'] (finger length), nv solved, smallest error; replicate / replicate_mcap keep the
     unit at m = 2^k (exact ratio); scaled bits keep the LSB's nv (the bit's width) and grow nh to 2^k x the LSB
@@ -554,13 +573,25 @@ def mom_banks(graph, subcircuits, binding, styles, receipt, unit=None, explicit_
     {name: style} of the bank cells (generator._scaled_banks record). ``unit`` (capacitor_unit(project)): the LSB
     geometry from the project's nh / aspect instead of bank_unit_nh (mom_unit; both styles follow it). A replicate /
     replicate_mcap capacitor below the smallest such MOM becomes n = 2..MOM_SERIES_MAX equal MOMs of n x C in series
-    (_mom_series; receipt `series`)."""
+    (_mom_series; receipt `series`). Layout-support options (all absent by default, then nothing changes):
+    unit['main_only'] keeps the auxiliary banks on the bank_unit_nh rule, unit['aux_nh'] gives the auxiliary bank its
+    own LSB finger count, ``aux_unit`` (capacitor_unit({'capacitor_unit': project['aux_capacitor_unit']})) its own
+    full unit, unit['scale_axis'] = nv grows scaled bits along nv at the LSB's nh."""
     fab = rules(binding)
     require_mom_rules(fab or {})
     mom, mim = fab['mom'], fab['fixed_cap']
     out, units = [], []
     by = {s['name']: s for s in graph.get('subcircuits', [])}
+    if aux_unit and ((unit or {}).get('main_only') or 'aux_nh' in (unit or {})
+                     or 'main_only' in aux_unit or 'aux_nh' in aux_unit):
+        raise ValueError('aux_capacitor_unit conflicts with capacitor_unit.main_only / aux_nh')
+    requested_unit = unit
     for reg, cells in subcircuits.items():
+        unit = None if (requested_unit or {}).get('main_only') and reg != 'main' else requested_unit
+        if reg == 'aux' and aux_unit:
+            unit = aux_unit
+        elif reg == 'aux' and unit and 'aux_nh' in unit:
+            unit = dict(nh=unit['aux_nh'], tol=unit['tol'])
         style = cells['style']
         grow_strip = style == 'scaled' and reg not in explicit_caps
         names = cells['cells']
@@ -602,7 +633,8 @@ def mom_banks(graph, subcircuits, binding, styles, receipt, unit=None, explicit_
                 else:
                     # the ratio to the LSB is what the bank needs: target 2^k x the LSB's MOM, not its MIM value
                     g0 = unit_geo[key]
-                    geo = mom_for(c_mim * g0['c_eff'] / g0['c_mim'], mom, nv=g0['nv'])
+                    fixed = 'nh' if (unit or {}).get('scale_axis') == 'nv' else 'nv'
+                    geo = mom_for(c_mim * g0['c_eff'] / g0['c_mim'], mom, **{fixed: g0[fixed]})
                     if geo is None:
                         raise ValueError('%s/%s: no MOM for %.4g F' % (cname, key, c_mim))
                 if geo is None:
@@ -617,7 +649,8 @@ def mom_banks(graph, subcircuits, binding, styles, receipt, unit=None, explicit_
                             'nv': new['parameters']['nv'], 'nh': new['parameters']['nh'], 'm': new['parameters']['m'],
                             'c_eff_f': c_eff, 'error_rel': c_eff / c_mim - 1})
     receipt['bank_caps'] = {'status': 'applied', 'model': mom['model'], 'caps': out}
-    if unit is not None:          # recorded only with the project option: a design without it keeps its graph_hash
+    if requested_unit is not None or aux_unit is not None:
+        # recorded only with the project option: a design without it keeps its graph_hash
         receipt['bank_caps']['unit'] = units
 
 
@@ -855,6 +888,38 @@ def add_decap(graph, binding, conf, receipt, kind='mim'):
                         'nodes': 'VDD-VSS (MINUS and BULK on VSS); ideal supplies in simulation: no effect on the result'}
 
 
+GM_SRC_DECAP_FAMILIES = ('du', 'lim')
+GM_SRC_DECAP_FOOTPRINT = (30, 288)   # (nv, nh) of `layout.gm_src_decap: true`
+
+
+def gm_src_decap(graph, project, fab, receipt, decap_kind):
+    """Layout-support option project['layout']['gm_src_decap'] (docs/SCHEMATIC.md "Layout-support project keys"):
+    true or {"nv": N, "nh": N} adds one generated MOM CGMSRC (VDD-VSS, role GM_SRC_DECAP) that the column layout
+    places beside the gm source; absent / false: nothing changes (no instance, no receipt key)."""
+    source_decap = (project.get('layout') or {}).get('gm_src_decap')
+    if not source_decap:
+        return
+    if project.get('family') not in GM_SRC_DECAP_FAMILIES or decap_kind != 'mom':
+        raise ValueError('layout.gm_src_decap requires a %s design with MOM decap'
+                         % ' or '.join(GM_SRC_DECAP_FAMILIES))
+    mom = fab['mom']
+    if isinstance(source_decap, dict):
+        if set(source_decap) != {'nv', 'nh'}:
+            raise ValueError('layout.gm_src_decap footprint needs exactly nv and nh, got %s' % sorted(source_decap))
+        nv, nh = source_decap['nv'], source_decap['nh']
+    elif source_decap is True:
+        nv, nh = GM_SRC_DECAP_FOOTPRINT
+    else:
+        raise ValueError('layout.gm_src_decap must be true or {"nv": N, "nh": N}, got %r' % (source_decap,))
+    lo, hi = mom['n_range']
+    if any(type(n) is not int or not lo <= n <= hi or n % 2 for n in (nv, nh)):
+        raise ValueError('layout.gm_src_decap nv/nh must be even integers within the MOM finger range')
+    geo = dict(nv=nv, nh=nh, w=mom['w'], s=mom['s'], stm=mom['stm'], spm=mom['spm'], m=1)
+    graph['instances'].append(_mom_inst('CGMSRC', dict(p='VDD', n='VSS', b='VSS'), geo, mom))
+    graph['instances'][-1]['generated'] = True
+    receipt['gm_src_decap'] = dict(name='CGMSRC', role='GM_SRC_DECAP', unit=geo, total_c_f=_mom_cap(geo, mom, rail=True))
+
+
 # ---------------------------------------------------------------- entry
 
 def apply(graph, project, binding):
@@ -898,6 +963,7 @@ def apply(graph, project, binding):
         receipt['fixed_caps'] = {'status': 'kept_ideal', 'reason': 'project.fabrication.fixed_caps = ideal (legacy setting)'}
     unify_mim_devices(graph, fab['fixed_cap'])
     add_decap(graph, binding, decap_config(project, binding), receipt, kinds['decap'])
+    gm_src_decap(graph, project, fab, receipt, kinds['decap'])
     if opts['snap_grid']:
         snap_graph(graph, binding, receipt)
     else:
