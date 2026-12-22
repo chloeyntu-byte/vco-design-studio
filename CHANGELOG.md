@@ -13,6 +13,10 @@
   cannot run, with a warning; the preflight failure names this escape.
 - fmp features come from `fmp info --json` (its capability list) instead of reading fmp's source files; an fmp
   without `info` is probed through its CLI help, with a warning (docs/PASSIVE.md "fmp features").
+- cds.lib parsing: `#` / `--` start a comment only at the start of a line or as a stand-alone word outside quotes
+  (native export library lookup, work-library list and its mapping fingerprint). `./#models` was cut to `./` and a
+  quoted path with `#` dropped its library. The unused non-grid-snapping `hierarchy.canonical` / `section_hash` are
+  removed (`interface_v1.section_hash` is the interface hash).
 
 ## v1.3.7
 

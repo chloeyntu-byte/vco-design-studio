@@ -16,6 +16,25 @@ def write_json(path, data):
     os.replace(tmp, path)
 
 
+def strip_cds_comment(line):
+    """A cds.lib line without its comment. A comment starts with '#' or '--' at the start of the line, or further
+    right with a '#' / '--' outside quotes that stands alone as a word (blank before it, blank or end of line after
+    it); so paths such as ./#models, ./lib#1, --models or a--b are arguments, and quoted text is never cut. The same
+    rule as the magnetic model tool's cds.lib reader (and the planned shared cds.lib parser)."""
+    quote = None
+    for i, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in '"\'':
+            quote = ch
+        elif ch == '#' or line.startswith('--', i):
+            n = 1 if ch == '#' else 2
+            if i == 0 or (line[i - 1].isspace() and (len(line) == i + n or line[i + n].isspace())):
+                return line[:i]
+    return line
+
+
 def _umask():
     mask = os.umask(0)
     os.umask(mask)

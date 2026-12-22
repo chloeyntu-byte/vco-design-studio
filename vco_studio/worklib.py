@@ -31,7 +31,7 @@ import re
 import shlex
 from pathlib import Path
 
-from .common import read_json
+from .common import read_json, strip_cds_comment
 
 SCHEMA = 'vco.worklib.v1'
 STORED = ('cds_lib', 'workspace', 'library', 'library_path', 'tech_library', 'tech_source', 'pdk', 'pdk_match', 'locked')
@@ -142,7 +142,7 @@ def cds_entries(cds_lib, _seen=None, _depth=0):
         q = Path(os.path.expandvars(x)).expanduser()
         return q if q.is_absolute() else path.parent / q
     for raw in text.splitlines():
-        line = raw.split('#', 1)[0].strip()
+        line = strip_cds_comment(raw).strip()     # '#' only as a stand-alone comment word
         if not line or line.startswith('--'):
             continue
         try:
@@ -1214,7 +1214,7 @@ def mapping_fingerprint(cds_lib):
         digest.update(('FILE\t%s\t%d\t%d\t%s\n' % (key, st.st_size, st.st_mtime_ns,
                                                      hashlib.sha256(data).hexdigest())).encode())
         for raw in data.decode(errors='replace').splitlines():
-            line = raw.split('#', 1)[0].strip()
+            line = strip_cds_comment(raw).strip()     # '#' only as a stand-alone comment word
             try:
                 words = shlex.split(line) if line and not line.startswith('--') else []
             except ValueError:

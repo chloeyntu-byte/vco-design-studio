@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 from . import bank_device, cdfprobe, cellguard, pdkparams, symcheck
-from .common import si_text
+from .common import si_text, strip_cds_comment
 from .pdk import NativeWorkerError, ROOT, sq, run_skill, load_profile, inspect_masters, workspace_mapping
 
 IDEAL = {
@@ -1399,7 +1399,7 @@ def cds_libraries(cds_lib, _seen=None):
         return out
     seen.add(key)
     for raw in path.read_text(errors='replace').splitlines():
-        line = raw.split('#', 1)[0].strip()
+        line = strip_cds_comment(raw).strip()     # '#' only as a stand-alone comment word
         if not line or line.startswith('--'):
             continue
         try:
