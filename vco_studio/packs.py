@@ -86,6 +86,9 @@ def roots():
     for p in site_dirs:
         q = Path(str(p).replace('@repo', str(ROOT))).expanduser()
         out.append(('site', q if q.is_absolute() else ROOT / q))
+    from . import overlay
+    if overlay.root() is not None:
+        out.append(('private', overlay.root() / 'packs'))
     if bundled_enabled():
         out.append(('bundled', BUNDLED))
     seen, uniq = set(), []
@@ -112,6 +115,37 @@ class Pack:
         self.order = manifest.get('order', 1000)
         self.provides = manifest.get('provides') or {}
         self._hooks = None
+        self.supplements = []        # [(directory, supplement manifest)] merged by _load (docs/OVERLAY.md)
+
+    def add_supplement(self, directory, data):
+        """Merge a data supplement (``supplement.json``): its files overlay the pack's by relative path (not the
+        variant files, not code) and its ``provides`` adds the resources / knowledge entries the pack does not
+        declare. Never part of the pack identity (files_sha256)."""
+        self.supplements.append((Path(directory), data))
+        prov = dict(self.provides)
+        for key, value in (data.get('provides') or {}).items():
+            if key not in prov:
+                prov[key] = value
+            elif isinstance(prov[key], dict) and isinstance(value, dict):
+                prov[key] = dict(value, **prov[key])
+        self.provides = prov
+
+    def _fixed(self, rel):
+        if rel.endswith('.py') or rel == MANIFEST:
+            return True
+        if any(m.get('replace_variant_files') for _, m in self.supplements):
+            return False             # the supplement carries its own (site-verified) variant files
+        for v in self.manifest.get('provides', {}).get('variants') or []:
+            if rel in [v.get(k) for k in ('topology', 'schematic', 'ui', 'template')]:
+                return True
+        return False
+
+    def glob(self, pattern):
+        """Files matching a pack-relative glob in the pack and its supplements (a supplement's file wins)."""
+        rels = {f.relative_to(self.dir).as_posix() for f in self.dir.glob(pattern) if f.is_file()}
+        for d, _ in self.supplements:
+            rels |= {f.relative_to(d).as_posix() for f in d.glob(pattern) if f.is_file() and f.suffix != '.py'}
+        return [self.path(r) for r in sorted(rels)]
 
     def __repr__(self):
         return 'Pack(%s %s @ %s)' % (self.id, self.version, self.dir)
@@ -129,6 +163,11 @@ class Pack:
         base = self.dir.resolve()
         if p != base and base not in p.parents:
             raise ValueError('path %r escapes pack %s' % (rel, self.id))
+        if self.supplements and not self._fixed(rel):
+            for d, _ in reversed(self.supplements):
+                q = (d / rel).resolve()
+                if q.is_file() and d.resolve() in q.parents:
+                    return q
         return p
 
     def ref(self, rel):
@@ -213,8 +252,11 @@ class Pack:
 
     def provenance(self):
         """Record of the pack used (autosize.json, freeze.json, delivery.json, native receipts). Never hashed."""
-        return {'id': self.id, 'kind': self.kind, 'version': self.version, 'files_sha256': self.manifest_digest(),
-                'root': str(self.root), 'source': self.source}
+        out = {'id': self.id, 'kind': self.kind, 'version': self.version, 'files_sha256': self.manifest_digest(),
+               'root': str(self.root), 'source': self.source}
+        if self.supplements:
+            out['supplements'] = [{'path': str(d), 'version': m.get('version')} for d, m in self.supplements]
+        return out
 
     def summary_row(self):
         row = {'id': self.id, 'kind': self.kind, 'family': self.family, 'version': self.version, 'order': self.order,
@@ -245,6 +287,24 @@ def _scan_candidates():
     return out
 
 
+SUPPLEMENT = 'supplement.json'
+SUPPLEMENT_SCHEMA = 'vco.pack.supplement.v1'
+
+
+def _scan_supplements():
+    out = []
+    for label, root in roots():
+        for kind in KINDS:
+            kdir = root / kind
+            if not kdir.is_dir():
+                continue
+            for d in sorted(kdir.iterdir()):
+                m = d / SUPPLEMENT
+                if m.is_file():
+                    out.append((label, root, kind, d, m))
+    return out
+
+
 def _signature():
     sig = [os.environ.get('VCO_PACKS_PATH', ''), bundled_enabled()]
     for label, root in roots():
@@ -257,10 +317,11 @@ def _signature():
                 sig.append(None)
                 continue
             for d in sorted(kdir.iterdir()):
-                try:
-                    sig.append((d.name, (d / MANIFEST).stat().st_mtime_ns))
-                except OSError:
-                    pass
+                for name in (MANIFEST, SUPPLEMENT):
+                    try:
+                        sig.append((d.name, name, (d / name).stat().st_mtime_ns))
+                    except OSError:
+                        pass
     return tuple(sig)
 
 
@@ -322,6 +383,24 @@ def _load():
                                  % (manifest['id'], label, root, first.dir, first.source, first.root)})
             continue
         found[manifest['id']] = Pack(d, manifest, root, label)
+    # Data supplements of installed packs (private overlay data next to a shared pack; docs/OVERLAY.md).
+    for label, root, kind, d, m in _scan_supplements():
+        try:
+            data = json.loads(m.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as exc:
+            errors.append({'path': str(d), 'error': 'unreadable %s: %s' % (SUPPLEMENT, exc)})
+            continue
+        sid = pack_id(d.name, kind)
+        if not isinstance(data, dict) or data.get('schema') != SUPPLEMENT_SCHEMA or data.get('id') != sid:
+            errors.append({'path': str(d), 'error': '%s must have schema %s and id %s' % (SUPPLEMENT, SUPPLEMENT_SCHEMA, sid)})
+            continue
+        if any(d.rglob('*.py')):
+            errors.append({'path': str(d), 'error': 'a pack supplement carries data only (no Python files)'})
+            continue
+        if sid not in found:
+            warnings.append({'path': str(d), 'warning': 'supplement for %s, which is not installed (ignored)' % sid})
+            continue
+        found[sid].add_supplement(d, data)
     # Check dependencies of the schematic packs DS loads.
     changed = True
     while changed:
@@ -434,7 +513,7 @@ def _expand(pack, spec):
     inline data."""
     if isinstance(spec, str):
         if any(ch in spec for ch in '*?['):
-            return [(_load_file(p), p) for p in sorted(pack.dir.glob(spec)) if p.is_file()]
+            return [(_load_file(p), p) for p in pack.glob(spec)]
         p = pack.path(spec)
         if p.is_file():
             return [(_load_file(p), p)]
@@ -464,7 +543,8 @@ def collect(resource, kind=None):
 
 
 def _core_papers():
-    p = ROOT / 'data' / 'papers' / 'index.json'
+    from . import overlay
+    p = overlay.path('data/papers/index.json')
     return [(json.loads(p.read_text(encoding='utf-8')), p)] if p.is_file() else []
 
 
@@ -495,6 +575,16 @@ def coefficient_table(key):
     top-level keys starting with ``_`` are notes."""
     def build():
         out = {}
+        # optional core table data/coefficients.json (same schema; may also hold a PDK-wide "default" entry),
+        # read from the private overlay root when the repository has none (docs/OVERLAY.md)
+        from . import overlay
+        core = overlay.path('data/coefficients.json')
+        for pdk, by in sorted((json.loads(core.read_text(encoding='utf-8')) if core.is_file() else {}).items()):
+            if pdk.startswith('_') or not isinstance(by, dict):
+                continue
+            for struct, vals in by.items():
+                if isinstance(vals, dict) and key in vals:
+                    out.setdefault(pdk, {})[struct] = vals[key]
         for p in sorted(installed('schematic'), key=lambda p: p.id):
             for pdk, by in sorted(p.coefficients().items()):
                 if pdk.startswith('_') or not isinstance(by, dict):
@@ -638,6 +728,9 @@ def alias_table():
     for p in installed():
         for old, rel in (p.manifest.get('legacy_paths') or {}).items():
             out[old] = p.ref(rel)
+        for _, sup in p.supplements:
+            for old, rel in (sup.get('legacy_paths') or {}).items():
+                out.setdefault(old, p.ref(rel))
     return dict(sorted(out.items(), key=lambda kv: -len(kv[0])))
 
 
@@ -645,9 +738,9 @@ def ref_of(path):
     """Logical reference of a file inside an installed pack (``pack:<id>/<rel>``) or the repo (``core:<rel>``)."""
     p = Path(path).resolve()
     for pack in installed():
-        base = pack.dir.resolve()
-        if base in p.parents:
-            return pack.ref(p.relative_to(base).as_posix())
+        for base in [pack.dir.resolve()] + [d.resolve() for d, _ in pack.supplements]:
+            if base in p.parents:
+                return pack.ref(p.relative_to(base).as_posix())
     if ROOT in p.parents:
         return 'core:' + p.relative_to(ROOT).as_posix()
     return str(path)
@@ -685,7 +778,7 @@ def file_manifest(directory):
     d = Path(directory)
     out = {}
     for p in sorted(d.rglob('*')):
-        if not p.is_file() or p.name == MANIFEST or '__pycache__' in p.parts or p.suffix == '.pyc':
+        if not p.is_file() or p.name in (MANIFEST, SUPPLEMENT) or '__pycache__' in p.parts or p.suffix == '.pyc':
             continue
         out[p.relative_to(d).as_posix()] = hashlib.sha256(p.read_bytes()).hexdigest()
     return out
@@ -729,6 +822,10 @@ def verify(id, selftest=True):
     errs = validate_manifest(p.manifest, p.dir, p.kind) + check_files(p.dir, p.manifest) + _api_ok(p.manifest)
     checks = {'schema': not validate_manifest(p.manifest, p.dir, p.kind), 'files_sha256': not check_files(p.dir, p.manifest),
               'api': not _api_ok(p.manifest), 'selftest': 'not_declared'}
+    for d, sup in p.supplements:            # data supplements (docs/OVERLAY.md): their own file list
+        serr = ['supplement %s: %s' % (d, e) for e in check_files(d, sup)] if sup.get('files_sha256') else []
+        errs += serr
+        checks['supplements'] = checks.get('supplements', True) and not serr
     from . import catalog
     bad = []
     for v in p.variants():

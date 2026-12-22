@@ -27,7 +27,10 @@ STEPS = ('spec', 'select', 'pdk', 'seed', 'bank', 'presize', 'realize', 'equaliz
          'deliver', 'tool', 'learn')
 OFFSETS = ('10000', '100000', '1000000', '10000000')
 NEAR_DIST = 0.4          # log-distance (select._dist) up to which a lookup cell counts as "same condition"
-KNOW = ROOT / 'docs' / 'knowledge'     # optional user knowledge directory (not shipped; absent files read as not found)
+from .overlay import path as _overlay_path
+
+KNOW = _overlay_path('docs/knowledge')     # optional user knowledge directory (not shipped; the private overlay root's
+                                          # docs/knowledge when present; absent files read as not found)
 VERDICT_ORDER = {'ok': 0, 'tight': 1, 'unrealistic': 2}
 
 # --------------------------------------------------------------------------------------------- helpers

@@ -206,7 +206,10 @@ def _cell(name, side, cfg, binding, res_role, sw_role, unit, bit_count, scaling)
     sw = _switch_geometry(total_w, sw_device, grid)
     segs = segments(cfg['style'])
     pins = ['B%d' % k for k in range(bit_count - 1, -1, -1)]
-    needs_ground = side == 'n' or any('ground' in modules.ties(roles[key]).values() for key in (res_role, sw_role))
+    # a VSS port only when something inside ties to ground: the NMOS side, a 3-terminal resistor, or an extra
+    # confirmed switch terminal (the switch bulk 'b' is wired by the template itself: VDD on the PMOS side)
+    sw_ties = {k: v for k, v in modules.ties(roles[sw_role]).items() if k not in ('d', 'g', 's', 'b')}
+    needs_ground = side == 'n' or 'ground' in modules.ties(roles[res_role]).values() or 'ground' in sw_ties.values()
     ports = ['S', 'R'] + pins + ['VDD'] + (['VSS'] if needs_ground else [])
     insts = []
     res_edit = scaling.get('res', array_scaling.Setting())

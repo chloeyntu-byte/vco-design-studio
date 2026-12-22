@@ -64,6 +64,11 @@ def new_project_hierarchy(family, variant, naming, binding=None):
 
 # PDK of a project created without a binding or spec: the fictional generic example binding (data/pdk_bindings)
 DEFAULT_BINDING = 'demo_a'
+try:                       # a site may name its own default binding (site key default_binding, docs/OVERLAY.md)
+    from .site import load as _site_load
+    DEFAULT_BINDING = str(_site_load().get('default_binding') or DEFAULT_BINDING)
+except Exception:  # noqa: BLE001 - an unreadable site profile keeps the bundled default
+    pass
 
 
 def resolve_binding_ref(binding):
@@ -133,8 +138,15 @@ def default_project(family, variant=None, binding=None, spec=None, naming='v2'):
                 regs[reg]['value'] = current if current < 2 ** bits else 2 ** (bits - 1)
                 inherited.append(key)
     ref = ref or resolve_binding_ref(DEFAULT_BINDING)
+    try:
+        from .site import resolve as _resolve
+        bpath = _resolve(ref)
+        bpath = bpath if bpath.is_absolute() else ROOT / bpath
+        switch_default = bank_device.project_default(read_json(bpath) if bpath.is_file() else None)
+    except (OSError, ValueError, TypeError):
+        switch_default = bank_device.RF
     out = {'schema': bank_device.PROJECT_SCHEMA, 'family': family, 'variant': v['id'], 'binding': ref,
-           'switch_device': bank_device.RF,
+           'switch_device': switch_default,
            'parameters': params, 'registers': regs,
            'simulation': deepcopy(v['defaults'].get('simulation', {})),
            'workspace': '', 'target_library': '', 'target_cell': 'VCO_' + family + '_' + v['id'],

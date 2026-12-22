@@ -2,6 +2,8 @@
 name: eda-vco-knowledge
 description: Retrieve VCO cards, user measurement indexes and lookup data at design decision points; cite applicable evidence and preserve unknown/qualification states rather than treating examples as measurements.
 ---
+> Local version: when `private/skills/eda-vco-knowledge/SKILL.md` exists in this repository (docs/OVERLAY.md), follow that file instead of this one.
+
 
 # Knowledge and evidence at decision points
 

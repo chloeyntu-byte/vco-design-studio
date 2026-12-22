@@ -77,8 +77,9 @@ USER_DIR = Path(os.environ.get('VCO_USER_BINDINGS') or '~/.vco-design-studio/bin
 
 
 def binding_dirs():
-    """[(directory, source)] searched in order: $VCO_BINDINGS_PATH, site binding_dirs, the user binding folder
-    (~/.vco-design-studio/bindings or $VCO_USER_BINDINGS: PDKs created from a work library), data/pdk_bindings."""
+    """[(directory, source)] searched in order: $VCO_BINDINGS_PATH, site binding_dirs, the private overlay root's
+    data/pdk_bindings (vco_studio.overlay), the user binding folder (~/.vco-design-studio/bindings or
+    $VCO_USER_BINDINGS: PDKs created from a work library), data/pdk_bindings."""
     from . import site
     out = []
     for part in (os.environ.get('VCO_BINDINGS_PATH') or '').split(os.pathsep):
@@ -87,6 +88,10 @@ def binding_dirs():
     for d in site.load().get('binding_dirs') or []:
         p = site.resolve(d)
         out.append((p if p.is_absolute() else ROOT / p, 'site'))
+    from . import overlay
+    r = overlay.root()
+    if r is not None:
+        out.append((r / 'data' / 'pdk_bindings', 'private'))
     out.append((USER_DIR, 'user'))
     out.append((CORE_DIR, 'core'))
     seen, uniq = set(), []
@@ -105,6 +110,25 @@ def _core_catalog():
     except (OSError, ValueError):
         rows = []
     return {Path(r['file']).name: r for r in rows if r.get('file') and r.get('pdk')}
+
+
+def catalog_rows():
+    """Rows of the binding catalogs (vco.binding-catalog.v1 ``bindings``): data/pdk_bindings/index.json, then the
+    private overlay root's data/pdk_bindings/index.json; ``file`` resolved to an absolute path (site.resolve)."""
+    from . import overlay, site
+    rows = []
+    for f in [CORE_DIR / 'index.json'] + [d / 'index.json' for d in overlay.dirs('data/pdk_bindings')[1:]]:
+        try:
+            data = read_json(f) or {}
+        except (OSError, ValueError):
+            continue
+        for b in data.get('bindings') or []:
+            b = dict(b)
+            if b.get('file') and not Path(b['file']).is_absolute():
+                p = site.resolve(b['file'])
+                b['file'] = str((p if p.is_absolute() else ROOT / p).resolve())
+            rows.append(b)
+    return rows
 
 
 def _legacy_aliases():

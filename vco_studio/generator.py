@@ -4,7 +4,7 @@ from pathlib import Path
 from .common import ROOT,read_json,write_json,sha256,electrical_hash,evaluate_expression,format_number
 from .catalog import get_variant,default_project,LEGACY_BANK_STYLE
 from .fabrication import LEGACY_CAPACITOR,refresh_binding
-from . import array_scaling, bank_device, ideal_passive, naming, pdkparams, resistors
+from . import array_scaling, bank_device, ideal_passive, naming, overlay, pdkparams, resistors
 from . import modules as _modules
 from . import packs as _packs
 from .identities import binding_identity, physical_hash, binding_hash as _binding_hash, model_identity as _model_identity
@@ -535,7 +535,7 @@ def _bank_switch_and_supply(p,g,graphs,par,migration):
     b=p['binding'];sw=b.get('bank_switch') if isinstance(b,dict) else None
     if sw and (p.get('switch_device') == bank_device.LEGACY
                or float(evaluate_expression(par.get('bank_switch_lvt',1)))):
-        path=Path(sw['include']);path=path if path.is_absolute() else ROOT/path
+        path=overlay.repo_file(sw['include'])
         if not path.is_file():raise FileNotFoundError('bank switch model file missing: '+str(path))
         n=0
         for graph in graphs:

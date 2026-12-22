@@ -2,6 +2,8 @@
 name: eda-vco-initial-sizing
 description: Estimate first LC VCO inductance, capacitance, gm, tuning span and bit count, or choose measured seeding versus bounded autosizing after architecture selection.
 ---
+> Local version: when `private/skills/eda-vco-initial-sizing/SKILL.md` exists in this repository (docs/OVERLAY.md), follow that file instead of this one.
+
 
 # Initial sizing
 

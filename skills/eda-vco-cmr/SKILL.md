@@ -2,6 +2,8 @@
 name: eda-vco-cmr
 description: Diagnose second-harmonic/common-mode return, auxiliary-code tuning and harmonic shaping in Hegazi, Murphy, Lim, Guo and Du VCO networks.
 ---
+> Local version: when `private/skills/eda-vco-cmr/SKILL.md` exists in this repository (docs/OVERLAY.md), follow that file instead of this one.
+
 
 # Second harmonic and common-mode return
 

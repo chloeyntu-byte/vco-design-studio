@@ -1,5 +1,5 @@
 """Test environment: the test-only fictional bindings demo_b..demo_d (tests/fixtures/bindings) are registered next to
-the shipped demo_a, the user's site profile and packs are not read, and every temporary file of the run (this
+the shipped demo_a, the user's site profile, packs and private overlay root are not read, and every temporary file of the run (this
 process and the launch subprocesses it starts) goes to one folder that is removed when the run ends."""
 import atexit
 import os
@@ -12,6 +12,7 @@ os.environ['VCO_BINDINGS_PATH'] = str(HERE / 'fixtures' / 'bindings')
 os.environ['VCO_SITE'] = str(HERE / 'fixtures' / 'site.json')
 os.environ['VCO_USER_BINDINGS'] = str(HERE / 'fixtures' / 'no_user_bindings')   # no ~/.vco-design-studio PDKs
 os.environ['VCO_PACKS_PATH'] = ''
+os.environ['VCO_PRIVATE_ROOT'] = ''       # no private overlay root (docs/OVERLAY.md)
 os.environ['VCO_FLUX_PATH'] = ''          # no Flux unless a test points at its fake Flux
 
 RUN_TMP = tempfile.mkdtemp(prefix='vco-tests-')

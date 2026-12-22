@@ -644,16 +644,16 @@ class PowerKnob:
         """Return the next knob value; secant on (knob, P) when two points exist."""
         x = self.get(project)
         if failed:
-            new = x + 0.08 if self.kind == 'vdc' else x * 1.4
+            new = x + 0.08 * self.direction if self.kind == 'vdc' else x * 1.4
         elif len(self.points) >= 2:
             (x1, p1), (x2, p2) = sorted(self.points, key=lambda t: abs(t[1] - target))[:2]
             if abs(p2 - p1) < 1e-6:
-                new = x * (target / power) if self.kind != 'vdc' else x + 0.05 * (1 if target > power else -1)
+                new = x * (target / power) if self.kind != 'vdc' else x + 0.05 * self.direction * (1 if target > power else -1)
             else:
                 new = x1 + (target - p1) * (x2 - x1) / (p2 - p1)
         else:
             if self.kind == 'vdc':
-                new = x + max(min(0.25 * (target / power - 1), 0.12), -0.12)
+                new = x + self.direction * max(min(0.25 * (target / power - 1), 0.12), -0.12)
             else:
                 new = x * (target / power) ** 0.9
         # A stale/nonmonotonic secant must not move against the recipe's measured

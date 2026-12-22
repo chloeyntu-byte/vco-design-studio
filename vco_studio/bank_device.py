@@ -22,8 +22,25 @@ PROJECT_SCHEMA = 'vco.project.v2'
 DEVICES = (RF, MODEL, LEGACY)
 
 
+def _site_aliases():
+    """Site key ``switch_device_aliases`` {stored name: nmos|switch_lvt|...}: names older projects stored."""
+    try:
+        from .site import load
+        return dict(load().get('switch_device_aliases') or {})
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def project_default(binding):
+    """switch_device of a new project: switch_lvt when the binding's bank_switch_role says ``default: true``."""
+    role = binding.get('bank_switch_role') if isinstance(binding, dict) else None
+    return MODEL if supports_logic_lvt(binding) and isinstance(role, dict) and role.get('default') else RF
+
+
 def selection(project):
     device = project.get('switch_device')
+    if device is not None and device not in DEVICES:
+        device = _site_aliases().get(device, device)
     if 'switch_device' not in project and project.get('schema') == PROJECT_SCHEMA:
         return RF
     if device is None and project.get('schema') in (None, LEGACY_SCHEMA):
@@ -60,6 +77,7 @@ def resolve(project, binding):
         (out.get('fabrication') or {}).get('grid', {}).pop(ROLE, None)
         return out
     data = copy.deepcopy(binding['bank_switch_role'])
+    data.pop('default', None)
     grid = data.pop('grid', None)
     out['roles'][ROLE] = data
     if grid is not None:

@@ -52,7 +52,8 @@ def index():
     fragments (``provides.evidence`` -> evidence/index.json). ``files`` maps every indexed file name (``sha256`` and
     ``digests`` keys) to its path, ``owner`` to core or the pack id; sha256 values are those of the moved files' bytes."""
     from . import packs
-    base=ROOT/'data/evidence'
+    from .overlay import path as _overlay_path
+    base=_overlay_path('data/evidence')   # core, else the private overlay root's (docs/OVERLAY.md)
     out=read_json(base/'index.json') if (base/'index.json').is_file() else {'schema':SCHEMA_INDEX}
     out=dict(out,sha256=dict(out.get('sha256') or {}),digests=dict(out.get('digests') or {}))
     files={n:{'path':str(base/n),'owner':'core'} for k in ('sha256','digests') for n in out[k]}

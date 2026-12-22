@@ -382,9 +382,7 @@ def dispatch(args):
     if c == 'bindings':
         from .spec import canonical_pdk
         from . import pdkreg
-        out = read_json(ROOT / 'data/pdk_bindings/index.json')
-        for b in out['bindings']:
-            b['file'] = str((ROOT / b['file']).resolve()) if not Path(b['file']).is_absolute() else b['file']
+        out = dict(read_json(ROOT / 'data/pdk_bindings/index.json'), bindings=pdkreg.catalog_rows())
         # every registered binding (site binding_dirs, $VCO_BINDINGS_PATH; docs/NEW_PDK.md), shipped ones first
         reg = pdkreg.registry()
         for pid, e in sorted(reg['pdks'].items()):

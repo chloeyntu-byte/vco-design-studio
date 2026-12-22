@@ -487,7 +487,8 @@ def save_binding(binding, path):
 
 def _apply_profiles(binding, auto_models):
     from .common import evaluate_expression
-    known=[json.loads(p.read_text()) for p in (ROOT/'native/profiles').glob('pdk-*.json')]
+    from .overlay import dirs as _overlay_dirs
+    known=[json.loads(p.read_text()) for d in _overlay_dirs('native/profiles') for p in sorted(d.glob('pdk-*.json'))]
     models=[]
     binding['ideal_roles']={'ind':{'library':'analogLib','cell':'ind','loss':'explicit graph series/parallel resistors'},'fixed_cap':{'library':'analogLib','cell':'cap','scope':'exact fixed capacitors in graph'},'loss_res':{'library':'analogLib','cell':'res','scope':'explicit winding loss only'}}
     from .modules import entries

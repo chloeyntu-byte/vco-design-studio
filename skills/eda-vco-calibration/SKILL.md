@@ -2,6 +2,8 @@
 name: eda-vco-calibration
 description: Build adopted VCO control LUTs and joint main/aux mappings; verify band coverage, per-code noise/power, maximum frequency step, independent convergence and freeze qualification.
 ---
+> Local version: when `private/skills/eda-vco-calibration/SKILL.md` exists in this repository (docs/OVERLAY.md), follow that file instead of this one.
+
 
 # Control calibration and freeze
 

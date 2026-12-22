@@ -2,6 +2,8 @@
 name: eda-vco-gm-core
 description: Diagnose LC VCO core sizing, bias, regeneration margin, NO_OSC and startup/steady-state warnings; distinguish DC gain screens from periodic and transient evidence.
 ---
+> Local version: when `private/skills/eda-vco-gm-core/SKILL.md` exists in this repository (docs/OVERLAY.md), follow that file instead of this one.
+
 
 # Core bias and startup
 

@@ -14,7 +14,12 @@ def bank_ac(generated_dir,output_dir,bank='main',codes=None,frequencies_hz=None,
     from .modeldeps import changed as _closure_changed
     moved=_closure_changed(manifest.get('model_closure'),p.get('binding'))
     if moved:raise ValueError('PDK model include changed after generation: '+', '.join(moved))
+    # The fixture measures the standalone two-terminal bank, before its terminals are broken out to individual
+    # Passive_TOP contacts (passive_nport designs).
     circuit = (source / 'circuit.scs').read_text()
+    if manifest.get('passive_nport'):
+        from .generator import emit_circuit
+        circuit = emit_circuit(g, p['binding'])
     if bank not in p['registers']:raise ValueError('No such physical bank '+bank)
     conf=p['registers'][bank];bits=int(conf['bits']);codes=codes if codes is not None else [0,2**bits-1]
     if not codes or any(int(c)!=c or not 0<=c<2**bits for c in codes):raise ValueError('Invalid bank codes')

@@ -2,6 +2,8 @@
 name: eda-vco-design
 description: Start here for LC VCO design, architecture upgrades, tuning, control calibration, freezing and delivery in VCO Design Studio; route diagnostic symptoms to the specialist skills.
 ---
+> Local version: when `private/skills/eda-vco-design/SKILL.md` exists in this repository (docs/OVERLAY.md), follow that file instead of this one.
+
 
 # VCO design workflow
 

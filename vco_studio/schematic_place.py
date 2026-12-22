@@ -474,7 +474,9 @@ def _unit_errors(lay):
                     break
     left_order = [p['name'] for p in lay['pins'] if p.get('side') == 'left']
     right_order = [p['name'] for p in lay['pins'] if p.get('side') == 'right']
-    if left_order != ['SW', 'VDD', 'VSS'] or right_order not in (['N', 'P'], ['RTN', 'P']):
+    # right column: differential (N, P), single-ended with its return pin (RTN, P), or single-ended returning to the
+    # ground rail itself (P alone: a naming-v1 aux unit on the tank)
+    if left_order != ['SW', 'VDD', 'VSS'] or right_order not in (['N', 'P'], ['RTN', 'P'], ['P']):
         errors.append('cap unit pins are outside their column order')
     return errors
 

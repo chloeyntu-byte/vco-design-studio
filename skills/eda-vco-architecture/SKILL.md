@@ -2,6 +2,8 @@
 name: eda-vco-architecture
 description: Select, compare or upgrade LC VCO architectures when noise, power, tuning range or auxiliary-control constraints limit a design; include a fair Class-B comparison when useful.
 ---
+> Local version: when `private/skills/eda-vco-architecture/SKILL.md` exists in this repository (docs/OVERLAY.md), follow that file instead of this one.
+
 
 # Architecture selection and upgrades
 

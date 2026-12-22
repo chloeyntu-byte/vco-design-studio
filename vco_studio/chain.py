@@ -232,8 +232,8 @@ def pdk_check(pdk, family=None, variant=None, spec=None):
         out.update(verdict='missing', missing=['binding file %s (%s)' % (path, pdkreg.unknown_message(pdk))], warnings=[])
         return out
     binding = read_json(path)
-    index = next((b for b in read_json(ROOT / 'data/pdk_bindings/index.json').get('bindings', []) if b.get('pdk') == pdk
-                  and Path(ROOT / b.get('file', '')).resolve() == Path(path).resolve()), {})
+    index = next((b for b in pdkreg.catalog_rows() if b.get('pdk') == pdk
+                  and Path(b.get('file', '')).resolve() == Path(path).resolve()), {})
     out['binding'] = {'status': binding.get('status'), 'identity': binding.get('identity'), 'scope': index.get('scope'),
                       'unresolved': binding.get('unresolved') or [], 'binding_sha256': sha256(path)}
     if binding.get('status') != 'resolved' or binding.get('unresolved'):
@@ -276,8 +276,8 @@ def pdk_check(pdk, family=None, variant=None, spec=None):
         models.setdefault(str(inc['path']), []).append(inc.get('section'))
     sw = binding.get('bank_switch')
     if sw:
-        p = Path(sw['include'])
-        models.setdefault(str(p if p.is_absolute() else ROOT / p), []).append(None)
+        from . import overlay
+        models.setdefault(str(overlay.repo_file(sw['include'])), []).append(None)
     out['models'] = []
     for p, sections in sorted(models.items()):
         ok = Path(p).is_file()

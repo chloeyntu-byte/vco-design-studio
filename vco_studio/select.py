@@ -21,7 +21,9 @@ from pathlib import Path
 from .catalog import available_variants
 from .common import ROOT, read_json, write_json
 
-LOOKUP_DIR = ROOT / 'data' / 'lookup'
+from .overlay import path as _overlay_path
+
+LOOKUP_DIR = _overlay_path('data/lookup')     # core data/lookup, else the private overlay root's (docs/OVERLAY.md)
 
 
 

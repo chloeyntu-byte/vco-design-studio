@@ -2,6 +2,8 @@
 name: eda-vco-cap-array
 description: Design and diagnose VCO switched-capacitor banks, tuning range, bit count/LSB, on-resistance, off-state bias loading and bank-ac admittance, including AMP_LOW and model-domain failures.
 ---
+> Local version: when `private/skills/eda-vco-cap-array/SKILL.md` exists in this repository (docs/OVERLAY.md), follow that file instead of this one.
+
 
 # Switched-capacitor banks
 

@@ -1,0 +1,53 @@
+# Private overlay root
+
+An installation can keep its own profile and data next to the shared code in one folder laid out like the
+repository. Nothing in the shared code names a technology; the overlay only adds files.
+
+## Where it is
+
+1. `$VCO_PRIVATE_ROOT` (an empty value turns the overlay off), else
+2. `private/` in the repository, when that folder exists.
+
+`launch site` shows the overlay root in use (`overlay`) and the site file it read.
+
+## What the shared code reads from it
+
+| Overlay path | Used for |
+|---|---|
+| `config/site.json` | Site profile, after `$VCO_SITE` and `config/site.json` (a `$VCO_SITE` naming a missing file falls through and is listed as `site_file_missing`) |
+| any repository-relative path | `site.resolve`: a stored path such as `data/...` that does not exist in the repository is looked up in the overlay (also an absolute path under this checkout) |
+| `data/pdk_bindings/*.json`, `index.json` | Binding registry (source `private`, after `$VCO_BINDINGS_PATH` and site `binding_dirs`); catalog rows for `launch bindings` |
+| `packs/<kind>/<family>/pack.json` | Complete structure packs (searched after site `packs_dirs`, before the bundled packs) |
+| `packs/<kind>/<family>/supplement.json` | Data supplement of an installed pack, see below |
+| `data/knowledge/cards/*.json` | Knowledge cards after the core cards (same id: the overlay card wins) |
+| `data/lookup/`, `data/evidence/`, `data/papers/` | Lookup tables, evidence index and paper index when the repository has none |
+| `data/coefficients.json` | Core coefficient table (`{pdk: {"<family>/<variant>" or "family" or "default": {key: value}}}`), before the packs' coefficients |
+| `docs/knowledge/` | Step knowledge (lessons, step notes, envelopes) |
+| `native/profiles/pdk-*.json` | Native PDK profiles, next to the repository's |
+| `tools/check.sh` | Run by `tools/check.sh` after the shared checks (when `$VCO_PRIVATE_ROOT` is not set) |
+| `AGENTS.md`, `skills/<name>/SKILL.md` | Local agent instructions; read them when they exist |
+
+## Pack supplements
+
+`supplement.json` (`schema` `vco.pack.supplement.v1`, `id` = the pack id) sits in a folder named like the pack. Its
+files overlay the pack's files by relative path, except `pack.json`, Python files and, unless
+`replace_variant_files` is true, the variant files (topology, schematic, ui, template). Its `provides` adds the
+resources the pack does not declare (for example `lookup`, `limits`, `papers`, `evidence`, `knowledge.cards`) and
+`legacy_paths` adds path aliases. A supplement carries data only and is not part of the pack identity
+(`files_sha256`); records list it under `supplements` in the pack provenance.
+
+## Site keys for local data
+
+| Key | Meaning |
+|---|---|
+| `default_binding` | Binding id of new projects and of the template source binding (default `demo_a`) |
+| `switch_device_aliases` | `{stored name: nmos or switch_lvt or rf_lvt_constructed}` for `switch_device` names older projects stored |
+| `mom_model` | Python file (repository or overlay relative) that replaces `mom_c`, `mom_c_shield` and `mom_body_um` |
+
+A binding's `bank_switch_role` with `"default": true` makes `switch_lvt` the switch device of new projects.
+
+## Publishing without the overlay
+
+`tools/publish_public.py` exports the committed tree without `private/` and without the paths listed under
+`exclude` in `private/publish.json`; it can leave out structure packs, zip packs separately, run a release scan
+and commit the result into another checkout (never pushing).

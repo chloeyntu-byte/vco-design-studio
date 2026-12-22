@@ -21,6 +21,8 @@ from __future__ import annotations
 import copy
 import math
 
+from .common import ROOT
+
 RAILS_DEFAULT = ('VDD', 'VSS', 'VDDB', '0')
 DECAP_DEFAULT = {'lt_um': 20.0, 'wt_um': 20.0, 'count': 8, 'mimflag': 3}
 # project option `capacitor` (docs/SCHEMATIC.md "Capacitor kind"): one kind for every capacitor or per group
@@ -241,12 +243,44 @@ MOM_BODY_MARGIN_UM = 0.5      # bars / enclosure around the finger field (illust
 _EPS0 = 8.854187817e-12
 
 
+def _site_model(fn):
+    """A site may replace the finger-MOM model with its own module (site key ``mom_model``: a Python file, repository
+    or overlay relative, defining any of mom_c / mom_c_shield / mom_body_um with the same signatures)."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        impl = _site_mom_model().get(fn.__name__)
+        return (impl or fn)(*args, **kwargs)
+    return wrapper
+
+
+_SITE_MOM = {}
+
+
+def _site_mom_model():
+    from .site import load, resolve
+    ref = load().get('mom_model')
+    if not ref:
+        return {}
+    if ref not in _SITE_MOM:
+        import importlib.util
+        path = resolve(ref)
+        path = path if path.is_absolute() else ROOT / path
+        spec = importlib.util.spec_from_file_location('vco_site_mom_model', str(path))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _SITE_MOM[ref] = {k: getattr(mod, k) for k in ('mom_c', 'mom_c_shield', 'mom_body_um') if hasattr(mod, k)}
+    return _SITE_MOM[ref]
+
+
 def _mom_layers(stm, spm):
     """(layers, odd layers, even layers) of a MOM from start metal stm to stop metal spm."""
     layno = max(1, int(spm) - int(stm) + 1)
     return layno, (layno + 1) // 2, layno // 2
 
 
+@_site_model
 def mom_c(nv, nh, w, s, stm, spm):
     """PLUS-MINUS capacitance (F) of one finger MOM (generic estimate, see the constants above). nv, nh fingers; w, s in
     m; stm/spm metal index."""
@@ -256,12 +290,14 @@ def mom_c(nv, nh, w, s, stm, spm):
     return per_m * edges
 
 
+@_site_model
 def mom_c_shield(nv, nh, w, s, stm, spm):
     """Capacitance (F) of one plate to the shield (BULK): half the finger field over the shield (generic estimate)."""
     bw, bh = mom_body_um(nv, nh, w, s)
     return _EPS0 * MOM_EPS_R * (bw * bh * 1e-12) / 2.0 / MOM_SHIELD_H_M
 
 
+@_site_model
 def mom_body_um(nv, nh, w, s):
     """Body (PLUS/MINUS bars and fingers) of the device in um: the finger field plus MOM_BODY_MARGIN_UM."""
     w, s = w * 1e6, s * 1e6

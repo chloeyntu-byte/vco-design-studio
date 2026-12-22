@@ -2,6 +2,8 @@
 name: eda-vco-noise-isf
 description: Triage failed phase noise, flicker upconversion and HBnoise source contributions; use ISF/PPV analysis when periodic weighting is needed to distinguish mechanisms.
 ---
+> Local version: when `private/skills/eda-vco-noise-isf/SKILL.md` exists in this repository (docs/OVERLAY.md), follow that file instead of this one.
+
 
 # Phase-noise diagnosis
 

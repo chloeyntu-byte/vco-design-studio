@@ -10,12 +10,27 @@ ALLOW = ROOT / '.hygiene-allow'
 RULE_ID = re.compile(r'\b[A-Z]{2,4}\.[A-Z]{1,2}\.[0-9]+\b')
 
 
+def _unpublished():
+    """Paths that tools/publish_public.py never exports: private/ and private/publish.json ``exclude``."""
+    import json
+    out = ['private/']
+    f = ROOT / 'private' / 'publish.json'
+    if f.is_file():
+        out += [str(x) for x in json.loads(f.read_text(encoding='utf-8')).get('exclude') or []]
+    return out
+
+
+def _published(path):
+    rel = path.relative_to(ROOT).as_posix()
+    return not any((rel + '/').startswith(p) if p.endswith('/') else rel == p for p in _unpublished())
+
+
 def files():
     if not (ROOT / '.git').exists():
-        return (path for path in ROOT.rglob('*') if path.is_file() and '__pycache__' not in path.parts)
+        return (path for path in ROOT.rglob('*') if path.is_file() and '__pycache__' not in path.parts and _published(path))
     names = subprocess.check_output(
         ['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], cwd=ROOT)
-    return (ROOT / name for name in set(names.decode().split('\0')) if name)
+    return (ROOT / name for name in set(names.decode().split('\0')) if name and _published(ROOT / name))
 
 
 class PublicHygiene(unittest.TestCase):

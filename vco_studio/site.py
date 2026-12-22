@@ -3,9 +3,10 @@
 Every host-specific path (Python, Spectre, Cadence env script, knowledge base,
 external tools, legacy runtime locations) comes from ONE place:
 
-  1. the JSON file named by $VCO_SITE, else
+  1. the JSON file named by $VCO_SITE (when that file exists), else
   2. <repo>/config/site.json, else
-  3. built-in neutral defaults (PATH discovery only).
+  3. <overlay root>/config/site.json (vco_studio.overlay, docs/OVERLAY.md), else
+  4. built-in neutral defaults (PATH discovery only).
 
 Individual keys can be overridden with environment variables
 (VCO_SPECTRE, VCO_CADENCE_ENV, VCO_RUNS_ROOT, VCO_KB_COMMAND).
@@ -36,11 +37,13 @@ def version():
 
 @functools.lru_cache(maxsize=1)
 def load():
-    path = os.environ.get('VCO_SITE') or str(ROOT / 'config' / 'site.json')
+    path, missing = _site_file()
     data = {}
-    if Path(path).is_file():
+    if path is not None:
         data = json.loads(Path(path).read_text(encoding='utf-8'))
         data['_file'] = str(Path(path).resolve())
+    if missing:
+        data['_missing'] = missing
     data.setdefault('path_map', {})
     data['path_map'].setdefault('repo', str(ROOT))
     data.setdefault('legacy_prefixes', {})
@@ -54,6 +57,24 @@ def load():
         data['sim_lock_command'] = shlex.split(wrapper) or None
         data['command_wrapper'] = 'VCO_COMMAND_WRAPPER'
     return data
+
+
+def _site_file():
+    """(path or None, [named files that do not exist]) of the site profile in effect."""
+    from . import overlay
+    cands = [os.environ.get('VCO_SITE'), str(ROOT / 'config' / 'site.json')]
+    r = overlay.root()
+    if r is not None:
+        cands.append(str(r / 'config' / 'site.json'))
+    missing = []
+    for i, c in enumerate(cands):
+        if not c:
+            continue
+        if Path(c).is_file():
+            return c, missing
+        if i == 0:
+            missing.append(c)
+    return None, missing
 
 
 def reset_cache():
@@ -82,6 +103,13 @@ def resolve(path):
                 target = Path(_expand(new)) / text[len(old.rstrip('/')) + 1:] if text != old else Path(_expand(new))
                 if target.exists():
                     return target
+    if not p.exists() and not (ROOT / p).exists():
+        # a repository file (relative, or absolute under this checkout) that lives in the private overlay root
+        from . import overlay
+        rel = text if not p.is_absolute() else (p.relative_to(ROOT).as_posix() if ROOT in p.parents else None)
+        hit = overlay.fallback(rel) if rel else None
+        if hit is not None:
+            return hit
     if not p.exists() and not (ROOT / p).exists():
         # a structure file that moved into a structure pack (data/topologies/..., data/schematic/<family>/...,
         # data/papers/figures/..., data/reference_baselines/...): alias table of the installed packs
@@ -170,12 +198,19 @@ def evidence_failure_files():
     return out
 
 
+def _overlay():
+    from . import overlay
+    return overlay.describe()
+
+
 def describe():
     s = load()
     return {
         'version': version(),
         'program': str(ROOT),
         'site_file': s.get('_file'),
+        'site_file_missing': s.get('_missing') or [],
+        'overlay': _overlay(),
         'site_name': s.get('name'),
         'python': python(),
         'spectre': spectre(),

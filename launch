@@ -2,11 +2,14 @@
 # VCO Design Studio launcher: choose a Python >= 3.11 (env > site profile > PATH) and run the CLI.
 set -eu
 studio_base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-site_file=${VCO_SITE:-$studio_base/config/site.json}
+# site profile: $VCO_SITE (if the file exists), config/site.json, then the private overlay root (docs/OVERLAY.md)
+private_root=${VCO_PRIVATE_ROOT-$studio_base/private}
 site_python=""
-if [ -f "$site_file" ]; then
+for site_file in "${VCO_SITE:-}" "$studio_base/config/site.json" "${private_root:+$private_root/config/site.json}"; do
+  [ -n "$site_file" ] && [ -f "$site_file" ] || continue
   site_python=$(sed -n 's/^[[:space:]]*"python"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$site_file" | head -n 1)
-fi
+  break
+done
 for cand in "${VCO_STUDIO_PYTHON:-}" "$site_python" "$(command -v python3.11 2>/dev/null || true)" "$(command -v python3 2>/dev/null || true)"; do
   [ -n "$cand" ] && [ -x "$cand" ] || continue
   if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then

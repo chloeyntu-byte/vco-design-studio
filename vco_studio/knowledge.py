@@ -29,12 +29,14 @@ def card_files():
     """[(path, logical ref)] of every card file: core data/knowledge/cards/*.json (ref = repo-relative path, as before),
     then each installed schematic pack's ``provides.knowledge.cards`` glob (ref = ``pack:<id>/<rel>``), packs by id."""
     from . import packs
-    out = [(f, str(f.relative_to(ROOT))) for f in sorted(CARD_DIR.glob('*.json'))] if CARD_DIR.is_dir() else []
+    from . import overlay
+    out = []
+    for d in overlay.dirs('data/knowledge/cards'):         # core, then the private overlay root (same id: later wins)
+        out += [(f, f.relative_to(ROOT).as_posix() if ROOT in f.parents else str(f)) for f in sorted(d.glob('*.json'))]
     for pack in sorted(packs.installed('schematic'), key=lambda p: p.id):
         spec = (pack.provides.get('knowledge') or {}).get('cards') if isinstance(pack.provides.get('knowledge'), dict) else None
-        for f in (sorted(pack.dir.glob(spec)) if spec else []):
-            if f.is_file():
-                out.append((f, pack.ref(f.relative_to(pack.dir).as_posix())))
+        for f in (pack.glob(spec) if spec else []):
+            out.append((f, packs.ref_of(f)))
     return out
 
 
@@ -61,6 +63,17 @@ def reset_cache():
 
 
 load_cards.cache_clear = reset_cache
+
+
+def _lookup_prefixes():
+    """Lookup row keys start with '<pdk id>_' of a registered binding (plus the bundled demo PDK ids)."""
+    ids = {'demo_a', 'demo_b', 'demo_c', 'demo_d'}
+    try:
+        from . import pdkreg
+        ids |= set(pdkreg.registry()['pdks'])
+    except Exception:  # noqa: BLE001 - an unreadable registry leaves the demo prefixes
+        pass
+    return tuple(sorted(i + '_' for i in ids))
 
 
 def validate_card(card):
@@ -183,7 +196,7 @@ def resolve_ids(ids):
         if i in cards:
             out[i] = True
             continue
-        if i.startswith('lookup:') or i.startswith(('demo_a_', 'demo_b_', 'demo_c_', 'demo_d_')):
+        if i.startswith('lookup:') or i.startswith(_lookup_prefixes()):
             from .select import table_results
             key = i.split(':', 1)[-1]
             out[i] = any(r.get('key') == key for r in table_results())
