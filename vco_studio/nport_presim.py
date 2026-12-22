@@ -127,9 +127,11 @@ def attach(graph, source):
         raise ValueError('Passive nport interface must match the graph structure')
     validate_active_identity(interface)
     em_state = interface_v1.em_status(interface)
-    if em_state in ('stale', 'unknown'):
-        raise ValueError('Passive nport interface marks the EM model %s' % em_state)
     identity = touchstone_identity(interface, path)
+    # cross-tool rule (EM freshness is Flux's call): a warning in the identity record, never a refusal
+    identity['em_status'] = em_state
+    if em_state in ('stale', 'unknown'):
+        identity.setdefault('warnings', []).append('Passive nport interface marks the EM model %s' % em_state)
     if identity['sha256'] != source['sha256']:
         raise ValueError('Passive nport differs from the project Touchstone SHA-256')
 
