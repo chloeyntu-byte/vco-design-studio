@@ -52,11 +52,25 @@ def load():
     wrapper = os.environ.get('VCO_COMMAND_WRAPPER')
     if wrapper is not None:
         # tool contract v1.5: the caller's lock prefix (--command-wrapper) replaces the site sim_lock_command for the
-        # external commands (Virtuoso, Spectre); an empty value runs them without a wrapper
+        # external commands (Virtuoso, Spectre); an empty value runs them without a wrapper (no prefix at all)
         data['site_sim_lock_command'] = data.get('sim_lock_command')
-        data['sim_lock_command'] = shlex.split(wrapper) or None
+        data['sim_lock_command'] = parse_wrapper(wrapper)
         data['command_wrapper'] = 'VCO_COMMAND_WRAPPER'
+    lock = data.get('sim_lock_command')
+    if isinstance(lock, (list, tuple)) and lock:
+        # {resource} (contract v1.5 item 4): sim_lock_command as read by the solver paths is the Spectre prefix;
+        # runner.site_lock(resource=...) builds the prefix of the other resources (virtuoso) from the raw form
+        from .vendored import command_wrapper
+        data['sim_lock_command_raw'] = [str(x) for x in lock]
+        data['sim_lock_command'] = command_wrapper.prefix('spectre', None, spec=data['sim_lock_command_raw'])
     return data
+
+
+def parse_wrapper(text):
+    """argv of a --command-wrapper / VCO_COMMAND_WRAPPER value (a JSON array or a shell-style string, the vendored
+    vco-shared ``edautil.command_wrapper`` rules); None when empty (no prefix)."""
+    from .vendored import command_wrapper
+    return command_wrapper.parse(text) or None
 
 
 def _site_file():

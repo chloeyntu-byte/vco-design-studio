@@ -111,6 +111,72 @@ def _kill_group(pid, sig):
         pass
 
 
+def _proc_stat(pid):
+    """(ppid, pgid, start time) of a live process from /proc, or None."""
+    try:
+        text = Path('/proc/%d/stat' % pid).read_text()
+    except OSError:
+        return None
+    fields = text[text.rindex(')') + 2:].split()
+    if fields[0] == 'Z':
+        return None
+    return int(fields[1]), int(fields[2]), fields[19]
+
+
+def _descendants(root):
+    """{pid: start time} of every live descendant of ``root`` (children that left its process group included)."""
+    table = {}
+    for entry in Path('/proc').iterdir():
+        if entry.name.isdigit():
+            stat = _proc_stat(int(entry.name))
+            if stat:
+                table[int(entry.name)] = stat
+    out, frontier = {}, [root]
+    while frontier:
+        parent = frontier.pop()
+        for pid, (ppid, _, start) in table.items():
+            if ppid == parent and pid not in out:
+                out[pid] = start
+                frontier.append(pid)
+    return out
+
+
+def stop_tree(proc, grace=5.0):
+    """Stop a child we started and everything it started: SIGTERM to its process group and to each descendant that
+    left the group (a batch Virtuoso can set up its own group and then outlive its parent with ppid 1), SIGKILL to
+    whatever still runs after ``grace`` seconds. Only this child's own descendants are signalled (pid + start time)."""
+    tree = _descendants(proc.pid)
+    stat = _proc_stat(proc.pid)
+    if stat:
+        tree[proc.pid] = stat[2]
+
+    def alive():
+        return {pid: start for pid, start in tree.items() if (_proc_stat(pid) or (0, 0, None))[2] == start}
+
+    _kill_group(proc.pid, signal.SIGTERM)
+    for pid in alive():
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+    deadline = time.monotonic() + grace
+    while alive() and time.monotonic() < deadline:
+        try:
+            proc.wait(timeout=0.2)
+        except subprocess.TimeoutExpired:
+            pass
+    _kill_group(proc.pid, signal.SIGKILL)
+    for pid in alive():
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def reap_children(grace=5.0):
     """Terminate the process group of every run_skill child that is still running (the lock wrapper, the batch
     Virtuoso and whatever it started): SIGTERM, then SIGKILL after ``grace`` seconds. Called when the Studio closes
@@ -118,17 +184,7 @@ def reap_children(grace=5.0):
     with _CHILDREN_LOCK:
         procs = list(_CHILDREN)
     for proc in procs:
-        _kill_group(proc.pid, signal.SIGTERM)
-    deadline = time.monotonic() + grace
-    for proc in procs:
-        try:
-            proc.wait(timeout=max(0.0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            _kill_group(proc.pid, signal.SIGKILL)
-            try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                pass
+        stop_tree(proc, grace)
         with _CHILDREN_LOCK:
             _CHILDREN.discard(proc)
     return len(procs)
@@ -139,6 +195,59 @@ atexit.register(reap_children)
 
 class LockTimeout(TimeoutError):
     """The site sim_lock_command did not grant the lock within ``lock_timeout``."""
+
+
+_DISPLAY = {'value': None, 'proc': None}
+_DISPLAY_LOCK = threading.Lock()
+
+
+def child_display(env):
+    """Give a batch Virtuoso / OCEAN / si child an X display. Without DISPLAY, Cadence batch tools connect to a
+    display of their own (cdsXvnc) and can hang (OCEAN createNetlist): this process starts one private Xvnc (or Xvfb)
+    on a free display, shared by its children and stopped when the process exits. VCO_HEADLESS_DISPLAY=none keeps
+    the child without a display (tests with fake tools); no X server program -> ValueError (exit 2) before the run."""
+    if env.get('DISPLAY') or os.environ.get('VCO_HEADLESS_DISPLAY', 'auto') == 'none':
+        return env
+    env['DISPLAY'] = private_display()
+    return env
+
+
+def private_display():
+    import atexit
+    import shutil
+    with _DISPLAY_LOCK:
+        proc = _DISPLAY['proc']
+        if proc is not None and proc.poll() is None:
+            return _DISPLAY['value']
+        server = shutil.which('Xvnc') or shutil.which('Xvfb')
+        if not server:
+            raise ValueError('No DISPLAY and no Xvnc / Xvfb to start a private one: set DISPLAY to an X display '
+                             '(batch Virtuoso netlisting hangs without one)')
+        for number in range(4300 + os.getpid() % 500, 4900):
+            if Path('/tmp/.X%d-lock' % number).exists() or Path('/tmp/.X11-unix/X%d' % number).exists():
+                continue
+            argv = [server, ':%d' % number, '-geometry', '1280x1024', '-depth', '24', '-nolisten', 'tcp']
+            argv += ['-SecurityTypes', 'None', '-localhost'] if Path(server).name == 'Xvnc' else []
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+            deadline = time.time() + 15
+            while time.time() < deadline and proc.poll() is None and not Path('/tmp/.X11-unix/X%d' % number).exists():
+                time.sleep(.1)
+            if proc.poll() is None and Path('/tmp/.X11-unix/X%d' % number).exists():
+                _DISPLAY.update(value=':%d' % number, proc=proc)
+                atexit.register(_stop_display, proc)
+                return ':%d' % number
+            _stop_display(proc)
+        raise ValueError('No DISPLAY, and a private X display could not be started with ' + server)
+
+
+def _stop_display(proc):
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
 
 
 def workspace_mapping(workspace):
@@ -178,6 +287,7 @@ def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=N
             env.pop(key, None)
     env['LC_ALL'] = 'C'
     env['CDS_LOAD_ENV'] = 'CWD'
+    child_display(env)
     setup = profile.get('environment_script')
     lines = ['set -e', 'vco_cds_set=${CDS_LIC_FILE+x}', 'vco_cds=${CDS_LIC_FILE-}', 'vco_lm_set=${LM_LICENSE_FILE+x}', 'vco_lm=${LM_LICENSE_FILE-}']
     if setup:
@@ -209,12 +319,7 @@ def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=N
                     raise TimeoutError('Native worker timeout')
                 time.sleep(.15)
         except BaseException:
-            _kill_group(proc.pid, signal.SIGTERM)
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                _kill_group(proc.pid, signal.SIGKILL)
-                proc.wait()
+            stop_tree(proc, 5.0)            # the whole tree, also a Virtuoso that left the group; SIGKILL after 5 s
             raise
         finally:
             with _CHILDREN_LOCK:

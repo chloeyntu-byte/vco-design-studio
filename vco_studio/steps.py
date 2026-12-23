@@ -464,12 +464,47 @@ def _last_record(root):
     return None
 
 
+PRUNED_MARK = 'state_in.pruned'
+
+
+def prune_snapshots(task, dry_run=False):
+    """Remove the input-state snapshots (state_in.json.gz) a rollback can no longer need: `_rollback` (--from, --rerun) uses
+    only the latest call of a step name, so the first step, the last step and the latest call of each step name keep theirs.
+    A removed snapshot leaves a small state_in.pruned marker (the rollback error names it). Returns {'kept', 'removed',
+    'bytes_freed'}."""
+    root = design_root(task)
+    dirs = [d for d in _step_dirs(root) if (d / 'state_in.json.gz').is_file()]
+    keep = set()
+    if dirs:
+        keep.update((dirs[0].name, dirs[-1].name))
+        latest = {}
+        for d in dirs:
+            latest[d.name.split('-', 1)[1]] = d.name
+        keep.update(latest.values())
+    removed, freed = [], 0
+    for d in dirs:
+        if d.name in keep:
+            continue
+        f = d / 'state_in.json.gz'
+        freed += f.stat().st_size
+        removed.append(d.name)
+        if not dry_run:
+            f.unlink()
+            (d / PRUNED_MARK).write_text('input state removed by launch step prune at %s\n' % time.strftime('%Y-%m-%dT%H:%M:%S'))
+    return {'design_root': str(root), 'dry_run': bool(dry_run), 'kept': sorted(keep), 'removed': removed, 'bytes_freed': freed}
+
+
 def _rollback(flow, name):
     """Restore the state from before the latest call of `name` (its state_in snapshot); later records stay, marked
     superseded. Returns the new flow."""
     root = flow.root
     dirs = [d for d in _step_dirs(root) if d.name.split('-', 1)[1] == name and (d / 'state_in.json.gz').is_file()]
     if not dirs:
+        gone = [d.name for d in _step_dirs(root) if d.name.split('-', 1)[1] == name and (d / PRUNED_MARK).is_file()]
+        if gone:
+            raise StepRefused('the input state of step %r was removed by snapshot pruning (%s; after delivery only the first and '
+                              'last step and the latest call of each step name keep theirs): it cannot be restarted with --from '
+                              'or --rerun' % (name, ', '.join(gone)))
         raise StepRefused('step %r has no recorded input state in %s' % (name, root))
     src = dirs[-1]
     n0 = int(src.name.split('-', 1)[0])
@@ -814,6 +849,10 @@ def cli_register(sub):
     x.add_argument('mode', choices=MODES)
     x.add_argument('--task', required=True)
     x.add_argument('--why', required=True)
+    x = ss.add_parser('prune', help='remove the step input-state snapshots a rerun cannot need (keeps the first and last step '
+                                    'and the latest call of each step name; done automatically after a successful deliver)')
+    x.add_argument('--task', required=True)
+    x.add_argument('--dry-run', action='store_true', help='only report what would be removed')
     x = ss.add_parser('init', help='create the design state of a task (launch run does it on first use)')
     _init_args(x)
     x = ss.add_parser('tool', help='managed: run a local script between steps as one step record (launch step tool '
@@ -883,6 +922,8 @@ def cli_dispatch(args):
             return contract(args.name), EXIT_OK
         if cmd == 'init':
             return init(args.task, **_init_kw(args)), EXIT_OK
+        if cmd == 'prune':
+            return prune_snapshots(args.task, dry_run=args.dry_run), EXIT_OK
         if cmd == 'status':
             return status(args.task), EXIT_OK
         if cmd == 'mode':

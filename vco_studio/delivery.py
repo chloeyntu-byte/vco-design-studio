@@ -29,6 +29,7 @@ from __future__ import annotations
 import csv
 import gzip
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -160,6 +161,20 @@ def _copy(src, dest):
     else:
         shutil.copy2(str(src), str(dest))
     return str(dest)
+
+
+def _link_or_copy(src, dest):
+    """Delivery copy of a large result file: a hard link to the chain's file (writers replace files atomically, so a later
+    rewrite of the source never changes the package); a copy when the link is impossible (other file system, no support)."""
+    src, dest = Path(src), Path(dest)
+    if not src.exists():
+        return None
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(str(src), str(dest))
+        return str(dest)
+    except OSError:
+        return _copy(src, dest)
 
 
 def _state(design_root):
@@ -458,7 +473,10 @@ def build(task, flow=None, isf=False, output=None):
     if sr:
         sd = dest / 'schematic'
         sd.mkdir()
-        _copy(sr['receipt'], sd / 'native-receipt.json')
+        if Path(sr['receipt']).is_file():
+            from . import receiptio
+            # the copy leaves the export folder: its paths are written absolute (as recorded)
+            (sd / 'native-receipt.json').write_text(json.dumps(receiptio.load(sr['receipt']), indent=2) + '\n')
         if sr.get('model_overrides'):
             (sd / 'MODEL_OVERRIDES.txt').write_text(sr['model_overrides'])
         rec = dict({k: sr.get(k) for k in ('library', 'cell', 'library_path', 'workspace', 'open_command', 'netlist_verification',
@@ -493,10 +511,10 @@ def build(task, flow=None, isf=False, output=None):
     if mr:
         md = dest / 'maestro'
         md.mkdir()
-        _copy(mr['run'], md / 'run.json')
-        _copy(mr['results'], md / 'results.json')
+        _link_or_copy(mr['run'], md / 'run.json')
+        _link_or_copy(mr['results'], md / 'results.json')
         if mr.get('delivery_summary'):
-            _copy(mr['delivery_summary'], md / 'delivery-summary.json')
+            _link_or_copy(mr['delivery_summary'], md / 'delivery-summary.json')
         gaps = (mr.get('coverage') or {}).get('missing_points') or []
         data['maestro'] = dict({k: v for k, v in mr.items() if k not in ('run', 'results', 'delivery_summary')},
                                status='partial' if gaps else 'completed',

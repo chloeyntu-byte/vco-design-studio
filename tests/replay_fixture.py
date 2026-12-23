@@ -6,7 +6,8 @@ from vco_studio.generator import generate
 from vco_studio.simulator import run
 
 
-def create_result(folder):
+def create_result(folder, keep_psf=True, noise=True, project=None):
+    """keep_psf=False: the point is purged after extraction like a normal run (psf deleted, result.json marked)."""
     root = Path(folder)
     source = Path(__file__).parent / 'fixtures/stages_psf'
     solver = root / 'replay-stub'
@@ -15,11 +16,13 @@ def create_result(folder):
         'source=Path(' + repr(str(source)) + ')\n' +
         "Path('psf').mkdir()\n" +
         "shutil.copy2(source/'hb.txt', 'psf/hb.fd.pss_hb')\n" +
-        "shutil.copy2(source/'noise.txt', 'psf/hbnoise.pm.pnoise_hbnoise')\n" +
+        ("shutil.copy2(source/'noise.txt', 'psf/hbnoise.pm.pnoise_hbnoise')\n" if noise else '') +
         "Path('spectre.log').write_text('Synthetic replay; no circuit solved.\\n')\n")
     solver.chmod(0o700)
-    generate(default_project('class_b', 'nmos'), root / 'generated')
+    project = project or default_project('class_b', 'nmos')
+    project['simulation'] = dict(project.get('simulation') or {}, keep_psf=bool(keep_psf))
+    generate(project, root / 'generated')
     result = run(root / 'generated', root / 'replay', solver=str(solver), env_script='/nonexistent')
-    if result['status'] != 'measured':
+    if noise and result['status'] != 'measured':
         raise AssertionError(result)
     return root / 'replay/result.json'

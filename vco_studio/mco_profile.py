@@ -199,13 +199,21 @@ def _load_lut(lut, export_dir, registers):
 
 
 # ------------------------------------------------------------------------------------------------ builder
+def _read_receipt(path):
+    from . import receiptio
+    try:
+        return receiptio.load(path)
+    except (OSError, ValueError):
+        return None
+
+
 class _Builder:
     def __init__(self, export_dir, design_dir, receipt, spec, lut, binding=None):
         self.export_dir = Path(export_dir)
         self.warnings, self.skipped, self.errors = [], [], []
         self.unbounded = set()
         self.receipt = receipt if receipt is not None else (
-            _read(self.export_dir / 'native-receipt.json') or _read(self.export_dir / 'native-request.json') or {})
+            _read_receipt(self.export_dir / 'native-receipt.json') or _read(self.export_dir / 'native-request.json') or {})
         self.design_dir = Path(design_dir) if design_dir else find_design(self.export_dir, self.receipt)
         d = self.design_dir
         self.project = _read(d / 'project.json') if d else None
@@ -992,10 +1000,11 @@ def write(export_dir, design_dir=None, *, output=None, receipt=None, spec=None, 
              'variables': len(doc['variables']), 'warnings': len(doc['warnings'])}
     receipt_path = export_dir / 'native-receipt.json'
     if update_receipt and receipt is None and receipt_path.is_file():
-        data = _read(receipt_path)
+        data = _read_receipt(receipt_path)
         if isinstance(data, dict):
+            from . import receiptio
             data['mco_variables'] = entry
-            write_json(receipt_path, data)
+            receiptio.dump(receipt_path, data)
     return path, doc, entry
 
 

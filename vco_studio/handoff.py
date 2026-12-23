@@ -23,7 +23,7 @@ from .common import ROOT
 
 PROFILE_SCHEMA = 'vco.run.profile.v1'
 STATUS_SCHEMA = 'vco.tool.status.v1'
-CONTRACT = 'vco.tool.contract.v1'
+CONTRACT = 'vco.tool.contract.v1.5'
 CONTRACT_FIELDS = {'hierarchy': '§27.14', 'tool': 'v1'}
 DEFAULT_CELL = 'VCO_DUT'
 STALE_S = 30                      # contract v1.1: no heartbeat for 30 s = lost
@@ -588,7 +588,7 @@ def _probe_flux():
     from . import fluxlink
     found = fluxlink.discover()
     if not found.get('path'):
-        return {'available': False, 'reason': fluxlink.NOT_FOUND,
+        return {'available': False, 'reason': found.get('error') or fluxlink.NOT_FOUND, 'source': found.get('source'),
                 'needed_by': ['passive handoff', 'passive adopt', 'passive quick']}
     return {'available': True, 'path': str(found['path']), 'source': found.get('source'),
             'commit': _git(found['path'], 'rev-parse', 'HEAD'),
@@ -674,7 +674,60 @@ COMMANDS = {
     'passive_fit': {'usage': 'launch passive fit PROJECT --magnet M [--accept] [--enable]', 'inputs': ['Touchstone'], 'outputs': ['segmented model'],
                     'requires': ['fmp']},
     'describe': {'usage': 'launch describe --json', 'inputs': [], 'outputs': []},
+    # commands that run external EDA tools (Spectre / Virtuoso)
+    'simulate': {'usage': 'launch simulate GENERATED [--output O] [--timeout S]', 'inputs': ['generated design directory'],
+                 'outputs': ['O/result.json', 'O/receipt.json']},
+    'bank_ac': {'usage': 'launch bank-ac GENERATED --output O [--bank B] [--codes C] [--freq-ghz F]',
+                'inputs': ['generated design directory'],
+                'outputs': ['O/result.json', 'O/matrix_samples.json', 'O/provenance.json']},
+    'representative': {'usage': 'launch representative GENERATED --output O --codes C',
+                       'inputs': ['generated design directory', 'codes JSON'],
+                       'outputs': ['O/representative-evaluation.json']},
+    'optimize': {'usage': 'launch optimize GENERATED --output O --variables V [--budget N]',
+                 'inputs': ['generated design directory', 'variables JSON'], 'outputs': ['O/receipt.json']},
+    'flow_measure': {'usage': 'launch flow-measure TASK CANDIDATE [--timeout S]', 'inputs': ['design task'],
+                     'outputs': ['TASK/task.json (paths of the result.json files)']},
+    'flow_sweep': {'usage': 'launch flow-sweep TASK CANDIDATE --codes C [--timeout S]',
+                   'inputs': ['design task', 'codes JSON'],
+                   'outputs': ['TASK/task.json (paths of the result.json files)']},
+    'flow_converge': {'usage': 'launch flow-converge TASK CANDIDATE --results R', 'inputs': ['design task', 'results JSON'],
+                      'outputs': ['TASK/task.json (paths of the result.json files)']},
+    'flow_calibrate': {'usage': 'launch flow-calibrate TASK CANDIDATE [--codes C]', 'inputs': ['design task'],
+                       'outputs': ['TASK/calibration/cal_NNNN/calibration.json']},
+    'loopgain': {'usage': 'launch loopgain GENERATED --output O', 'inputs': ['generated design directory'],
+                 'outputs': ['O/loopgain.json']},
+    'tank_scan': {'usage': 'launch tank-scan --project J --output O', 'inputs': ['project.json'],
+                  'outputs': ['O/tankscan_lab.json (legacy engine: O/tankscan.json)']},
+    'cm_test': {'usage': 'launch cm-test --project J --output O --codes C --f-ghz F', 'inputs': ['project.json'],
+                'outputs': ['O/cmtest.json']},
+    'autosize': {'usage': 'launch autosize --pdk P --family F --f0-ghz F0 --power-mw P [...]', 'inputs': ['PDK binding'],
+                 'outputs': ['autosize.json in the cell folder']},
+    'campaign': {'usage': 'launch campaign GRID --outdir O', 'inputs': ['grid JSON'],
+                 'outputs': ['O/results.jsonl', 'O/cells/<key>/autosize.json']},
+    'verify': {'usage': 'launch verify --stage pvt|mc|postsim ...', 'inputs': ['design task'],
+               'outputs': ['TASK/verification/status.json']},
+    'pdk_onboard': {'usage': 'launch pdk onboard --out B [--workspace W] [--from BASE] [--roles R]',
+                    'inputs': ['Virtuoso workspace directory', 'role selections JSON'], 'outputs': ['B (PDK binding JSON)']},
+    'worklib_set': {'usage': 'launch worklib set PROJECT --cds-lib F --library L [--no-probe]',
+                    'inputs': ['project.json', 'cds.lib'], 'outputs': ['project.json']},
+    'tb': {'usage': 'launch tb --project J [--open-ui] [--output O]', 'inputs': ['project.json (bound work library)'],
+           'outputs': ['O/generated', 'O/handoff (TB Generator request)']},
 }
+
+# contract v1.5 items 1 and 4: the lock resource of the external tool a command runs, and who applies the command
+# wrapper: 'tool' = the command puts it in front of each external process; 'caller' = one bounded solver command that
+# never locks by itself (the caller runs the whole command under its lock; autosize and verify do so internally).
+_RESOURCES = {'spectre': {'tool': ('postcal', 'cm_test', 'autosize', 'campaign', 'verify'),
+                          'caller': ('simulate', 'bank_ac', 'representative', 'optimize', 'flow_measure', 'flow_sweep',
+                                     'flow_converge', 'flow_calibrate', 'loopgain', 'tank_scan')},
+              'virtuoso': {'tool': ('native_export', 'native_netlist_post', 'pdk_onboard', 'worklib_set', 'tb'),
+                           'caller': ()}}
+for _entry in COMMANDS.values():
+    _entry.update(eda=False, resources=[], wrapped_by=None)
+for _resource, _users in _RESOURCES.items():
+    for _who, _names in _users.items():
+        for _name in _names:
+            COMMANDS[_name].update(eda=True, resources=[_resource], wrapped_by=_who)
 
 
 def describe():
@@ -686,9 +739,12 @@ def describe():
     commands = {k: dict(v, usage=v['usage'] % '|'.join(GUI_PAGES) if k == 'gui' else v['usage'])
                 for k, v in COMMANDS.items()}
     wrapper = os.environ.get(COMMAND_WRAPPER_ENV)
+    commit = _git(ROOT, 'rev-parse', 'HEAD')
     return {
         'tool': 'ds', 'name': 'VCO Design Studio', 'version': version(),
-        'commit': _git(ROOT, 'rev-parse', 'HEAD'), 'contract': CONTRACT, 'contract_revision': 'v1.5',
+        'commit': commit,
+        'dirty': bool(_git(ROOT, 'status', '--porcelain', '--untracked-files=no')) if commit else None,
+        'contract': CONTRACT, 'contract_revision': 'v1.5',
         'commands': commands,
         'pages': list(GUI_PAGES),
         # kind sim: started by the console or the user only; schematic: a native Virtuoso export, not a simulation
@@ -701,13 +757,17 @@ def describe():
         'capabilities': {'packaged_graph': 'ds.packaged.v1', 'cdl_hierarchy': ['flat', 'split'],
                          'flux_handoff': 'ds.flux_handoff.v1', 'active_cells': 'ds.active_cells.v1',
                          'status_file': [k for k, v in COMMANDS.items() if v.get('status')]},
-        'exit_codes': {'0': 'done', '1': 'failed (including a failed measurement)',
-                       '2': 'invalid input or missing dependency', '3': 'cancelled', '4': 'solver timeout',
-                       '130': 'interrupted from the keyboard'},
+        'exit_codes': {'0': 'done', '1': 'failed (including a failed measurement and a solver timeout)',
+                       '2': 'invalid input or missing dependency', '3': 'cancelled (SIGTERM, control/cancel, Ctrl-C)'},
+        'resources': sorted({r for v in COMMANDS.values() for r in v['resources']}),
         'status': {'schema': STATUS_SCHEMA, 'file': '<output>/status.json', 'heartbeat_s': 5,
                    'cancel': ['SIGTERM to pgid', '<output>/control/cancel']},
         'command_wrapper': {'option': '--command-wrapper', 'env': COMMAND_WRAPPER_ENV,
                             'site_fallback': 'sim_lock_command', 'wraps': ['virtuoso', 'spectre'],
+                            'placeholders': ['{resource}', '{library}'],
+                            'resources': {'virtuoso': 'batch Virtuoso / OCEAN / si (native export workers, CDF probe, '
+                                                      'discovery, work library, TB export)',
+                                          'spectre': 'Spectre runs'},
                             'active': 'option or env' if wrapper is not None else
                                       ('site' if site.load().get('sim_lock_command') else None)},
         'profile_schema': PROFILE_SCHEMA,
@@ -759,8 +819,11 @@ def cli_to_layout(args):
     if not args.no_launch:
         try:
             record = launch_rcopt(path, args.page)
-        except NotConfigured as exc:
-            out['warnings'].append(str(exc))
+        except (NotConfigured, OSError) as exc:
+            # the profile is written; RCopt could not be started -> exit 2 (missing dependency), the reason named
+            out.update(status='written_not_launched', exit_code=2,
+                       error='Layout RCopt could not be started: %s (the profile is written: %s; rerun with --no-launch '
+                             'to only write it)' % (exc, path))
         else:
             record.pop('process', None)
             out.update(status='launched', launch=record)
@@ -774,4 +837,7 @@ def cli_register(sub):
 
 
 def cli_dispatch(args):
-    return (cli_to_layout(args), 0) if args.command == 'to-layout' else None
+    if args.command != 'to-layout':
+        return None
+    out = cli_to_layout(args)
+    return out, out.pop('exit_code', 0)

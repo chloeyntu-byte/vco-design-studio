@@ -196,6 +196,11 @@ def analyse(psf, result_path, run_dir, focus):
     if not psf.is_file() and Path(str(psf) + '.gz').is_file():
         psf = Path(str(psf) + '.gz')
     if not psf.is_file():
+        rec = res.get('evidence_purged')
+        if isinstance(rec, dict) and rec.get('purged'):
+            return {'source': str(result_path or psf), 'skipped': 'hbnoise psf purged after extraction (%s): re-run this point with '
+                    'keep_psf (VCO_KEEP_PSF=1 or simulation.keep_psf) to decompose it; stored 1 MHz contributors are in '
+                    'result.json noise_contributors_1m' % rec.get('at'), 'stored_contributors_1m': res.get('noise_contributors_1m')}
         return {'source': str(result_path or psf), 'skipped': 'no hbnoise PSF at %s' % psf}
     data = parse_psf(psf)
     if not data['points']:
@@ -207,7 +212,7 @@ def analyse(psf, result_path, run_dir, focus):
     out = {'source': str(result_path or psf), 'psf': str(psf), 'f0_hz': f0, 'power_mw': m.get('power_mw'),
            'amp_diff_peak_v': amp, 'controls': res.get('registers') and {k: v.get('value') for k, v in res['registers'].items()},
            'warnings': res.get('warnings', []), 'role_source': 'netlist' if net else 'names-only',
-           'balance': balance(run_dir, *data['outputs']) if run_dir else None, 'offsets': {}}
+           'balance': (balance(run_dir, *data['outputs']) if run_dir else None) or res.get('balance_1f'), 'offsets': {}}
     skipped = set()
     for pt in data['points']:
         o2 = pt['scalar'].get('out', float('nan')) ** 2

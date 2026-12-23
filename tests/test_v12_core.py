@@ -118,7 +118,7 @@ class RunnerTests(unittest.TestCase):
 
 
 class SimulateExitCodeTests(unittest.TestCase):
-    """simulate with a stub solver: failure -> exit 3, timeout -> exit 4."""
+    """simulate with a stub solver: failure and timeout -> exit 1 (contract v1.5)."""
 
     @classmethod
     def setUpClass(cls):
@@ -139,9 +139,9 @@ class SimulateExitCodeTests(unittest.TestCase):
         d = json.loads(out)
         self.assertEqual(d['failure_class'], 'solver_error')
 
-    def test_timeout_exit_4(self):
+    def test_timeout_exits_1(self):          # contract v1.5: a timeout is a failure (failure_class says which)
         code, out, _ = run_cli('simulate', str(self.tmp / 'gen'), '--output', str(self.tmp / 'r2'), '--timeout', '1', env={'VCO_SPECTRE': str(self.tmp / 'slow.sh'), 'VCO_CADENCE_ENV': '/nonexistent'})
-        self.assertEqual(code, 4)
+        self.assertEqual(code, 1)
         self.assertEqual(json.loads(out)['failure_class'], 'timeout')
 
     def test_sigterm_exit_3_cancelled_and_no_orphan(self):
@@ -155,7 +155,7 @@ class SimulateExitCodeTests(unittest.TestCase):
         receipt = json.loads((self.tmp / 'r3' / 'receipt.json').read_text())
         p.send_signal(signal.SIGTERM)
         p.wait(timeout=20)
-        self.assertEqual(p.returncode, 3)          # contract v1.5: SIGTERM cancels (Ctrl-C stays 130)
+        self.assertEqual(p.returncode, 3)          # contract v1.5: SIGTERM cancels (so does Ctrl-C)
         time.sleep(0.3)
         with self.assertRaises(ProcessLookupError):
             os.killpg(receipt['pid'], 0)

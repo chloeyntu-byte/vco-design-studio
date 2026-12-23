@@ -13,7 +13,7 @@ the independent Active contacts to the tank. The top level instantiates and conn
 Pass `--interface` with a [vco.interface.v1](INTERFACE_V1.md) file from the external layout tool. Both bare
 `--hierarchy split` and `--hierarchy split --no-layout` can prepare a logical split. The latter ignores
 a neighboring interface file. Provide `--snp` for the Passive n-port and --segmented-fit for its
-segmented model. --decap-from accepts a DECAP or layout receipt with matching identity. --flux-interface cross-checks
+segmented model. --decap-from accepts the layout interface (vco.interface.v1), a DECAP or a layout receipt with matching identity. --flux-interface cross-checks
 the Active interface used for EM. --magnet-views selects the magnet electrical model configurations.
 
 Use native netlist-post with a verified split receipt and an interface carrying the extracted Active deck and frozen

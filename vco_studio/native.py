@@ -10,10 +10,11 @@ import re
 import shutil
 import subprocess
 import tempfile
-from . import bank_device, cdfprobe, cellguard, pdkparams, symcheck
+from . import bank_device, cdfprobe, cellguard, pdkparams, receiptio, symcheck
 from .common import si_text
 from .vendored import cdslib
-from .pdk import NativeWorkerError, ROOT, sq, run_skill, load_profile, inspect_masters, workspace_mapping
+from .pdk import NativeWorkerError, ROOT, sq, load_profile, inspect_masters, workspace_mapping
+from . import pdk as _pdk
 
 IDEAL = {
  'short':{'cell':'iprobe','model':'iprobe','terminals':{'p':'PLUS','n':'MINUS'},'parameter_map':{}},
@@ -24,6 +25,14 @@ IDEAL = {
  'vsource':{'cell':'vsource','model':'vsource','terminals':{'p':'PLUS','n':'MINUS'},'parameter_map':{'dc':'vdc','type':'srcType'}},
  'isource':{'cell':'isource','model':'isource','terminals':{'p':'PLUS','n':'MINUS'},'parameter_map':{'dc':'idc','type':'srcType'}},
 }
+
+
+def run_skill(workspace, body, folder, profile=None, **options):
+    """``pdk.run_skill`` of the native workers (build, config, geometry, netlist, AUCDL): the Virtuoso child runs under
+    the command wrapper of resource ``virtuoso`` (contract v1.5 item 4: --command-wrapper / VCO_COMMAND_WRAPPER, else
+    the site sim_lock_command; an empty wrapper means no prefix); inside a block that already holds it, directly."""
+    options.setdefault('lock', _pdk.site_lock())
+    return _pdk.run_skill(workspace, body, folder, profile, **options)
 
 
 def _derived_props(inst, b):
@@ -377,9 +386,9 @@ def export(graph, binding, target, output_dir, execute=False, cancel_event=None,
     except BaseException as exc:
         receipt['status']='failed';receipt['error']=str(exc);receipt['rollback']=guard.rollback()
         _rollback_warnings(receipt)
-        (folder/'native-receipt.json').write_text(json.dumps(receipt,indent=2))
+        receiptio.dump(folder/'native-receipt.json',receipt)
         raise
-    (folder/'native-receipt.json').write_text(json.dumps(receipt,indent=2))
+    receiptio.dump(folder/'native-receipt.json',receipt)
     return receipt
 
 
@@ -581,7 +590,7 @@ def prepare_workspace(receipt, profile=None, output_dir=None, workspace=None, li
     import shlex
     receipt_file=Path(receipt).resolve() if isinstance(receipt,(str,Path)) else None
     if receipt_file:
-        receipt=json.loads(receipt_file.read_text())
+        receipt=receiptio.load(receipt_file)
     target=receipt['target']
     if receipt.get('status')!='verified':
         raise ValueError('Only a verified native receipt can produce a GUI entry')
@@ -632,7 +641,8 @@ def main(argv=None):
     commands=parser.add_subparsers(dest='command',required=True)
     c=commands.add_parser('export');c.add_argument('generated');c.add_argument('--library',help='target library (default: the project work library, launch worklib set)');c.add_argument('--cell',required=True);c.add_argument('--workspace');c.add_argument('--output',required=True);c.add_argument('--profile');c.add_argument('--execute',action='store_true')
     c.add_argument('--decap-from', '--layout-receipt', dest='decap_from',
-                   help='Layout receipt for the DECAP and Flux geometry, or a standalone DECAP receipt')
+                   help='Layout receipt for the DECAP and Flux geometry: the layout tool\'s interface.json '
+                        '(vco.interface.v1; also used as --interface when that is not given) or a standalone DECAP receipt')
     c.add_argument('--hierarchy', choices=('flat', 'split'), help='Override generated design packaging')
     c.add_argument('--interface', help='Layout-gen interface.json for split export')
     c.add_argument('--flux-interface', help='Flux interface to cross-check the delivered Active section')
@@ -662,13 +672,13 @@ def main(argv=None):
         wl=worklib.from_project(json.loads(project_file.read_text()) if project_file.is_file() else {})
         library=args.library or (wl or {}).get('library')
         if not library:
-            parser.error('no target library: give --library, or set the project work library (launch worklib set)')
+            raise ValueError('no target library: give --library, or set the project work library (launch worklib set)')
         into_wl=bool(wl) and library==wl['library']
         target={'library':library,'cell':args.cell,'workspace':args.workspace or (wl['workspace'] if into_wl else None) or workspace_of(binding)}
         if into_wl and Path(target['workspace']).resolve()==Path(wl['workspace']).resolve():
             target['work_library']=True
         if not target['workspace']:
-            parser.error('no workspace: give --workspace (or set site pdk_workspaces.<pdk>)')
+            raise ValueError('no workspace: give --workspace (or set site pdk_workspaces.<pdk>)')
         if args.profile:target['profile']=args.profile
         if args.overwrite:target['overwrite']=True
         from .toolstatus import Run
@@ -684,10 +694,8 @@ def main(argv=None):
             receipt=Path(args.output)/'native-receipt.json'
             run.output(receipt=receipt if receipt.is_file() else None)
     elif args.command == 'netlist-post':
-        try:
-            result = netlist_post(args.receipt, args.interface, args.output, dry_run=args.dry_run)
-        except ValueError as exc:
-            parser.error(str(exc))
+        # an invalid input raises ValueError: `launch native` prints the JSON error of every command, exit 2
+        result = netlist_post(args.receipt, args.interface, args.output, dry_run=args.dry_run)
     else:
         result=prepare_workspace(args.receipt,args.profile,args.output,args.workspace,args.library_path)
     print(json.dumps(result,indent=2,ensure_ascii=False))
@@ -1369,10 +1377,12 @@ def _export_aucdl(folder, workspace, binding, packaged, names, target, profile, 
                'pinMAP': "'nil", 'checkLDD': "'nil", 'connects': '""', 'setEQUIV': '""', 'incFILE': '""'}
     (folder / 'si.env').write_text(''.join('%s = %s\n' % item for item in options.items()))
     si = Path(profile.get('si') or Path(profile['virtuoso']).with_name('si'))
-    env = dict(os.environ, CDS_Netlisting_Mode='Analog', CDS_LOAD_ENV='CWD', LC_ALL='C')
+    env = _pdk.child_display(dict(os.environ, CDS_Netlisting_Mode='Analog', CDS_LOAD_ENV='CWD', LC_ALL='C'))
     argv = [str(si), '-batch', '-command', 'netlist']
-    run = run_bounded(wrap_env(argv, profile.get('environment_script')), folder, 600,
-                      folder / 'stdout.log', cancel_event=cancel_event, env=env)
+    from .runner import held_lock
+    lock = None if held_lock() else _pdk.site_lock()        # contract v1.5: si runs under the virtuoso wrapper
+    run = run_bounded(list(lock or []) + wrap_env(argv, profile.get('environment_script')), folder,
+                      600 + (7200 if lock else 0), folder / 'stdout.log', cancel_event=cancel_event, env=env)
     if run['exit_code'] or not netlist.is_file():
         raise RuntimeError('Native auCdl netlisting failed: ' + str(folder / 'stdout.log'))
     boxes = [b['cell'] for b in source['black_boxes']]
@@ -1801,7 +1811,7 @@ def export_layout(prep, target, output_dir, execute=False, cancel_event=None, co
         if folder != output:
             write_json(root_request, json.loads((folder / 'native-request.json').read_text()))
             if execute:
-                write_json(output / 'native-receipt.json', receipt)
+                receiptio.dump(output / 'native-receipt.json', receipt)
         return receipt
 
 
@@ -2069,10 +2079,42 @@ def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
         receipt['error'] = str(exc)
         receipt['rollback'] = guard.rollback()
         _rollback_warnings(receipt)
-        (folder / 'native-receipt.json').write_text(json.dumps(receipt, indent=2))
+        receiptio.dump(folder / 'native-receipt.json', receipt)
         raise
-    (folder / 'native-receipt.json').write_text(json.dumps(receipt, indent=2))
+    receiptio.dump(folder / 'native-receipt.json', receipt)
     return receipt
+
+
+def _post_interface_changes(new, old, touchstone=False):
+    """([refusals], [warnings]) of the interface netlist-post reads against the one the export froze. The layout
+    identity of a section is its ``geometry_hash`` (with its connection points); only an interface without one falls
+    back to the section ``hash``. Anything else that changed (keepouts' provisional flag, clearance text, revisions,
+    a later Flux delivery of the Passive) is a warning. The Passive ports must be the same; their order matters only
+    for a frozen Touchstone model (else a warning)."""
+    changed, notes = [], []
+    if new['top'] != old['top']:
+        changed.append('top')
+    for key in ('active', 'top_assembly'):
+        a, b = new.get(key) or {}, old.get(key) or {}
+        if a.get('geometry_hash') and b.get('geometry_hash'):
+            if a['geometry_hash'] != b['geometry_hash']:
+                changed.append('%s geometry_hash' % key)
+            elif a.get('connection_points') != b.get('connection_points'):
+                changed.append('%s connection points' % key)
+            elif a.get('hash') != b.get('hash'):
+                notes.append('the interface %s section changed outside its geometry (%s); geometry_hash unchanged'
+                             % (key, ', '.join(sorted(k for k in set(a) | set(b)
+                                                      if a.get(k) != b.get(k) and k != 'hash'))))
+        elif a.get('hash') != b.get('hash'):
+            changed.append('%s hash' % key)
+    ports, frozen = list((new.get('passive') or {}).get('port_order') or []), list((old.get('passive') or {}).get('port_order') or [])
+    if sorted(ports) != sorted(frozen):
+        changed.append('Passive ports')
+    elif ports != frozen:
+        (changed if touchstone else notes).append('Passive port order' + (' (the frozen Touchstone model uses the '
+                                                                           'exported order)' if touchstone else
+                                                                           ' changed (same ports)'))
+    return changed, notes
 
 
 def netlist_post(receipt_file, interface_file, output, *, dry_run=False):
@@ -2082,7 +2124,7 @@ def netlist_post(receipt_file, interface_file, output, *, dry_run=False):
     from .split_schematic import passive_open_ports, post_status, validate_active_identity, verify_frozen_touchstone
 
     receipt_file, interface_file = Path(receipt_file).resolve(), Path(interface_file).resolve()
-    receipt = read_json(receipt_file)
+    receipt = receiptio.load(receipt_file)
     if receipt.get('status') != 'verified' or receipt.get('hierarchy_mode') != 'split':
         raise ValueError('config_post needs a verified split native export')
     if not receipt.get('interface'):
@@ -2094,11 +2136,10 @@ def netlist_post(receipt_file, interface_file, output, *, dry_run=False):
     post = receipt['post']
     if post['snp']:
         verify_frozen_touchstone(interface, post['snp'], post.get('touchstone_identity'))
-    if (interface['top'] != old['top']
-            or interface['active']['hash'] != old['active']['hash']
-            or interface['top_assembly']['hash'] != old['top_assembly']['hash']
-            or interface['passive']['port_order'] != old['passive']['port_order']):
-        raise ValueError('config_post interface geometry or ports changed. Regenerate native views.')
+    changed, notes = _post_interface_changes(interface, old, touchstone=bool(post['snp']))
+    if changed:
+        raise ValueError('config_post interface geometry or ports changed (%s). Regenerate native views.'
+                         % '; '.join(changed))
     reduction = None
     if post['snp'] and not post.get('reduction'):
         raise ValueError('config_post has no frozen Passive reduction receipt. Regenerate native views.')
@@ -2114,7 +2155,7 @@ def netlist_post(receipt_file, interface_file, output, *, dry_run=False):
     active = libpath / receipt['hierarchy']['ACTIVE'] / 'av_extracted'
     attached = post_status(interface, interface_file.parent, snp=post['snp'] or None,
                            av_extracted=(active / 'master.tag').is_file(), em=em)
-    cross = {'em_status': em['em_status'], 'warnings': list(em['warnings'])}
+    cross = {'em_status': em['em_status'], 'warnings': list(em['warnings']) + notes}
     if reduction:
         cross['warnings'] += [w for w in identity.get('warnings', ()) if w not in cross['warnings']]
     if attached['status'] == 'blocked':
@@ -2189,6 +2230,45 @@ def _passive_selection(project):
     return rec, specs
 
 
+# canonical parameters whose value changes the drawn layout (device geometry, counts, capacitor / resistor geometry)
+LAYOUT_PARAMETERS = frozenset({'l', 'w', 'nf', 'm', 'nfin', 'nx', 'ny', 'nh', 'nv', 'c', 's', 'r', 'parallel',
+                               'segments', 'mf', 'lr', 'wr', 'nr', 'fingers', 'multi', 'nfinger', 'area', 'length',
+                               'width', 'spacing'})
+
+
+def preflight_changes(before, after):
+    """([layout-relevant changes], [other changes]) between the generated graph and the one the CDF preflight
+    regenerated: 'cell/instance.parameter old -> new'. A changed master / model, an added or removed instance or a
+    LAYOUT_PARAMETERS value changes the layout; any other parameter (a statistics or model switch) does not."""
+    def index(g):
+        return {(c['name'], i['name']): i for c in [g, *g.get('subcircuits', [])] for i in c['instances']}
+    a, b = index(before), index(after)
+    layout, other = [], []
+    for key in sorted(set(a) ^ set(b)):
+        layout.append('%s/%s %s' % (key[0], key[1], 'removed' if key in a else 'added'))
+    for key in sorted(set(a) & set(b)):
+        x, y = a[key], b[key]
+        for field in ('master', 'model', 'model_override', 'binding_role', 'role'):
+            if x.get(field) != y.get(field):
+                layout.append('%s/%s.%s %s -> %s' % (key[0], key[1], field, x.get(field), y.get(field)))
+        px, py = x.get('parameters') or {}, y.get('parameters') or {}
+        for name in sorted(set(px) | set(py)):
+            if px.get(name) != py.get(name):
+                (layout if name in LAYOUT_PARAMETERS else other).append(
+                    '%s/%s.%s %s -> %s' % (key[0], key[1], name, px.get(name), py.get(name)))
+    return layout, other
+
+
+def _preflight_reason(layout_changes):
+    if not layout_changes:
+        return ''
+    shown = layout_changes[:12]
+    return ('; the CDF preflight changed layout parameters (%s%s), so the layout must be redrawn from the resolved '
+            'design (or export with --no-cdf-preflight)' % ('; '.join(shown),
+                                                            ' and %d more' % (len(layout_changes) - 12)
+                                                            if len(layout_changes) > 12 else ''))
+
+
 def export_generated(generated, target, output_dir, execute=False, cancel_event=None, flat=False, decap_from=None,
                      hierarchy=None, interface=None, snp=None, segmented_fit=None, flux_interface=None,
                      magnet_views=None, no_layout=False, confirm=None, no_cdf_preflight=False):
@@ -2206,6 +2286,8 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
     binding = json.loads((generated / 'binding.json').read_text())
     project = json.loads((generated / 'project.json').read_text())
     adjusted = None
+    source_hashes = set()           # graph hashes of the design as generated, accepted when the preflight changed no layout
+    layout_changes = []
     preflight_notes = []
     preflight_info = []
     cross_warnings = []             # cross-tool rules (principle 3): warnings in the receipt, never a refusal
@@ -2228,7 +2310,7 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
                                                               cancel_event=cancel_event, warnings=preflight_notes,
                                                               notes=preflight_info)
             except (ValueError, OSError, RuntimeError) as error:
-                write_json(out / 'native-receipt.json', {'status': 'failed', 'stage': 'array CDF preflight',
+                receiptio.dump(out / 'native-receipt.json', {'status': 'failed', 'stage': 'array CDF preflight',
                                                         'error': str(error), 'escape': '--no-cdf-preflight'})
                 if error.args and isinstance(error.args[0], str):
                     error.args = (error.args[0] + ' (the CDF preflight could not run; --no-cdf-preflight exports '
@@ -2239,8 +2321,18 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
                 adjusted = out / ('resolved-design-' + uuid4().hex[:8])
                 generate(resolved, adjusted)
                 generated = adjusted
+                source_graph, source_binding = graph, binding
                 graph = json.loads((generated / 'graph.json').read_text())
                 project = json.loads((generated / 'project.json').read_text())
+                layout_changes, other_changes = preflight_changes(source_graph, graph)
+                if not layout_changes:
+                    # only values that do not change the layout (a statistics / model switch, ...): an interface or
+                    # layout receipt made from the design as generated still belongs to it
+                    source_hashes = graph_hashes(source_graph, source_binding)
+                    if other_changes:
+                        preflight_info.append('CDF preflight adopted PDK values that do not change the layout (%s); '
+                                              'a layout interface of the generated design is accepted'
+                                              % ', '.join(other_changes))
             binding = resolved['binding']
             if binding.get('cdf_limits'):
                 write_json(out / 'resolved-binding.json', binding)
@@ -2285,9 +2377,11 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
         design = report.get('design') or {}
         if design and (
             (design.get('family'), design.get('variant')) != (fam, var)
-            or (design.get('graph_hash') is not None and design['graph_hash'] not in graph_hashes(graph, binding))
+            or (design.get('graph_hash') is not None
+                and design['graph_hash'] not in graph_hashes(graph, binding) | source_hashes)
         ):
-            raise ValueError('Layout receipt belongs to a different generated design')
+            raise ValueError('Layout receipt belongs to a different generated design'
+                             + _preflight_reason(layout_changes))
         decap = read_decap(source)
         if mode == 'split' and not no_layout:
             if interface is None and (source or {}).get('schema') == 'vco.interface.v1':
@@ -2307,7 +2401,13 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
         if interface is not None:
             if mode != 'split':
                 raise ValueError('The schematic interface requires hierarchy split')
-            em = split_schematic.validate_interface(interface, graph, target['cell'], binding=binding)
+            try:
+                em = split_schematic.validate_interface(interface, graph, target['cell'], binding=binding,
+                                                        accept=source_hashes)
+            except ValueError as error:
+                if 'graph_hash' in str(error) and layout_changes:
+                    raise ValueError(str(error) + _preflight_reason(layout_changes)) from error
+                raise
         logical_split = mode == 'split' and interface is None
         requests = {}
         geometry_source = 'Ideal magnetic graph'
@@ -2398,8 +2498,7 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
     receipt_file = Path(output_dir) / 'native-receipt.json'
     if isinstance(res, dict) and (adjusted is not None or preflight_notes or preflight_info
                                   or (res.get('mco_variables') and res.get('status') == 'verified')):
-        from .common import write_json
-        write_json(receipt_file, res)
+        receiptio.dump(receipt_file, res)
     return res
 
 

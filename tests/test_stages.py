@@ -298,7 +298,9 @@ Path('spectre.log').write_text('Offline PSF replay stub; no circuit was solved.\
         for name, digest in data['files'].items():
             self.assertEqual(sha256(dest / name), digest)
         self.assertTrue((dest / 'freeze.json').is_file())
-        raw = Path(freeze['adopted_results'][0]).parent / 'psf/hb.fd.pss_hb'
+        # the psf of a measured point is purged after extraction (tests/test_disk_slim.py covers the psf hashes of kept runs);
+        # the log stays and is hashed evidence too
+        raw = Path(freeze['adopted_results'][0]).parent / 'spectre.log'
         raw.write_bytes(raw.read_bytes() + b'\n// tampered\n')
         with self.assertRaisesRegex(ValueError, 'Raw evidence hash changed'):
             stages.deliver(self.task, output=self.root / 'bad-delivery')

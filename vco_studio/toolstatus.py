@@ -56,7 +56,7 @@ class Run:
                     'heartbeat': now, 'progress': 0.0, 'message': message,
                     'stages': [{'id': sid, 'label': label, 'kind': kind, 'state': 'pending'}
                                for sid, label, kind in stages],
-                    'outputs': {}, 'error': None,
+                    'outputs': {}, 'error': None, 'exit_code': None,
                     'cancel': {'signal': 'SIGTERM', 'file': str(self.cancel_path)}}
 
     # ------------------------------------------------------------------ writing
@@ -89,12 +89,15 @@ class Run:
 
     def output(self, **paths):
         with self._lock:
-            self.doc['outputs'].update({k: str(v) for k, v in paths.items() if v is not None})
+            # absolute paths: a caller in another directory reads them as written
+            self.doc['outputs'].update({k: str(Path(v).resolve()) for k, v in paths.items() if v is not None})
         self.write()
 
-    def finish(self, state, error=None, message=None):
-        """Set the final state (done, failed, cancelled) the block ends with."""
+    def finish(self, state, error=None, message=None, exit_code=None):
+        """Set the final state (done, failed, cancelled) the block ends with (``exit_code``: the process exit code,
+        default 0 / 1 / 3 by state)."""
         self._final = (state, error, message)
+        self._final_code = exit_code
 
     # ------------------------------------------------------------------ heartbeat / cancel
     def _beat(self):
@@ -128,16 +131,23 @@ class Run:
             signal.signal(signal.SIGTERM, self._handler)
         if self._thread is not None:
             self._thread.join(timeout=2 * self.poll_s)
+        code = None
         if exc is not None:
             state = 'cancelled' if cancelled(exc) else 'failed'
             error = None if state == 'cancelled' else ('%s: %s' % (type(exc).__name__, exc))
             message = 'Cancelled' if state == 'cancelled' else self.doc.get('message')
+            # the exit code the CLI returns for it (contract v1.5): invalid input 2, other failures 1, cancelled 3
+            code = 3 if state == 'cancelled' else (
+                2 if isinstance(exc, (ValueError, FileExistsError, FileNotFoundError, KeyError)) else 1)
         elif self._final:
             state, error, message = self._final
+            code = getattr(self, '_final_code', None)
         else:
             state, error, message = 'done', None, None
+        if code is None:
+            code = {'done': 0, 'cancelled': 3}.get(state, 1)
         with self._lock:
-            self.doc.update(state=state, error=error, heartbeat=_now())
+            self.doc.update(state=state, error=error, heartbeat=_now(), exit_code=code)
             if message is not None:
                 self.doc['message'] = message
             for row in self.doc['stages']:

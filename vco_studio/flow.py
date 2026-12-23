@@ -541,11 +541,15 @@ def _verify_result(file,physical,circuit_hash,hash_cache=None):
     evidence=r.get('evidence',{})
     required={'circuit.scs','tb.scs','spectre.log','psf/hb.fd.pss_hb','psf/hbnoise.pm.pnoise_hbnoise'}
     if not required.issubset(evidence):raise ValueError('Missing raw HB/PN evidence hashes')
+    from .simulator import parse_result,psf_purged
     for name,expected in evidence.items():
         path=(run/name).resolve()
-        if not path.is_relative_to(run) or checked_hash(path)!=expected:raise ValueError('Raw evidence hash changed: '+name)
-    from .simulator import parse_result
-    measured=parse_result(run,project)
+        if not path.is_relative_to(run):raise ValueError('Raw evidence hash changed: '+name)
+        if not path.exists() and psf_purged(r,name):continue   # psf deleted after extraction: the recorded hash stands, the file is not evidence of its own
+        if checked_hash(path)!=expected:raise ValueError('Raw evidence hash changed: '+name)
+    if all(psf_purged(r,n) and not (run/n).exists() for n in ('psf/hb.fd.pss_hb','psf/hbnoise.pm.pnoise_hbnoise')):
+        measured={'metrics':r.get('metrics',{})}   # metrics were parsed from the psf before it was purged; nothing left to re-read
+    else:measured=parse_result(run,project)
     for key,value in measured['metrics'].items():
         recorded=r.get('metrics',{}).get(key)
         if not isinstance(recorded,(int,float)) or not math.isfinite(recorded) or not math.isclose(recorded,value,rel_tol=1e-10,abs_tol=1e-10):

@@ -616,6 +616,7 @@ def pdk_adoptions(graph, binding, results, notes=None):
     Messages: a changed scaling value (first / second parameter of an array split) and a failing callback are
     warnings; a non-scaling parameter the PDK sets (and a derived total it reports) is adopted silently, its line
     goes to ``notes`` (a list; INFO in the Studio log) when given, else to the warnings (older callers)."""
+    from .array_scaling import PARAMETERS
     adoptions, warnings = {}, []
     info_lines = warnings if notes is None else notes
     for cell, inst, info in pdk_instances(graph):
@@ -630,6 +631,8 @@ def pdk_adoptions(graph, binding, results, notes=None):
         label = '%s (%s/%s)' % (path, req.library, req.cell)
         # the parameters the split chose (first and second); every other field is fixed by the PDK when it changes
         scaling = scaling_names(info, inst['role'], row['parameters'], {actual_name(device, 'l')} - {None})
+        explicit = {info.get('param'), (info.get('second') or {}).get('param')} - {None}
+        sizing = set(PARAMETERS.get(info.get('slot'), ()))
         fields = {}
         if row['callback_errors']:
             warnings.append('%s: PDK callback failed (%s); the build continues with the values the CDF kept'
@@ -646,17 +649,20 @@ def pdk_adoptions(graph, binding, results, notes=None):
             if equal(pair['requested'], pair['actual']) or snapped(binding, device, name, pair):
                 continue
             canonical = _canonical_of(device, inst, name)
+            # without an explicit split only a sizing parameter of the slot scales a bit: a statistics or model switch
+            # the PDK sets (mismatchflag, sigma, ...) is a non-scaling value, adopted silently
+            is_scaling = name in scaling and (name in explicit or canonical in sizing)
             actual = pdkparams._number(pair['actual'])
             # an expression (a design variable) is never replaced by a number
             if (canonical is None or actual is None or name in derived or canonical in fields
                     or pdkparams._number(pair['requested']) is None
                     or pdkparams._number(inst['parameters'].get(canonical)) is None):
-                (warnings if name in scaling else info_lines).append(
+                (warnings if is_scaling else info_lines).append(
                     '%s: PDK changed %s from %s to %s (reported; not a sizing input)'
                     % (label, name, pair['requested'], pair['actual']))
                 continue
-            entry = {'cdf': name, 'requested': pair['requested'], 'actual': actual, 'scaling': name in scaling}
-            if name in scaling:
+            entry = {'cdf': name, 'requested': pair['requested'], 'actual': actual, 'scaling': is_scaling}
+            if is_scaling:
                 error = _weight_error(info, canonical, pair['requested'], actual)
                 entry['reason'] = 'scaling value changed by the PDK' + (
                     '; bit weight error %+.3g %%' % (100 * error) if error is not None else '')

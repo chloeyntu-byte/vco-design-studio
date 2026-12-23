@@ -18,6 +18,8 @@ if VENDOR not in sys.path:
 import vco_shared  # noqa: E402
 from vco_shared import vcoif  # noqa: E402,F401
 from vco_shared.edautil import cdslib  # noqa: E402,F401
+from vco_shared.edautil import command_wrapper  # noqa: E402,F401
+from vco_shared.edautil import fileio, gitid  # noqa: E402,F401
 
 PACKAGE = os.path.join(VENDOR, 'vco_shared')
 if os.path.dirname(os.path.abspath(vco_shared.__file__)) != PACKAGE:

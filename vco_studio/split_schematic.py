@@ -17,9 +17,10 @@ def supports_split(graph):
             and any(inst['role'] == 'ind' for inst in graph['instances']))
 
 
-def validate_interface(interface, graph, cell, *, binding=None):
+def validate_interface(interface, graph, cell, *, binding=None, accept=()):
     """Self-consistency of an external interface against this design (refused when it does not match). Returns
-    the EM record of ``em_check`` (cross-tool: warnings only)."""
+    the EM record of ``em_check`` (cross-tool: warnings only). ``accept``: further graph hashes that identify the
+    same layout (the design as generated, when a CDF preflight changed no layout parameter)."""
     interface_v1.validate_schematic_fields(interface)
     top = interface['top']
     if top['structure'] != '%s/%s' % (graph['family'], graph['variant']) or top['cell'] != cell:
@@ -29,7 +30,7 @@ def validate_interface(interface, graph, cell, *, binding=None):
             raise ValueError('Interface %s cell or instance does not follow the hierarchy contract' % key)
     em = validate_active_identity(interface)
     identity = interface.get('versions', {}).get('graph_hash')
-    if identity not in graph_hashes(graph, binding):
+    if identity not in graph_hashes(graph, binding) and identity not in set(accept or ()):
         raise ValueError('Interface graph_hash differs from the generated design')
     return em
 

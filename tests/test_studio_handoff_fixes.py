@@ -63,7 +63,7 @@ class LibraryLockTests(unittest.TestCase):
         lock = ['my-lock', 'run', 'lib:{library}', '--']
         with mock.patch.object(site, 'load', return_value={'sim_lock_command': lock, 'tools': {}}):
             runner.set_lock_library(None)
-            self.assertEqual(runner.site_lock(), lock)                       # nothing selected yet
+            self.assertEqual(runner.site_lock(), ['my-lock', 'run', 'lib:', '--'])   # none selected: empty (v1.5)
             runner.set_lock_library('WORK  · editable')                       # combobox text of a library
             self.assertEqual(runner.site_lock()[2], 'lib:WORK')
             from vco_studio import chain, pdk

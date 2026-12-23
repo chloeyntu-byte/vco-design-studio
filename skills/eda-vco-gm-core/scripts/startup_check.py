@@ -83,12 +83,21 @@ def block_rms(t, v, t0, t1):
     return math.sqrt(2 * acc / span) if span > 0 and acc > 0 else 0.0
 
 
+def _purged(run):
+    """True when result.json records that the run's raw psf was purged after extraction."""
+    try:
+        rec = json.loads((Path(run) / 'result.json').read_text()).get('evidence_purged')
+    except (OSError, ValueError):
+        return False
+    return isinstance(rec, dict) and bool(rec.get('purged'))
+
+
 def analyse(run, pos='OUTP', neg='OUTN', cycles_per_block=8, tol=0.005, q_loaded=None, min_amp=0.05, f0_ghz=None):
     run = Path(run)
     cands = [run / 'psf' / 'hb.tran.pss_hb.tran', run / 'psf' / 'hb.tran.pss_hb.tran.gz']
     src = next((c for c in cands if c.is_file()), None)
     if src is None:
-        raise FileNotFoundError('no psf/hb.tran.pss_hb.tran(.gz) in %s: set simulation.save_startup_waveform=true and re-run' % run)
+        raise FileNotFoundError('no psf/hb.tran.pss_hb.tran(.gz) in %s: set simulation.save_startup_waveform=true and re-run%s' % (run, ' (this run\'s psf was purged after extraction: re-run the point with save_startup_waveform=true, which also keeps the psf)' if _purged(run) else ''))
     res = {}
     if (run / 'result.json').is_file():
         res = json.loads((run / 'result.json').read_text())

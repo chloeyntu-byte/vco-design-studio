@@ -14,6 +14,7 @@ os.environ['VCO_USER_BINDINGS'] = str(HERE / 'fixtures' / 'no_user_bindings')   
 os.environ['VCO_PACKS_PATH'] = ''
 os.environ['VCO_PRIVATE_ROOT'] = ''       # no private overlay root (docs/OVERLAY.md)
 os.environ['VCO_FLUX_PATH'] = ''          # no Flux unless a test points at its fake Flux
+os.environ['VCO_HEADLESS_DISPLAY'] = 'none'   # fake Virtuoso children need no private X display
 
 RUN_TMP = tempfile.mkdtemp(prefix='vco-tests-')
 os.environ['VCO_USER_STATE'] = str(Path(RUN_TMP) / 'user-state')   # no remembered tool folders of the user

@@ -1000,7 +1000,11 @@ def onboard(out, workspace=None, base=None, roles=None, model_includes=None, pro
         if not sel:
             raise ValueError('onboard --workspace needs role selections: --roles roles.json '
                              '{"nmos": {"library": L, "cell": C}, ...} or --from a binding with library/cell per role')
-        discovered = P.discover(workspace, profile)
+        # an explicit command wrapper (contract v1.5) goes in front of each Virtuoso child; the site lock is left to
+        # the caller as before (docs: wrap a --workspace run with it)
+        from . import site
+        lock = P.site_lock() if site.load().get('command_wrapper') else None
+        discovered = P.discover(workspace, profile, lock=lock)
         libs = {x['name']: {c['name'] for c in x['cells']} for x in discovered['libraries']}
         bad = ['%s: %s/%s' % (r, s.get('library'), s.get('cell')) for r, s in sel.items()
                if s.get('cell') not in libs.get(s.get('library'), ())]
@@ -1009,7 +1013,7 @@ def onboard(out, workspace=None, base=None, roles=None, model_includes=None, pro
         incs = read_json(model_includes) if isinstance(model_includes, (str, Path)) else model_includes
         live = P.resolve_binding(workspace, sel, name=base_data.get('name') or 'binding',
                                  model_includes=incs if incs is not None else (base_data.get('model_includes') or None),
-                                 profile=profile)
+                                 profile=profile, lock=lock)
     merged, rows = merge(base_data, live) if live else (copy.deepcopy(base_data), [])
     if not merged:
         raise ValueError('nothing to onboard: give --workspace (live CDF) and/or --from (existing binding)')

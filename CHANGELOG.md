@@ -1,5 +1,47 @@
 # Changelog
 
+## Unreleased
+
+- Tool contract v1.5 alignment: `describe --json` reports `contract` `vco.tool.contract.v1.5` (`contract_revision`
+  kept), the installation's `dirty` state, and per command its lock `resources` (`spectre` / `virtuoso` / none) and
+  `eda`; the commands that run Spectre or Virtuoso (`simulate`, `bank_ac`, the `flow_*` measurements, `autosize`,
+  `verify`, `pdk_onboard`, `worklib_set`, `tb`, ...) are listed. Exit codes are 0/1/2/3 only: a solver timeout now exits 1
+  (was 4; `failure_class` says `timeout`) and Ctrl-C exits 3 like SIGTERM (was 130).
+- An explicitly configured Flux folder (`VCO_FLUX_PATH`, else site `tools.flux`) is the only one used: when it is not
+  a Flux folder, Flux is unavailable and the reason names the source and path (it no longer falls back silently to a
+  sibling copy). Automatic discovery runs only when nothing is configured.
+- Native export with the default CDF preflight accepts the layout interface of the design as generated when the
+  preflight changed no layout parameter: a statistics or model switch the PDK sets (`mismatchflag`, `sigma`, ...) is
+  a non-scaling value adopted silently, and the interface / layout receipt check also accepts the generated design's
+  graph hash. A changed layout parameter (W, L, nf, m, capacitor / resistor geometry, master) still refuses, naming
+  each change.
+- Contract v1.5 command hook: every Virtuoso child of native export (CDF probe, geometry, build, config, OCEAN
+  netlist and si/auCdl workers) runs under the command wrapper with `{resource}` = `virtuoso`; the Spectre runs that
+  take the wrapper get `spectre` (`simulate` and the other single solver commands stay locked by the caller,
+  `describe` `wrapped_by`); `pdk onboard` takes an explicit wrapper; `{library}` is the work library (empty when none). The wrapper is parsed with the vendored vco-shared
+  `edautil.command_wrapper`; an empty wrapper means no prefix.
+- Without DISPLAY the batch Virtuoso / OCEAN / si children get a private Xvnc (or Xvfb) display started by the
+  process and stopped at exit (OCEAN netlisting hung on Cadence's own display before); no X server program exits 2
+  before the run. `VCO_HEADLESS_DISPLAY=none` keeps the old behaviour.
+- Cancelling a native run (control/cancel, SIGTERM) stops the whole child tree, also a Virtuoso that left its process
+  group (SIGTERM, SIGKILL after 5 s); only the Studio's own children are signalled.
+- netlist-post compares the interface sections by `geometry_hash` (and connection points; the section `hash` only
+  for an interface without one) and the Passive ports: a later Flux delivery that only changes keepout flags,
+  clearance text or the port order (without a frozen Touchstone model) is a warning, not a refusal. Its input errors
+  print the JSON error of the other commands (exit 2), not an argparse usage.
+- `native-receipt.json` carries `producer` {tool, version, commit, dirty} and `relative_paths`. The Studio reads
+  receipts with relative paths; it still writes absolute ones (`relative_paths` empty) because other tools use the
+  paths as plain JSON. `status.json` writes absolute output paths and the process `exit_code`.
+- Docs: recommended tool order in docs/INTERFACE_V1.md; `project --set hierarchy=flat|split`; `--decap-from` takes
+  the layout interface.
+- `to-layout` without `--no-launch` exits 2 when Layout RCopt cannot be started (the profile is still written,
+  `status` `written_not_launched`, `error` says why); with `--no-launch` nothing changes.
+- Disk slimming: measured points drop their raw psf after extraction (`evidence_purged` in result.json, hashes kept;
+  `VCO_KEEP_PSF=1`, site `keep_psf` or `simulation.keep_psf` keeps it; top-20 noise contributors and the fundamental
+  balance are stored in result.json); `launch step prune` and an automatic prune after a successful deliver remove step
+  snapshots no rerun needs; the delivery package hard-links the Maestro run/results files and the duplicate tbgen
+  `response.json` is removed after `results.json` reads back.
+
 ## v1.3.8
 
 - Vendored vco-shared 0.1.1 (`_vendor/vco_shared`, README "Vendored libraries"; golden vectors not shipped,

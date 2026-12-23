@@ -87,6 +87,20 @@ def audit_convergence(row,hash_cache=None):
     except (ValueError,OSError,KeyError,TypeError,IndexError) as exc:
         return {'status':'unknown','audit_status':'invalid_claim','reason':str(exc),'claimed_comparison':claim.get('result_path') or claim.get('comparison_result')}
 
+def _purged_names(row,hashes):
+    """Evidence names the point's own result.json (bound by its recorded hash) declares purged; a missing file that is not
+    declared there stays a hash mismatch."""
+    from .site import resolve
+    from .simulator import psf_purged
+    file=row.get('result_path')
+    if not file or 'result.json' not in hashes:return set()
+    try:
+        file=resolve(file)
+        if sha256(file)!=hashes['result.json']:return set()
+        raw=read_json(file)
+    except (OSError,ValueError):return set()
+    return {n for n in hashes if psf_purged(raw,n)}
+
 def audit_point(row,hash_cache=None):
     """Verify source bytes and independently parsed Studio metrics where available."""
     from .site import resolve
@@ -94,8 +108,10 @@ def audit_point(row,hash_cache=None):
     if not run.is_dir():raise EvidenceUnavailable('source run directory not present on this host: '+str(run))
     hashes=source.get('hashes',{})
     if not hashes:raise ValueError('Missing source hashes')
+    purged=_purged_names(row,hashes)
     for name,digest in hashes.items():
         path=Path(name) if Path(name).is_absolute() else run/name
+        if not path.is_file() and name in purged:continue   # psf deleted after extraction and marked so in the hashed result.json
         if not path.is_file() or sha256(path)!=digest:raise ValueError('Source hash mismatch: '+str(path))
     file=row.get('result_path')
     if file:

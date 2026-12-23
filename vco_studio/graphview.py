@@ -1063,7 +1063,8 @@ def _exported_drawing(generated, graph):
     folder = generated / 'native'
     for name in ('native-receipt.json', 'native-request.json'):
         try:
-            receipt = json.loads((folder / name).read_text(encoding='utf-8'))
+            from . import receiptio
+            receipt = receiptio.load(folder / name)
             if receipt['status'] not in ('prepared', 'verified') or receipt['source_graph_hash'] != electrical_hash(graph):
                 continue
             drawing = Path(receipt['schematic_layout']).resolve()

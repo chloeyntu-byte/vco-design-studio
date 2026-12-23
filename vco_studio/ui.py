@@ -1333,7 +1333,8 @@ class StudioApp:
             except Exception as error:  # noqa: BLE001 - the generated files are already usable
                 log(str(error))
                 records = output / 'native' / 'native-receipt.json'
-                failed = json.loads(records.read_text()) if records.is_file() else {}
+                from . import receiptio
+                failed = receiptio.load(records) if records.is_file() else {}
                 return dict(result, native=failed, cancelled=cancel.is_set(),
                             native_error=str(error).splitlines()[0])
             if receipt.get('resolved_design'):

@@ -189,8 +189,9 @@ def _siblings(root):
 
 
 def discover(root=None):
-    """{'path', 'source', 'candidates': [{path, source, ok}], 'ambiguous': [...]} of the Flux folder; path None
-    when nothing was found. ``root``: the DS installation root (default this repository)."""
+    """{'path', 'source', 'candidates': [{path, source, ok}], 'ambiguous': [...], 'error'?} of the Flux folder; path
+    None when nothing was found (``error`` names the configured source and path when an explicit one is invalid).
+    ``root``: the DS installation root (default this repository)."""
     root = Path(root).resolve() if root else ROOT
     tried = []
     env = os.environ.get('VCO_FLUX_PATH')
@@ -203,6 +204,10 @@ def discover(root=None):
     site_value = _site_entry()
     if site_value:
         ordered.append((_abs(site_value), 'site tools.flux'))
+    # an explicitly configured folder ($VCO_FLUX_PATH, else site tools.flux) is the only one used: when it is not a
+    # Flux folder, Flux is unavailable (with the source and path named) -- never silently another copy. Automatic
+    # discovery only runs when nothing is configured; the other candidates are still listed for the UI.
+    explicit = ordered[0] if ordered else None
     ordered += [(root / 'flux', '<DS root>/flux'), (root.parent / 'flux', '<DS root>/../flux')]
     sib = _siblings(root)
     ordered += [(p, 'sibling folder') for p in sib]
@@ -210,10 +215,15 @@ def discover(root=None):
     for path, source in ordered:
         ok = is_flux(path)
         tried.append({'path': str(path), 'source': source, 'ok': ok})
-        if ok and found is None:
+        if ok and found is None and (explicit is None or (path, source) == explicit):
             found = (path, source)
     out = {'path': str(found[0]) if found else None, 'source': found[1] if found else None, 'candidates': tried,
            'ambiguous': []}
+    if explicit is not None and found is None:
+        out['source'] = explicit[1]
+        out['error'] = '%s points to %s, which is not a Flux folder (no other Flux copy is used when one is configured)' % (
+            explicit[1], explicit[0])
+        return out
     if found and found[1] == 'sibling folder' and len(sib) > 1:
         out['ambiguous'] = [str(p) for p in sib]
     return out
@@ -556,7 +566,7 @@ def library(path=None, refresh=False, technology=DEFAULT):
     DEFAULT = Flux's nominal stack as well. Raises FluxUnavailable when none is found."""
     found = discover() if path is None else {'path': str(path), 'source': 'explicit'}
     if not found.get('path'):
-        raise FluxUnavailable(NOT_FOUND)
+        raise FluxUnavailable(found.get('error') or NOT_FOUND)
     folder = Path(found['path'])
     rev, dirty, stamp = _stamp(folder)
     if technology == DEFAULT:
@@ -578,7 +588,8 @@ def status():
     """{'ok', 'message', 'discovery', 'provenance'?}: what the Studio shows (NOT_FOUND without Flux)."""
     found = discover()
     if not found.get('path'):
-        return {'schema': STATUS_SCHEMA, 'ok': False, 'message': NOT_FOUND + ' (the structure pack default magnets are kept)',
+        return {'schema': STATUS_SCHEMA, 'ok': False,
+                'message': (found.get('error') or NOT_FOUND) + ' (the structure pack default magnets are kept)',
                 'discovery': found}
     try:
         lib = library(found['path'])

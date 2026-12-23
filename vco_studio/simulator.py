@@ -41,6 +41,38 @@ def summary_line(result):
             parts.append('PN@%s %.1f dBc/Hz, FoM %.1f dB'%(label,m['pn_%d_dbc_hz'%ofs],m['fom_%d_db'%ofs]))
     return 'HB: '+'; '.join(parts)+' (FoM = -PN + 20log10(f0/offset) - 10log10(P/1 mW), positive)'
 
+NOISE_TOP_INSTANCES=20
+_PSF_NAME=re.compile(r'(?:^|/)psf/')
+
+def keep_psf(project=None):
+    """True when the raw psf of a measured point must stay on disk: $VCO_KEEP_PSF=1, site key keep_psf, the cell option
+    simulation.keep_psf, or a saved startup waveform (the startup_check script reads it)."""
+    if os.environ.get('VCO_KEEP_PSF')=='1':return True
+    sim=(project or {}).get('simulation') or {}
+    if sim.get('keep_psf') or sim.get('save_startup_waveform'):return True
+    from . import site
+    return bool(site.load().get('keep_psf'))
+
+def psf_purged(result,name=None):
+    """The result records that its raw psf files were deleted after extraction (hashes stay as recorded). With name: that
+    file is one of them."""
+    rec=(result or {}).get('evidence_purged')
+    if not isinstance(rec,dict) or rec.get('purged') is not True:return False
+    return True if name is None else name in (rec.get('files') or [])
+
+def purged_message(what='raw psf'):
+    return what+' was purged after extraction (evidence_purged in result.json); re-run the point with keep_psf (VCO_KEEP_PSF=1 or simulation.keep_psf) to read it'
+
+def mark_purged(result,dest):
+    """Record the psf evidence of a measured result as purged (hashes stay in result['evidence']); the caller writes
+    result.json and then calls remove_psf."""
+    names=sorted(n for n in result.get('evidence',{}) if _PSF_NAME.search(n))
+    if names:result['evidence_purged']={'purged':True,'at':datetime.datetime.now().isoformat(timespec='seconds'),'files':names}
+    return names
+
+def remove_psf(dest):
+    for d in (Path(dest)/'psf',Path(dest)/'pn-recheck'/'psf'):shutil.rmtree(d,ignore_errors=True)
+
 def parse_result(run_dir,project):
     run=Path(run_dir);fd=psf_values(run/'psf/hb.fd.pss_hb');dc=min(fd,key=lambda x:abs(x['freq']));fund=min((x for x in fd if x['freq']>0),key=lambda x:x['freq']);f=fund['freq'];amp=abs(fund['OUTP']-fund['OUTN'])
     p=project['parameters'];sources={'VDD_SRC:p':float(p['vdd'])}
@@ -68,12 +100,16 @@ def parse_result(run_dir,project):
     if re.search(r'CMI-\d+',log):warnings.append('Model warning: inspect iterative recovery and final device stress')
     if 'SPCRTRF-15310' in log:warnings.append('Transient steady state not detected; HB alone does not prove startup')
     out={'status':'measured','qualification':'periodic_sample_not_full_band','metrics':metrics,'supply_power_mw':powers,'registers':project['registers'],'warnings':warnings}
+    try:   # fundamental of each single-ended output (eda-vco-noise-isf pn_breakdown balance): kept in result.json for runs whose psf is purged
+        vp,vn=fund['OUTP'],fund['OUTN'];out['balance_1f']={'v1_pos':abs(vp),'v1_neg':abs(vn),'imbalance_pct':200*(abs(vp)-abs(vn))/(abs(vp)+abs(vn)),'cm1_v':abs(vp+vn)/2}
+    except (KeyError,ZeroDivisionError,TypeError):pass
     if not with_noise:
         return out
     try:
         from .noise import contributors
-        c=contributors(run/'psf/hbnoise.pm.pnoise_hbnoise',1e6,top=6)
-        out['noise_contributors_1m']={'classes':c['classes'],'groups':c['groups']}
+        c=contributors(run/'psf/hbnoise.pm.pnoise_hbnoise',1e6,top=NOISE_TOP_INSTANCES)
+        # classes and the top-6 groups as before; the top-20 device entries stay in result.json because the psf is purged
+        out['noise_contributors_1m']={'classes':c['classes'],'groups':c['groups'][:6],'top_instances':c['top_instances'],'offset_hz':c['offset_hz']}
     except Exception as exc:  # diagnostic only; never fails a measurement
         out['noise_contributors_1m']={'error':str(exc)[:200]}
     return out
@@ -162,7 +198,9 @@ def run(generated_dir,output_dir=None,timeout_s=180,solver=None,env_script=None,
     if edited:
         result['edited_inputs']=edited;result['qualified']=False
         result.setdefault('warnings',[]).append('generated input changed after manifest: '+', '.join(edited)+' (hand-edited design: not a qualified result)')
+    purge=result.get('status')=='measured' and not edited and not keep_psf(project) and bool(mark_purged(result,dest))
     write_json(dest/'result.json',result)
+    if purge:remove_psf(dest)   # everything later steps need is in result.json (metrics, contributors, balance_1f); failed points keep psf
     shutil.rmtree(dest/'tb.ahdlSimDB',ignore_errors=True)   # per-run AHDL compile cache: regenerable, not evidence
     shutil.rmtree(dest/'pn-recheck'/'tb.ahdlSimDB',ignore_errors=True)
     if log:log(result['status']+': '+str(dest/'result.json'))

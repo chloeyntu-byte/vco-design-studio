@@ -3,11 +3,10 @@
 Exit codes (tool contract v1.5, stable for agents and scripts):
   0   success
   1   failure: an operational error (JSON error on stderr), or the solver ran but the measurement failed
-      (status != measured, or any sweep point failed)
+      (status != measured, any sweep point failed, or the solver timed out)
   2   invalid request or missing dependency (bad arguments, spec, paths, state) -> JSON error on stderr
-  3   cancelled (SIGTERM to the process group, or the run's control/cancel file); children are stopped first
-  4   solver timeout
-  130 interrupted from the keyboard (Ctrl-C); solver process groups are terminated first
+  3   cancelled (SIGTERM to the process group, the run's control/cancel file, or Ctrl-C); children are stopped first
+No other exit code is used (a timeout is named by the result's failure_class, a Ctrl-C by the error's kind).
 
 --command-wrapper PREFIX (anywhere before a `--`; or the environment variable VCO_COMMAND_WRAPPER) runs the
 external Virtuoso and Spectre commands under PREFIX, a lock command line such as "my-lock run eda --", in place of
@@ -24,7 +23,9 @@ from pathlib import Path
 from .common import read_json, write_json, ROOT
 from .runner import SolverInterrupted
 
-EXIT_OK, EXIT_ERROR, EXIT_INVALID, EXIT_CANCELLED, EXIT_TIMEOUT, EXIT_INTERRUPTED = 0, 1, 2, 3, 4, 130
+EXIT_OK, EXIT_ERROR, EXIT_INVALID, EXIT_CANCELLED = 0, 1, 2, 3
+EXIT_TIMEOUT = EXIT_ERROR           # contract v1.5: a solver timeout is a failure
+EXIT_INTERRUPTED = EXIT_CANCELLED   # contract v1.5: Ctrl-C cancels like SIGTERM
 EXIT_MEASURE_FAILED = EXIT_ERROR      # contract v1.5: a failed measurement is a failure; 3 means cancelled
 COMMAND_WRAPPER_ENV = 'VCO_COMMAND_WRAPPER'
 
@@ -128,7 +129,7 @@ def build_parser():
     c.add_argument('--binding', help='binding JSON path, or a registered PDK id / alias (launch pdk list)')
     c.add_argument('--spec', help='spec JSON: inherit pdk/vdd/temp/center frequency/bits')
     c.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
-                   help='override parameters.KEY, registers.NAME.bits/value, tail_r=on|off|{...} / tail_r.<field>, bank_style, capacitor, switch_device, naming or magnetics.<M>.structure|mode|params.<p>|legs.<p>|pgs.<k>|ring.<k> (docs/PASSIVE.md), e.g. --set L_scale=1.2 --set main.bits=5 --set bank_style=scaled')
+                   help='override parameters.KEY, registers.NAME.bits/value, tail_r=on|off|{...} / tail_r.<field>, bank_style, capacitor, switch_device, naming, hierarchy=flat|split or magnetics.<M>.structure|mode|params.<p>|legs.<p>|pgs.<k>|ring.<k> (docs/PASSIVE.md), e.g. --set L_scale=1.2 --set main.bits=5 --set bank_style=scaled')
     c.add_argument('--output', required=True)
     c = cmd('generate', 'generate netlist/testbench/manifest for a project into a NEW directory')
     c.add_argument('project')
@@ -237,7 +238,8 @@ QUICKSTART = """VCO Design Studio — shortest correct path (copy, then edit the
      $S flow-converge $W/task candidate_00N --results picked.json
      $S flow-freeze $W/task candidate_00N --results adopted.json --convergence conv.json
      $S deliver $W/task                  # delivery package + interfaces for PVT/MC/layout/post-sim
-Exit codes: 0 ok, 2 invalid request, 3 measurement failed, 4 timeout, 130 interrupted.
+Exit codes: 0 ok, 1 failed (incl. a failed measurement or a solver timeout), 2 invalid request or missing
+dependency, 3 cancelled.
 """
 
 
@@ -564,9 +566,7 @@ def _sigterm(signum, frame):
 
 
 def interrupt_code(exc):
-    """Exit code of an interruption: 3 (cancelled) for SIGTERM / a cancel file, 130 for Ctrl-C."""
-    if isinstance(exc, KeyboardInterrupt) and exc.args[:1] != ('SIGTERM',):
-        return EXIT_INTERRUPTED
+    """Exit code of an interruption: 3 (cancelled) for SIGTERM, a cancel file and Ctrl-C (contract v1.5)."""
     return EXIT_CANCELLED
 
 
@@ -649,8 +649,9 @@ def main(argv=None):
     try:
         payload, code = dispatch(args)
     except (KeyboardInterrupt, SolverInterrupted) as exc:
-        code = interrupt_code(exc)
-        return _error('cancelled' if code == EXIT_CANCELLED else 'interrupted', exc, code)
+        sigterm = isinstance(exc, KeyboardInterrupt) and exc.args[:1] == ('SIGTERM',)
+        return _error('cancelled' if sigterm or not isinstance(exc, KeyboardInterrupt) else 'interrupted', exc,
+                      interrupt_code(exc))
     except StopIteration as exc:
         return _error('invalid_request', ValueError('referenced item not found (check candidate/task ids)'), EXIT_INVALID)
     except (InvalidRequest, ValueError, FileExistsError, FileNotFoundError, KeyError, IsADirectoryError,

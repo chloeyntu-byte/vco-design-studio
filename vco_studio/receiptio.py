@@ -1,0 +1,115 @@
+"""Receipt files of the Studio (tool contract v1.5 item 6): ``producer`` {tool, version, commit, dirty} and
+``relative_paths`` (RFC 6901 JSON pointers of the paths written relative to the receipt's folder). :func:`load` makes
+the listed paths absolute again. Written atomically (temporary file, then rename).
+
+native-receipt.json is still written with absolute paths and an empty ``relative_paths``: other tools read it as plain
+JSON and use its paths directly. Set :data:`WRITE_RELATIVE` once those readers resolve ``relative_paths``."""
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+
+WRITE_RELATIVE = False
+_PRODUCER = {}
+
+
+def producer():
+    """{tool, version, commit, dirty} of this installation (git checkout, else the VERSION record)."""
+    if not _PRODUCER:
+        from .common import ROOT
+        from .site import version
+        from .vendored import gitid
+        found = gitid.identity(ROOT)
+        _PRODUCER.update(tool='ds', version=version(), commit=found.get('commit'), dirty=found.get('dirty'))
+    return dict(_PRODUCER)
+
+
+def _escape(key):
+    return str(key).replace('~', '~0').replace('/', '~1')
+
+
+def _unescape(token):
+    return token.replace('~1', '/').replace('~0', '~')
+
+
+def _relative(value, folder):
+    if not isinstance(value, str) or not value.startswith('/') or '\n' in value:
+        return None
+    try:
+        rel = os.path.relpath(os.path.normpath(value), folder)
+    except ValueError:
+        return None
+    if rel == '.' or rel.startswith('..'):
+        return None
+    return rel
+
+
+def _walk(node, folder, pointer, found):
+    if isinstance(node, dict):
+        for key in list(node):
+            if key in ('relative_paths', 'producer'):
+                continue
+            here = pointer + '/' + _escape(key)
+            rel = _relative(node[key], folder)
+            if rel is not None:
+                node[key] = rel
+                found.append(here)
+            else:
+                _walk(node[key], folder, here, found)
+    elif isinstance(node, list):
+        for i, item in enumerate(node):
+            here = '%s/%d' % (pointer, i)
+            rel = _relative(item, folder)
+            if rel is not None:
+                node[i] = rel
+                found.append(here)
+            else:
+                _walk(item, folder, here, found)
+
+
+def dumps(receipt, path, relative=None):
+    """The text of ``receipt`` as written to ``path`` (producer and ``relative_paths`` added; ``relative``: write the
+    paths inside its folder relative, default :data:`WRITE_RELATIVE`)."""
+    folder = os.path.normpath(str(Path(path).resolve().parent))
+    doc = copy.deepcopy(receipt)
+    doc.pop('relative_paths', None)
+    found = []
+    if WRITE_RELATIVE if relative is None else relative:
+        _walk(doc, folder, '', found)
+    doc.setdefault('producer', producer())
+    doc['relative_paths'] = found
+    return json.dumps(doc, indent=2, ensure_ascii=False) + '\n'
+
+
+def dump(path, receipt, relative=None):
+    """Write ``receipt`` to ``path`` atomically (contract v1.5 receipt form)."""
+    from .vendored import fileio
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fileio.atomic_write_text(path, dumps(receipt, path, relative))
+
+
+def restore(doc, folder):
+    """``doc`` with the paths its ``relative_paths`` lists made absolute again (relative to ``folder``)."""
+    for pointer in doc.get('relative_paths') or ():
+        parts = [_unescape(t) for t in pointer.split('/')[1:]]
+        node = doc
+        try:
+            for part in parts[:-1]:
+                node = node[int(part)] if isinstance(node, list) else node[part]
+            last = int(parts[-1]) if isinstance(node, list) else parts[-1]
+            value = node[last]
+        except (KeyError, IndexError, ValueError, TypeError):
+            continue
+        if isinstance(value, str) and not value.startswith('/'):
+            node[last] = os.path.normpath(os.path.join(str(folder), value))
+    return doc
+
+
+def load(path):
+    """A receipt read from ``path`` with absolute paths (older receipts without ``relative_paths`` unchanged)."""
+    path = Path(path).resolve()
+    doc = json.loads(path.read_text(encoding='utf-8'))
+    return restore(doc, path.parent) if isinstance(doc, dict) else doc

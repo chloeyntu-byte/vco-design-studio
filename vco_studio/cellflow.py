@@ -452,7 +452,18 @@ class CellFlow:
         st['done'] = nxt is None
         rec = self._rec_close('ok', next_step=st['next'])
         self.save()
+        if name == 'deliver':
+            self._prune_snapshots()
         return rec
+
+    def _prune_snapshots(self):
+        """Delivered: drop the step snapshots no rerun needs (steps.prune_snapshots); never changes the outcome."""
+        try:
+            from . import steps
+            out = steps.prune_snapshots(self.root)
+            self.log('step snapshots pruned: %d removed, %.1f MB freed' % (len(out['removed']), out['bytes_freed'] / 1e6))
+        except Exception as exc:  # noqa: BLE001
+            self.log('step snapshots not pruned: %s' % str(exc)[:160])
 
     # ---------------------------------------------------------------- loop guard
     def _progress_key(self):

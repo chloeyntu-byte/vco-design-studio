@@ -37,21 +37,27 @@ def set_lock_library(name):
     _LIBRARY['name'] = name[0] if name else None
 
 
-def resolve_lock(lock, library=None):
-    """``lock`` with ``{library}`` replaced by ``library`` (default: the selected work library)."""
+def resolve_lock(lock, library=None, resource=None):
+    """``lock`` with ``{library}`` replaced by ``library`` (default: the selected work library; empty when none) and
+    ``{resource}`` by ``resource`` (contract v1.5 resource name; left as is when None)."""
     if not lock:
         return lock
-    name = library or _LIBRARY['name']
-    return [str(x).replace('{library}', name) if name else str(x) for x in lock]
+    from .vendored import command_wrapper
+    name = library or _LIBRARY['name'] or ''
+    if resource:
+        return command_wrapper.prefix(resource, name, spec=list(lock))     # the vendored vco-shared rule
+    return [str(x).replace('{library}', name) for x in lock]
 
 
-def site_lock(library=None):
-    """The site ``sim_lock_command`` (an argv prefix, e.g. ``["my-lock", "run", "eda", "--"]``), or None. A
-    ``{library}`` placeholder becomes ``library`` or the selected work library in every native call (native build,
-    CDF probe, discovery, Flux, TB Generator), so they all serialize on the same per-library lock."""
+def site_lock(library=None, resource='virtuoso'):
+    """The command wrapper (--command-wrapper / VCO_COMMAND_WRAPPER, else the site ``sim_lock_command``; an argv
+    prefix, e.g. ``["my-lock", "run", "eda", "--"]``) of the native Virtuoso calls, or None. ``{resource}`` becomes
+    ``resource`` (default ``virtuoso``); ``{library}`` becomes ``library`` or the selected work library in every native
+    call (native build, CDF probe, discovery, Flux, TB Generator), so they all serialize on the same per-library lock."""
     from . import site
-    lock = site.load().get('sim_lock_command')
-    return resolve_lock([str(x) for x in lock], library) if isinstance(lock, (list, tuple)) and lock else None
+    data = site.load()
+    lock = data.get('sim_lock_command_raw') or data.get('sim_lock_command')
+    return resolve_lock([str(x) for x in lock], library, resource) if isinstance(lock, (list, tuple)) and lock else None
 
 
 @contextlib.contextmanager
@@ -134,23 +140,9 @@ def wrap_env(argv, env_script, label='vco-env'):
 
 
 def _kill_group(proc, grace=3.0):
-    if proc.poll() is not None:
-        return
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    try:
-        proc.wait(timeout=grace)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            return
-        try:
-            proc.wait(timeout=grace)
-        except subprocess.TimeoutExpired:
-            pass
+    """Stop a child process group and every descendant that left it (SIGTERM, SIGKILL after ``grace``)."""
+    from .pdk import stop_tree
+    stop_tree(proc, grace)
 
 
 def run_bounded(command, cwd, timeout_s, stdout_path, cancel_event=None, on_start=None, poll_s=0.2, solver_kind=None, env=None):

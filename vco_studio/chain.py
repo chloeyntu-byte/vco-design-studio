@@ -938,8 +938,11 @@ def schematic(flow, skip=False, timeout_s=1800):
     cmd = _lock() + [site.python(), '-B', '-m', 'vco_studio.native', 'export', str(cdir), '--library', lib, '--cell', cell,
                      '--output', str(out), '--execute']
     r = _call(cmd, d, timeout_s + 7200, 'export-' + token,
-              env_extra={'PYTHONPATH': str(ROOT) + os.pathsep + os.environ.get('PYTHONPATH', '')})
-    receipt = read_json(out / 'native-receipt.json') if (out / 'native-receipt.json').is_file() else (r['data'] or {})
+              # the whole export runs under the lock above: its Virtuoso workers must not take it again
+              env_extra={'PYTHONPATH': str(ROOT) + os.pathsep + os.environ.get('PYTHONPATH', ''),
+                         'VCO_COMMAND_WRAPPER': ''})
+    from . import receiptio
+    receipt = receiptio.load(out / 'native-receipt.json') if (out / 'native-receipt.json').is_file() else (r['data'] or {})
     sp['attempts'].append({'token': token, 'returncode': r['returncode'], 'status': receipt.get('status'), 'output': str(out)})
     overrides = (out / 'MODEL_OVERRIDES.txt').read_text() if (out / 'MODEL_OVERRIDES.txt').is_file() else None
     if receipt.get('status') != 'verified':
@@ -1804,6 +1807,37 @@ def maestro_gaps(run, res):
     return out
 
 
+def drop_duplicate_responses(workspace, run, results_file, res):
+    """The tbgen transaction leaves response.json next to run.json in every run_* folder, byte for byte the same (4 MB per
+    delivery run). Once results.json is written and reads back with the same status and point count, delete those
+    duplicates (also the manifest_path of the run and its attempts); a response.json that differs from its run.json stays.
+    Returns the deleted paths."""
+    try:
+        back = read_json(results_file)
+        if back.get('status') != res.get('status') or len(back.get('points') or []) != len(res.get('points') or []):
+            return []
+    except (OSError, ValueError):
+        return []
+    import filecmp
+    found = set()
+    if workspace:
+        found.update(Path(workspace).glob('run_*/response.json'))
+    for r in [run] + list((run.get('attempts') or []) if isinstance(run, dict) else []):
+        mp = r.get('manifest_path') if isinstance(r, dict) else None
+        if mp and Path(mp).name == 'response.json':
+            found.add(Path(mp))
+    gone = []
+    for f in sorted(found):
+        sibling = f.with_name('run.json')
+        try:
+            if f.is_file() and sibling.is_file() and filecmp.cmp(str(f), str(sibling), shallow=False):
+                f.unlink()
+                gone.append(str(f))
+        except OSError:
+            continue
+    return gone
+
+
 def maestro(flow, skip=False, tol_f_rel=0.005, tol_p_rel=0.05, tol_pn_db=1.0, model_check_codes='ends'):
     from .cellflow import StepBlocked
     cs = _cs(flow)
@@ -1823,6 +1857,7 @@ def maestro(flow, skip=False, tol_f_rel=0.005, tol_p_rel=0.05, tol_pn_db=1.0, mo
     run, res, retry = _maestro_with_retries(tbgen, prepared, d)
     write_json(d / 'run.json', run)
     write_json(d / 'results.json', res)
+    drop_duplicate_responses(tr.get('workspace'), run, d / 'results.json', res)
     gaps = None
     if res.get('status') != 'completed':
         gaps = maestro_gaps(run, res)

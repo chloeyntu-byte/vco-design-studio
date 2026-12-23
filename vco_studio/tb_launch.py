@@ -110,8 +110,12 @@ def _voltage(parameters, key):
     return float(evaluate_expression(parameters[key], parameters))
 
 
-def build_request(generated, output, classified, work, *, runtime=None, lock=None):
-    """Build a fixture request from the generated electrical interface and work library."""
+def build_request(generated, output, classified, work, *, runtime=None, lock=None, hierarchy=None):
+    """Build a fixture request from the generated electrical interface and work library.
+
+    ``hierarchy``: the packaging of the native DUT export (``flat`` / ``split``) when it differs from the design's
+    own (graph.json ``hierarchy``, else flat); it decides the native instance paths and cells of the structure
+    section."""
     generated = Path(generated)
     graph, binding, project, registers = (read_json(generated / (key + '.json'))
                                          for key in ('graph', 'binding', 'project', 'registers'))
@@ -174,11 +178,302 @@ def build_request(generated, output, classified, work, *, runtime=None, lock=Non
                   temperature_c=float(parameters.get('temp_c', 27)), corners=[],
                   analysis=dict(frequency_hz=_voltage(parameters, 'frequency_guess_ghz') * 1e9,
                                 harmonics=15, offsets_hz=[10000.]))
+    # what the suite level of the TB Generator needs beyond the fixture (docs/TB_REQUEST.md): the structure's
+    # declarations, the DUT netlist of its command-line back end and the structure's start-up kick
+    result['structure'] = structure_section(project, graph, generated, cell=cell, hierarchy=hierarchy,
+                                            variables=variables)
+    result['netlist'] = dict(generated_dir=str(generated.resolve()), file='circuit.scs', subckt=graph['name'])
+    kick = start_kick(project, graph, variables)
+    if kick:
+        result['initial_conditions'] = kick
     if runtime:
         result['runtime'] = runtime
     if lock:
         result['lock_command'] = lock
     return result
+
+
+def structure_section(project, graph, generated=None, *, cell=None, hierarchy=None, variables=None):
+    """The request's ``structure`` section, from the structure pack's design recipe: bias scheme (power_knob), 2f
+    scheme (two_f) and its modes (cm_modes, in the naming of this design), the tail-resistor array, the core
+    devices whose drain currents define the large-signal 2f impedance, and the capacitor banks.  The TB Generator
+    decides from it which tests the testbench has (CM2F_AC with a 2f scheme, BIAS_DC with a current-source bias,
+    BANK_AC per capacitor bank); it holds no design rule.
+
+    ``cell``: the DUT cell of the native export (its module cells are ``<cell>_<suffix>``); ``hierarchy``: the
+    packaging of that export (default: the design's own); ``variables``: the testbench variables of the request."""
+    from . import cmtest
+    from .catalog import recipe
+    from .hierarchy import mode_of
+    from .naming import version
+    family, variant = project['family'], project.get('variant')
+    rec = recipe(family, variant, version(project))
+    mode = mode_of(graph, hierarchy)
+    names = native_names(generated, mode)
+    split = split_view(generated) if mode == 'split' else None
+    variables = variables or {}
+    has_vdc = any(port['name'] == 'VDC' for port in graph['ports'])
+    current_source = rec['power_knob']['param'] == 'vdc' and has_vdc
+    bias = {'scheme': 'current_source' if current_source else 'self_biased'}
+    if current_source:
+        bias['variable'] = 'VDC'
+        replica, why = bias_replica(project, graph, generated, variables)
+        if replica:
+            bias['replica'] = replica
+        else:
+            bias['replica_note'] = why
+    scheme = rec['two_f']['step']
+    two_f = {'scheme': scheme}
+    modes = []
+    if scheme != 'none':
+        if cmtest.aux_tuned_per_code(project):
+            two_f['sweep_register'] = 'aux'
+        for index, (name, nodes, ref) in enumerate(cmtest.modes_of(project)):
+            role = (rec['cm_modes'][index].get('role') or ('design' if index == 0 else 'reported'))
+            modes.append({'name': name, 'nodes': nodes, 'ref': ref, 'role': role})
+    out = {'family': family, 'variant': variant, 'hierarchy': mode, 'bias': bias, 'two_f': two_f, 'cm_modes': modes,
+           'tail_r': bool(graph.get('tail_r'))}
+    core = core_devices(graph, generated, mode) if scheme != 'none' else []
+    if core:
+        out['core'] = core
+    # nodes of the modes that are not DUT ports: their path below the DUT instance of the native export
+    ports = {port['name'] for port in graph['ports']}
+    internal = {}
+    prefer = {row['instance']['maestro'].split('.')[-2] for row in core if row['instance']['maestro'].count('.')}
+    for row in modes:
+        for node in list(row['nodes']) + ([row['ref']] if row['ref'] else []):
+            if node not in ports and node not in internal:
+                path = native_node(names, node, mode, split, prefer)
+                if path is not None and path != node:
+                    internal[node] = {'spectre': node, 'maestro': path}
+    if internal:
+        out['internal_nodes'] = internal
+    banks = bank_sections(project, graph, generated, names, cell, variables)
+    if banks:
+        out['banks'] = banks
+    return out
+
+
+def native_names(generated, mode):
+    """The names table of the native export of a generated design in the given packaging (packaged.json: the flat
+    table, or the Active_TOP / Passive_TOP split view); None without the file or when the split view is unavailable."""
+    packaged = Path(generated) / 'packaged.json' if generated else None
+    if packaged is None or not packaged.is_file():
+        return None
+    doc = read_json(packaged)
+    if mode == 'split':
+        split = doc.get('split') or {}
+        return split.get('names') if split.get('status') == 'ok' else None
+    return doc.get('names')
+
+
+def split_view(generated):
+    """The Active_TOP / Passive_TOP view of packaged.json (contacts, port points), None when unavailable."""
+    packaged = Path(generated) / 'packaged.json' if generated else None
+    if packaged is None or not packaged.is_file():
+        return None
+    split = read_json(packaged).get('split') or {}
+    return split if split.get('status') == 'ok' else None
+
+
+def native_instance(names, name):
+    """Instance path below the DUT of the native export (dotted) of a device of the top graph: the packaged instance
+    whose graph instance it is (flat: <module>.<device>; split: Active_TOP.<module>.<device>).  None when the
+    names table does not have it."""
+    found = []
+    for row in (names or {}).get('instances', []):
+        path = row.get('packaged', '')
+        if 'cell' in row:
+            continue                    # a module instance; devices are leaves
+        leaf = path.rsplit('/', 1)[-1]
+        if row.get('graph') == name or (leaf == name and row.get('graph', '').rsplit('/', 1)[-1] == name):
+            found.append(path)
+    return found[0].replace('/', '.') if len(found) == 1 else None
+
+
+def native_node(names, node, mode, split=None, prefer=()):
+    """Path below the DUT of the native export (dotted) of a net of the top graph that is not a port.  Flat: the
+    net keeps its name at the top of the DUT.  Split: a net that crosses between Active_TOP and Passive_TOP exists
+    at the top of the DUT only as its contact nets <net>__<use>, one per Active terminal (the Passive_TOP schematic
+    puts the magnet on one of them and joins the others with ideal shorts; in an extracted or n-port Passive they
+    are separate ports); the contact of a module in ``prefer`` (the core devices' module: the node as the core
+    sees it) is taken, else the first by name.  A net that stays whole inside Active_TOP is <Active_TOP>.<net>.
+    None when the split view does not have the net."""
+    if mode != 'split':
+        return node
+    from .hierarchy import ACTIVE_INST, PASSIVE_INST
+    contacts = sorted((name, where) for name, (net, where) in ((split or {}).get('contacts') or {}).items() if net == node)
+    points = (split or {}).get('port_points') or {}
+    contacts = [(points.get(name, name), where) for name, where in contacts]
+    if contacts:
+        chosen = [name for name, where in contacts if where.split('.')[0] in prefer] or [name for name, _ in contacts]
+        return chosen[0]
+    rows = (names or {}).get('nets', [])
+    for inst in (ACTIVE_INST, PASSIVE_INST):        # a net that stays whole inside one of the two halves
+        if any(row.get('path') == inst and row.get('name') == node for row in rows):
+            return inst + '.' + node
+    return None
+
+
+def core_devices(graph, generated=None, mode='flat'):
+    """Core devices and their drain nets (cmtest.z2_return: MOS of the top graph except the bias devices MB*).  The
+    instance path below the DUT differs between the reference netlist (flat) and the native export, where the device
+    is a member of a packaged module (names table of packaged.json; flat: <module>.<device>, split:
+    Active_TOP.<module>.<device>)."""
+    names = native_names(generated, mode)
+    rows = []
+    for inst in graph['instances']:
+        if inst['role'] not in ('nmos', 'pmos') or inst['name'].startswith('MB'):
+            continue
+        drain = (inst.get('nodes') or inst.get('terminals') or {}).get('d')
+        if drain is None:
+            continue
+        name = inst['name']
+        native = native_instance(names, name)
+        if native is None:
+            if mode == 'split':
+                return []               # no path in the split view: the optional Z2 outputs are left out
+            native = name
+        rows.append({'instance': {'spectre': name, 'maestro': native}, 'drain': drain, 'terminal': '1'})
+    return rows
+
+
+_BANK_BIT = re.compile(r'B(\d+)')
+_BANK_SPLIT = re.compile(r'B\d+_(P|N|RTN)')
+_OA_BUS = re.compile(r'[A-Za-z_][A-Za-z0-9_]*<(\d+)(?::(\d+))?>')
+
+
+def bank_sections(project, graph, generated, names, cell, variables):
+    """Capacitor banks for the stand-alone BANK_AC tests (characterize.bank_ac: the bank cell alone, terminals at
+    VDD / 2, bits and switch drivers at the bank logic level).  Per register with a bank subcircuit CT_R3_<register>:
+    the subcircuit of the reference netlist with the role of every terminal in netlist order, and the bank cell of
+    the native export (<DUT cell>_<suffix>) with the role of every symbol terminal (flat: P, N or RTN, the control
+    bus; split: one P / N pair per bit, B<k>_P / B<k>_N, all on the two terminals of the bank)."""
+    subcircuits = {sub['name']: sub for sub in graph.get('subcircuits', [])}
+    cells = {row.get('graph'): row for row in (names or {}).get('cells', [])}
+    rows = []
+    for register, conf in (project.get('registers') or {}).items():
+        sub = subcircuits.get('CT_R3_' + register)
+        if sub is None:
+            continue
+        terminals = []
+        for port in sub['ports']:
+            name = port['name']
+            bit = _BANK_BIT.fullmatch(name)
+            terminals.append({'P': 'p', 'N': 'n', 'VDD': 'vdd', 'VSS': 'vss'}.get(name) or (bit and 'bit' + bit.group(1)))
+        bits = int(conf['bits'])
+        if None in terminals or sorted(t for t in terminals if t.startswith('bit')) != sorted('bit%d' % k for k in range(bits)):
+            continue                    # not the two-terminal bank interface bank_ac measures
+        row = {'register': register, 'bits': bits, 'spectre': {'subckt': sub['name'], 'terminals': terminals},
+               'vcm': 'VDD*0.5' if 'VDD' in variables else float(evaluate_expression(graph['parameters']['vdd'])) / 2,
+               'logic_supply': 'VDDB' if 'VDDB' in variables else 'VDD' if 'VDD' in variables
+               else float(evaluate_expression(graph['parameters']['vdd']))}
+        native = cells.get(sub['name'])
+        if native is not None and cell:
+            roles = {}
+            for name in native.get('oa_ports') or native['ports']:
+                bus = _OA_BUS.fullmatch(name)
+                if name == 'P' or (_BANK_SPLIT.fullmatch(name) and name.endswith('_P')):
+                    roles[name] = 'p'
+                elif name in ('N', 'RTN') or _BANK_SPLIT.fullmatch(name):
+                    roles[name] = 'n'
+                elif name in ('VDD', 'VSS'):
+                    roles[name] = name.lower()
+                elif bus:
+                    roles[name] = 'bits' if bus.group(2) is not None else 'bit' + bus.group(1)
+                else:
+                    roles = None
+                    break
+            if roles:
+                row['maestro'] = {'cell': cell + '_' + native['suffix'], 'terminals': roles}
+        if 'maestro' in row:
+            rows.append(row)
+    return rows
+
+
+def _prefixed(blocks, names, prefix):
+    """Subcircuit definitions with the given subcircuit names prefixed (definition, end and instance masters), so
+    the text can sit beside another netlist of the same design."""
+    out = []
+    for text in blocks:
+        for name in names:
+            text = re.sub(r'(?m)^(subckt|ends)[ \t]+%s\b' % re.escape(name), lambda m: m.group(1) + ' ' + prefix + name, text)
+            text = re.sub(r'(?m)^(\S+[ \t]+\([^)\n]*\)[ \t]+)%s\b' % re.escape(name), lambda m: m.group(1) + prefix + name, text)
+        out.append(text)
+    return out
+
+
+def bias_replica(project, graph, generated, variables=None):
+    """Replica of the device the bias voltage drives, for the BIAS_DC test (pvtdesign.Mirror: the same model line,
+    diode-connected, the sweep range of Mirror).  With a tail-resistor array under the device's source the replica
+    carries the array as Mirror does: as many replica devices as devices share the array, the array cell of the
+    generated circuit (its subcircuits prefixed VCO_BIAS_), its bits at the bank logic level and at the tail code of
+    the point (the testbench variable of the tail register).  (None, reason) when the design has no such device or
+    the array cannot be described (thermometer coding, no tail register variable)."""
+    from . import pvtdesign
+    from .generator import resolve_project
+    import copy
+    if generated is None or not (Path(generated) / 'circuit.scs').is_file():
+        return None, 'no generated circuit netlist'
+    resolved = resolve_project(copy.deepcopy(project))
+    device = pvtdesign.bias_device(graph, resolved.get('binding'))
+    if device is None:
+        return None, 'no MOS biased from VDC'
+    circuit = (Path(generated) / 'circuit.scs').read_text(errors='replace')
+    variables = variables or {}
+    array = pvtdesign._replica_array(graph, device, circuit, resolved)
+    extra = {}
+    if array is not None:
+        record = graph.get('tail_r') or {}
+        code = next((r['name'].upper() + '_CODE' for r in graph.get('registers', []) if r.get('role') == 'tail_resistor'), None)
+        if array['style'] != 'binary':
+            return None, 'the bias device sits on a %s coded tail-resistor array (binary only)' % array['style']
+        if code is None or (variables and code not in variables):
+            return None, 'the bias device sits on a tail-resistor array without a tail register variable'
+        bits = int(record.get('bits', len(record.get('control_pins') or [])))
+        prefix = 'VCO_BIAS_'
+        # Mirror instantiates the array as XTR (RS 0 TB<n-1> .. TB0 VDDL 0) <cell>
+        extra = {'subckts': _prefixed(array['subckts'], ('inv', array['cell']), prefix),
+                 'array': {'cell': prefix + array['cell'],
+                           'terminals': ['source', 'ground'] + ['bit%d' % k for k in range(bits - 1, -1, -1)] + ['logic', 'ground'],
+                           'bits': bits, 'style': array['style'], 'devices': int(array['devices']), 'code_variable': code,
+                           'logic_supply': 'VDDB' if any(p.get('name') == 'VDDB' for p in graph.get('ports', [])) else 'VDD'}}
+    nodes, model, parameters = pvtdesign._device_line(circuit, graph['name'], device['name'])
+    pmos = device['role'] == 'pmos'
+    drain, gate = device['nodes'].get('d'), device['nodes'].get('g')
+    source = array['net'] if array is not None else None
+    terminals = ['drain' if n == drain else 'gate' if n == gate else 'source' if source is not None and n == source
+                 else ('rail' if pmos else 'ground') for n in nodes]
+    vdd = float(evaluate_expression(resolved['parameters']['vdd']))
+    values = [float(evaluate_expression(resolved['parameters'].get('vdc', 0.5)))]
+    table = project.get('bias_table') or {}
+    if table.get('param') == 'vdc':
+        values += [float(v) for v in table['points'].values()]
+    stop = vdd if pmos else round(max(1.4, 1.3 * max(values + [vdd])), 3)
+    return dict({'device': device['name'], 'role': device['role'], 'terminals': terminals, 'model': model,
+                 'parameters': parameters, 'supply_variable': 'VDD',
+                 'sweep': {'start': 0.0, 'stop': stop, 'step': pvtdesign.MIRROR_STEP_V}}, **extra), None
+
+
+def start_kick(project, graph, variables):
+    """HB / transient start-up kick as expressions of the testbench variables (generator.emit_tb, chain.match_delivery_hb):
+    the structure's ic_rule (a multi-core is kicked in its oscillating mode), else +-0.5 mV on the outputs around the
+    output DC level (design_recipe.output_dc)."""
+    from . import naming
+    from .catalog import recipe
+    from .generator import ic_rule
+    family, variant = project['family'], project.get('variant')
+    version = naming.version(graph)
+    try:
+        odc = recipe(family, variant, version).get('output_dc')
+    except (ValueError, KeyError, OSError):
+        odc = None
+    cm = {'vdc': 'VDC', 'half_vdd': 'VDD*0.5'}.get(odc, 'VDD')
+    bases = {'cm': cm, 'vdd': 'VDD', 'vdc': 'VDC'}
+    rule = ic_rule(family, variant, version) or {'OUTP': ('cm', 1), 'OUTN': ('cm', -1)}
+    if any(bases[base].split('*')[0] not in variables for base, _sign in rule.values()):
+        return None
+    return {node: bases[base] + ('+0.0005' if sign > 0 else '-0.0005') for node, (base, sign) in rule.items()}
 
 
 def _model_rows(binding):

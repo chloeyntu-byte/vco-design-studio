@@ -1177,9 +1177,9 @@ def show(family, variant, project=None):
             out['check'] = check(family, variant, sel, lib, pdk=_pdk(project) if project else None)
             out['digest'] = digest(sel)
     else:
-        from .fluxlink import NOT_FOUND
+        from .fluxlink import NOT_FOUND, discover
         out['flux'] = None
-        out['message'] = NOT_FOUND + ' (the structure pack default magnets are kept)'
+        out['message'] = (discover().get('error') or NOT_FOUND) + ' (the structure pack default magnets are kept)'
     return out
 
 

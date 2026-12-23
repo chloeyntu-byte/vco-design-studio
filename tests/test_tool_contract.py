@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -37,7 +38,8 @@ def _script(path, body):
 class DescribeTests(unittest.TestCase):
     def test_describe_lists_native_postcal_passive_commands_and_probes(self):
         d = handoff.describe()
-        self.assertEqual((d['contract'], d['contract_revision']), ('vco.tool.contract.v1', 'v1.5'))
+        self.assertEqual((d['contract'], d['contract_revision']), ('vco.tool.contract.v1.5', 'v1.5'))
+        self.assertIn('dirty', d)
         for name in ('native_export', 'native_netlist_post', 'postcal', 'passive_handoff', 'passive_import_snp',
                      'passive_adopt', 'passive_fit', 'to_layout', 'schematic_cdl', 'schematic_packaged'):
             self.assertIn(name, d['commands'])
@@ -48,7 +50,18 @@ class DescribeTests(unittest.TestCase):
         tools = d['requires']['optional_tools']
         self.assertEqual(set(tools), {'flux', 'fmp', 'virtuoso', 'spectre', 'lrcopt'})
         self.assertFalse(tools['flux']['available'])            # the test environment has no Flux
-        self.assertEqual(d['exit_codes']['3'], 'cancelled')
+        self.assertEqual(set(d['exit_codes']), {'0', '1', '2', '3'})
+        self.assertTrue(d['exit_codes']['3'].startswith('cancelled'))
+        for name, entry in d['commands'].items():
+            self.assertIsInstance(entry['resources'], list, name)
+            self.assertTrue(set(entry['resources']) <= {'spectre', 'virtuoso'}, name)
+        for name in ('simulate', 'flow_measure', 'autosize', 'postcal'):
+            self.assertEqual(d['commands'][name]['resources'], ['spectre'], name)
+        for name in ('native_export', 'native_netlist_post'):
+            self.assertEqual(d['commands'][name]['resources'], ['virtuoso'], name)
+        self.assertEqual(d['commands']['generate']['resources'], [])
+        self.assertEqual(d['commands']['simulate']['wrapped_by'], 'caller')      # never locks by itself
+        self.assertEqual(d['commands']['native_export']['wrapped_by'], 'tool')
         self.assertEqual(d['capabilities']['status_file'], ['native_export', 'postcal'])
         self.assertEqual(d['command_wrapper']['env'], 'VCO_COMMAND_WRAPPER')
 
@@ -68,7 +81,13 @@ class ExitCodeTests(unittest.TestCase):
         self.assertEqual((cli.EXIT_MEASURE_FAILED, cli.EXIT_CANCELLED), (1, 3))
         self.assertEqual(cli.interrupt_code(KeyboardInterrupt('SIGTERM')), 3)
         self.assertEqual(cli.interrupt_code(runner.SolverInterrupted('cancelled')), 3)
-        self.assertEqual(cli.interrupt_code(KeyboardInterrupt()), 130)
+        self.assertEqual(cli.interrupt_code(KeyboardInterrupt()), 3)        # Ctrl-C cancels too
+        self.assertEqual((cli.EXIT_TIMEOUT, cli.EXIT_INTERRUPTED), (1, 3))
+
+    def test_help_names_only_contract_codes(self):
+        self.assertNotIn('130', cli.QUICKSTART)
+        self.assertNotIn('measurement failed', cli.QUICKSTART)
+        self.assertIn('3 cancelled', cli.QUICKSTART)
 
 
 class CommandWrapperTests(unittest.TestCase):
@@ -204,3 +223,202 @@ class ActiveCellsTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FluxExplicitPathTests(unittest.TestCase):
+    """An explicitly configured Flux folder is the only one used: invalid -> unavailable with source and path."""
+    def _flux(self, root):
+        root.mkdir(parents=True)
+        (root / 'flux_api.py').write_text('')
+        return root
+
+    def test_invalid_env_path_does_not_fall_back_to_a_sibling(self):
+        from vco_studio import fluxlink
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            ds = tmp / 'ds'
+            ds.mkdir()
+            sibling = self._flux(tmp / 'flux')
+            missing = tmp / 'nowhere'
+            with patch.object(fluxlink, 'is_flux', side_effect=lambda p: Path(p) == sibling), \
+                    patch.dict(os.environ, {'VCO_FLUX_PATH': str(missing)}):
+                found = fluxlink.discover(ds)
+                self.assertIsNone(found['path'])
+                self.assertEqual(found['source'], 'env VCO_FLUX_PATH')
+                self.assertIn(str(missing), found['error'])
+                self.assertIn(str(sibling), [c['path'] for c in found['candidates']])   # still listed for the UI
+                probe = handoff._probe_flux()
+                self.assertFalse(probe['available'])
+                self.assertIn(str(missing), probe['reason'])
+            with patch.object(fluxlink, 'is_flux', side_effect=lambda p: Path(p) == sibling), \
+                    patch.object(fluxlink, '_site_entry', return_value=str(missing)), \
+                    patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('VCO_FLUX_PATH', None)
+                found = fluxlink.discover(ds)
+                self.assertIsNone(found['path'])
+                self.assertEqual(found['source'], 'site tools.flux')
+            with patch.object(fluxlink, 'is_flux', side_effect=lambda p: Path(p) == sibling), \
+                    patch.object(fluxlink, '_site_entry', return_value=None), patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('VCO_FLUX_PATH', None)
+                found = fluxlink.discover(ds)            # nothing configured: automatic discovery
+                self.assertEqual(found['path'], str(sibling))
+
+
+class ToLayoutLaunchTests(unittest.TestCase):
+    def test_rcopt_unavailable_writes_the_profile_and_exits_2(self):
+        import argparse
+        args = argparse.Namespace(command='to-layout', design='D', out_root=None, profile_out=None, run_root=None,
+                                  layout_variant=None, interface=None, cell='VCO_DUT', force=False, no_emx=False,
+                                  page='flow', no_launch=False)
+        profile = {'run': {'root': '/r'}, 'structure': {}, 'emx': {'f_max_hz': None, 'f_max_source': None},
+                   'freeze': None, 'passive': {}, 'design': {'generated_dir': 'D'}}
+        with patch.object(handoff, 'write_profile', return_value=(Path('/p/profile.json'), profile)), \
+                patch.object(handoff, 'handoff_notes', return_value=[]), \
+                patch.object(handoff, 'launch_rcopt', side_effect=handoff.NotConfigured('no lrcopt configured')):
+            out, code = handoff.cli_dispatch(args)
+            self.assertEqual(code, 2)
+            self.assertEqual(out['status'], 'written_not_launched')
+            self.assertIn('no lrcopt configured', out['error'])
+            self.assertEqual(out['profile'], '/p/profile.json')
+            args.no_launch = True
+            out, code = handoff.cli_dispatch(args)
+            self.assertEqual((code, out['status']), (0, 'written'))
+
+
+class PreflightLayoutTests(unittest.TestCase):
+    """A CDF preflight that changes only non-layout values keeps the layout interface of the generated design."""
+    @staticmethod
+    def _graph(**params):
+        inst = {'name': 'M0', 'role': 'switch', 'master': 'nch', 'parameters': dict({'w': 2.6e-6, 'nf': 4.0,
+                                                                                         'mismatchflag': 0.0}, **params)}
+        return {'name': 'TOP', 'instances': [], 'subcircuits': [{'name': 'CT_R3B0_main', 'instances': [inst]}]}
+
+    def test_statistics_switch_is_not_a_layout_change(self):
+        layout, other = native.preflight_changes(self._graph(), self._graph(mismatchflag=1.0))
+        self.assertEqual(layout, [])
+        self.assertEqual(other, ['CT_R3B0_main/M0.mismatchflag 0.0 -> 1.0'])
+
+    def test_geometry_change_is_named(self):
+        layout, _ = native.preflight_changes(self._graph(), self._graph(nf=8.0))
+        self.assertEqual(layout, ['CT_R3B0_main/M0.nf 4.0 -> 8.0'])
+        self.assertIn('CT_R3B0_main/M0.nf 4.0 -> 8.0', native._preflight_reason(layout))
+
+
+class ResourceWrapperTests(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(site.reset_cache)
+        old = os.environ.get('VCO_COMMAND_WRAPPER')
+        self.addCleanup(lambda: os.environ.pop('VCO_COMMAND_WRAPPER', None) if old is None
+                        else os.environ.__setitem__('VCO_COMMAND_WRAPPER', old))
+
+    def _set(self, value):
+        os.environ['VCO_COMMAND_WRAPPER'] = value
+        site.reset_cache()
+
+    def test_resource_placeholder_per_tool(self):
+        self._set('lockmap {resource} --')
+        self.assertEqual(site.load()['sim_lock_command'], ['lockmap', 'spectre', '--'])
+        self.assertEqual(runner.site_lock(), ['lockmap', 'virtuoso', '--'])
+        self._set('["lk", "run", "eda:{resource}", "--"]')
+        self.assertEqual(runner.site_lock(), ['lk', 'run', 'eda:virtuoso', '--'])
+
+    def test_empty_wrapper_means_no_prefix(self):
+        self._set('')
+        self.assertIsNone(site.load()['sim_lock_command'])
+        self.assertIsNone(runner.site_lock())
+
+    def test_native_workers_run_under_the_virtuoso_wrapper(self):
+        self._set('lockmap {resource} --')
+        with patch('vco_studio.pdk.run_skill', return_value={}) as run:
+            native.run_skill('ws', 'body', 'folder', None, timeout=5)
+        self.assertEqual(run.call_args.kwargs['lock'], ['lockmap', 'virtuoso', '--'])
+
+
+class HeadlessDisplayTests(unittest.TestCase):
+    def test_no_display_and_no_x_server_is_refused_before_the_run(self):
+        from vco_studio import pdk
+        with patch.dict(os.environ, {'VCO_HEADLESS_DISPLAY': 'auto'}), patch('shutil.which', return_value=None), \
+                patch.dict(pdk._DISPLAY, {'value': None, 'proc': None}):
+            with self.assertRaises(ValueError):
+                pdk.child_display({})
+            self.assertEqual(pdk.child_display({'DISPLAY': ':5'}), {'DISPLAY': ':5'})
+
+
+class PostInterfaceTests(unittest.TestCase):
+    """netlist-post: the layout identity is geometry_hash (+ connection points); other section changes warn."""
+    def _iface(self, **active):
+        a = dict({'geometry_hash': 'g1', 'connection_points': [1], 'keepouts': [{'provisional': True}], 'hash': 'h1'},
+                 **active)
+        return {'top': {'cell': 'T'}, 'active': a, 'top_assembly': {'hash': 't1'},
+                'passive': {'port_order': ['A', 'B']}}
+
+    def test_keepout_flag_only_is_a_warning(self):
+        new = self._iface(keepouts=[{'provisional': False}], hash='h2')
+        changed, notes = native._post_interface_changes(new, self._iface())
+        self.assertEqual(changed, [])
+        self.assertIn('keepouts', notes[0])
+
+    def test_geometry_or_ports_refuse(self):
+        self.assertEqual(native._post_interface_changes(self._iface(geometry_hash='g2'), self._iface())[0],
+                         ['active geometry_hash'])
+        new = self._iface()
+        new['passive']['port_order'] = ['B', 'A']
+        self.assertEqual(native._post_interface_changes(new, self._iface())[0], [])
+        self.assertEqual(native._post_interface_changes(new, self._iface(), touchstone=True)[0][0][:18],
+                         'Passive port order')
+        old = self._iface()
+        del old['active']['geometry_hash']
+        self.assertEqual(native._post_interface_changes(self._iface(hash='h2'), old)[0], ['active hash'])
+
+
+class StopTreeTests(unittest.TestCase):
+    def test_a_descendant_that_left_the_group_is_stopped(self):
+        from vco_studio import pdk
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / 'pid'
+            # the grandchild starts its own session (like a batch Virtuoso) and ignores SIGTERM
+            script = ("import os, signal, subprocess, sys, time\n"
+                      "p = subprocess.Popen([sys.executable, '-c', 'import signal, time; signal.signal(signal.SIGTERM, "
+                      "signal.SIG_IGN); time.sleep(120)'], start_new_session=True)\n"
+                      "open(%r, 'w').write(str(p.pid))\ntime.sleep(120)\n" % str(pidfile))
+            proc = subprocess.Popen([sys.executable, '-c', script], start_new_session=True)
+            deadline = time.time() + 20
+            while not pidfile.exists() and time.time() < deadline:
+                time.sleep(0.1)
+            time.sleep(0.3)
+            grandchild = int(pidfile.read_text())
+            pdk.stop_tree(proc, grace=1.0)
+            time.sleep(0.3)
+            self.assertIsNone(pdk._proc_stat(grandchild))
+
+
+class ReceiptFormTests(unittest.TestCase):
+    def test_relative_paths_round_trip_and_producer(self):
+        from vco_studio import receiptio
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            receipt = {'interface': str(folder / 'interface.json'), 'target': {'library_path': str(folder / 'oa/L')},
+                       'outside': '/opt/elsewhere/x', 'list': [str(folder / 'a b/c~1')]}
+            receiptio.dump(folder / 'native-receipt.json', receipt)       # default: absolute, for plain JSON readers
+            raw = json.loads((folder / 'native-receipt.json').read_text())
+            self.assertEqual((raw['interface'], raw['relative_paths']), (receipt['interface'], []))
+            receiptio.dump(folder / 'native-receipt.json', receipt, relative=True)
+            raw = json.loads((folder / 'native-receipt.json').read_text())
+            self.assertEqual(raw['interface'], 'interface.json')
+            self.assertEqual(raw['outside'], '/opt/elsewhere/x')
+            self.assertEqual(sorted(raw['relative_paths']), ['/interface', '/list/0', '/target/library_path'])
+            self.assertEqual(set(raw['producer']), {'tool', 'version', 'commit', 'dirty'})
+            back = receiptio.load(folder / 'native-receipt.json')
+            for key in ('interface', 'outside', 'list'):
+                self.assertEqual(back[key], receipt[key])
+            self.assertEqual(back['target'], receipt['target'])
+
+    def test_status_records_exit_code_and_absolute_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                with toolstatus.Run(Path(tmp) / 'r', 'native export') as run:
+                    run.output(receipt=Path(os.path.relpath(Path(tmp) / 'r' / 'x.json')))
+                    raise ValueError('bad input')
+            doc = json.loads((Path(tmp) / 'r' / 'status.json').read_text())
+            self.assertEqual((doc['state'], doc['exit_code']), ('failed', 2))
+            self.assertTrue(doc['outputs']['receipt'].startswith('/'))

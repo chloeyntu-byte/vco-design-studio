@@ -3,6 +3,18 @@
 VCO Design Studio exports the TOP, Active_TOP and Passive_TOP schematics and exchanges files with the external
 layout tool. The other tool owns physical layout, technology rules, GDS and physical verification.
 
+## Recommended order
+
+For a physical split design, run the tools in this order (each step reads the files the previous ones wrote):
+
+1. layout-gen `plan` (Active and ring plan, `interface.json`);
+2. Flux (Passive_TOP assembly and EM, from the plan's interface);
+3. layout-gen `ring --passive-gds` (the Flux Passive merged; final `interface.json`, LVS);
+4. Design Studio `launch native export ... --interface <interface.json> --execute` (TOP / Active_TOP / Passive_TOP
+   schematics, `active-cells.json`);
+5. rc-annot (`pex`, then `oa-import` of the extracted Active views);
+6. Design Studio `launch native netlist-post` (config_post netlist).
+
 ## Design Studio to the layout tool and Layout RCopt
 
 `vco.run.profile.v1` points to the generated directory and records its graph hash, technology, structure and
