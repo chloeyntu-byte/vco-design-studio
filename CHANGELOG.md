@@ -4,7 +4,7 @@
 
 - Tool contract v1.5 alignment: `describe --json` reports `contract` `vco.tool.contract.v1.5` (`contract_revision`
   kept), the installation's `dirty` state, and per command its lock `resources` (`spectre` / `virtuoso` / none) and
-  `eda`; the commands that run Spectre or Virtuoso (`simulate`, `bank_ac`, the `flow_*` measurements, `autosize`,
+  `external_eda` (also as `eda`); the commands that run Spectre or Virtuoso (`simulate`, `bank_ac`, the `flow_*` measurements, `autosize`,
   `verify`, `pdk_onboard`, `worklib_set`, `tb`, ...) are listed. Exit codes are 0/1/2/3 only: a solver timeout now exits 1
   (was 4; `failure_class` says `timeout`) and Ctrl-C exits 3 like SIGTERM (was 130).
 - An explicitly configured Flux folder (`VCO_FLUX_PATH`, else site `tools.flux`) is the only one used: when it is not

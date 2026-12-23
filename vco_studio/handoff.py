@@ -723,11 +723,13 @@ _RESOURCES = {'spectre': {'tool': ('postcal', 'cm_test', 'autosize', 'campaign',
               'virtuoso': {'tool': ('native_export', 'native_netlist_post', 'pdk_onboard', 'worklib_set', 'tb'),
                            'caller': ()}}
 for _entry in COMMANDS.values():
-    _entry.update(eda=False, resources=[], wrapped_by=None)
+    _entry.update(external_eda=False, resources=[], wrapped_by=None)
 for _resource, _users in _RESOURCES.items():
     for _who, _names in _users.items():
         for _name in _names:
-            COMMANDS[_name].update(eda=True, resources=[_resource], wrapped_by=_who)
+            COMMANDS[_name].update(external_eda=True, resources=[_resource], wrapped_by=_who)
+for _entry in COMMANDS.values():
+    _entry['eda'] = _entry['external_eda']          # former name, kept for callers that read it
 
 
 def describe():

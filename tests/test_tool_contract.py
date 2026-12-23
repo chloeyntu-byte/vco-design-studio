@@ -54,6 +54,8 @@ class DescribeTests(unittest.TestCase):
         self.assertTrue(d['exit_codes']['3'].startswith('cancelled'))
         for name, entry in d['commands'].items():
             self.assertIsInstance(entry['resources'], list, name)
+            self.assertIs(entry['external_eda'], bool(entry['resources']), name)
+            self.assertIs(entry['eda'], entry['external_eda'], name)
             self.assertTrue(set(entry['resources']) <= {'spectre', 'virtuoso'}, name)
         for name in ('simulate', 'flow_measure', 'autosize', 'postcal'):
             self.assertEqual(d['commands'][name]['resources'], ['spectre'], name)

@@ -9,7 +9,7 @@ uses a verified export receipt. Post-layout calibration reads the extracted deck
 
 `./launch describe --json` describes the Studio for a caller (contract `vco.tool.contract.v1.5`; `contract_revision` v1.5; `commit` and `dirty` of the installation): every
 command a caller can start with its usage, input and output files, the lock resources it uses (`resources`:
-`spectre`, `virtuoso`, or none; `eda` true when it runs an external EDA tool; `wrapped_by` `tool` when it puts the
+`spectre`, `virtuoso`, or none; `external_eda` true when it runs an external EDA tool (`eda`: the same value under its former name); `wrapped_by` `tool` when it puts the
 command wrapper in front of each external process, `caller` when the caller must run the command under its lock) (`generate`, `to_layout`, `schematic_cdl`,
 `schematic_packaged`, `native_export`, `native_netlist_post`, `native_workspace`, `postcal`, the `passive_*`
 commands, and the commands that run Spectre or Virtuoso: `simulate`, `bank_ac`, `representative`, `optimize`, the
