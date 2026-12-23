@@ -29,9 +29,11 @@
   for an interface without one) and the Passive ports: a later Flux delivery that only changes keepout flags,
   clearance text or the port order (without a frozen Touchstone model) is a warning, not a refusal. Its input errors
   print the JSON error of the other commands (exit 2), not an argparse usage.
-- `native-receipt.json` carries `producer` {tool, version, commit, dirty} and `relative_paths`. The Studio reads
-  receipts with relative paths; it still writes absolute ones (`relative_paths` empty) because other tools use the
-  paths as plain JSON. `status.json` writes absolute output paths and the process `exit_code`.
+- `native-receipt.json` carries `producer` {tool, version, commit, dirty}; paths inside the export folder are written
+  relative to it and listed in `relative_paths` (JSON pointers): a reader makes them absolute against the receipt's
+  folder, older receipts keep absolute paths. `design_graph_hash` is the `manifest.json` graph hash of the design
+  the export was called with (`source_graph_hash` stays the graph exported, which a CDF preflight may have
+  regenerated) and `preflight_changes` {layout, other} lists what the preflight changed (empty when nothing). `status.json` writes absolute output paths and the process `exit_code`.
 - Docs: recommended tool order in docs/INTERFACE_V1.md; `project --set hierarchy=flat|split`; `--decap-from` takes
   the layout interface.
 - `to-layout` without `--no-launch` exits 2 when Layout RCopt cannot be started (the profile is still written,

@@ -241,7 +241,8 @@ class Inputs(unittest.TestCase):
         d = self._copy(SPLIT)
         path, doc, entry = mco_profile.write(d / 'native')
         self.assertEqual(path, d / 'native' / mco_profile.FILE)
-        receipt = json.loads((d / 'native' / 'native-receipt.json').read_text())
+        from vco_studio import receiptio
+        receipt = receiptio.load(d / 'native' / 'native-receipt.json')
         self.assertEqual(receipt['mco_variables']['path'], str(path))
         self.assertEqual(receipt['mco_variables']['variables'], len(doc['variables']))
         again = mco_profile.find_design(d / 'native', receipt)

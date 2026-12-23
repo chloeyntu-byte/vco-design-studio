@@ -399,10 +399,7 @@ class ReceiptFormTests(unittest.TestCase):
             folder = Path(tmp).resolve()
             receipt = {'interface': str(folder / 'interface.json'), 'target': {'library_path': str(folder / 'oa/L')},
                        'outside': '/opt/elsewhere/x', 'list': [str(folder / 'a b/c~1')]}
-            receiptio.dump(folder / 'native-receipt.json', receipt)       # default: absolute, for plain JSON readers
-            raw = json.loads((folder / 'native-receipt.json').read_text())
-            self.assertEqual((raw['interface'], raw['relative_paths']), (receipt['interface'], []))
-            receiptio.dump(folder / 'native-receipt.json', receipt, relative=True)
+            receiptio.dump(folder / 'native-receipt.json', receipt)
             raw = json.loads((folder / 'native-receipt.json').read_text())
             self.assertEqual(raw['interface'], 'interface.json')
             self.assertEqual(raw['outside'], '/opt/elsewhere/x')
@@ -412,6 +409,10 @@ class ReceiptFormTests(unittest.TestCase):
             for key in ('interface', 'outside', 'list'):
                 self.assertEqual(back[key], receipt[key])
             self.assertEqual(back['target'], receipt['target'])
+            self.assertEqual(back['relative_paths'], [])
+            # an older receipt (absolute paths, no list) reads unchanged
+            (folder / 'old.json').write_text(json.dumps(receipt))
+            self.assertEqual(receiptio.load(folder / 'old.json'), receipt)
 
     def test_status_records_exit_code_and_absolute_outputs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -422,3 +423,42 @@ class ReceiptFormTests(unittest.TestCase):
             doc = json.loads((Path(tmp) / 'r' / 'status.json').read_text())
             self.assertEqual((doc['state'], doc['exit_code']), ('failed', 2))
             self.assertTrue(doc['outputs']['receipt'].startswith('/'))
+
+
+class DesignIdentityTests(unittest.TestCase):
+    """native-receipt.json names the design the caller passed and what the CDF preflight changed."""
+    def _export(self, resolve):
+        from vco_studio import cdfprobe, receiptio
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__('shutil').rmtree, tmp, True)
+        project = catalog.default_project('class_b', 'nmos')
+        generator.generate(project, tmp / 'g')
+        (tmp / 'n').mkdir()
+
+        def preflight(graph, full, **kw):
+            resolved = resolve(json.loads(json.dumps(full)))
+            return (graph if resolved is None else dict(graph, name='revised')), resolved or full
+        with patch.object(cdfprobe, 'array_cases', return_value=([object()], None)), \
+                patch.object(cdfprobe, 'preflight_arrays', side_effect=preflight), \
+                patch.object(native, 'load_profile', return_value={}), \
+                patch.object(native, 'export', return_value={'status': 'stub'}):
+            native.export_generated(tmp / 'g', {'library': 'L', 'cell': 'C', 'workspace': str(tmp)}, tmp / 'n',
+                                    execute=True, flat=True)
+        design = json.loads((tmp / 'g' / 'manifest.json').read_text())['graph_hash']
+        receipt = receiptio.load(tmp / 'n' / 'native-receipt.json')
+        self.assertEqual(receipt['design_graph_hash'], design)
+        return receipt, design
+
+    def test_unchanged_design_has_empty_lists(self):
+        receipt, _ = self._export(lambda project: None)
+        self.assertEqual(receipt['preflight_changes'], {'layout': [], 'other': []})
+        self.assertNotIn('resolved_design', receipt)
+
+    def test_regenerated_design_keeps_the_callers_hash(self):
+        def scale(project):
+            project['parameters']['core_w_scale' if 'core_w_scale' in project['parameters'] else 'bank_cap_scale'] *= 1.25
+            return project
+        receipt, design = self._export(scale)
+        resolved = json.loads((Path(receipt['resolved_design']) / 'manifest.json').read_text())['graph_hash']
+        self.assertNotEqual(resolved, design)
+        self.assertTrue(receipt['preflight_changes']['layout'])

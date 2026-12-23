@@ -2285,9 +2285,12 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
     graph = json.loads((generated / 'graph.json').read_text())
     binding = json.loads((generated / 'binding.json').read_text())
     project = json.loads((generated / 'project.json').read_text())
+    # the design the caller named, whatever the preflight does (source_graph_hash is the graph actually exported)
+    manifest = generated / 'manifest.json'
+    design_hash = json.loads(manifest.read_text()).get('graph_hash') if manifest.is_file() else None
     adjusted = None
     source_hashes = set()           # graph hashes of the design as generated, accepted when the preflight changed no layout
-    layout_changes = []
+    layout_changes, other_changes = [], []
     preflight_notes = []
     preflight_info = []
     cross_warnings = []             # cross-tool rules (principle 3): warnings in the receipt, never a refusal
@@ -2311,7 +2314,9 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
                                                               notes=preflight_info)
             except (ValueError, OSError, RuntimeError) as error:
                 receiptio.dump(out / 'native-receipt.json', {'status': 'failed', 'stage': 'array CDF preflight',
-                                                        'error': str(error), 'escape': '--no-cdf-preflight'})
+                                                        'error': str(error), 'escape': '--no-cdf-preflight',
+                                                        'design_graph_hash': design_hash,
+                                                        'preflight_changes': {'layout': [], 'other': []}})
                 if error.args and isinstance(error.args[0], str):
                     error.args = (error.args[0] + ' (the CDF preflight could not run; --no-cdf-preflight exports '
                                   'without it, with a warning)',) + error.args[1:]
@@ -2481,6 +2486,9 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
     if over and isinstance(res, dict) and res.get('hierarchy_mode') != 'split':
         res.setdefault('warnings', []).append('%d instance(s) simulated with program-built models; native schematic uses '
                                               'the PDK device (MODEL_OVERRIDES.txt)' % len(over))
+    if isinstance(res, dict):
+        res['design_graph_hash'] = design_hash
+        res['preflight_changes'] = {'layout': layout_changes, 'other': other_changes}
     if isinstance(res, dict) and preflight_notes:
         res.setdefault('warnings', []).extend(preflight_notes)
     if isinstance(res, dict) and preflight_info:
@@ -2496,8 +2504,7 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
         from . import mco_profile
         mco_profile.attach(res, output_dir, generated, binding=binding)
     receipt_file = Path(output_dir) / 'native-receipt.json'
-    if isinstance(res, dict) and (adjusted is not None or preflight_notes or preflight_info
-                                  or (res.get('mco_variables') and res.get('status') == 'verified')):
+    if execute and isinstance(res, dict):            # a dry export writes no receipt
         receiptio.dump(receipt_file, res)
     return res
 

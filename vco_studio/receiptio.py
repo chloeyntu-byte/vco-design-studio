@@ -1,9 +1,7 @@
 """Receipt files of the Studio (tool contract v1.5 item 6): ``producer`` {tool, version, commit, dirty} and
 ``relative_paths`` (RFC 6901 JSON pointers of the paths written relative to the receipt's folder). :func:`load` makes
-the listed paths absolute again. Written atomically (temporary file, then rename).
-
-native-receipt.json is still written with absolute paths and an empty ``relative_paths``: other tools read it as plain
-JSON and use its paths directly. Set :data:`WRITE_RELATIVE` once those readers resolve ``relative_paths``."""
+the listed paths absolute again; read a receipt with it, never as plain JSON. Paths outside the folder stay absolute.
+Written atomically (temporary file, then rename)."""
 from __future__ import annotations
 
 import copy
@@ -11,7 +9,6 @@ import json
 import os
 from pathlib import Path
 
-WRITE_RELATIVE = False
 _PRODUCER = {}
 
 
@@ -69,26 +66,24 @@ def _walk(node, folder, pointer, found):
                 _walk(item, folder, here, found)
 
 
-def dumps(receipt, path, relative=None):
-    """The text of ``receipt`` as written to ``path`` (producer and ``relative_paths`` added; ``relative``: write the
-    paths inside its folder relative, default :data:`WRITE_RELATIVE`)."""
+def dumps(receipt, path):
+    """The text of ``receipt`` as written to ``path``: paths inside its folder relative, producer added."""
     folder = os.path.normpath(str(Path(path).resolve().parent))
     doc = copy.deepcopy(receipt)
     doc.pop('relative_paths', None)
     found = []
-    if WRITE_RELATIVE if relative is None else relative:
-        _walk(doc, folder, '', found)
+    _walk(doc, folder, '', found)
     doc.setdefault('producer', producer())
     doc['relative_paths'] = found
     return json.dumps(doc, indent=2, ensure_ascii=False) + '\n'
 
 
-def dump(path, receipt, relative=None):
+def dump(path, receipt):
     """Write ``receipt`` to ``path`` atomically (contract v1.5 receipt form)."""
     from .vendored import fileio
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fileio.atomic_write_text(path, dumps(receipt, path, relative))
+    fileio.atomic_write_text(path, dumps(receipt, path))
 
 
 def restore(doc, folder):
@@ -112,4 +107,6 @@ def load(path):
     """A receipt read from ``path`` with absolute paths (older receipts without ``relative_paths`` unchanged)."""
     path = Path(path).resolve()
     doc = json.loads(path.read_text(encoding='utf-8'))
-    return restore(doc, path.parent) if isinstance(doc, dict) else doc
+    if isinstance(doc, dict) and 'relative_paths' in doc:
+        restore(doc, path.parent)['relative_paths'] = []           # absolute now
+    return doc
