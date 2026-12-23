@@ -17,6 +17,7 @@ import re
 FLAT, SPLIT = 'flat', 'split'
 HIERARCHIES = (FLAT, SPLIT)
 GROUND_PORT = 'GND'          # magnetic port revision 2: a shielded magnet cell's ground terminal
+GROUND_PINS = (GROUND_PORT, 'GND_PGS', 'GND_RING')   # a magnet's ground terminals (Flux ground_ports.GND.pins), 0.1.2
 PGS_PIN = 'PGS_GND'
 ACTIVE_INST, PASSIVE_INST = 'Active_TOP', 'Passive_TOP'
 ACTIVE_SUFFIX, PASSIVE_SUFFIX = 'ACTIVE', 'PASSIVE'
@@ -104,9 +105,15 @@ def is_magnetic(sub):
 
 
 def _ground_port(sub):
-    """The ground terminal of a magnet subcircuit (``flux_inductor.ground_port``), or None."""
+    """The ground terminal of a magnet subcircuit (``flux_inductor.ground_port``), or None.
+
+    0.1.2: without that record (a packaged graph / CDL that carries only the ports, e.g. the public DS packaged.json)
+    a port named ``GND`` is the magnetic port revision 2 ground, never a supply feed (layout-gen T-0826 A3 (6))."""
+    names = [p['name'] for p in sub.get('ports', [])]
     port = (sub.get('flux_inductor') or {}).get('ground_port')
-    return port if port and port in [p['name'] for p in sub.get('ports', [])] else None
+    if port:
+        return port if port in names else None
+    return GROUND_PORT if GROUND_PORT in names else None
 
 
 def bit_ports(name, ports, magnet_ports, magnet_roles):
@@ -148,8 +155,15 @@ def port_point(net, uses):
     return None
 
 
-def partition_magnet_terminals(magnets, active_nets, ports):
-    """Partition winding terminals by their use in the circuit graph (DS ``_magnet_roles``)."""
+def partition_magnet_terminals(magnets, active_nets, ports, ground_pins=None):
+    """Partition winding terminals by their use in the circuit graph (DS ``_magnet_roles``).
+
+    0.1.2: a magnet's ground terminals (``ground_pins``, default :data:`GROUND_PINS`: revision-2 ``GND`` and Flux's
+    ``GND_PGS`` / ``GND_RING``, tied to VSS in a flat graph) are no winding terminals -- neither legs nor supply feeds
+    -- and are dropped first (layout-gen T-0826 A3 (6)). ``ground_pins=()`` keeps every terminal (0.1.1 behaviour)."""
+    drop = set(GROUND_PINS if ground_pins is None else ground_pins)
+    if drop:
+        magnets = [dict(m, nodes={t: n for t, n in m['nodes'].items() if t not in drop}) for m in magnets]
     counts = {}
     for magnet in magnets:
         for net in magnet['nodes'].values():

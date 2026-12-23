@@ -111,66 +111,81 @@ def _kill_group(pid, sig):
         pass
 
 
+SHARED_SERVERS = ('cdsXvnc',)          # Cadence's virtual display: whoever starts it, every job of the account uses it
+
+
 def _proc_stat(pid):
-    """(ppid, pgid, start time) of a live process from /proc, or None."""
+    """(ppid, pgid, start time, command name) of a live process from /proc, or None."""
     try:
         text = Path('/proc/%d/stat' % pid).read_text()
     except OSError:
         return None
-    fields = text[text.rindex(')') + 2:].split()
+    end = text.rindex(')')
+    fields = text[end + 2:].split()
     if fields[0] == 'Z':
         return None
-    return int(fields[1]), int(fields[2]), fields[19]
+    return int(fields[1]), int(fields[2]), fields[19], text[text.index('(') + 1:end]
 
 
-def _descendants(root):
-    """{pid: start time} of every live descendant of ``root`` (children that left its process group included)."""
+def _process_table():
     table = {}
     for entry in Path('/proc').iterdir():
         if entry.name.isdigit():
             stat = _proc_stat(int(entry.name))
             if stat:
                 table[int(entry.name)] = stat
-    out, frontier = {}, [root]
+    return table
+
+
+def _tree(root):
+    """({pid: start time}, shared) of ``root``, its process group and every descendant (children that left the group
+    included). A shared display server is left out; ``shared`` tells whether one is in the group."""
+    table = _process_table()
+    found, frontier = {}, [root] + [pid for pid, stat in table.items() if stat[1] == root]
+    shared = any(stat[1] == root and stat[3] in SHARED_SERVERS for stat in table.values())
     while frontier:
-        parent = frontier.pop()
-        for pid, (ppid, _, start) in table.items():
-            if ppid == parent and pid not in out:
-                out[pid] = start
-                frontier.append(pid)
-    return out
+        pid = frontier.pop()
+        if pid in found or (pid in table and table[pid][3] in SHARED_SERVERS):
+            continue
+        found[pid] = table[pid][2] if pid in table else None
+        frontier += [child for child, stat in table.items() if stat[0] == pid]
+    return {pid: start for pid, start in found.items() if start is not None}, shared
 
 
 def stop_tree(proc, grace=5.0):
     """Stop a child we started and everything it started: SIGTERM to its process group and to each descendant that
     left the group (a batch Virtuoso can set up its own group and then outlive its parent with ppid 1), SIGKILL to
-    whatever still runs after ``grace`` seconds. Only this child's own descendants are signalled (pid + start time)."""
-    tree = _descendants(proc.pid)
-    stat = _proc_stat(proc.pid)
-    if stat:
-        tree[proc.pid] = stat[2]
+    whatever still runs after ``grace`` seconds. Only this child's own processes are signalled (pid + start time),
+    never a cdsXvnc it happened to start: other jobs may be using that display."""
+    origin = (_proc_stat(proc.pid) or (0, 0, None))[2]
+    tree, _ = _tree(proc.pid)
 
     def alive():
-        return {pid: start for pid, start in tree.items() if (_proc_stat(pid) or (0, 0, None))[2] == start}
+        return [pid for pid, start in tree.items() if (_proc_stat(pid) or (0, 0, None))[2] == start]
 
-    _kill_group(proc.pid, signal.SIGTERM)
-    for pid in alive():
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            pass
+    def signal_all(sig):
+        now = _proc_stat(proc.pid)
+        if now is None or now[2] == origin:          # the pid was not given to a new process meanwhile
+            found, shared = _tree(proc.pid)          # whatever was started since
+            tree.update(found)
+            if not shared:
+                _kill_group(proc.pid, sig)
+        for pid in alive():
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+    signal_all(signal.SIGTERM)
     deadline = time.monotonic() + grace
     while alive() and time.monotonic() < deadline:
         try:
             proc.wait(timeout=0.2)
         except subprocess.TimeoutExpired:
             pass
-    _kill_group(proc.pid, signal.SIGKILL)
-    for pid in alive():
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        else:
+            time.sleep(0.05)
+    signal_all(signal.SIGKILL)
     try:
         proc.wait(timeout=2)
     except subprocess.TimeoutExpired:
@@ -195,59 +210,6 @@ atexit.register(reap_children)
 
 class LockTimeout(TimeoutError):
     """The site sim_lock_command did not grant the lock within ``lock_timeout``."""
-
-
-_DISPLAY = {'value': None, 'proc': None}
-_DISPLAY_LOCK = threading.Lock()
-
-
-def child_display(env):
-    """Give a batch Virtuoso / OCEAN / si child an X display. Without DISPLAY, Cadence batch tools connect to a
-    display of their own (cdsXvnc) and can hang (OCEAN createNetlist): this process starts one private Xvnc (or Xvfb)
-    on a free display, shared by its children and stopped when the process exits. VCO_HEADLESS_DISPLAY=none keeps
-    the child without a display (tests with fake tools); no X server program -> ValueError (exit 2) before the run."""
-    if env.get('DISPLAY') or os.environ.get('VCO_HEADLESS_DISPLAY', 'auto') == 'none':
-        return env
-    env['DISPLAY'] = private_display()
-    return env
-
-
-def private_display():
-    import atexit
-    import shutil
-    with _DISPLAY_LOCK:
-        proc = _DISPLAY['proc']
-        if proc is not None and proc.poll() is None:
-            return _DISPLAY['value']
-        server = shutil.which('Xvnc') or shutil.which('Xvfb')
-        if not server:
-            raise ValueError('No DISPLAY and no Xvnc / Xvfb to start a private one: set DISPLAY to an X display '
-                             '(batch Virtuoso netlisting hangs without one)')
-        for number in range(4300 + os.getpid() % 500, 4900):
-            if Path('/tmp/.X%d-lock' % number).exists() or Path('/tmp/.X11-unix/X%d' % number).exists():
-                continue
-            argv = [server, ':%d' % number, '-geometry', '1280x1024', '-depth', '24', '-nolisten', 'tcp']
-            argv += ['-SecurityTypes', 'None', '-localhost'] if Path(server).name == 'Xvnc' else []
-            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, start_new_session=True)
-            deadline = time.time() + 15
-            while time.time() < deadline and proc.poll() is None and not Path('/tmp/.X11-unix/X%d' % number).exists():
-                time.sleep(.1)
-            if proc.poll() is None and Path('/tmp/.X11-unix/X%d' % number).exists():
-                _DISPLAY.update(value=':%d' % number, proc=proc)
-                atexit.register(_stop_display, proc)
-                return ':%d' % number
-            _stop_display(proc)
-        raise ValueError('No DISPLAY, and a private X display could not be started with ' + server)
-
-
-def _stop_display(proc):
-    if proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
 
 
 def workspace_mapping(workspace):
@@ -287,7 +249,10 @@ def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=N
             env.pop(key, None)
     env['LC_ALL'] = 'C'
     env['CDS_LOAD_ENV'] = 'CWD'
-    child_display(env)
+    # `virtuoso -nograph` ignores DISPLAY; without CDS_NOGRAPH_DISPLAY it shares Cadence's cdsXvnc :80 with every other
+    # job of the account and dies with it (IO Error on Display "<host>:80"): give the children a private display
+    from .vendored import nograph_display
+    env = nograph_display.environment(env)
     setup = profile.get('environment_script')
     lines = ['set -e', 'vco_cds_set=${CDS_LIC_FILE+x}', 'vco_cds=${CDS_LIC_FILE-}', 'vco_lm_set=${LM_LICENSE_FILE+x}', 'vco_lm=${LM_LICENSE_FILE-}']
     if setup:

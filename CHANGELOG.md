@@ -20,11 +20,14 @@
   take the wrapper get `spectre` (`simulate` and the other single solver commands stay locked by the caller,
   `describe` `wrapped_by`); `pdk onboard` takes an explicit wrapper; `{library}` is the work library (empty when none). The wrapper is parsed with the vendored vco-shared
   `edautil.command_wrapper`; an empty wrapper means no prefix.
-- Without DISPLAY the batch Virtuoso / OCEAN / si children get a private Xvnc (or Xvfb) display started by the
-  process and stopped at exit (OCEAN netlisting hung on Cadence's own display before); no X server program exits 2
-  before the run. `VCO_HEADLESS_DISPLAY=none` keeps the old behaviour.
+- Batch Virtuoso / OCEAN children (`-nograph`) get a private virtual display through `CDS_NOGRAPH_DISPLAY`, started by
+  the process on first use and stopped at its end (vendored vco-shared 0.1.4 `edautil.nograph_display`): they ignore
+  `DISPLAY` and shared Cadence's `cdsXvnc :80` with every job of the account, so netlisting could hang or die with
+  `IO Error ... on Display "<host>:80"`. A `CDS_NOGRAPH_DISPLAY` the caller set is kept; without Xvfb / Xvnc, or with
+  `VCO_NOGRAPH_DISPLAY=shared`, Cadence's shared display is used. No `DISPLAY` is needed.
 - Cancelling a native run (control/cancel, SIGTERM) stops the whole child tree, also a Virtuoso that left its process
-  group (SIGTERM, SIGKILL after 5 s); only the Studio's own children are signalled.
+  group (SIGTERM, SIGKILL after 5 s); only the Studio's own children are signalled, never a
+  `cdsXvnc` they started (other jobs may use it).
 - netlist-post compares the interface sections by `geometry_hash` (and connection points; the section `hash` only
   for an interface without one) and the Passive ports: a later Flux delivery that only changes keepout flags,
   clearance text or the port order (without a frozen Touchstone model) is a warning, not a refusal. Its input errors

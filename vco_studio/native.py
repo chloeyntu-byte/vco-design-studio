@@ -1377,7 +1377,7 @@ def _export_aucdl(folder, workspace, binding, packaged, names, target, profile, 
                'pinMAP': "'nil", 'checkLDD': "'nil", 'connects': '""', 'setEQUIV': '""', 'incFILE': '""'}
     (folder / 'si.env').write_text(''.join('%s = %s\n' % item for item in options.items()))
     si = Path(profile.get('si') or Path(profile['virtuoso']).with_name('si'))
-    env = _pdk.child_display(dict(os.environ, CDS_Netlisting_Mode='Analog', CDS_LOAD_ENV='CWD', LC_ALL='C'))
+    env = dict(os.environ, CDS_Netlisting_Mode='Analog', CDS_LOAD_ENV='CWD', LC_ALL='C')      # si uses no display
     argv = [str(si), '-batch', '-command', 'netlist']
     from .runner import held_lock
     lock = None if held_lock() else _pdk.site_lock()        # contract v1.5: si runs under the virtuoso wrapper

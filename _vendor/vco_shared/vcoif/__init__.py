@@ -5,7 +5,7 @@ import os
 
 from .hashing import (GRID, SCHEMA, SECTIONS, canonical, canonical_tree, digest, normalize_shared,  # noqa: F401
                       present_section_hashes, ring_hash, section_hash, snap, snap_tree)
-from .naming import (ACTIVE_INST, ACTIVE_SUFFIX, FLAT, GROUND_PORT, HIERARCHIES, PASSIVE_INST,  # noqa: F401
+from .naming import (ACTIVE_INST, ACTIVE_SUFFIX, FLAT, GROUND_PINS, GROUND_PORT, HIERARCHIES, PASSIVE_INST,  # noqa: F401
                      PASSIVE_SUFFIX, PGS_PIN, PORT_USES, SPLIT, SUPPLY, USE_ALIAS, SplitError, bit_of, bit_ports,
                      default_use_alias, feed_name, interface_shielded, is_magnetic, load_use_alias_data, magnet_role,
                      magnet_roles, merge_use_alias, mode_of, partition_magnet_terminals, pin_name, port_point,

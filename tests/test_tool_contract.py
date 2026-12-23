@@ -334,14 +334,28 @@ class ResourceWrapperTests(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs['lock'], ['lockmap', 'virtuoso', '--'])
 
 
-class HeadlessDisplayTests(unittest.TestCase):
-    def test_no_display_and_no_x_server_is_refused_before_the_run(self):
+class NographDisplayTests(unittest.TestCase):
+    """`virtuoso -nograph` children get their own display (CDS_NOGRAPH_DISPLAY), not Cadence's shared one."""
+    def _child_env(self, **environ):
         from vco_studio import pdk
-        with patch.dict(os.environ, {'VCO_HEADLESS_DISPLAY': 'auto'}), patch('shutil.which', return_value=None), \
-                patch.dict(pdk._DISPLAY, {'value': None, 'proc': None}):
-            with self.assertRaises(ValueError):
-                pdk.child_display({})
-            self.assertEqual(pdk.child_display({'DISPLAY': ':5'}), {'DISPLAY': ':5'})
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            tool = _script(tmp / 'virtuoso', 'env > "$PWD/child.env"\nprintf OK > "$PWD/job.ok"\n')
+            (tmp / 'cds.lib').write_text('')
+            with patch.dict(os.environ, environ), \
+                    patch.object(pdk, 'load_profile', return_value={'virtuoso': str(tool), 'ocean': str(tool)}), \
+                    patch('vco_shared.edautil.nograph_display.display', return_value=':4242') as start:
+                if 'VCO_NOGRAPH_DISPLAY' not in environ:
+                    os.environ.pop('VCO_NOGRAPH_DISPLAY', None)
+                pdk.run_skill(tmp, 't', tmp / 'job', timeout=20)
+            lines = (tmp / 'job' / 'child.env').read_text().splitlines()
+        return dict(x.split('=', 1) for x in lines if '=' in x).get('CDS_NOGRAPH_DISPLAY'), start.call_count
+
+    def test_child_gets_a_private_display(self):
+        self.assertEqual(self._child_env(), (':4242', 1))
+
+    def test_a_display_the_caller_set_is_kept(self):
+        self.assertEqual(self._child_env(CDS_NOGRAPH_DISPLAY=':77'), (':77', 0))
 
 
 class PostInterfaceTests(unittest.TestCase):
@@ -462,3 +476,33 @@ class DesignIdentityTests(unittest.TestCase):
         resolved = json.loads((Path(receipt['resolved_design']) / 'manifest.json').read_text())['graph_hash']
         self.assertNotEqual(resolved, design)
         self.assertTrue(receipt['preflight_changes']['layout'])
+
+
+class SharedDisplayServerTests(unittest.TestCase):
+    def test_stop_tree_spares_cdsxvnc(self):
+        """A cdsXvnc the child started (same group, or its own session) may serve other jobs: it survives the cancel."""
+        from vco_studio import pdk
+        for session in (False, True):
+            with self.subTest(own_session=session), tempfile.TemporaryDirectory() as tmp:
+                server = Path(tmp) / 'cdsXvnc'
+                server.symlink_to('/bin/sleep')
+                script = ("import subprocess, time\n"
+                          "a = subprocess.Popen([%r, '60'], start_new_session=%r)\n"
+                          "b = subprocess.Popen(['/bin/sleep', '60'])\n"
+                          "open(%r, 'w').write('%%d %%d.' %% (a.pid, b.pid))\ntime.sleep(60)\n"
+                          % (str(server), session, str(Path(tmp) / 'pids')))
+                proc = subprocess.Popen([sys.executable, '-c', script], start_new_session=True)
+                deadline = time.time() + 20
+                while time.time() < deadline and not (
+                        (Path(tmp) / 'pids').exists() and (Path(tmp) / 'pids').read_text().endswith('.')):
+                    time.sleep(0.05)
+                shared, other = map(int, (Path(tmp) / 'pids').read_text()[:-1].split())
+                try:
+                    while time.time() < deadline and pdk._proc_stat(shared)[3] != 'cdsXvnc':
+                        time.sleep(0.05)
+                    pdk.stop_tree(proc, grace=1.0)
+                    self.assertIsNotNone(pdk._proc_stat(shared))
+                    self.assertIsNone(pdk._proc_stat(other))
+                    self.assertIsNotNone(proc.returncode)
+                finally:
+                    os.kill(shared, 9)
