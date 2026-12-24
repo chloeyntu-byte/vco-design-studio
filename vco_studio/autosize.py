@@ -99,6 +99,7 @@ class _Runtime:
         self.side = {}          # 'cm:<dir>' / 'lg:<dir>' -> future (CM tables, loop gains started ahead)
         self.excluded = {}      # directory -> count: reservations under it are not charged to ex.used until consumed
         self.index = None       # measurement key -> generated dir of a measured result (lazy, from disk)
+        self.tsl = None         # tank-scan cache: scan key hash -> {'codes', 'lo', 'hi', 'label'} (lazy, from disk; _tsl_cache)
         if self.parallel > 1:
             from .runner import set_parallel
             set_parallel(self.parallel)
@@ -846,6 +847,33 @@ def _lc_scale_share(project, ratio, split, beta):
     p['L_scale'] = round(float(p['L_scale']) * ratio / c_tot, 6)
 
 
+def _realize_noise(cell, knob, prev):
+    """Flow option hb_dedupe (vco_studio/flowopts.py): does this realize HB also run the noise analysis? The realize HB
+    that converges is the mid code of the three-code evaluation, which measured the same design again with hbnoise
+    (`<label>-pn`); with the option the HB that can be the last one (the first, and every one after an oscillating
+    result: 45 % of the realize sequences of the 42-cell regression converge at the first HB) carries the noise analysis
+    and the repeat is not needed (autosize._with_noise keeps a result that has its PN). Not for a vdc structure with the
+    per-code bias table: the table is part of the design identity, so its mid code is measured on the table design.
+    prev: the previous iteration's result, None at the first."""
+    from . import flowopts
+    if not flowopts.on(cell, 'hb_dedupe'):
+        return False
+    if knob is not None and knob.kind == 'vdc' and cell.get('equalize', True):
+        return False
+    return prev is None or _ok(prev)
+
+
+def _realize_first(project, cell, knob, label):
+    """The first measurement _realize makes for this design: (project at the mid code, label, noise). The gain recovery
+    starts it ahead for its second verified probe (flow option recover_prune)."""
+    prj = project
+    if prj.get('bias_table'):
+        prj = copy.deepcopy(prj)
+        prj.pop('bias_table')
+    mid = 2 ** (prj['registers']['main']['bits'] - 1)
+    return _set_code(prj, main=mid, guess_hz=cell['f0_hz']), '%s-i%d' % (label, 0), _realize_noise(cell, knob, None)
+
+
 def _realize(ex, project, cell, knob, split=0.5, max_iter=5, label='mid', p_frac=1.0):
     """Center f0 and hit the power target at the mid code. Returns (result, project).
     A per-code bias table is dropped: realize re-tunes the power knob; _equalize rebuilds the table afterwards."""
@@ -874,6 +902,7 @@ def _realize(ex, project, cell, knob, split=0.5, max_iter=5, label='mid', p_frac
     ladder = 0       # no-start ladder steps taken (at most realize_ladder_max, f0 held)
     ladder_max = int(cell.get('realize_ladder_max', REALIZE_LADDER_MAX))
     l_start = float(project['parameters']['L_scale'])
+    prev = None      # the previous iteration's result (hb_dedupe: _realize_noise)
 
     def f_tol():
         # after a ladder step the design must be re-centered (tighter ladder_f_tol: several steps can drift the mid
@@ -903,7 +932,13 @@ def _realize(ex, project, cell, knob, split=0.5, max_iter=5, label='mid', p_frac
         if sig in seen:
             break          # the previous step changed nothing: never simulate the same design twice
         seen.add(sig)
-        r = ex.measure(p, '%s-i%d' % (label, it), noise=False)
+        with_noise = _realize_noise(cell, knob, prev)
+        r = ex.measure(p, '%s-i%d' % (label, it), noise=with_noise)
+        if with_noise and not _ok(r) and r.get('failure_class') not in NO_START + ('model_range',):
+            # hb_dedupe: a failure that is not a no-start may come from the noise analysis; the realize decision is taken
+            # on the HB alone, as before
+            r = ex.measure(p, '%s-i%d-hb' % (label, it), noise=False)
+        prev = r
         if not _ok(r) and r.get('failure_class') == 'model_range':
             # device outside the model's valid range: this direction is closed
             if last is not None:
@@ -1042,6 +1077,60 @@ def _scan_key(project):
     return json.dumps(p, sort_keys=True, default=str)
 
 
+TSL_CACHE_ENTRY = 'tsl-cache.json'     # per scan directory: the cache entry of that scan (the on-disk index of the cache)
+
+
+def _tsl_key(project):
+    import hashlib
+    return hashlib.sha256(_scan_key(project).encode('utf-8')).hexdigest()
+
+
+def _tsl_cache(ex):
+    """Tank-scan cache of a cell (scan key hash -> {'codes': {code: record}, 'lo', 'hi', 'label'}): process-local, never
+    part of the design state (state.json and every step's state_in carried it before: 18 MB per state of a real cell). It
+    is rebuilt lazily from the entries the scans leave on disk (<workdir>/s###-<label>/scan/tsl-cache.json), so a resumed
+    cell is served like the running one; a missing or unreadable entry only means that scan runs again."""
+    rt = ex._rt() if hasattr(ex, '_rt') else None
+    if rt is None:
+        return ex.__dict__.setdefault('_tsl_local', {})       # a synthetic executor (tests)
+    with rt.mutex:
+        if rt.tsl is None:
+            rt.tsl = {}
+            for f in sorted(Path(ex.workdir).glob('s[0-9][0-9][0-9]*/scan/' + TSL_CACHE_ENTRY)):
+                try:
+                    d = read_json(f)
+                    rt.tsl[d['key']] = {'codes': {int(c): r for c, r in d['codes'].items()}, 'lo': float(d['lo']),
+                                        'hi': float(d['hi']), 'label': d['label']}
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue
+        return rt.tsl
+
+
+def _tsl_store(ex, scan_dir, key, entry):
+    """Write one cache entry next to its scan (the disk index _tsl_cache reads); never fails the flow."""
+    try:
+        write_json(Path(scan_dir) / TSL_CACHE_ENTRY, {'schema': 'vco.tsl.cache.v1', 'key': key, 'label': entry['label'],
+                                                     'lo': entry['lo'], 'hi': entry['hi'],
+                                                     'codes': {str(c): r for c, r in entry['codes'].items()}})
+    except (OSError, TypeError, ValueError) as exc:
+        try:
+            ex.log('tank-scan cache entry not written: %s' % str(exc)[:120])
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def tsl_cache_adopt(ex, legacy):
+    """Entries of a design state written before the cache left it (Executor._tsl_cache keyed by the full scan key):
+    taken into the process-local cache so that such a cell resumes without re-scanning."""
+    import hashlib
+    cache = _tsl_cache(ex)
+    for k, v in (legacy or {}).items():
+        try:
+            cache.setdefault(hashlib.sha256(str(k).encode('utf-8')).hexdigest(), v)
+        except (TypeError, ValueError):
+            continue
+
+
 def _evidence(ex, fn, *a, **k):
     """Append to the cell's evidence pack (<workdir>/evidence); never fails the flow."""
     try:
@@ -1106,8 +1195,8 @@ def _scan(ex, project, code, f_hint, label, gm_given=None, off_only=False):
 def _scan_tsl(ex, project, code, f_hint, label):
     """Tank Scan Lab engine for _scan; False = not applicable (fall back to legacy), None = scan failed."""
     from . import tankscan_lab
-    cache = ex.__dict__.setdefault('_tsl_cache', {})
-    key = _scan_key(project)
+    cache = _tsl_cache(ex)
+    key = _tsl_key(project)
     hit = cache.get(key)
     if hit is not None and code in hit['codes'] and hit['lo'] <= f_hint <= hit['hi']:
         r = hit['codes'][code]
@@ -1158,6 +1247,7 @@ def _scan_tsl(ex, project, code, f_hint, label):
         recs[c] = r if r.get('valid') or r.get('f_hz') else None
     write_json(dest / 'scan' / 'loopgain.json', out['codes'][int(code)])   # the requested code, legacy location
     cache[key] = {'codes': recs, 'lo': lo / 4 * 1.5, 'hi': hi * 4 / 1.5, 'label': label}
+    _tsl_store(ex, dest / 'scan', key, cache[key])
     it, step = _label_parts(label)
     _evidence(ex, 'add_tank', project, out['codes'], label=label, iteration=it, step=step, f_hint=f_hint)
     ex.log('%s scan (Tank Scan Lab, codes %s, %d process(es), %.0f s)' % (label, ','.join(map(str, codes)),
@@ -1251,6 +1341,10 @@ def _bank_pretune(ex, project, cell, tag):
     f0 = float(cell['f0_hz'])
     target = bankpre.ratio_target(cell.get('tr_min', 0.3))
     rows, trials_abs = [], []
+    # flow option redesign_warm: one bank-ac measurement per bank setting (s, r, codes) of the cell. A PVT TR redesign
+    # searches the same bank against another C-ratio window; the settings it visits again are not measured again
+    from . import flowopts
+    mcache = ex.__dict__.setdefault('_bank_ac_cache', {}) if flowopts.on(cell, 'redesign_warm') else None
 
     def measure(s, r, codes=(0, top)):
         n = len(list(ex.workdir.glob('b[0-9][0-9][0-9]*'))) + 1
@@ -1262,6 +1356,20 @@ def _bank_pretune(ex, project, cell, tag):
                'c_ratio_target': round(target, 3), 'c_ratio_window_max': round(bankpre.window_max(target), 3), 'tr_model': round(tr_model, 4), 'q_inductor_model': q_l,
                'p_bank_switch_scale': round(s, 6), 'p_bank_bias_r_scale': round(r, 6),
                'p_bank_cap_scale': par.get('bank_cap_scale'), 'chosen': 0}
+        mkey = None
+        if mcache is not None:
+            import hashlib
+            mkey = hashlib.sha256(json.dumps([_scan_key(prj), list(codes), f0], sort_keys=True, default=str).encode()).hexdigest()
+            hit = mcache.get(mkey)
+            if hit is not None:
+                summ = copy.deepcopy(hit['summ'])
+                row.update(hit['row'], label=hit['label'], reused=1)
+                rel = bankpre.rp_rel(summ, tr_model, q_l)
+                row['rp_rel'] = round(rel, 4) if rel is not None else None
+                rows.append(row)
+                ex.log('%s bank pre-tune s=%.3g r=%.3g: reused %s (C ratio %s, Q %s..%s, Rp/ideal %s at TR %.1f %%)' % (
+                    tag, s, r, hit['label'], row.get('c_ratio'), row.get('q_min'), row.get('q_max'), row.get('rp_rel'), 100 * tr_model))
+                return summ
         try:
             generate(prj, d / 'gen')
             graph = read_json(d / 'gen' / 'graph.json')
@@ -1288,6 +1396,11 @@ def _bank_pretune(ex, project, cell, tag):
                        q_mid=round(q.get(top // 2), 3) if q.get(top // 2) else None)
             rel = bankpre.rp_rel(summ, tr_model, q_l)
             row['rp_rel'] = round(rel, 4) if rel is not None else None
+            if mkey is not None:
+                # the measured part of the row (unit devices, C, Q); the target columns are those of the asking search
+                keep = {k: v for k, v in row.items() if k not in ('label', 'c_ratio_target', 'c_ratio_window_max', 'tr_model',
+                                                                 'q_inductor_model', 'rp_rel', 'chosen', 'vdd')}
+                mcache[mkey] = {'summ': copy.deepcopy(summ), 'row': keep, 'label': d.name}
         rows.append(row)
         ex.log('%s bank pre-tune s=%.3g r=%.3g: C ratio %s, Q %s..%s, Rp/ideal %s at TR %.1f %%' % (
             tag, s, r, row.get('c_ratio'), row.get('q_min'), row.get('q_max'), row.get('rp_rel'), 100 * tr_model))
@@ -2038,31 +2151,50 @@ def _better(a, b):
     """Is evaluation a better than b? pass beats constraint_fail beats failed; at the same status a smaller startup-gain
     shortfall below the acceptance wins when both are measured (_gain_check sets gain_shortfall); then the worst code's
     mean FoM over the four offsets (fom_score_worst), falling back to the worst FoM@1MHz for older records."""
+    return _better_decide(a, b)[0]
+
+
+def _better_decide(a, b):
+    """_better with the criterion that decided: (a ranks above b, text). The text is what a step record shows when a
+    changed design is not adopted (key `decision`), so that the record says who decided and on which numbers."""
+    from . import pvtdesign
     rank = {'pass': 2, 'constraint_fail': 1, 'failed': 0}
     if b is None:
-        return True
+        return True, 'nothing to compare with'
     sta, cka = _rank_view(a, b)
     stb, ckb = _rank_view(b, a)
+    # when only one of the two carries PVT points of its own design both are ranked on their TT checks (_rank_view).
+    # That is the answer the ranking gives once the other design has passing points too: the non-gain checks are the
+    # same ones, the gain is ranked by the TT shortfall in either view, and the FoM does not depend on the points; only
+    # a design whose own H1 gain or PVT band fails differs, which is what the PVT re-check after a changed design is for
+    # (cellflow._recheck; tests/test_flowopts.Adoption checks the equivalence case by case)
+    view = '' if pvtdesign.valid(a) == pvtdesign.valid(b) else ' (ranked on the TT checks of both: only one has its PVT points)'
     ra, rb = rank.get(sta, 0), rank.get(stb, 0)
     if ra != rb:
-        return ra > rb
+        return ra > rb, 'status %s vs %s%s' % (sta, stb, view)
     # same status: fewer failed non-gain constraints first (an L-up probe that met the gain at TR 2.9 % or a
     # core at 7x the power cap must not beat a design that only lacks gain), then the gain shortfall, then the FoM
     na = sum(1 for k, v in cka.items() if k != 'gain' and not v)
     nb = sum(1 for k, v in ckb.items() if k != 'gain' and not v)
     if na != nb:
-        return na < nb
+        return na < nb, 'failed non-gain constraints %s vs %s%s' % (
+            sorted(k for k, v in cka.items() if k != 'gain' and not v), sorted(k for k, v in ckb.items() if k != 'gain' and not v), view)
     # a design whose loop gain could not be measured (fail closed, gain_unchecked) never outranks one with a measured
     # gain at the same status
     ua, ub = bool(a.get('gain_unchecked')), bool(b.get('gain_unchecked'))
     if ua != ub:
-        return ub
+        return ub, 'loop gain not measured for %s%s' % ('the new design' if ua else 'the other design', view)
     sa, sb = a.get('gain_shortfall'), b.get('gain_shortfall')
     if isinstance(sa, (int, float)) and isinstance(sb, (int, float)) and abs(sa - sb) > 1e-9:
-        return sa < sb
+        return sa < sb, 'gain shortfall below the acceptance %.4g vs %.4g%s' % (sa, sb, view)
     def fom(e):
         return e['fom_score_worst'] if e.get('fom_score_worst') is not None else e.get('fom_1m_worst', -1e9)
-    return fom(a) > fom(b)
+    return fom(a) > fom(b), 'worst-code FoM (mean of the 10 k / 100 k / 1 M / 10 MHz offsets) %.2f vs %.2f dB%s' % (fom(a), fom(b), view)
+
+
+def _decision(adopted, why, new='new design', old='design before'):
+    """Text of an adoption decision for a record (key `decision`): '<new> vs <old>: <criterion> -> adopted / not adopted'."""
+    return '%s vs %s: %s -> %s' % (new, old, why, 'adopted' if adopted else 'not adopted')
 
 
 # A 2f step (aux per code, aux re-size, ratio) of a design that misses its TR target may not trade the TR it has for FoM
@@ -2092,9 +2224,15 @@ def _tr_view(e, tr_min):
 def _better_floor(a, b, floor):
     """_better with the TR check at floor (a _tr_floor value) when given: a design that keeps the TR beats one that
     gives it up, whatever their FoM."""
+    return _better_floor_decide(a, b, floor)[0]
+
+
+def _better_floor_decide(a, b, floor):
+    """_better_floor with the criterion that decided (_better_decide)."""
     if floor is None:
-        return _better(a, b)
-    return _better(_tr_view(a, floor), _tr_view(b, floor))
+        return _better_decide(a, b)
+    ok, why = _better_decide(_tr_view(a, floor), _tr_view(b, floor))
+    return ok, why + ' (TR judged at the floor %.2f %%)' % (100 * floor)
 
 
 def _legal(project):
@@ -2554,13 +2692,82 @@ def _detune(tab, f0):
     return f / (2 * f0) - 1
 
 
+RATIO_GRID = ((0.6, 0.75, 0.9, 1.0, 1.15, 1.35, 1.7), (0.9, 1.0, 1.1))   # factors of the (drift knob, level knob)
+RATIO_ALIGNED = 0.05      # worst |f_2f/(2 f0) - 1| that counts as aligned: about half of what one level-knob step moves
+RATIO_EXTEND = 2          # rounds the grid may be continued past its edge (cell two_f_ratio_extend)
+
+
+def _ratio_extend(cell):
+    """Rounds the ratio grid may be continued past its edge: the cell's `two_f_ratio_extend`, else RATIO_EXTEND with
+    the flow option checks_first (vco_studio/flowopts.py), else 0 (the flow before R1: the fixed grid only)."""
+    v = (cell or {}).get('two_f_ratio_extend')
+    if v is not None:
+        return max(0, int(v))
+    from . import flowopts
+    return RATIO_EXTEND if flowopts.on(cell, 'checks_first') else 0
+
+
+def _ratio_worst(d):
+    return max(abs(v) for v in d.values()) if d and all(v is not None for v in d.values()) else 9.9
+
+
+def _ratio_search(trial, worst_base, extend=0, grid=RATIO_GRID, aligned=RATIO_ALIGNED):
+    """Search of the 2f ratio design: the joint grid (the knobs are not separable: k also moves the codes
+    differently), then, fix1 2026-12-23, while the best trial sits on an edge of the factors tried and its worst detune
+    is still above `aligned`, the grid continues past that edge with its own step (at most `extend` rounds; a round
+    tries the best point's outward neighbours, 1-3 trials). An optimum on the edge of a grid is the grid's limit, not
+    the network's: the half-aligned design it leaves can measure worse than the unaligned one and is then rejected,
+    so the alignment was never tried (Lim 10 GHz / 5 mW). trial(factors) -> worst detune or None (failed trial).
+    Returns ((worst, factors), [extension rounds])."""
+    best = (worst_base, (1.0, 1.0))
+
+    def take(fac):
+        nonlocal best
+        w = trial(fac)
+        if w is not None and w < best[0] - 0.002:
+            best = (w, fac)
+        return w
+    for f1 in grid[0]:
+        for f2 in grid[1]:
+            if (f1, f2) != (1.0, 1.0):
+                take((f1, f2))
+    tried = [sorted(grid[0]), sorted(grid[1])]
+    rounds = []
+    for _ in range(int(extend or 0)):
+        if best[0] <= aligned:
+            break
+        nxt = []
+        for axis, b in zip(tried, best[1]):
+            if len(axis) > 1 and b >= axis[-1]:
+                nxt.append(round(b * axis[-1] / axis[-2], 4))
+            elif len(axis) > 1 and b <= axis[0]:
+                nxt.append(round(b * axis[0] / axis[1], 4))
+            else:
+                nxt.append(None)
+        if nxt[0] is None and nxt[1] is None:
+            break
+        start = best
+        cands = [(a, b) for a in (best[1][0], nxt[0]) if a is not None for b in (best[1][1], nxt[1]) if b is not None][1:]
+        got = {'x'.join('%g' % x for x in fac): take(fac) for fac in cands}
+        for axis, x in zip(tried, nxt):
+            if x is not None:
+                axis.append(x)
+                axis.sort()
+        rounds.append({'from': list(start[1]), 'worst_from': round(start[0], 4), 'trials': {k: (round(v, 4) if v is not None else None) for k, v in got.items()},
+                       'best': list(best[1]), 'worst': round(best[0], 4)})
+        if best is start:
+            break
+    return best, rounds
+
+
 @executor_scope
 def _ratio_design(ex, project, cell, codes, knobs):
     """Design of a 2f network that is not tuned per code (Lim: drain bank tracking the gate bank; Du: shared mode with
     CC). knobs = (drift knob, level knob): a ratio parameter that equalizes the 2f alignment over the codes (fixed vs
     switched capacitance) and one that moves all codes together (coupling k, the Lim xi-k / Du k_eff condition).
-    Joint grid with AC only (classic passive CM test, f0 of a trial from the passive DM resonance); objective =
-    worst |f_2f/(2 f0) - 1| over the evaluated codes. Returns the chosen factors; measured PN decides adoption."""
+    Joint grid with AC only (classic passive CM test, f0 of a trial from the passive DM resonance), continued past its
+    edge while the best trial is on the edge and not aligned (_ratio_search); objective = worst |f_2f/(2 f0) - 1| over
+    the evaluated codes. Returns the chosen factors; measured PN decides adoption."""
     from .cmtest import scan, DM_MODE, peaks
     from .generator import generate
     project = copy.deepcopy(project)
@@ -2603,29 +2810,24 @@ def _ratio_design(ex, project, cell, codes, knobs):
         seen[key] = out
         return out
 
-    def worst(d):
-        return max(abs(v) for v in d.values()) if d and all(v is not None for v in d.values()) else 9.9
-    best = (worst(base), (1.0, 1.0))
-    # joint grid: the knobs are not separable (k also moves the codes differently)
-    for f1 in (0.6, 0.75, 0.9, 1.0, 1.15, 1.35, 1.7):
-        for f2 in (0.9, 1.0, 1.1):
-            if (f1, f2) == (1.0, 1.0):
-                continue
-            try:
-                d = evaluate((f1, f2))
-            except BudgetExhausted:
-                raise
-            except Exception as exc:
-                ex.log('ratio trial %s failed: %s' % ((f1, f2), str(exc)[:120]))
-                continue
-            w = worst(d)
-            if w < best[0] - 0.002:
-                best = (w, (f1, f2))
+    def trial(fac):
+        try:
+            return _ratio_worst(evaluate(fac))
+        except BudgetExhausted:
+            raise
+        except Exception as exc:
+            ex.log('ratio trial %s failed: %s' % (fac, str(exc)[:120]))
+            return None
+    worst = _ratio_worst
+    best, extended = _ratio_search(trial, worst(base), _ratio_extend(cell))
     info = {'trial_directories': trial_paths, 'knobs': list(knobs), 'detune_base': {str(c): round(v, 4) for c, v in base.items()},
             'worst_base': round(worst(base), 4), 'chosen_factors': list(best[1]), 'worst_after': round(best[0], 4),
             'detune_after': {str(c): (round(v, 4) if v is not None else None) for c, v in (seen.get(tuple(round(x, 4) for x in best[1])) or {}).items()},
             'trials': {'x'.join('%.3f' % x for x in k): ({str(c): (round(v, 4) if v is not None else None) for c, v in d.items()} if d else None) for k, d in seen.items()}}
-    ex.log('2f ratio design %s: worst detune %.1f%% -> %.1f%% at %s' % (knobs, 100 * worst(base), 100 * best[0], best[1]))
+    if extended:
+        info['extended'] = extended
+    ex.log('2f ratio design %s: worst detune %.1f%% -> %.1f%% at %s%s' % (knobs, 100 * worst(base), 100 * best[0], best[1],
+                                                                       ' (grid extended %d time(s) past its edge)' % len(extended) if extended else ''))
     return info
 
 
@@ -2664,7 +2866,9 @@ def _cmr(ex, project, cell, knob, ev, codes, judge=None):
         judge(ev, codes, 'base')
     info['reshaped'] = {'status': ev2['status'], 'fom_worst': ev2.get('fom_worst'), 'fom_score_worst': ev2.get('fom_score_worst')}
     info['base_eval'] = {'status': ev['status'], 'fom_worst': ev.get('fom_worst'), 'fom_score_worst': ev.get('fom_score_worst')}
-    if _better(ev2, ev):
+    ok, why = _better_decide(ev2, ev)
+    info['decision'] = _decision(ok, why, 'CMR network design', 'design before the 2f step')
+    if ok:
         ev2['variant'] = 'base'
         info['adopted'] = True
         info['_adopted'] = (ev2, p2, codes2)
@@ -2754,7 +2958,9 @@ def _design_2f(ex, project, cell, knob, ev, codes, rec, label, prev_aux=None, ga
                 size['resized'] = {'status': ev2['status'], 'fom_score_worst': ev2.get('fom_score_worst'),
                                    'original_fom_score_worst': ev1.get('fom_score_worst'),
                                    'gain_min': _valid_loop(ev2.get('gain')), 'original_gain_min': _valid_loop(ev1.get('gain'))}
-                size['adopted'] = bool(ev2['status'] != 'failed' and _better_floor(ev2, ev1, _tr_floor(ev)))
+                ok, why = _better_floor_decide(ev2, ev1, _tr_floor(ev)) if ev2['status'] != 'failed' else (False, 'the re-sized design failed')
+                size['adopted'] = bool(ok)
+                size['decision'] = _decision(ok, why, 're-sized aux bank', 'design after the per-code aux selection')
                 if size['adopted']:
                     info['budget_limited'] = cal2.get('budget_limited', False)
                     return ev2, p2, c2, info
@@ -2781,7 +2987,9 @@ def _design_2f(ex, project, cell, knob, ev, codes, rec, label, prev_aux=None, ga
             judge(ev, codes, label)
             r['reshaped'] = {'status': ev2['status'], 'fom_score_worst': ev2.get('fom_score_worst'), 'base_fom_score_worst': ev.get('fom_score_worst'),
                              'gain_min': _valid_loop(ev2.get('gain')), 'base_gain_min': _valid_loop(ev.get('gain'))}
-            r['adopted'] = bool(_better_floor(ev2, ev, _tr_floor(ev)))
+            ok, why = _better_floor_decide(ev2, ev, _tr_floor(ev))
+            r['adopted'] = bool(ok)
+            r['decision'] = _decision(ok, why, 'ratio design', 'design before the 2f step')
             if r['adopted']:
                 return ev2, p2, c2, info
         return ev, project, codes, info
@@ -2963,7 +3171,9 @@ def _aux_calibrate(ex, project, cell, ev, codes, quick=False, prev_aux=None, jud
     if judge and ev2['status'] != 'failed':
         judge(ev2, new_codes)
         judge(ev, codes)
-    if _better_floor(ev2, ev, floor):
+    ok, why = _better_floor_decide(ev2, ev, floor)
+    info['decision'] = _decision(ok, why, 'per-code aux selection', 'design before the 2f step')
+    if ok:
         p2 = copy.deepcopy(project)
         mid = 2 ** (regs['main']['bits'] - 1)
         p2['registers']['aux']['value'] = (new_codes.get(mid, {}).get('registers') or {}).get('aux', {}).get('value', regs['aux']['value'])
@@ -3311,10 +3521,10 @@ _LEGACY_KIND = {'tr_margin': 'tr_margin', 'bank_ratio': 'bank_ratio', 'aux_q': '
                 'bias:vdd': 'bias', 'tail_r.table': 'tail_r'}
 
 
-def _probe_key(e):
+def _probe_key(e, cell=None):
     """Ranking of recovery probes before their 2f step: status, then the H1 loop gain when the PVT points are measured
-    (the acceptance; probes and the input design all carry them, _probe_pvt), then the TT gain shortfall, then the
-    minimum loop gain."""
+    (the acceptance; probes and the input design all carry them, _probe_pvt; capped at the cell's H1 acceptance
+    pvt_gain_min), then the TT gain shortfall, then the minimum loop gain."""
     from . import pvtdesign as P
     rank = {'pass': 2, 'constraint_fail': 1, 'failed': 0}.get(e.get('status'), 0)
     loop = _valid_loop(e.get('gain'))
@@ -3325,7 +3535,7 @@ def _probe_key(e):
     if pv.get('gain_h1_codes') and isinstance(h1, (int, float)) and isinstance(pv.get('ratio'), (int, float)) and pv['ratio'] > 0:
         # a tail-table design lowers its TT loop gain on purpose: its loop-gain term is the worst-code H1 in TT units
         loop = h1 / pv['ratio']
-    h1 = min(float(h1), float(P.opt({}, 'pvt_gain_min'))) if isinstance(h1, (int, float)) and math.isfinite(h1) else -1.0
+    h1 = min(float(h1), float(P.opt(cell or {}, 'pvt_gain_min'))) if isinstance(h1, (int, float)) and math.isfinite(h1) else -1.0
     return (rank, h1, -short if isinstance(short, (int, float)) else -1e9, loop)
 
 
@@ -3414,10 +3624,79 @@ def _valid_loop(g):
     return v if isinstance(v, (int, float)) and math.isfinite(v) else None
 
 
+RECOVER_TIER2 = ('width', 'bias:vdd', 'L', 'aux_q')   # knobs tried only when the first tier (recipe knobs, tr_margin,
+#                                                       bank_ratio and the tail-code stage) does not reach the acceptance:
+#                                                       adopted 1/34, 0/19, 1/83, 1/83 in the 42-cell regression
+#                                                       (first tier: tail table 11/24, bank ratio 13/83, TR margin 10/83)
+RECOVER_PRUNE_MARGIN = 0.25    # a value is dropped before its scan when its model prediction x (1 + this) misses the acceptance
+RECOVER_PRUNE_PLAN_MARGIN = 0.5   # ... for a supply-plan prediction (the margin of the plan's early gain stop)
+
+
+def _probe_tiers(probes):
+    """Flow option recover_prune: the recovery knobs in two tiers. First: the recipe knobs, tr_margin, bank_ratio, any
+    knob registered from outside, and the stage knob (tail_r.table); second: RECOVER_TIER2 in that order."""
+    first = [q for q in probes if q['name'] not in RECOVER_TIER2]
+    second = sorted([q for q in probes if q['name'] in RECOVER_TIER2], key=lambda q: RECOVER_TIER2.index(q['name']))
+    return [first, second] if second else [first]
+
+
+def _prediction_prunes(probe, pred, ctx, cell, ev, base_gain):
+    """Flow option recover_prune: the reason a knob value is not screened because its prediction misses the gain
+    acceptance even with the margin, else None (no prediction, an untrusted model, or a no-start input: screened as
+    before). A unified-model prediction (width at the same bias, an upper bound; L) is carried to the measured loop
+    gain of the lowest code by the model's own ratio and compared with the TT acceptance of the cell (gain_min, the
+    TT equivalent of the H1 acceptance); a supply-plan prediction (bias:vdd) is the plan's acceptance-point gain and is
+    compared with that acceptance."""
+    from .sizing import GAIN_ACCEPT
+    from . import pvtdesign as P
+    if not pred:
+        return None
+    if probe['name'] == 'bias:vdd':
+        g = pred.get('gain')
+        need = float(P.opt(cell, 'pvt_gain_min')) if P.enabled(cell) else float(cell.get('gain_min', GAIN_ACCEPT))
+        margin = float(cell.get('recover_prune_plan_margin', RECOVER_PRUNE_PLAN_MARGIN))
+        if isinstance(g, (int, float)) and math.isfinite(g) and g > 0 and g * (1 + margin) < need:
+            return 'predicted acceptance gain %.3g x %.2f below %.3g (supply plan)' % (g, 1 + margin, need)
+        return None
+    m = ctx.get('model') or {}
+    g = pred.get('gain', pred.get('gain_same_bias'))
+    ref = m.get('g_ref')
+    per = ((ev or {}).get('gain') or {}).get('per_code') or {}
+    b0 = per.get('0', per.get(0))
+    if not isinstance(b0, (int, float)) or not math.isfinite(b0):
+        b0 = base_gain
+    if not m.get('trusted') or not all(isinstance(x, (int, float)) and math.isfinite(x) and x > 0 for x in (g, ref, b0)):
+        return None
+    need = float(cell.get('gain_min', GAIN_ACCEPT))
+    margin = float(cell.get('recover_prune_margin', RECOVER_PRUNE_MARGIN))
+    est = b0 * g / ref
+    if est * (1 + margin) < need:
+        return 'predicted loop gain %.3g (measured %.3g x model %.3g) x %.2f below the acceptance %.3g' % (
+            est, b0, g / ref, 1 + margin, need)
+    return None
+
+
+def _verify_prefetch(ex, new, nver, info, target):
+    """Flow option recover_prune: the first realize HB of the two probes about to be verified starts together (the
+    executor's prefetch: the sequential code consumes both in its own order, nothing else changes). The second probe is
+    verified unless the first meets the gain target, so nothing is started ahead when the first probe's screen already
+    predicts that (2 x its governing margin >= target), nor without room in the recovery pool."""
+    if len(new) < 2 or nver < 2 or not getattr(ex, 'parallel_ok', lambda: False)():
+        return 0
+    if 2.0 * float(new[0][0].get('margin_governing') or 0.0) >= target or ex.budget - ex.used < 18:
+        return 0
+    reqs = []
+    for _, trial, pcell, attempt in new[:2]:
+        label = 'gain-recover-%d' % (info['attempts'].index(attempt) + 1)
+        reqs.append(_realize_first(trial, pcell, PowerKnob(pcell, trial), label))
+    return _prefetch(ex, reqs, reserve=9)
+
+
 def _recover_probes(ex, project, cell, ev, codes, rec, info, target, failed, base_gain):
     """Screen every probe with the general tank scan (_presize: DC/AC only, no HB), verify the best-screened probes with
     HB+hbnoise and the loop gain, then the structure's 2f step on the chosen one. A probe is a gain repair only if it
     keeps center, TR and band-center power at least as well as the input design (absolute for a no-start input)."""
+    from .sizing import GAIN_ACCEPT
     best, best_project, best_codes = ev, project, codes
     off = _tr_scan_offset(ex, project, cell, ev) if not failed else 0.0
     info['tr_scan_offset'] = off
@@ -3426,7 +3705,7 @@ def _recover_probes(ex, project, cell, ev, codes, rec, info, target, failed, bas
     # falls short (one step can stop just below TR_min)
     recovery_cell = dict(cell, p_target_frac=0.97, local_power_fit=True, tr_repair_margin=1.03, tr_repair_steps=2)
     info['acceptance'] = {'f_tol': cell.get('f_tol', 0.15), 'p_target_frac': 0.97, 'p_cap_mw': cell['p_cap_mw'],
-                          'power_at': 'band center', 'gain_min': cell.get('gain_min', 3.0), 'gain_target': target}
+                          'power_at': 'band center', 'gain_min': cell.get('gain_min', GAIN_ACCEPT), 'gain_target': target}
     seen = {json.dumps([project['parameters'], project['registers'], project.get('overrides', {})], sort_keys=True)}
     screened = []
     # 1. screen (tank scans): the governing startup margin at the target power, TR and band of each probe
@@ -3435,61 +3714,80 @@ def _recover_probes(ex, project, cell, ev, codes, rec, info, target, failed, bas
            'model': _recovery_model(ex, project, cell) if unified and not failed else None}
     if ctx['model']:
         info['model'] = {k: ctx['model'].get(k) for k in ('source', 'gm1', 'G_t', 'G_d', 'phi', 'kc', 'g_ref', 'trusted')}
-    for probe in _gain_probes(rec, ctx):
-        if probe.get('skipped'):
-            info.setdefault('knobs_not_applicable', []).append({'name': probe['name'], 'reason': probe['skipped']})
-            continue
-        if probe.get('mode') == 'stage':
-            # measured as its own stage after the screened probes (_tail_stage)
-            info.setdefault('stage_knobs', []).append(probe['name'])
-            continue
-        for factor in probe['factors']:
-            attempt = {'param': probe['param'], 'kind': probe['kind'], 'knob': probe['name'], 'knob_kind': probe['knob_kind'],
-                       'factor': factor, 'adopted': False}
-            info['attempts'].append(attempt)
-            trial = copy.deepcopy(project)
-            trial.pop('bias_table', None)
-            pcell = dict(recovery_cell)
-            ctx['attempt'] = attempt
-            pred = probe['knob'].predict(ctx, factor)
-            if pred:
-                attempt['predicted'] = pred
-            why = probe['knob'].apply(trial, pcell, factor, ctx)
-            if why:
-                attempt.update(status='skipped', reason=why)
-                continue
-            if not _legal(trial):
-                attempt.update(status='skipped', reason='outside PDK geometry limits')
-                continue
-            try:
-                _apply_q(trial, cell)
-                steps = _presize(ex, trial, pcell, knob=PowerKnob(pcell, trial))
-            except DesignInvalid as exc:
-                attempt.update(status='skipped', reason=str(exc)[:200])
-                continue
-            except BudgetExhausted:
-                attempt.update(status='skipped', reason='solver budget exhausted while screening')
-                break
-            last = _presize_state(steps)
-            if last is None:
-                attempt.update(status='skipped', reason='tank scan gave no result')
-                continue
-            attempt['screen'] = {k: last.get(k) for k in ('margin_governing', 'tr_pct', 'f_lo_ghz', 'f_hi_ghz', 'dc_power_mw')}
-            twin = next((a for _, _, _, a in screened if a['screen'] == attempt['screen']), None) if probe['kind'] in ('bank_ratio', 'aux_q') else None
-            if twin is not None:
-                # the bank C-ratio probe gave the same tank as an earlier probe (the switch change was absorbed by the
-                # PDK device limits): no new information, so it does not take a verification slot
-                attempt.update(status='skipped', reason='same tank scan as the %s probe' % twin['kind'])
-                continue
-            screened.append((last, trial, pcell, attempt))
+    # flow option recover_prune (vco_studio/flowopts.py): the knobs in two tiers by their hit rate (the second only when
+    # the first does not reach the gain acceptance), model predictions drop hopeless values before their tank scan, the
+    # first HB of the two verified probes starts together. Off: one tier with every knob, as before.
+    from . import flowopts
+    prune = flowopts.on(cell, 'recover_prune')
+    probes = _gain_probes(rec, ctx)
+    tiers = _probe_tiers(probes) if prune else [probes]
+    nver = int(cell.get('recovery_verify', 2))
     # rank: TR at least TR_min first, then the governing margin (startup gain / 2 at the target power)
-    tr_min = 100 * cell.get('tr_min', 0.30)
-    off = 100 * float(cell.get('tr_scan_offset', 0.0))
-    screened.sort(key=lambda t: (t[0]['tr_pct'] + off >= tr_min * 0.999, t[0]['margin_governing']), reverse=True)
-    for i, (_, _, _, attempt) in enumerate(screened):
-        attempt['status'] = 'screened'
-        if i >= int(cell.get('recovery_verify', 2)):
-            attempt['reason'] = 'screened below the verified probes'
+    tr_min_pct = 100 * cell.get('tr_min', 0.30)
+    off_pct = 100 * float(cell.get('tr_scan_offset', 0.0))
+
+    def screen(tier):
+        """Tank-scan screen of one tier's probes; returns them ranked (best first)."""
+        new = []
+        for probe in tier:
+            if probe.get('skipped'):
+                info.setdefault('knobs_not_applicable', []).append({'name': probe['name'], 'reason': probe['skipped']})
+                continue
+            if probe.get('mode') == 'stage':
+                # measured as its own stage after the screened probes (_tail_stage)
+                info.setdefault('stage_knobs', []).append(probe['name'])
+                continue
+            for factor in probe['factors']:
+                attempt = {'param': probe['param'], 'kind': probe['kind'], 'knob': probe['name'], 'knob_kind': probe['knob_kind'],
+                           'factor': factor, 'adopted': False}
+                info['attempts'].append(attempt)
+                trial = copy.deepcopy(project)
+                trial.pop('bias_table', None)
+                pcell = dict(recovery_cell)
+                ctx['attempt'] = attempt
+                pred = probe['knob'].predict(ctx, factor)
+                if pred:
+                    attempt['predicted'] = pred
+                if prune:
+                    gone = _prediction_prunes(probe, pred, ctx, cell, ev, base_gain)
+                    if gone:
+                        attempt.update(status='skipped', reason=gone, pruned=True)
+                        continue
+                why = probe['knob'].apply(trial, pcell, factor, ctx)
+                if why:
+                    attempt.update(status='skipped', reason=why)
+                    continue
+                if not _legal(trial):
+                    attempt.update(status='skipped', reason='outside PDK geometry limits')
+                    continue
+                try:
+                    _apply_q(trial, cell)
+                    steps = _presize(ex, trial, pcell, knob=PowerKnob(pcell, trial))
+                except DesignInvalid as exc:
+                    attempt.update(status='skipped', reason=str(exc)[:200])
+                    continue
+                except BudgetExhausted:
+                    attempt.update(status='skipped', reason='solver budget exhausted while screening')
+                    break
+                last = _presize_state(steps)
+                if last is None:
+                    attempt.update(status='skipped', reason='tank scan gave no result')
+                    continue
+                attempt['screen'] = {k: last.get(k) for k in ('margin_governing', 'tr_pct', 'f_lo_ghz', 'f_hi_ghz', 'dc_power_mw')}
+                twin = next((a for _, _, _, a in screened if a['screen'] == attempt['screen']), None) if probe['kind'] in ('bank_ratio', 'aux_q') else None
+                if twin is not None:
+                    # the bank C-ratio probe gave the same tank as an earlier probe (the switch change was absorbed by the
+                    # PDK device limits): no new information, so it does not take a verification slot
+                    attempt.update(status='skipped', reason='same tank scan as the %s probe' % twin['kind'])
+                    continue
+                screened.append((last, trial, pcell, attempt))
+                new.append((last, trial, pcell, attempt))
+        new.sort(key=lambda t: (t[0]['tr_pct'] + off_pct >= tr_min_pct * 0.999, t[0]['margin_governing']), reverse=True)
+        for i, (_, _, _, attempt) in enumerate(new):
+            attempt['status'] = 'screened'
+            if i >= nver:
+                attempt['reason'] = 'screened below the verified probes'
+        return new
     # 2. verify with HB the best-screened probes, while the recovery pool lasts
     cand = None
     broken = None        # a verified probe rejected only for its band-center power (the tail stage may cut it back)
@@ -3525,13 +3823,13 @@ def _recover_probes(ex, project, cell, ev, codes, rec, info, target, failed, bas
             elif not kept:
                 attempt['reason'] = 'breaks %s (not a gain repair)' % ', '.join(worse)
                 from . import pvtdesign as P
-                if worse == ['power'] and P.valid(e2) and (broken is None or _probe_key(e2) > _probe_key(broken[0])):
+                if worse == ['power'] and P.valid(e2) and (broken is None or _probe_key(e2, cell) > _probe_key(broken[0], cell)):
                     broken = (e2, p2, c2, label)
             elif g2 is None:
                 attempt['reason'] = 'loop gain not measurable (fail closed)'
             ref = cand[0] if cand else best
             improves = failed or cand is not None or (g2 is not None and base_gain is not None and g2 > base_gain)
-            if kept and _probe_key(e2) > _probe_key(ref) and improves:
+            if kept and _probe_key(e2, cell) > _probe_key(ref, cell) and improves:
                 cand = (e2, p2, c2, label, attempt)
                 attempt['reason'] = attempt.get('reason') or 'best verified probe'
             elif kept and not attempt.get('reason'):
@@ -3543,64 +3841,102 @@ def _recover_probes(ex, project, cell, ev, codes, rec, info, target, failed, bas
 
     def met():
         return cand and cand[0]['status'] == 'pass' and (_valid_loop(cand[0].get('gain')) or 0) >= target - 1e-9
-    try:
-        for last, trial, pcell, attempt in screened[:int(cell.get('recovery_verify', 2))]:
-            if ex.budget - ex.used < 9:
-                attempt['reason'] = 'gain recovery budget'
-                info['stopped'] = 'budget'
-                break
-            verify(trial, pcell, attempt)
-            if met():
-                info['stopped'] = 'gain target met'
-                break
-        # TR trim: the verified design (best probe, else the input) whose HB TR is well above the design TR gives
-        # the excess back to L: bank (and aux) down to about 1.03 x TR_min, re-centered with L alone, TR repair to
-        # 1.03 x TR_min if it undershoots. The tank scan cannot aim this: the HB TR of width-power structures moves with
-        # the core width the oscillating power needs
-        src = (cand[0], cand[1]) if cand else ((ev, project) if not failed else (None, None))
-        if not met() and src[0] is not None and src[0].get('tr_pct') is not None and info.get('stopped') != 'budget':
-            tr_hb = src[0]['tr_pct'] / 100
-            tr_min = float(cell.get('tr_min', 0.30))
-            gsrc = _valid_loop(src[0].get('gain'))
-            # a trim that does not run is recorded in info['tr_trim'] only (the attempts list holds what was tried)
-            high = (src[0].get('center_hz') or cell['f0_hz']) / cell['f0_hz'] - 1
-            if tr_hb <= tr_min * TR_TRIM_ABOVE and high <= TR_TRIM_CENTER_TOL:
-                info['tr_trim'] = 'HB TR %.1f %% is within %.2f x TR_min and the band center within %.0f %% above f0' % (
-                    100 * tr_hb, TR_TRIM_ABOVE, 100 * TR_TRIM_CENTER_TOL)
-            elif gsrc is not None and gsrc >= target - 1e-9:
-                info['tr_trim'] = 'gain target already met'
-            elif ex.budget - ex.used < 9:
-                info['tr_trim'] = 'gain recovery budget'
-            else:
-                trial, pcell, applied, why = tr_trim_trial(src[0], src[1], recovery_cell)
-                if why:
-                    info['tr_trim'] = why
-                else:
-                    attempt = {'param': 'bank_cap_scale', 'kind': 'tr_trim', 'factor': round(applied, 4), 'adopted': False,
-                               'tr_hb_before': round(100 * tr_hb, 2), 'from': cand[3] if cand else 'input design'}
-                    info['attempts'].append(attempt)
-                    info['tr_trim'] = 'tried'
-                    verify(trial, pcell, attempt, split=1.0)
-    except BudgetExhausted:
-        info['stopped'] = 'budget'
-    # tail-code stage (a 'stage' knob of the registry): on the best verified design or a probe that broke only the power.
-    # It also runs when a screened probe met the TT gain target: that probe still has to pass its 2f step and _better,
-    # and a tail design of the input can still win on FoM at lower power
+    def reached():
+        """recover_prune: the best verified design (else the input) meets the gain acceptance (the H1 loop gain with PVT
+        points, else the TT minimum): the second tier is not tried."""
+        e0 = cand[0] if cand else (None if failed else ev)
+        return bool(e0) and e0.get('status') != 'failed' and bool((e0.get('checks') or {}).get('gain'))
     runner = None
-    if 'stage_knobs' in info and info.get('stopped') != 'budget':
-        src = cand[:4] if cand else (None if failed else (ev, project, codes, 'input design'))
-        tail = _tail_stage(ex, project, cell, ev, codes, rec, info, ctx, src, broken, recovery_cell, failed)
-        if tail is not None:
-            ref = cand[0] if cand else (None if failed else ev)
-            if ref is None or _probe_key(tail[0]) > _probe_key(ref):
-                cand = tail
-                tail[4]['reason'] = 'best verified probe'
-            else:
-                tail[4]['reason'] = 'ranks below the %s (status, H1, TT shortfall, loop gain)' % (
-                    'best verified probe' if cand else 'input design')
-                runner = tail
-            info['tail_r']['ranked'] = {'key': list(_probe_key(tail[0])), 'against': list(_probe_key(ref)) if ref else None,
-                                        'chosen': cand is tail}
+    for ti, tier in enumerate(tiers):
+        if ti:
+            names = [q['name'] for q in tier if not q.get('skipped') and q.get('mode') != 'stage']
+            if reached() or info.get('stopped') == 'budget' or not names:
+                info['tier2'] = {'knobs': names, 'screened': False,
+                                 'reason': 'recovery budget' if info.get('stopped') == 'budget' else
+                                           'the first tier reached the gain acceptance' if reached() else 'no applicable knob'}
+                break
+            info['tier2'] = {'knobs': names, 'screened': True, 'reason': 'the first tier did not reach the gain acceptance'}
+        cand_in, broken_in = cand, broken
+        new = screen(tier)
+        todo = new[:nver]
+        if ti:
+            # the second tier does not get verification slots of its own: a probe of it is verified when its screen
+            # ranks among the best `recovery_verify` of every probe screened in this recovery (both tiers), i.e. when
+            # the one-tier recovery would have verified it. Otherwise a hard cell verified four probes instead of two
+            # and the pool was gone before the 2f step of the chosen probe (Guo 20 GHz / 10 mW, 8-cell comparison)
+            order = sorted(screened, key=lambda t: (t[0]['tr_pct'] + off_pct >= tr_min_pct * 0.999, t[0]['margin_governing']), reverse=True)
+            top = [t[3] for t in order[:nver]]
+            todo = [t for t in new if any(t[3] is a for a in top)]
+            for t in new:
+                if t not in todo:
+                    t[3]['reason'] = 'screened below the verified probes (both tiers)'
+            info['tier2']['verified'] = [t[3].get('knob') for t in todo]
+        try:
+            if prune:
+                _verify_prefetch(ex, todo, nver, info, target)
+            for last, trial, pcell, attempt in todo:
+                if ex.budget - ex.used < 9:
+                    attempt['reason'] = 'gain recovery budget'
+                    info['stopped'] = 'budget'
+                    break
+                verify(trial, pcell, attempt)
+                if met():
+                    info['stopped'] = 'gain target met'
+                    break
+            if ti == 0:
+                # TR trim: the verified design (best probe, else the input) whose HB TR is well above the design TR gives
+                # the excess back to L: bank (and aux) down to about 1.03 x TR_min, re-centered with L alone, TR repair to
+                # 1.03 x TR_min if it undershoots. The tank scan cannot aim this: the HB TR of width-power structures moves with
+                # the core width the oscillating power needs
+                src = (cand[0], cand[1]) if cand else ((ev, project) if not failed else (None, None))
+                if not met() and src[0] is not None and src[0].get('tr_pct') is not None and info.get('stopped') != 'budget':
+                    tr_hb = src[0]['tr_pct'] / 100
+                    tr_min = float(cell.get('tr_min', 0.30))
+                    gsrc = _valid_loop(src[0].get('gain'))
+                    # a trim that does not run is recorded in info['tr_trim'] only (the attempts list holds what was tried)
+                    high = (src[0].get('center_hz') or cell['f0_hz']) / cell['f0_hz'] - 1
+                    if tr_hb <= tr_min * TR_TRIM_ABOVE and high <= TR_TRIM_CENTER_TOL:
+                        info['tr_trim'] = 'HB TR %.1f %% is within %.2f x TR_min and the band center within %.0f %% above f0' % (
+                            100 * tr_hb, TR_TRIM_ABOVE, 100 * TR_TRIM_CENTER_TOL)
+                    elif gsrc is not None and gsrc >= target - 1e-9:
+                        info['tr_trim'] = 'gain target already met'
+                    elif ex.budget - ex.used < 9:
+                        info['tr_trim'] = 'gain recovery budget'
+                    else:
+                        trial, pcell, applied, why = tr_trim_trial(src[0], src[1], recovery_cell)
+                        if why:
+                            info['tr_trim'] = why
+                        else:
+                            attempt = {'param': 'bank_cap_scale', 'kind': 'tr_trim', 'factor': round(applied, 4), 'adopted': False,
+                                       'tr_hb_before': round(100 * tr_hb, 2), 'from': cand[3] if cand else 'input design'}
+                            info['attempts'].append(attempt)
+                            info['tr_trim'] = 'tried'
+                            verify(trial, pcell, attempt, split=1.0)
+        except BudgetExhausted:
+            info['stopped'] = 'budget'
+        # tail-code stage (a 'stage' knob of the registry): on the best verified design or a probe that broke only the
+        # power. It also runs when a screened probe met the TT gain target: that probe still has to pass its 2f step and
+        # _better, and a tail design of the input can still win on FoM at lower power. After the second tier only when
+        # that tier changed the best verified probe or the power-broken one
+        again = ti > 0 and ((cand is not cand_in and cand is not None) or broken is not broken_in)
+        if 'stage_knobs' in info and info.get('stopped') != 'budget' and (ti == 0 or again):
+            earlier = info.get('tail_r') if ti else None
+            src = cand[:4] if cand else (None if failed else (ev, project, codes, 'input design'))
+            tail = _tail_stage(ex, project, cell, ev, codes, rec, info, ctx, src, broken, recovery_cell, failed)
+            if earlier is not None:
+                info['tail_r']['first_tier'] = earlier
+            if tail is not None:
+                ref = cand[0] if cand else (None if failed else ev)
+                if ref is None or _probe_key(tail[0], cell) > _probe_key(ref, cell):
+                    cand = tail
+                    tail[4]['reason'] = 'best verified probe'
+                else:
+                    tail[4]['reason'] = 'ranks below the %s (status, H1, TT shortfall, loop gain)' % (
+                        'best verified probe' if cand else 'input design')
+                    if runner is None or _probe_key(tail[0], cell) > _probe_key(runner[0], cell):
+                        runner = tail
+                info['tail_r']['ranked'] = {'key': list(_probe_key(tail[0], cell)), 'against': list(_probe_key(ref, cell)) if ref else None,
+                                            'chosen': cand is tail}
     if cand is None:
         return _runner_up(runner, best, best_project, best_codes, info, cell)
     # 3. the structure's 2f step on the chosen probe, then the design ranking
@@ -3617,6 +3953,14 @@ def _recover_probes(ex, project, cell, ev, codes, rec, info, target, failed, bas
                 # the same tail table: its per-code H1 / TT ratios carry the TT-equivalent acceptance (_gain_check)
                 e3.setdefault('h1_ratio_codes', e2['h1_ratio_codes'])
             _gain_check(e3, cell)
+            from . import pvtdesign as P3
+            if (flowopts.on(cell, 'checks_first') and e3['status'] != 'failed' and P3.valid(e2) and not P3.valid(e3)
+                    and not (e3.get('gain') or {}).get('budget_stopped')):
+                # flow option checks_first: the verified probe carries its PVT points; the 2f result (other aux codes
+                # or sizes) gets its own before the two are ranked, so they are compared on the same footing (the pvt
+                # step after the recovery is then served from the executor's cache)
+                _probe_pvt(ex, p3, cell, e3, c3, label + '-2f', attempt)
+                two_f['pvt_recheck'] = {'status': e3.get('status'), 'pvt': P3.brief(e3.get('pvt')) if P3.valid(e3) else None}
             d3 = _deficits(e3, cell) if e3['status'] != 'failed' else None
             d0 = None if failed else _deficits(ev, cell)
             worse = [] if d3 is None else [k for k in d3 if d3[k] > (d0[k] if d0 else 0.0) + 0.01]
@@ -3630,6 +3974,7 @@ def _recover_probes(ex, project, cell, ev, codes, rec, info, target, failed, bas
             elif _better(e2, e3):
                 # ranked with the gain: a 2f result that costs startup gain (or status) does not replace the probe
                 two_f['rejected'] = 'ranks below the verified probe (gain shortfall / status)'
+                two_f['decision'] = _decision(False, _better_decide(e3, e2)[1], '2f result', 'verified probe')
             else:
                 final = (e3, p3, c3)
         else:
@@ -3649,7 +3994,9 @@ def _recover_probes(ex, project, cell, ev, codes, rec, info, target, failed, bas
         info['two_f'] = {'step': rec['two_f']['step'], 'skipped': 'budget exhausted during the 2f step of the chosen probe'}
     attempt['final'] = {'status': final[0]['status'], 'gain_min': _valid_loop(final[0].get('gain')),
                         'fom_score_worst': final[0].get('fom_score_worst')}
-    if _better(final[0], best):
+    ok, why = _better_decide(final[0], best)
+    attempt['decision'] = _decision(ok, why, 'recovered design', 'input design')
+    if ok:
         best, best_project, best_codes = final
         best['variant'] = label
         info['adopted'] = attempt['adopted'] = True
@@ -3667,7 +4014,9 @@ def _runner_up(runner, best, best_project, best_codes, info, cell):
     if runner is None:
         return best, best_project, best_codes
     e2, p2, c2, label, attempt = runner
-    if _better(e2, best):
+    ok, why = _better_decide(e2, best)
+    attempt['decision'] = _decision(ok, why, 'tail-table design (runner-up)', 'input design')
+    if ok:
         e2['variant'] = label
         info['adopted'] = attempt['adopted'] = True
         attempt['reason'] = 'runner-up: adopted after the best verified probe was not (ranks above the input by _better)'
@@ -4337,6 +4686,9 @@ def cli_register(sub):
                    'the old TT acceptance applies')
     c.add_argument('--no-tail-r', action='store_true', help='the gain recovery does not use the tail-resistor code '
                    '(docs/RULES.md Tail resistor array; default: on for structures that declare the attachment)')
+    c.add_argument('--flow-opt', action='append', default=[], metavar='NAME=VALUE',
+                   help='flow option of the cell design, all on by default (vco_studio/flowopts.py): pvt_prior, checks_first, '
+                        'recover_prune, redesign_warm, hb_dedupe; e.g. --flow-opt checks_first=false')
     c.add_argument('--seed-from', help='lookup-table results.jsonl to warm start from (default: shipped table)')
     c.add_argument('--no-seed', action='store_true')
     c.add_argument('--capacitor', help='capacitor kind (docs/SCHEMATIC.md "Capacitor kind"): mom | mim or JSON '
@@ -4392,6 +4744,9 @@ def cli_dispatch(args):
             cap = json.loads(args.capacitor) if args.capacitor.strip().startswith('{') else args.capacitor.strip()
             capacitor_kinds({'capacitor': cap})          # validates (ValueError names the allowed values)
             cell['capacitor'] = cap
+        if getattr(args, 'flow_opt', None):
+            from . import flowopts
+            cell.update(flowopts.parse(args.flow_opt))
         if getattr(args, 'no_pvt', False):
             cell['pvt'] = False
         if getattr(args, 'no_tail_r', False):

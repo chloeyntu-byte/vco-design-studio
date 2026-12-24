@@ -356,6 +356,25 @@ CONTRACTS = {
         'doc': 'docs/METHODS.md', 'skills': ['eda-vco-knowledge'], 'scripts': ['kb'],
         'options': {'lesson': 'lesson text (pending review)', 'apply': 'run the KB commands (managed)'}},
 }
+
+# Flow options (vco_studio/flowopts.py; all on by default): cell settings, listed with the steps they act on. Set them
+# with `launch run --set cell.<name>=false` (any mode) or `launch step run --set cell.<name>=false` (managed).
+for _steps, _name, _text in (
+        (('seed', 'pvt'), 'pvt_prior', 'first TT TR target and TT gain targets from the PDK x structure priors pvt_shrink / '
+                                         'pvt_gain_ratio (default on; off: spec + 5 points and the TT defaults until a round is measured)'),
+        (('codes', 'gain', 'pvt', 'multistart', 'twof'), 'checks_first',
+         'gain and pvt before multistart and twof; only a candidate that passes gets those, a design they change is adopted '
+         'with its own PVT points (default on; off: codes -> multistart -> twof -> gain -> pvt)'),
+        (('recover',), 'recover_prune', 'knob tiers (width, bias:vdd, L, aux_q only when the first tier does not reach the '
+                                        'acceptance), model predictions drop hopeless values before the tank scan, the first HB '
+                                        'of the two verified probes starts together (default on; off: every knob screened)'),
+        (('bank', 'presize', 'pvt', 'twof'), 'redesign_warm',
+         'a PVT TR redesign round starts from the current design, reuses bank-ac measurements and the earlier aux codes '
+         '(default on; off: restart from the candidate\'s starting project)'),
+        (('realize', 'codes'), 'hb_dedupe', 'the realize HB that can be the last one runs with noise, so codes does not repeat '
+                                            'the mid code (width-knob structures; default on)')):
+    for _s in _steps:
+        CONTRACTS[_s]['options']['cell.' + _name] = _text
 DELIVERY = ['launch flow-add <task> --project <task>/design/chosen_project.json --reason "design flow (launch run)" --evidence <id>',
             '<site sim_lock_command> launch flow-sweep / flow-calibrate <task> <cand> --codes all ... (regress)',
             'launch flow-converge / flow-freeze / verify / deliver (see the flow table)']
@@ -409,7 +428,7 @@ def design_root(task):
 
 
 def init(task, family=None, variant=None, mode='unmanaged', budget=64, solver_budget=None, gain_budget=48, no_seed=False,
-         timeout_s=300, q_target=20, chain='full'):
+         timeout_s=300, q_target=20, chain='full', cell_options=None):
     """Create <task>/design/state.json (next step: spec). Options are the cell settings of `launch autosize`; chain
     'full' (default) runs A-G (spec -> select -> pdk -> design -> delivery chain -> learn), 'design' stops the chain
     after the cell design (spec -> select -> seed ... explore -> learn)."""
@@ -427,6 +446,9 @@ def init(task, family=None, variant=None, mode='unmanaged', budget=64, solver_bu
     opts = {'dir': str(t), 'family': family, 'variant': variant, 'mode': mode, 'budget': int(budget),
             'solver_budget': int(solver_budget or DEFAULT_TOTAL), 'gain_budget': int(gain_budget), 'no_seed': bool(no_seed),
             'timeout_s': int(timeout_s), 'q_target': float(q_target), 'chain': chain}
+    if cell_options:
+        # cell settings of the task's design (launch run --set cell.<key>=v): applied when the seed step sets the cell up
+        opts['cell_options'] = dict(cell_options)
     flow = CellFlow.create_task(root, opts)
     _decisions_file(root).touch()
     return flow.document()['summary']
@@ -629,13 +651,38 @@ def tool(task, name, argv=None, timeout_s=7200, why=None):
     return run(task, 'tool', **params)
 
 
-def conduct(task=None, until=None, start=None, design=None, executor='program'):
+def cell_settings(items):
+    """`launch run --set cell.<key>=<value>` -> {key: value}; only cell settings are accepted there (step options and
+    design parameters belong to `launch step run` in managed mode)."""
+    out = {}
+    for k, v in _parse_set(items).items():
+        if not k.startswith('cell.') or not k[5:]:
+            raise StepRefused('launch run --set takes cell settings only (cell.<key>=<value>), got %r' % k)
+        out[k[5:]] = v
+    return out
+
+
+def conduct(task=None, until=None, start=None, design=None, executor='program', cell_set=None):
     """`launch run`: the default policy from the current state (or from the input state of `start`) until the flow ends,
-    a step fails, or the step `until` has run."""
+    a step fails, or the step `until` has run. cell_set: cell settings (flow options, ...) written into the cell before
+    the first step of this call (a task whose cell is not set up yet keeps them for its seed step)."""
     root = Path(design).resolve() if design else design_root(task)
     flow = CellFlow.load(root)
     if start:
         flow = _rollback(flow, start)
+    if cell_set:
+        st = flow.st
+        if isinstance(st.get('cell'), dict):
+            st['cell'].update(cell_set)
+            if isinstance(st.get('record'), dict):
+                st['record'].setdefault('cell_set', []).append({'at_step': st.get('n'), 'next': st.get('next'), 'set': dict(cell_set)})
+                from . import flowopts
+                st['record']['flow_options'] = flowopts.record(st['cell'])
+        elif isinstance(st.get('task'), dict):
+            st['task'].setdefault('cell_options', {}).update(cell_set)
+        else:
+            raise StepRefused('this design state has no cell to set')
+        flow.save()
     flow.composite = until not in ('realize', 'equalize')
     records = []
     while not flow.st.get('done') and flow.st.get('next'):
@@ -870,6 +917,9 @@ def cli_register(sub):
     g.add_argument('--design', help='design directory of an autosize cell (<cell>/design) to continue')
     c.add_argument('--until', help='stop after this step has run')
     c.add_argument('--from', dest='start', help='restart from the input state of the latest call of this step')
+    c.add_argument('--set', action='append', default=[], metavar='cell.KEY=VALUE',
+                   help='cell setting of the design, e.g. a flow option: cell.pvt_prior=false, cell.checks_first=false, '
+                        'cell.recover_prune=false, cell.redesign_warm=false, cell.hb_dedupe=false (all on by default)')
     _init_args(c, task=False)
 
 
@@ -903,9 +953,11 @@ def cli_dispatch(args):
         return None
     try:
         if args.command == 'run':
+            cell_set = cell_settings(getattr(args, 'set', None))
             if args.task and not (Path(args.task) / 'design' / 'state.json').is_file() and (Path(args.task) / 'task.json').is_file():
-                init(args.task, **_init_kw(args))
-            out = conduct(task=args.task, design=args.design, until=args.until, start=args.start)
+                init(args.task, cell_options=cell_set, **_init_kw(args))
+                cell_set = None
+            out = conduct(task=args.task, design=args.design, until=args.until, start=args.start, cell_set=cell_set)
             failed = (bool(out.get('last_failure')) and not out['done'] or bool(out.get('blocked'))
                       or any(s and s.get('status') in ('failed', 'blocked') for s in out['steps']))
             from .cli import EXIT_MEASURE_FAILED

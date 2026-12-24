@@ -30,6 +30,7 @@ from pathlib import Path
 
 from .common import read_json, write_json, evaluate_expression
 from .solver_budget import BudgetExhausted, executor_scope
+from .packs import CoefficientTable
 
 POINTS = (
     ('H1', {'code': 'lowest', 'corner': 'ss', 'temp_c': 80, 'vdd_pct': -5, 'what': 'loop gain (acceptance)'}),
@@ -52,6 +53,15 @@ DEFAULTS = {
     'pvt_vdd_max': 1.1,             # highest supply a short H1 gain may raise to (V)
 }
 HB_ALLOWANCE = 5                     # HB runs the measurement may use beyond the candidate budget (3 + lin-IC retries)
+# Priors per PDK x structure (flow option pvt_prior, vco_studio/flowopts.py): the relative shrink of the tuning range
+# from the TT design to the guaranteed PVT band, k = 1 - PVT TR / TT TR, and the H1 / TT lowest-code loop-gain ratio.
+# Both are stable per structure (42-cell regression on one 65 nm process: k 0.26-0.37, standard deviation 0.04 over all cells; ratio
+# 0.65-0.89 by structure), so the first round can start at the TT TR target and TT gain targets the measurement would
+# otherwise set after a whole round. Values: the coefficient tables (packs.coefficient_table): the PDK-wide
+# `default` in data/coefficients.json, the structure's own in its pack's coefficients.json; none -> no prior.
+PRIOR_SHRINK = CoefficientTable('pvt_shrink')
+PRIOR_GAIN_RATIO = CoefficientTable('pvt_gain_ratio')
+PRIOR_KEYS = (('pvt_shrink', PRIOR_SHRINK), ('pvt_gain_ratio', PRIOR_GAIN_RATIO))
 MIRROR_STEP_V = 0.002
 _INVENTORY = {}
 
@@ -67,6 +77,95 @@ def enabled(cell, gain=True):
     if isinstance(v, str):
         v = v.strip().lower() not in ('0', 'false', 'no', 'off', '')
     return bool(v) and bool(gain)
+
+
+# ----------------------------------------------------------------------------------------------- priors
+def prior(cell):
+    """The PVT priors of the cell's PDK x structure: {'pvt_shrink': k | None, 'pvt_gain_ratio': r | None, 'source':
+    {key: 'structure' | 'pdk default'}}. A value outside (0, 1) (shrink: [0, 0.6]) counts as missing."""
+    pdk, struct = str((cell or {}).get('pdk')), '%s/%s' % ((cell or {}).get('family'), (cell or {}).get('variant'))
+    out = {'source': {}}
+    for key, table in PRIOR_KEYS:
+        t = table.get(pdk)
+        v, src = None, None
+        if isinstance(t, dict):
+            if isinstance(t.get(struct), (int, float)):
+                v, src = float(t[struct]), 'structure'
+            elif isinstance(t.get('default'), (int, float)):
+                v, src = float(t['default']), 'pdk default'
+        if v is not None and not (0.0 <= v <= 0.6 if key == 'pvt_shrink' else 0.0 < v <= 1.5):
+            v, src = None, None
+        out[key] = v
+        if src:
+            out['source'][key] = src
+    return out
+
+
+def prior_tr_target(cell, k):
+    """The TT TR target a design starts at when the PVT band shrinks the TT TR by the prior fraction k: the tr_raise
+    form, T x (1 - k) = spec TR + pvt_tr_accept_margin + pvt_tr_margin, never below the default start (spec +
+    tr_design_margin), at most spec + pvt_tr_max_above_spec. Returns {'to', 'from', 'uncapped', 'cap', 'capped'}."""
+    spec = float(cell['tr_min_spec'])
+    cur = float(cell['tr_min'])
+    need = spec + float(opt(cell, 'pvt_tr_accept_margin') or 0.0)
+    target = (need + float(opt(cell, 'pvt_tr_margin'))) / (1 - min(0.6, max(0.0, float(k))))
+    cap = spec + float(opt(cell, 'pvt_tr_max_above_spec'))
+    new = max(cur, min(cap, target))
+    return {'from': round(cur, 6), 'to': round(new, 6), 'uncapped': round(target, 6), 'cap': round(cap, 6),
+            'capped': target > cap + 1e-9}
+
+
+def apply_prior(cell, tr=True, gain=True):
+    """Flow option pvt_prior: start the cell at the targets its priors give (in place; called once by the cell setup,
+    after tr_min_spec / tr_design_margin / tr_min are set). tr: the TT TR target (prior_tr_target; tr_min,
+    tr_design_margin and tr_margin_start follow); gain: the TT gain acceptance and target (gain_targets with the prior
+    ratio; gain_min, gain_target). The measurements still correct both (cellflow._s_pvt: tr_raise on a short band, the
+    relaxed target when the band is met below it, gain_targets with the measured ratio). Returns the record kept in
+    cell['pvt_prior_applied'] ({'tr': ..., 'gain': ..., 'pvt_shrink', 'pvt_gain_ratio', 'source'}), None without any
+    prior."""
+    pr = prior(cell)
+    rec = {'pvt_shrink': pr['pvt_shrink'], 'pvt_gain_ratio': pr['pvt_gain_ratio'], 'source': pr['source']}
+    if tr and pr['pvt_shrink'] is not None and cell.get('tr_min_spec') is not None:
+        t = prior_tr_target(cell, pr['pvt_shrink'])
+        if t['to'] > t['from'] + 1e-9:
+            cell['tr_min'] = t['to']
+            cell['tr_design_margin'] = round(t['to'] - float(cell['tr_min_spec']), 6)
+            cell['tr_margin_start'] = cell['tr_design_margin']
+        rec['tr'] = t
+    if gain and pr['pvt_gain_ratio'] is not None:
+        gt = gain_targets(cell, pr['pvt_gain_ratio'])
+        if gt:
+            cell['gain_min'], cell['gain_target'] = gt['gain_min_tt'], gt['gain_target_tt']
+            rec['gain'] = gt
+    if 'tr' not in rec and 'gain' not in rec:
+        return None
+    cell['pvt_prior_applied'] = rec
+    return rec
+
+
+def prior_relax(cell, e, pv):
+    """A prior start target that proved higher than the band needs: the PVT band is met while the TT TR is below the
+    prior TT target (the structure shrinks less than its prior). The TT target is a means to the PVT band, so it is
+    lowered to the TT TR this design has (never below the default start spec + 5 points) and the design's TT TR check
+    follows; without it a design with its guaranteed band met would fail on the prior alone. Only at the prior's own
+    start target (a target raised from a measurement is not relaxed). Returns the record or None."""
+    ap = (cell or {}).get('pvt_prior_applied') or {}
+    t = ap.get('tr')
+    tt = (e or {}).get('tr_pct')
+    if not t or not (pv.get('band') or {}).get('ok') or not isinstance(tt, (int, float)) or 'checks' not in (e or {}):
+        return None
+    cur = float(cell.get('tr_min', 0.0))
+    if abs(cur - float(t['to'])) > 1e-9 or tt / 100 >= cur * 0.999:
+        return None
+    new = round(tt / 100, 6)
+    if new < float(t['from']) - 1e-9:
+        return None                       # below the default start target: the TT TR check stands
+    cell['tr_min'] = new
+    if cell.get('tr_min_spec') is not None:
+        cell['tr_design_margin'] = round(new - float(cell['tr_min_spec']), 6)
+    e['checks']['tr'] = True
+    return {'from': round(cur, 6), 'to': new, 'tt_tr_pct': tt, 'pvt_tr_pct': (pv.get('band') or {}).get('tr_pct'),
+            'reason': 'PVT band met below the prior TT TR target'}
 
 
 # ----------------------------------------------------------------------------------------------- condition transform

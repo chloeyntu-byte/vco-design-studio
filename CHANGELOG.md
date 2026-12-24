@@ -46,6 +46,19 @@
   balance are stored in result.json); `launch step prune` and an automatic prune after a successful deliver remove step
   snapshots no rerun needs; the delivery package hard-links the Maestro run/results files and the duplicate tbgen
   `response.json` is removed after `results.json` reads back.
+- Flow options of the cell design (`vco_studio/flowopts.py`, all on by default; `launch run --set cell.<name>=false`,
+  `launch autosize --flow-opt <name>=false`; off = the flow before, call for call): `pvt_prior` (first TT TR target and
+  TT gain targets from the per PDK x structure coefficients `pvt_shrink` / `pvt_gain_ratio`, when the coefficient
+  tables have them; the measured rounds still correct them; `autosize.json` `pvt.prior`), `checks_first` (codes ->
+  gain -> pvt -> multistart -> twof; only a candidate that passes gets the last two, a design they change is adopted
+  with its own PVT points), `recover_prune` (gain-recovery knob tiers, prediction pruning, first HB of the verified
+  probes started together), `redesign_warm` (a PVT TR redesign starts from the current design and reuses bank-ac
+  measurements and aux codes), `hb_dedupe` (the realize HB that can converge runs with noise). The tank-scan cache
+  left `state.json` (process-local, index on disk). Fixes: the recovery probe ranking honours a cell `pvt_gain_min`;
+  `cellflow.DELIVERY_NEXT` removed. With these options every comparison that decides whether a changed design is
+  adopted records its decision and criterion in step.json; the supply plan keeps the start supply when the best level
+  is within `vdd_plan_tie` (3 %) of it; the 2f ratio grid continues past its edge while the best trial is on that
+  edge and the 2f resonance is more than 5 % off (`two_f_ratio_extend`, at most 2 rounds).
 
 ## v1.3.8
 

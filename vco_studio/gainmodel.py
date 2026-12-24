@@ -304,6 +304,9 @@ def gain_calibration(cell, pvt=True):
     if c is not None:
         return {'factor': float(c), 'scan_hb': None, 'tr_raise': None, 'basis': 'cell gain_plan_calibration'}
     tr = tr_raise_gain(cell) if pvt else 1.0
+    if pvt and ((cell or {}).get('pvt_prior_applied') or {}).get('tr'):
+        # flow option pvt_prior: the plan's scans are already at the TT TR target the PVT shrink needs
+        tr = 1.0
     sh = scan_hb(cell)
     return {'factor': round(sh * tr, 4), 'scan_hb': sh, 'tr_raise': tr,
             'basis': 'same-design HB/scan %s x PVT TR raise H1 round1/round0 %s of %s (per structure; '
@@ -415,13 +418,14 @@ def plan_supply(ex, project, cell, levels, label='vplan'):
             else:
                 ecell['scan_all_codes'] = had
     ok = [r for r in rows if 'error' not in r]
-    feas = sorted([r for r in ok if r.get('p_min_mw') is not None and r['p_min_mw'] <= cap * (1 + float(cell.get('p_tol', 0.10)))],
-                  key=lambda r: r['p_min_mw'])
-    rest = sorted([r for r in ok if r not in feas], key=lambda r: -(r.get('g_gain_at_target') or 0))
-    order = [r['vdd'] for r in feas + rest]
+    feas, rest, order, tie = plan_order(rows, cap * (1 + float(cell.get('p_tol', 0.10))), float(project['parameters']['vdd']), plan_tie(cell))
     rec = {'levels': rows, 'order': order, 'gain_required': g_req, 'point': 'H1' if pvt else 'TT lowest code', 'calibration': cal,
            'p_target_mw': round(p_target, 4), 'u_ref': u0, 'trusted': bool(ok) and all(r['trusted'] for r in ok),
            'chosen': order[0] if order else None}
+    if tie:
+        rec['tie'] = tie
+        ex.log('%s: %s V kept: its %s %.4g is within %g %% of the best level %s V (%.4g); the plan cannot tell them apart' % (
+            label, tie['kept'], tie['metric'], tie['kept_value'], 100 * tie['tolerance'], tie['best'], tie['best_value']))
     if order:
         best = next(r for r in ok if r['vdd'] == order[0])
         rec['chosen_u'] = best['u_target']
@@ -430,6 +434,53 @@ def plan_supply(ex, project, cell, levels, label='vplan'):
             label, rec['point'], g_req, cal['factor'], ', '.join('%s V %s mW' % (r['vdd'], r.get('p_min_mw')) for r in feas + rest),
             order[0], best['u_target']))
     return rec
+
+
+PLAN_TIE = 0.03            # supply plan: a level within this (relative) of the best one is a tie with it; cell vdd_plan_tie
+
+
+def plan_tie(cell):
+    """Tie tolerance of the supply plan's level order (plan_order): the cell's `vdd_plan_tie`, else PLAN_TIE with the
+    flow option pvt_prior and 0 (the order by the prediction alone, the flow before R1) without it."""
+    v = (cell or {}).get('vdd_plan_tie')
+    if v is not None:
+        try:
+            return max(0.0, float(v))
+        except (TypeError, ValueError):
+            return 0.0
+    from . import flowopts
+    return PLAN_TIE if flowopts.on(cell, 'pvt_prior') else 0.0
+
+
+def plan_order(rows, p_accept_mw, v_start, tie=0.0):
+    """Order of the supply levels of a plan. Feasible levels (predicted minimum power for the acceptance gain within
+    the power acceptance) first, cheapest first; then the others by the predicted gain at the power target. The start
+    supply (the PDK nominal of a new design, or the supply the candidate has) stays first when the plan cannot tell it
+    from the best level: both feasible and its minimum power within `tie` of the best, or both infeasible and its gain
+    at the target within `tie` of the best. A supply is changed for a predicted benefit, and a difference of a percent
+    between two levels is not one: the predictions come from two-scan fits whose HB calibration alone is several percent
+    (fix1 2026-12-23: with the prior TT TR target the levels of Lim 10 GHz / 5 mW differed by 0.8 %, 0.943 against
+    0.951 mW, the plan moved to 0.95 V and the cell lost 1.5 dB of worst-code FoM to the 1.0 V design). Pure: the offline
+    replay calls it on recorded levels. Returns (feasible rows, other rows, order, tie record or None)."""
+    ok = [r for r in rows if 'error' not in r]
+    feas = sorted([r for r in ok if r.get('p_min_mw') is not None and r['p_min_mw'] <= p_accept_mw], key=lambda r: r['p_min_mw'])
+    rest = sorted([r for r in ok if r not in feas], key=lambda r: -(r.get('g_gain_at_target') or 0))
+    order = [r['vdd'] for r in feas + rest]
+    rec = None
+    if tie and tie > 0 and order and abs(order[0] - v_start) > 1e-9:
+        best = (feas + rest)[0]
+        start = next((r for r in ok if abs(r['vdd'] - v_start) < 1e-9), None)
+        if start is not None and (start in feas) == (best in feas):
+            if best in feas:
+                metric, a, b = 'predicted minimum power (mW)', start['p_min_mw'], best['p_min_mw']
+                same = a <= b * (1 + tie)
+            else:
+                metric, a, b = 'predicted gain at the power target', start.get('g_gain_at_target') or 0, best.get('g_gain_at_target') or 0
+                same = b > 0 and a >= b * (1 - tie)
+            if same:
+                order = [start['vdd']] + [v for v in order if v != start['vdd']]
+                rec = {'kept': start['vdd'], 'best': best['vdd'], 'metric': metric, 'kept_value': a, 'best_value': b, 'tolerance': tie}
+    return feas, rest, order, rec
 
 
 def _plan_rows(ex, A, P, project, cell, levels, label, u0, top, f0, tr_min, p_target, pvt, g_req, yr, osc_cal, h1, cal=1.0):

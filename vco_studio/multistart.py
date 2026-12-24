@@ -146,25 +146,32 @@ def ranks_above(a, b, cell=None):
     repeatability of a loop-gain measurement) are a tie, and a FoM (fom_score_worst) has to be higher by more than
     multistart_fom_tol (0.2 dB) to win. Without it a negligible gain difference can adopt a start with a clearly
     lower FoM and the review adds scatter instead of removing it."""
-    from .autosize import _better
+    return ranks_decide(a, b, cell)[0]
+
+
+def ranks_decide(a, b, cell=None):
+    """ranks_above with the criterion that decided: (a ranks above b, text)."""
+    from .autosize import _better_decide
     if a is None or a.get('status') == 'failed':
-        return False
+        return False, 'the alternative failed'
     if b is None or b.get('status') == 'failed':
-        return True
+        return True, 'the main design failed'
     rank = {'pass': 2, 'constraint_fail': 1, 'failed': 0}
     if rank.get(a['status'], 0) != rank.get(b['status'], 0):
-        return _better(a, b)
+        return _better_decide(a, b)
     na = sum(1 for k, v in (a.get('checks') or {}).items() if k != 'gain' and not v)
     nb = sum(1 for k, v in (b.get('checks') or {}).items() if k != 'gain' and not v)
     if na != nb or bool(a.get('gain_unchecked')) != bool(b.get('gain_unchecked')):
-        return _better(a, b)
+        return _better_decide(a, b)
     sa, sb = a.get('gain_shortfall'), b.get('gain_shortfall')
-    if isinstance(sa, (int, float)) and isinstance(sb, (int, float)) and abs(sa - sb) > float(option(cell, 'multistart_gain_tol')):
-        return sa < sb
+    gtol = float(option(cell, 'multistart_gain_tol'))
+    if isinstance(sa, (int, float)) and isinstance(sb, (int, float)) and abs(sa - sb) > gtol:
+        return sa < sb, 'gain shortfall below the acceptance %.4g vs %.4g (tie within %g)' % (sa, sb, gtol)
 
     def fom(e):
         return e['fom_score_worst'] if e.get('fom_score_worst') is not None else e.get('fom_1m_worst', -1e9)
-    return fom(a) > fom(b) + float(option(cell, 'multistart_fom_tol'))
+    ftol = float(option(cell, 'multistart_fom_tol'))
+    return fom(a) > fom(b) + ftol, 'worst-code FoM (four-offset mean) %.2f vs %.2f dB (has to be higher by more than %g dB)' % (fom(a), fom(b), ftol)
 
 
 def pick(evals, better):
@@ -283,6 +290,10 @@ def review(ex, prj, cell, e, cds, start_params, presize_steps, tag, gain=True):
         info['evaluated'].append(dict(brief(e2), source=a['source']))
     info['main_evaluation'] = brief(e)
     j = pick([r[0] for r in results], lambda x, y: ranks_above(x, y, cell))
+    for k, row in enumerate(info['evaluated']):
+        # why each alternative does or does not rank above the main design (the record of the review's choice)
+        ok, why = ranks_decide(results[k + 1][0], results[0][0], cell)
+        row['decision'] = 'alternative vs main design: %s -> %s' % (why, 'ranks above' if ok else 'does not rank above')
     info['chosen'] = 'main' if j == 0 else info['evaluated'][j - 1]['source']
     info['solver_runs'], info['solver_processes'] = ex.used - used0, _delta(ex, procs0)
     e, prj, cds, kn = results[j]

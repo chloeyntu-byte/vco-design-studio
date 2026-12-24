@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .common import ROOT
 
-STEPS = ('spec', 'select', 'pdk', 'seed', 'bank', 'presize', 'realize', 'equalize', 'codes', 'multistart', 'twof', 'gain', 'pvt', 'recover',
+STEPS = ('spec', 'select', 'pdk', 'seed', 'bank', 'presize', 'realize', 'equalize', 'codes', 'gain', 'pvt', 'multistart', 'twof', 'recover',
          'alternatives', 'explore', 'regress', 'calibrate', 'converge', 'freeze', 'schematic', 'tb', 'maestro', 'verify',
          'deliver', 'tool', 'learn')
 OFFSETS = ('10000', '100000', '1000000', '10000000')

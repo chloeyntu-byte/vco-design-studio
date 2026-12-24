@@ -51,7 +51,7 @@ def synthetic(project):
 
 
 class SyntheticAutosize(unittest.TestCase):
-    def run_cell(self, family, variant, f0=10e9, p=5.0, budget=64, aux=False):
+    def run_cell(self, family, variant, f0=10e9, p=5.0, budget=64, aux=False, cell_over=None):
         calls = []
         stack = ExitStack()
         if aux:
@@ -71,6 +71,7 @@ class SyntheticAutosize(unittest.TestCase):
         cell = {'pdk': 'demo_a', 'family': family, 'variant': variant, 'f0_hz': f0, 'p_cap_mw': p,
                 'tr_min': 0.10, 'main_bits': 4, 'q_target': 15,
                 'pvt': False}  # the TT flow; PVT design points: tests/test_pvtdesign.py
+        cell.update(cell_over or {})
         def fake_measure2(self_ex, project, label, noise=True):
             r = fake_measure(self_ex, project, label)
             if not noise and r.get('metrics'):
@@ -139,13 +140,27 @@ class ReviewRegressions(unittest.TestCase):
 
         def boom(*a, **k):
             raise autosize.BudgetExhausted('budget')
+        # the order before the flow option checks_first: the 2f step runs before the loop gain is measured
         with mock.patch.object(autosize, '_aux_calibrate', boom), mock.patch.object(autosize, '_gain', return_value=None):
-            rec, _ = SyntheticAutosize.run_cell(self, 'class_b', 'tail', aux=True)
+            rec, _ = SyntheticAutosize.run_cell(self, 'class_b', 'tail', aux=True, cell_over={'checks_first': False})
         # the base stage stops at its budget (the reserve for the gain recovery stays) and keeps its best design
         self.assertTrue(rec.get('budget_exhausted') or rec.get('base_budget_stopped'))
         self.assertIsNotNone(rec.get('design'))
         self.assertEqual(rec['status'], 'constraint_fail')
         self.assertTrue(rec['evaluation']['gain_unchecked'])
+        # default order (checks_first): the candidate passes its loop gain, then its 2f step stops at the budget; the
+        # design measured before it is kept
+        with mock.patch.object(autosize, '_aux_calibrate', boom):
+            rec, _ = SyntheticAutosize.run_cell(self, 'class_b', 'tail', aux=True)
+        self.assertTrue(rec.get('budget_exhausted') or rec.get('base_budget_stopped'))
+        self.assertIsNotNone(rec.get('design'))
+        self.assertFalse(rec['evaluation'].get('gain_unchecked'))
+        # ... and a candidate whose loop gain cannot be measured does not get the 2f step at all
+        with mock.patch.object(autosize, '_aux_calibrate', boom), mock.patch.object(autosize, '_gain', return_value=None):
+            rec, _ = SyntheticAutosize.run_cell(self, 'class_b', 'tail', aux=True)
+        self.assertFalse(rec.get('budget_exhausted') or rec.get('base_budget_stopped'))
+        self.assertEqual(rec['status'], 'constraint_fail')
+        self.assertIn('checks_first', rec['two_f']['skipped'])
 
     def test_stages_center_tr(self):
         from vco_studio.stages import band_ok
@@ -342,9 +357,11 @@ class JointAuxAndGainCheck(unittest.TestCase):
 class GainRecovery(unittest.TestCase):
     """Deterministic HB/gain solver responses exercise the common recovery step."""
 
-    def recovery(self, gains=(4.5, 4.5, 4.5), budget=48, factors=(1.5, 2.0), fail_2f=False, fom_penalty=0, limited_2f=False, base_gain=2.5):
+    def recovery(self, gains=(4.5, 4.5, 4.5), budget=48, factors=(1.5, 2.0), fail_2f=False, fom_penalty=0, limited_2f=False, base_gain=2.5,
+                 opts=None):
         cell = {'pdk': 'demo_a', 'family': 'class_b', 'variant': 'nmos',
                 'f0_hz': 10e9, 'p_cap_mw': 5.0, 'tr_min': .30, 'f_tol': .03}
+        cell.update(opts or {})
         project = autosize._project(cell)
         rec = autosize._recipe('class_b', 'nmos')
         rec['gain_knobs'] = [{'param': 'core_length_scale', 'factors': list(factors)}]
@@ -469,13 +486,27 @@ class GainRecovery(unittest.TestCase):
         self.assertEqual(set(info['budget_skipped']), {'0', '8', '15'})
 
     def test_duplicates_and_illegal_geometry_are_logged(self):
-        (ev, p, cds, info), ex, calls, two_f = self.recovery(gains=(2.5, 2.5, 2.5), factors=(1, 1.5, 1.5, 1000))
+        # every knob screened together (flow option recover_prune off)
+        (ev, p, cds, info), ex, calls, two_f = self.recovery(gains=(2.5, 2.5, 2.5), factors=(1, 1.5, 1.5, 1000),
+                                                             opts={'recover_prune': False})
         self.assertEqual([a.get('reason') for a in info['attempts']],
                          ['duplicate parameters', 'gain did not improve', 'duplicate parameters', 'outside PDK geometry limits',
                           'gain did not improve', 'same tank scan as the param probe',
                           'no aux bank on the differential tank', 'screened below the verified probes'])
         # then TR margin, bank C ratio (same scan), aux Q (Hegazi tail: aux on the tail node only) and L up
         self.assertEqual([a['kind'] for a in info['attempts'][-4:]], ['tr_margin', 'bank_ratio', 'aux_q', 'L'])
+        self.assertEqual(two_f.call_count, 0)
+        # default (recover_prune): the recipe knob, TR margin and bank C ratio first; they do not reach the acceptance,
+        # so the second tier (L up, aux Q) is screened; L up does not rank in the best two of both tiers (as with one
+        # tier above), so it is not verified
+        (ev, p, cds, info), ex, calls, two_f = self.recovery(gains=(2.5, 2.5, 2.5), factors=(1, 1.5, 1.5, 1000))
+        self.assertEqual([a.get('reason') for a in info['attempts']],
+                         ['duplicate parameters', 'gain did not improve', 'duplicate parameters', 'outside PDK geometry limits',
+                          'gain did not improve', 'same tank scan as the param probe',
+                          'screened below the verified probes (both tiers)', 'no aux bank on the differential tank'])
+        self.assertEqual([a['kind'] for a in info['attempts'][-4:]], ['tr_margin', 'bank_ratio', 'L', 'aux_q'])
+        self.assertTrue(info['tier2']['screened'])
+        self.assertEqual(info['tier2']['verified'], [])
         self.assertEqual(two_f.call_count, 0)
 
     def test_power_fit_resets_for_a_changed_network(self):

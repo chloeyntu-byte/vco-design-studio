@@ -2,8 +2,11 @@
 
 The flow of `launch autosize` (vco_studio/autosize.py, `launch recipe`) is cut into the steps
 
-    seed -> bank -> presize -> realize -> equalize -> codes -> [multistart] -> twof -> gain -> [recover] -> alternatives
-         -> (bank ... alternatives for the next base candidate)* -> [recover] -> explore
+    seed -> bank -> presize -> realize -> equalize -> codes -> gain -> pvt -> [multistart] -> twof -> [recover]
+         -> alternatives -> (bank ... alternatives for the next base candidate)* -> [recover] -> explore
+
+(flow option checks_first, vco_studio/flowopts.py: gain and pvt before multistart and twof, which only a candidate that
+passes gets; off: codes -> [multistart] -> twof -> gain -> pvt, the order before R1 2026-12-22.)
 
 Each step reads the cell state, runs the same algorithm functions as before (autosize._bank_pretune, _presize, the
 _shape phases, _design_2f, _gain_min/_gain_check, _gain_recover, the candidate loop, _gain_variants) and returns the name
@@ -31,7 +34,7 @@ from . import autosize as A
 from .common import read_json, write_json
 from .solver_budget import BudgetExhausted, DEFAULT_TOTAL
 
-CELL_STEPS = ('seed', 'bank', 'presize', 'realize', 'equalize', 'codes', 'multistart', 'twof', 'gain', 'pvt', 'recover',
+CELL_STEPS = ('seed', 'bank', 'presize', 'realize', 'equalize', 'codes', 'gain', 'pvt', 'multistart', 'twof', 'recover',
               'alternatives', 'explore')
 # the delivery chain G after the cell design
 DELIVERY_STEPS = ('regress', 'calibrate', 'converge', 'freeze', 'schematic', 'tb', 'maestro', 'verify', 'deliver')
@@ -44,7 +47,6 @@ TASK_STEPS = ('spec', 'select', 'pdk') + DELIVERY_STEPS + ('learn',) + EXTRA_STE
 # chains of a task: 'full' (A-G, the default of a new task) and 'design' (spec -> select -> seed ... explore -> learn,
 # the policy before the delivery chain; states written before it carry no chain and continue as 'design')
 CHAINS = ('full', 'design')
-DELIVERY_NEXT = dict(zip(DELIVERY_STEPS, DELIVERY_STEPS[1:] + ('learn',)))
 INNER = ('realize', 'equalize', 'codes', 'multistart', 'twof', 'gain', 'pvt')      # base design steps under the candidate budget stop
 EXECUTORS = ('program', 'agent-operator', 'agent-managed')
 END = '__end__'                       # a cell step that ends the cell design early (presize: infeasible, early stop)
@@ -231,13 +233,20 @@ class CellFlow:
             o = st['opts']
             ex = A.Executor(workdir, o['budget'], timeout_s=o['timeout_s'], log=log, lock_command=o['lock_command'],
                             solver_budget=o['total_cap'])
-            ex.__dict__.update(st['ex'])
+            saved = dict(st['ex'])
+            legacy_tsl = saved.pop('_tsl_cache', None)     # states written before the tank-scan cache left the state
+            ex.__dict__.update(saved)
             ex.log = log
+            if legacy_tsl:
+                A.tsl_cache_adopt(ex, legacy_tsl)
         return cls(root, workdir, st, ex, log)
 
     def _graph(self):
         if self.ex is not None:
-            self.st['ex'] = {k: v for k, v in self.ex.__dict__.items() if k not in ('workdir', 'solver_budget', 'log', 'phase_hook')}
+            # process-local parts stay out: the tank-scan cache lives in the executor runtime with its index on disk
+            # (autosize._tsl_cache)
+            self.st['ex'] = {k: v for k, v in self.ex.__dict__.items()
+                             if k not in ('workdir', 'solver_budget', 'log', 'phase_hook', '_tsl_cache', '_tsl_local')}
         return _encode(self.st)
 
     def document(self):
@@ -840,7 +849,20 @@ class CellFlow:
     def _s_bank(self, skip=False):
         """The capacitor array alone first (switch width, bias resistance), then the tank scan."""
         cur = self.st['cur']
-        if not skip:
+        warm = cur.get('warm') or {}
+        if not skip and warm.get('bank_prj') is not None:
+            # flow option redesign_warm: the search runs on the candidate's starting bank (the project the earlier
+            # round's pre-tune searched, so its bank-ac measurements are reused) against the new C-ratio window; the
+            # result goes to the current design the round starts from
+            ref = copy.deepcopy(warm['bank_prj'])
+            info = A._bank_pretune(self.ex, ref, self.st['cell'], cur['tag'])
+            if info is not None:
+                for k in ('bank_switch_scale', 'bank_bias_r_scale', 'aux_switch_scale'):
+                    if k in ref['parameters']:
+                        cur['prj']['parameters'][k] = ref['parameters'][k]
+                info = dict(info, warm='searched on the starting bank of the candidate, applied to the current design')
+            cur['out']['bank_pretune'] = info
+        elif not skip:
             cur['out']['bank_pretune'] = A._bank_pretune(self.ex, cur['prj'], self.st['cell'], cur['tag'])
         return 'presize'
 
@@ -960,6 +982,15 @@ class CellFlow:
             prj['parameters'].update(choice)
         cur['over'] = dict(cur['over'], **choice)
         cur['kn'] = A.PowerKnob(cell, cur['prj'])
+        from . import flowopts as O
+        if O.on(cell, 'checks_first'):
+            # the multi-start review restarts the presize from the start of the presize it reviews. That is this one, at
+            # the supply and total width the plan chose; the start recorded before the plan (_s_presize) is the template
+            # supply, so the alternatives were sized at another VDD than the design they are compared with. It went
+            # unnoticed while nearly every cell took a PVT TR redesign round (which starts with the choice); with the
+            # prior start target the first round is the final one (fix1 2026-12-23, Lim 10 GHz / 5 mW: main design at
+            # 0.95 V, alternative at 1.0 V)
+            cur['start_params'] = copy.deepcopy(cur['prj']['parameters'])
         try:
             cur['out']['presize'] = A._presize(self.ex, cur['prj'], cell, knob=cur['kn'])
         except A.DesignInvalid as exc:
@@ -1087,7 +1118,105 @@ class CellFlow:
             keep.update(best=e, project=copy.deepcopy(prj), codes=copy.deepcopy(cds), partial=True)
             write_json(self.workdir / 'checkpoint.json', keep)
         cur['e'], cur['prj'], cur['cds'] = e, prj, cds
+        if self._checks_first():
+            # flow option checks_first: gain and pvt first; multistart and twof only for a candidate that passes them
+            cur['order'], cur['review'] = 'checks_first', None
+            return 'gain'
         return 'multistart' if self._multistart_due() else 'twof'
+
+    def _checks_first(self):
+        """Flow option checks_first applies: on for the cell, the loop gain is measured, a base candidate is open."""
+        from . import flowopts as O
+        st = self.st
+        return O.on(st['cell'], 'checks_first') and bool(st['opts']['gain']) and st.get('stage') == 'candidate'
+
+    def _cand_passes(self, e):
+        """The candidate passes its gain and PVT checks (with PVT points on: measured for this very design)."""
+        from . import pvtdesign as P
+        if not e or e.get('status') != 'pass':
+            return False
+        return P.valid(e) or not P.enabled(self.st['cell'], self.st['opts']['gain'])
+
+    def _review_next(self):
+        """checks_first, after gain (and pvt) of a base design: a candidate that passes gets the multi-start review and
+        the 2f step; another one gets neither (its gain recovery runs the 2f step on the probe it adopts) and is closed."""
+        st, cur = self.st, self.st['cur']
+        e = cur['e']
+        if cur.get('review') is None and self._cand_passes(e):
+            cur['review'] = 'open'
+            return 'multistart' if self._multistart_due() else 'twof'
+        if cur.get('review') is None:
+            why = 'checks_first: the candidate does not pass gain / PVT (%s)' % (
+                (e or {}).get('status') if (e or {}).get('status') == 'failed' else
+                ', '.join(k for k, v in ((e or {}).get('checks') or {}).items() if not v) or 'no PVT points')
+            cur['review'] = 'skipped'
+            cur['out']['two_f'] = {'step': st['step2f'], 'complete': False, 'skipped': why}
+            if self._multistart_due():
+                cur['out']['multistart'] = {'skipped': why}
+        return self._close_base()
+
+    def _close_base(self):
+        """checks_first: the end of a candidate's base design (what the gain step did in the earlier order)."""
+        st, cur = self.st, self.st['cur']
+        self.ex.budget = st['opts']['budget']
+        if cur.get('e'):
+            cur['e']['variant'] = 'base'
+        return self._post_base()
+
+    def _recheck(self, e, prj, cds, label, ref, decide, what):
+        """checks_first: a design the multi-start review or the 2f step changed is adopted only with its own loop gain
+        (measured by the existing rule when missing) and its own PVT points, when `better(e, ref)` still holds against the
+        design it would replace (ref, which passed with its points; `decide(e, ref)` -> (bool, criterion)). On adoption the PVT round table and the TT gain
+        targets follow the new design. Returns (adopt, record)."""
+        from . import pvtdesign as P
+        st, ex, cell, cur = self.st, self.ex, self.st['cell'], self.st['cur']
+        rec = {'what': what, 'adopted': False}
+        if not e or e.get('status') == 'failed':
+            rec['reason'] = 'failed design'
+            return False, rec
+        if 'gain' not in e and cds:
+            e['gain'] = A._gain_min(ex, cds, label)
+        A._gain_check(e, cell)
+        pv = None
+        if P.enabled(cell, st['opts']['gain']) and not P.valid(e):
+            used0 = ex.used
+            try:
+                pv = P.measure(ex, prj, cell, e, cds, label, tr_target=cell.get('tr_min'))
+            except BudgetExhausted as exc:
+                if self._total_exhausted():
+                    raise
+                rec['reason'] = 'PVT points not measured (candidate budget: %s)' % str(exc)[:120]
+                return False, rec
+            finally:
+                ex.budget += max(0, ex.used - used0)      # the points do not eat the candidate's own HB budget
+            e['pvt'] = pv
+            A._gain_check(e, cell)
+            rec['pvt'] = P.brief(pv)
+        rec['status'] = e.get('status')
+        ok, why = decide(e, ref)
+        rec['decision'] = A._decision(ok, why, 'design after the %s (with its own loop gain and PVT points)' % what, 'design before it')
+        if not ok:
+            rec['reason'] = 'with its PVT points it does not rank above the design before the %s' % what
+            return False, rec
+        rec['adopted'] = True
+        if pv is not None:
+            row = {'candidate': label, 'stage': 'candidate-recheck', 'after': what, 'round': cur.get('pvt_round'),
+                   'base': cur.get('base_tag') or cur['tag'], 'vdd': (prj.get('parameters') or {}).get('vdd'),
+                   'tr_target_pct': round(100 * float(cell.get('tr_min', 0)), 3), 'tt_tr_pct': e.get('tr_pct'),
+                   'pvt_tr_pct': (pv.get('band') or {}).get('tr_pct'), 'f_lo_hz': (pv.get('band') or {}).get('f_lo_hz'),
+                   'f_hi_hz': (pv.get('band') or {}).get('f_hi_hz'), 'band_ok': (pv.get('band') or {}).get('ok'),
+                   'gain_h1': pv.get('gain_h1'), 'gain_tt0': pv.get('gain_tt0'), 'ratio': pv.get('ratio'),
+                   'gain_ok': pv.get('gain_ok'), 'h1_oscillates': pv.get('h1_oscillates'), 'action': 'recheck'}
+            gt = P.gain_targets(cell, pv.get('ratio'))
+            if gt:
+                row['gain_targets'] = dict(gt, before={'gain_min': cell.get('gain_min'), 'gain_target': cell.get('gain_target')})
+                cell['gain_min'], cell['gain_target'] = gt['gain_min_tt'], gt['gain_target_tt']
+                A._gain_check(e, cell)
+            row['status'] = e['status']
+            st.setdefault('pvt_rounds', []).append(row)
+            ex.log('pvt %s (after %s): H1 gain %s, PVT TR %s %% (TT %s %%) -> %s' % (
+                label, what, _fmt(pv.get('gain_h1')), _fmt(row['pvt_tr_pct']), _fmt(e.get('tr_pct')), e['status']))
+        return True, rec
 
     def _multistart_due(self):
         """The multi-start review follows the three-code evaluation of a candidate whose presize ran (scanned states)."""
@@ -1102,6 +1231,7 @@ class CellFlow:
         ranking continues."""
         from . import multistart as M
         st, ex, cur = self.st, self.ex, self.st['cur']
+        first = cur.get('order') == 'checks_first'
         if skip:
             cur['out']['multistart'] = {'skipped': 'skipped by the managing agent'}
             return 'twof'
@@ -1116,6 +1246,14 @@ class CellFlow:
         # the alternatives do not eat the candidate's own HB budget (the main design keeps what it had left)
         ex.budget += max(0, ex.used - before)
         cur['out']['multistart'] = info
+        if kn is not None and first:
+            # checks_first: the main design passed with its PVT points; the alternative is adopted only with its own
+            adopt, rec = self._recheck(e, prj, cds, cur['tag'] + '-ms', cur['e'], lambda a, b: M.ranks_decide(a, b, st['cell']),
+                                       'multi-start review')
+            info['pvt_recheck'] = rec
+            if not adopt:
+                info['chosen_before_pvt'], info['chosen'] = info['chosen'], 'main'
+                kn = None
         if kn is not None:
             cur['e'], cur['prj'], cur['cds'], cur['kn'] = e, prj, cds, kn
             keep = st['keep']
@@ -1127,15 +1265,33 @@ class CellFlow:
 
     def _s_twof(self, skip=False):
         st, ex, cur = self.st, self.ex, self.st['cur']
+        first = cur.get('order') == 'checks_first'
         if skip:
             cur['out']['two_f'] = {'step': st['step2f'], 'complete': False, 'skipped': 'skipped by the managing agent'}
-            return 'gain'
-        e, prj, cds, info2f = A._design_2f(ex, cur['prj'], st['cell'], cur['kn'], cur['e'], cur['cds'], st['rec'], cur['tag'], gain=st['opts']['gain'])
+            return self._close_base() if first else 'gain'
+        # flow option redesign_warm: the aux codes of the candidate's earlier PVT TR round start the per-code search
+        prev_aux = (cur.get('warm') or {}).get('prev_aux')
+        kw = {'prev_aux': prev_aux} if prev_aux else {}
+        e, prj, cds, info2f = A._design_2f(ex, cur['prj'], st['cell'], cur['kn'], cur['e'], cur['cds'], st['rec'], cur['tag'],
+                                           gain=st['opts']['gain'], **kw)
         info2f['complete'] = not any(info2f.get(k) for k in ('skipped', 'error', 'budget_limited', 'gain_remeasure'))
+        if first and e is not cur['e']:
+            # checks_first: the design before the 2f step passed with its PVT points; the 2f result (other aux codes or
+            # sizes) is adopted only with its own
+            adopt, rec = self._recheck(e, prj, cds, cur['tag'] + '-2f', cur['e'], A._better_decide, '2f step')
+            info2f['pvt_recheck'] = rec
+            if not adopt:
+                info2f['rejected'] = rec.get('reason')
+                info2f['complete'] = False
+                e, prj, cds = cur['e'], cur['prj'], cur['cds']
         cur['out']['two_f'] = info2f
         if info2f.get('aux'):
             cur['out']['aux'] = dict(info2f['aux'], variant=cur['tag'])
+        cur['two_f_changed'] = e is not cur['e']          # for the step verdict (the design the candidate continues with)
         cur['e'], cur['prj'], cur['cds'] = e, prj, cds
+        if first:
+            cur['review'] = 'done'
+            return self._close_base()
         return 'gain'
 
     def _s_gain(self):
@@ -1148,9 +1304,16 @@ class CellFlow:
             e['gain'] = A._gain_min(ex, cur['cds'], cur['tag'])
         if st['opts']['gain']:
             A._gain_check(e, cell)
+        from . import pvtdesign as P
+        if cur.get('order') == 'checks_first':
+            # before the multi-start review and the 2f step: the candidate's budget stays open for them (_close_base)
+            e['variant'] = 'base'
+            if P.enabled(cell, st['opts']['gain']) and e['status'] != 'failed':
+                st['pvt_return'] = 'review'
+                return 'pvt'
+            return self._review_next()
         ex.budget = st['opts']['budget']
         e['variant'] = 'base'
-        from . import pvtdesign as P
         if P.enabled(cell, st['opts']['gain']) and e['status'] != 'failed':
             st['pvt_return'] = 'post_base'
             return 'pvt'
@@ -1203,6 +1366,8 @@ class CellFlow:
         ret = st.pop('pvt_return', None) or ('post_base' if cand else 'explore')
 
         def back():
+            if ret == 'review':
+                return self._review_next()
             return self._post_base() if ret == 'post_base' else ret
         if cand:
             cur = st['cur']
@@ -1217,6 +1382,7 @@ class CellFlow:
         if not e or e.get('status') == 'failed' or not P.enabled(cell, st['opts']['gain']) or P.valid(e) or self._pvt_stopped(e):
             return back()
         rnd = int(cur.get('pvt_round', 0)) if cand else None
+        used0 = ex.used
         try:
             pv = P.measure(ex, prj, cell, e, cds, tag, tr_target=cell.get('tr_min'))
         except BudgetExhausted as exc:
@@ -1226,13 +1392,23 @@ class CellFlow:
             # recovery: alternatives); before, _inner sent it to _post_base -> recover -> pvt -> ... without end
             self._pvt_budget_stop(e, tag, exc)
             return back()
+        if ret == 'review':
+            # checks_first: the points come before the multi-start review and the 2f step, whose HB budget they do not eat
+            ex.budget += max(0, ex.used - used0)
         e['pvt'] = pv
+        # flow option pvt_prior: the band is met below the prior's TT TR target: the target follows the design
+        relaxed = P.prior_relax(cell, e, pv) if cand else None
         row = {'candidate': tag, 'stage': st['stage'], 'round': rnd, 'vdd': (prj.get('parameters') or {}).get('vdd'),
                'tr_target_pct': round(100 * float(cell.get('tr_min', 0)), 3), 'tt_tr_pct': e.get('tr_pct'),
                'pvt_tr_pct': (pv.get('band') or {}).get('tr_pct'), 'f_lo_hz': (pv.get('band') or {}).get('f_lo_hz'),
                'f_hi_hz': (pv.get('band') or {}).get('f_hi_hz'), 'band_ok': (pv.get('band') or {}).get('ok'),
                'gain_h1': pv.get('gain_h1'), 'gain_tt0': pv.get('gain_tt0'), 'ratio': pv.get('ratio'), 'gain_ok': pv.get('gain_ok'),
                'h1_oscillates': pv.get('h1_oscillates'), 'action': 'none'}
+        if relaxed:
+            row['prior_relaxed'] = relaxed
+            st.setdefault('pvt_prior_relaxed', []).append(dict(relaxed, candidate=tag, round=rnd))
+            ex.log('pvt %s: PVT band met with TT TR %.2f %% below the prior target %.2f %%: TT TR target -> %.2f %%'
+                   % (tag, relaxed['tt_tr_pct'], 100 * relaxed['from'], 100 * relaxed['to']))
         if pv.get('gain_h1_codes'):
             # tail table: H1 at every evaluated code with its tail code (docs/RULES.md Tail resistor array)
             row.update(gain_h1_codes=pv['gain_h1_codes'], tail_codes=pv.get('tail_codes'))
@@ -1304,7 +1480,22 @@ class CellFlow:
                 ex.log('pvt: TT TR target %.2f -> %.2f %% (PVT shrink %.2f points), candidate %s redesigned (round %d)'
                        % (100 * up['from'], 100 * up['to'], 100 * up['shrink'], cur['tag'], rnd + 1))
                 base = cur.get('base_tag') or cur['tag']
-                nc = self._new_cur(cur['i'], cur['over'], '%s-pvt%d' % (base, rnd + 1), False, copy.deepcopy(cur['prj0']), rnd + 1)
+                from . import flowopts as O
+                if O.on(cell, 'redesign_warm'):
+                    # flow option redesign_warm: the round starts from the current design (its L, bank, core and bias
+                    # are near the answer: the tank scan re-solves the bank and L for the raised TR target), not from
+                    # the candidate's starting project; the bank pre-tune is searched on the starting bank (measurements
+                    # reused, _s_bank); the aux codes found so far start the 2f search (_s_twof)
+                    start = copy.deepcopy(prj)
+                    start.pop('bias_table', None)
+                    nc = self._new_cur(cur['i'], cur['over'], '%s-pvt%d' % (base, rnd + 1), False, start, rnd + 1)
+                    nc['prj0'] = copy.deepcopy(cur['prj0'])
+                    warm0 = cur.get('warm') or {}
+                    nc['warm'] = {'from': cur['tag'], 'bank_prj': copy.deepcopy(warm0.get('bank_prj') or cur['prj0']),
+                                  'prev_aux': copy.deepcopy(e.get('aux_map') or warm0.get('prev_aux'))}
+                    row['warm_start'] = cur['tag']
+                else:
+                    nc = self._new_cur(cur['i'], cur['over'], '%s-pvt%d' % (base, rnd + 1), False, copy.deepcopy(cur['prj0']), rnd + 1)
                 nc['base_tag'] = base
                 st['cur'] = nc
                 return 'bank' if st['opts']['presize'] else 'realize'
@@ -1398,6 +1589,9 @@ class CellFlow:
             # the gain recovery of this candidate ran already (a later budget stop must not start it
             # again, nor drop its record): the candidate is booked
             return 'alternatives'
+        back = self._prior_fallback()
+        if back:
+            return back
         cur['out']['recovery'] = None
         e = cur['e']
         if cur['i'] == 0 and st['vdd_up'] and not st['multi'] and e['status'] != 'pass' and \
@@ -1408,6 +1602,38 @@ class CellFlow:
             # like every structure: a design below the gain target 4 is pushed towards it (kept only if it ranks better)
             return 'recover'
         return 'alternatives'
+
+    def _prior_fallback(self):
+        """Flow option pvt_prior, the fallback of a prior that asks too much: the first round of a candidate at the prior TT
+        TR target ends with a code that does not oscillate (the larger bank of the higher target lowers L and the loop
+        gain). The round is redone from the candidate's starting project at the default start target (spec + 5 points),
+        the flow before the prior, whose measured raise then sets the target; the cell stays at the default start for
+        its later candidates. Once per cell; not after a budget stop. Returns the next step or None."""
+        from . import pvtdesign as P
+        st, cur, cell = self.st, self.st['cur'], self.st['cell']
+        t = (cell.get('pvt_prior_applied') or {}).get('tr')
+        e = cur.get('e')
+        if not t or cur.get('pvt_round') or cur.get('booked') or st.get('pvt_prior_fallback'):
+            return None
+        if not e or not A._no_start(e) or e.get('budget_stopped') or cur['out'].get('budget_stopped'):
+            return None
+        if not P.enabled(cell, st['opts']['gain']):
+            return None
+        if abs(float(cell.get('tr_min', 0.0)) - float(t['to'])) > 1e-9 or float(t['to']) <= float(t['from']) + 1e-9:
+            return None
+        rec = {'candidate': cur['tag'], 'from': float(t['to']), 'to': float(t['from']), 'reason': (e.get('reason') or '')[:160]}
+        st['pvt_prior_fallback'] = [rec]
+        cell['tr_min'] = float(t['from'])
+        if cell.get('tr_min_spec') is not None:
+            cell['tr_design_margin'] = round(cell['tr_min'] - float(cell['tr_min_spec']), 6)
+            cell['tr_margin_start'] = cell['tr_design_margin']
+        self.ex.log('pvt prior: %s does not start at the prior TT TR target %.2f %% (%s); the candidate is redone at the default '
+                    'start target %.2f %%' % (cur['tag'], 100 * rec['from'], rec['reason'][:80], 100 * rec['to']))
+        base = cur.get('base_tag') or cur['tag']
+        nc = self._new_cur(cur['i'], cur['over'], '%s-tr0' % base, False, copy.deepcopy(cur['prj0']), 0)
+        nc['base_tag'] = base
+        st['cur'] = nc
+        return 'bank' if st['opts']['presize'] else 'realize'
 
     def _s_recover(self, skip=False):
         st, ex, cell = self.st, self.ex, self.st['cell']
@@ -1672,7 +1898,9 @@ class CellFlow:
                           'p_max_mw': ev2.get('p_max_mw')})
             if _pvt_brief(ev2):
                 tried[-1]['pvt'] = _pvt_brief(ev2)
-            if A._better(ev2, best):
+            ok, why = A._better_decide(ev2, best)
+            tried[-1]['decision'] = A._decision(ok, why, 'variant %s' % variant_name, 'best design so far')
+            if ok:
                 best, best_project = ev2, copy.deepcopy(p2)
                 keep.update(best=best, project=best_project, codes=codes2)
                 write_json(self.workdir / 'checkpoint.json', keep)
@@ -1803,6 +2031,30 @@ class CellFlow:
                          'round_defects': st.get('pvt_round_defects') or None,
                          'final_points': (ev.get('pvt') or {}).get('points'), 'unchecked': bool(ev.get('pvt_unchecked')),
                          'evidence': str(self.workdir / 'evidence' / 'pvt_points.csv')}
+        # the priors the cell started from and what its rounds measured (the values a later write-back of the
+        # coefficient tables uses: pvt_shrink = 1 - PVT TR / TT TR, pvt_gain_ratio = H1 / TT lowest-code loop gain)
+        from . import flowopts as O
+        ap = cell.get('pvt_prior_applied')
+        meas = []
+        for r in st.get('pvt_rounds') or []:
+            tt, pv, ratio = r.get('tt_tr_pct'), r.get('pvt_tr_pct'), r.get('ratio')
+            if isinstance(tt, (int, float)) and tt > 0 and isinstance(pv, (int, float)):
+                meas.append({'candidate': r.get('candidate'), 'stage': r.get('stage'), 'round': r.get('round'),
+                             'pvt_shrink': round(1 - pv / tt, 4), 'pvt_gain_ratio': ratio, 'tt_tr_pct': tt, 'pvt_tr_pct': pv,
+                             'band_ok': r.get('band_ok'), 'action': r.get('action')})
+        prior = {'option': O.on(cell, 'pvt_prior'), 'used': bool(ap), 'pdk': cell.get('pdk'),
+                 'structure': '%s/%s' % (cell.get('family'), cell.get('variant')), 'measured': meas,
+                 'relaxed': st.get('pvt_prior_relaxed') or None, 'fallback': st.get('pvt_prior_fallback') or None}
+        if ap:
+            prior.update({k: ap.get(k) for k in ('pvt_shrink', 'pvt_gain_ratio', 'source', 'tr', 'gain')})
+        elif O.on(cell, 'pvt_prior'):
+            prior['reason'] = 'no prior for this PDK / structure, or the cell states its own TR margin and gain targets'
+        if meas:
+            ks = sorted(m['pvt_shrink'] for m in meas)
+            rs = sorted(m['pvt_gain_ratio'] for m in meas if isinstance(m.get('pvt_gain_ratio'), (int, float)))
+            prior['measured_first'] = {'pvt_shrink': meas[0]['pvt_shrink'], 'pvt_gain_ratio': meas[0].get('pvt_gain_ratio')}
+            prior['measured_median'] = {'pvt_shrink': ks[len(ks) // 2], 'pvt_gain_ratio': rs[len(rs) // 2] if rs else None}
+        record['pvt']['prior'] = prior
 
     def _setup_task_cell(self, no_seed=None):
         """The cell of a task: band center, TR, power cap and bits from the spec; the chosen structure; a warm seed
@@ -1825,6 +2077,8 @@ class CellFlow:
         if spec.get('vdd_v') and fixed:
             cell['params'] = {'vdd': float(spec['vdd_v'])}
         cell['vdd_fixed'] = bool(fixed and spec.get('vdd_v'))
+        # cell settings given with the task (`launch run --set cell.<key>=v`, steps.init cell_options): flow options etc.
+        cell.update(task.get('cell_options') or {})
         seed = None
         if not (task.get('no_seed') if no_seed is None else no_seed):
             from .select import table_results
@@ -1953,10 +2207,18 @@ def _setup(cell, workdir, budget=64, seed=None, log=None, timeout_s=300, lock_co
         # design-stage TR target 5 percentage points above the spec (e.g. spec 30 % -> design
         # target 35 %), so a design that passes here also passes the strict TR >= spec check at freeze (a design just
         # below the spec TR would pass here and be refused at freeze). tr_design_margin is absolute (fraction of the band center).
+        margin_given = cell.get('tr_design_margin') is not None
         m = float(cell.get('tr_design_margin', 0.05))
         cell['tr_min_spec'], cell['tr_design_margin'] = cell['tr_min'], m
         cell['tr_margin_start'] = m          # the PVT design points may raise the TT target later (tr_design_margin)
         cell['tr_min'] = round(float(cell['tr_min']) + m, 6)
+        # flow option pvt_prior (vco_studio/flowopts.py): with PVT design points the first round starts at the TT TR
+        # target and the TT gain targets the structure's priors give (pvtdesign.apply_prior), instead of spec + 5 points
+        # and the TT defaults that the first measured round then corrects by a whole redesign. A cell that states its
+        # own margin or gain targets keeps them; without a prior for the PDK / structure nothing changes
+        from . import flowopts as O, pvtdesign as P0
+        if O.on(cell, 'pvt_prior') and P0.enabled(cell, gain):
+            P0.apply_prior(cell, tr=not margin_given, gain=cell.get('gain_min') is None and cell.get('gain_target') is None)
     cell.setdefault('q_target', 20.0)
     cell.setdefault('main_bits', 4)
     # capacitor kind of a NEW design (default): every array MOM, fixed caps / DECAP as before; a stored
@@ -1995,6 +2257,8 @@ def _setup(cell, workdir, budget=64, seed=None, log=None, timeout_s=300, lock_co
     _supply_setup(cell, project, seed)
     record = {'schema': 'vco.autosize.v2', 'cell': cell, 'seed': (seed or {}).get('source'), 'status': 'failed',
               'started': t0}
+    from . import flowopts
+    record['flow_options'] = flowopts.record(cell)      # the flow options the cell runs with (vco_studio/flowopts.py)
     st = {'cell': cell, 'record': record, 'keep': {}, 'project': project, 'stage': 'setup', 'next': 'seed',
           'opts': {'budget': int(budget), 'seed': seed, 'timeout_s': timeout_s, 'lock_command': lock_command,
                    'gain': bool(gain), 'presize': bool(presize), 'solver_budget': solver_budget, 'total_cap': total_cap},
@@ -2247,9 +2511,12 @@ def outcome(flow, name):
                'evaluation': _ev_brief(e)}
     elif name == 'twof':
         tf = (cur.get('out') or {}).get('two_f') or {}
+        changed = cur.get('two_f_changed')
         verdict = 'skipped' if tf.get('skipped') else ('not_applicable' if tf.get('step') == 'none' else
-                                                        ('adopted' if _two_f_adopted(tf) else 'not_adopted'))
-        out = {'two_f': _brief_2f(tf), 'evaluation': _ev_brief(e)}
+                                                        ('adopted' if (changed if changed is not None else _two_f_adopted(tf)) else 'not_adopted'))
+        # who decided and on which numbers: every adoption decision of the step (autosize._better_decide), the PVT
+        # re-check of a changed design (flow option checks_first) last
+        out = {'two_f': _brief_2f(tf), 'decisions': _decisions_2f(tf), 'evaluation': _ev_brief(e)}
     elif name == 'gain':
         g = (e or {}).get('gain') or {}
         v = A._valid_loop(g)
@@ -2292,7 +2559,8 @@ def outcome(flow, name):
         r = (cur.get('out') or {}).get('recovery') if st.get('stage') == 'candidate' else record.get('gain_recovery')
         verdict = 'skipped' if not r or r.get('skipped') else ('adopted' if r.get('adopted') else 'not_adopted')
         out = {'recovery': {k: r.get(k) for k in ('entry', 'skipped', 'adopted', 'stopped', 'sims_used', 'tr_scan_offset')} if r else None,
-               'attempts': [{k: a.get(k) for k in ('kind', 'factor', 'status', 'gain_min', 'tr_pct', 'reason', 'adopted')} for a in (r or {}).get('attempts', [])],
+               'attempts': [{k: a.get(k) for k in ('kind', 'factor', 'status', 'gain_min', 'tr_pct', 'reason', 'adopted', 'decision')} for a in (r or {}).get('attempts', [])],
+               'two_f': _brief_2f((r or {}).get('two_f') or {}) or None,
                'evaluation': _ev_brief(e if st.get('stage') == 'candidate' else post.get('best'))}
         if (cur.get('out') or {}).get('infeasible') and st.get('stage') == 'candidate':
             # measured gain stop (gainmodel.measured_stop): the cell ends infeasible with what the acceptance needs
@@ -2307,7 +2575,7 @@ def outcome(flow, name):
                'chosen': _ev_brief(post.get('best')) if post else None, 'startup_vdd': record.get('startup_vdd')}
     elif name == 'explore':
         verdict = record.get('status')
-        out = {'variants': [{k: v.get(k) for k in ('variant', 'kind', 'factor', 'status', 'fom_1m_worst', 'reason')} for v in record.get('variants') or []],
+        out = {'variants': [{k: v.get(k) for k in ('variant', 'kind', 'factor', 'status', 'fom_1m_worst', 'reason', 'decision')} for v in record.get('variants') or []],
                'evaluation': _ev_brief(record.get('evaluation')), 'design': record.get('design')}
         if record.get('diagnosis'):
             out['diagnosis'] = record['diagnosis']
@@ -2321,6 +2589,20 @@ def _two_f_adopted(tf):
         if isinstance(v, dict) and (v.get('adopted') or v.get('applied')):
             return True
     return bool(tf.get('final_design') == '2f result')
+
+
+def _decisions_2f(tf):
+    """The adoption decisions recorded in a 2f record, in the order they were taken."""
+    out = []
+    for k in ('aux', 'aux_size', 'ratio', 'cmr', 'pvt_recheck'):
+        v = tf.get(k)
+        if isinstance(v, dict) and v.get('decision'):
+            out.append('%s: %s' % (k, v['decision']))
+    if tf.get('decision'):
+        out.append(tf['decision'])
+    if tf.get('rejected'):
+        out.append('rejected: %s' % tf['rejected'])
+    return out
 
 
 def _brief_2f(tf):
