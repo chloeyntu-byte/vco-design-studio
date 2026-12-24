@@ -1,4 +1,4 @@
-"""Symbol / schematic consistency after every native build (vco_studio/symcheck.py), the reload script for Virtuoso
+"""Symbol / schematic consistency after every native build (vco_studio/kernel/symcheck.py), the reload script for Virtuoso
 sessions that still hold replaced cells, and the automatic device discovery after the PDK lock (ui_worklib.py)."""
 import fixture_env  # noqa: F401 - test bindings, no user site
 import json

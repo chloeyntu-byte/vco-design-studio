@@ -1,4 +1,4 @@
-"""The flow table (vco_studio/flowtable.py): the data table of the design steps (stage, skippable, strategy slots, decision
+"""The flow table (vco_studio/autodesign/flowtable.py): the data table of the design steps (stage, skippable, strategy slots, decision
 -> next step), the engine's lookup with the explicit return stack, skip requests, states written before the table."""
 import fixture_env  # noqa: F401
 import inspect

@@ -1,7 +1,7 @@
 # Schematic packaging, placement and symbols
 
 The simulation graph (the topology template of the structure pack) stays flat at the top and is never edited for
-drawing. `vco_studio/schematic.py` packages it into a reusable hierarchy for Virtuoso and the
+drawing. `vco_studio/kernel/schematic.py` packages it into a reusable hierarchy for Virtuoso and the
 UI, following a conventional Class-B VCO cell hierarchy (top → gm core, capacitor array → unit →
 inverter, inductor, tail):
 

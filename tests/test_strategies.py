@@ -1,4 +1,4 @@
-"""Strategy slots (vco_studio/strategies.py): the registry and its method tables, the pack declaration
+"""Strategy slots (vco_studio/autodesign/strategies.py): the registry and its method tables, the pack declaration
 `design_recipe.strategies` and the recipe fields of before, overrides (`--use`), the choice shown by `launch step list`."""
 import fixture_env  # noqa: F401
 import copy

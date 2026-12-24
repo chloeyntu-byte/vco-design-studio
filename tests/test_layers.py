@@ -88,6 +88,12 @@ class Layers(unittest.TestCase):
             self.assertEqual(set(sub.choices) - {'postcal'}, declared, name)
         self.assertEqual({n for n, _ in cli_ext._modules()}, {n for n, _ in cli_ext.MODULES})
 
+    def test_names_looked_up_at_run_time_are_the_present_ones(self):
+        from vco_studio import cli_ext, toolrun
+        names = [n for n, _ in cli_ext.MODULES + cli_ext.CORE] + [n for n, _ in (*toolrun.ADAPTERS.values(), *toolrun.SESSIONS.values())]
+        for name in names:
+            self.assertTrue((ROOT / 'vco_studio' / (name.replace('.', '/') + '.py')).is_file() and '.' in name, name)
+
 
 class Folders(unittest.TestCase):
     """A layer with a folder: its modules need no line in the table; old places forward."""

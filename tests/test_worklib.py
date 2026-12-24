@@ -1,4 +1,4 @@
-"""Work library (vco_studio/worklib.py): cds.lib parsing, technology attachment, PDK lock, export target, Flux env.
+"""Work library (vco_studio/kernel/worklib.py): cds.lib parsing, technology attachment, PDK lock, export target, Flux env.
 
 The workspaces are synthetic folders: fictional technology libraries (``example_tech`` is an alias of the shipped
 demo_a binding, ``demo_b_tech`` the technology library of the test-only demo_b binding)."""

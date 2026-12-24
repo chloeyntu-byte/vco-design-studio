@@ -1,4 +1,4 @@
-"""MCO variable profile (vco_studio/mco_profile.py, ds.mco_variables.v1) on two trimmed native exports of the
+"""MCO variable profile (vco_studio/kernel/mco_profile.py, ds.mco_variables.v1) on two trimmed native exports of the
 hegazi/tail structure: a split hierarchy (MOM caps, separate switch master) and a flat one (MIM caps, ideal fixed caps,
 a binding without limits). Device and library names of the fixtures are placeholders."""
 import copy

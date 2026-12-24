@@ -1,0 +1,95 @@
+"""The two executing tools of the measure layer, found through the site profile and imported read-only.
+
+``tools.tbgen`` (VCO TB Generator, package ``vco_tbgen``) and ``tools.caplab`` (Tank Scan Lab, package ``caplab``).
+The loading rule is the one of ``vco_studio.integrations._module``, repeated here because the measure layer does not
+import ``integrations``: the tool root goes on ``sys.path`` only for the import, the tool's bytecode is not written,
+and a module of that name that comes from another folder is refused.
+"""
+import hashlib
+import importlib
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+PACKAGES = {'tbgen': 'vco_tbgen', 'caplab': 'caplab'}
+_IMPORT_LOCK = threading.RLock()
+_ROOTS = {}
+
+
+class ToolMissing(RuntimeError):
+    """The site profile names no usable folder for a tool."""
+
+
+def root(tool):
+    """Folder of a tool: ``tools.<tool>`` of the site profile."""
+    if tool not in PACKAGES:
+        raise ValueError('unknown tool ' + str(tool))
+    if tool in _ROOTS:
+        return _ROOTS[tool]
+    from ..kernel import site
+    path = site.tool_path(tool)
+    if path is None or not (Path(path) / PACKAGES[tool] / '__init__.py').is_file():
+        raise ToolMissing('%s not found: set tools.%s in the site profile (now: %s)' % (PACKAGES[tool], tool, path))
+    return Path(path).resolve()
+
+
+def use_root(tool, path):
+    """Point a tool at another folder for this process (tests, a development copy); None restores the site profile."""
+    if path is None:
+        _ROOTS.pop(tool, None)
+    else:
+        _ROOTS[tool] = Path(path).resolve()
+
+
+def module(tool, name=None):
+    """A module of a tool (default: its package), imported from the tool folder (rule of integrations._module)."""
+    folder = root(tool)
+    name = name or PACKAGES[tool]
+    with _IMPORT_LOCK:
+        prior = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(folder))
+        try:
+            mod = importlib.import_module(name)
+            if not Path(mod.__file__).resolve().is_relative_to(folder):
+                raise RuntimeError('Module identity collision: %s comes from %s, not from %s' % (name, mod.__file__, folder))
+            return mod
+        finally:
+            sys.path.remove(str(folder))
+            sys.dont_write_bytecode = prior
+
+
+def _commit(folder):
+    try:
+        out = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=str(folder), capture_output=True, text=True, timeout=10)
+        return (out.stdout.strip() or None) if out.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def identity(tool, _cache={}):
+    """{'tool', 'version', 'root', 'commit'} of a tool.  The version is the tool's own (``vco_tbgen.__version__``,
+    the API version of Tank Scan Lab); without a git commit the SHA-256 over the modules of its package stands in
+    (``entry_sha256``)."""
+    folder = root(tool)
+    if (tool, folder) in _cache:
+        return dict(_cache[(tool, folder)])
+    if tool == 'tbgen':
+        package = module(tool)
+        out = {'tool': 'vco-tb-generator', 'version': str(package.__version__)}
+        entry = Path(package.__file__)
+    else:
+        scan = module(tool, 'caplab.tank_scan')
+        out = {'tool': 'tank-scan-lab', 'version': str(getattr(scan, 'API_VERSION', '0'))}
+        entry = Path(module(tool, 'caplab.api').__file__)
+    out['root'] = str(folder)
+    out['commit'] = _commit(folder) if (folder / '.git').exists() else None
+    if out['commit'] is None:
+        # an installation without version control: the content of the package's modules stands in for the commit
+        digest = hashlib.sha256()
+        for path in sorted(entry.parent.glob('*.py')):
+            digest.update(path.name.encode() + b'\0' + path.read_bytes() + b'\0')
+        out['entry_sha256'] = digest.hexdigest()
+    _cache[(tool, folder)] = out
+    return dict(out)

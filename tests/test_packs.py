@@ -1,4 +1,4 @@
-"""Structure packs (vco_studio/packs.py, docs/PACKS.md): registry, CLI, selftest, zero packs and external layout pack reporting.
+"""Structure packs (vco_studio/kernel/packs.py, docs/PACKS.md): registry, CLI, selftest, zero packs and external layout pack reporting.
 The bundled packs and isolated pack installations are used."""
 import fixture_env  # noqa: F401 - test bindings, no user site
 import json

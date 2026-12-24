@@ -1,4 +1,4 @@
-"""Devices by module (vco_studio/modules.py): per-module device choice of a binding (module_roles), the generic
+"""Devices by module (vco_studio/kernel/modules.py): per-module device choice of a binding (module_roles), the generic
 device guess of a new PDK, the threshold-voltage tier switch, 3-terminal passives (substrate on the cell ground),
 unmapped extra MOS terminals, and the fixed ideal analogLib elements.
 

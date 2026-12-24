@@ -34,7 +34,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .common import ROOT, read_json, sha256, write_json
+from ..kernel.common import ROOT, read_json, sha256, write_json
 
 SCHEMA = 'vco.delivery.v1'
 SCHEMA_FILE = ROOT / 'data' / 'schemas' / 'vco.delivery.v1.schema.json'
@@ -53,8 +53,8 @@ def lut_testbench(tb_text, project, entries, tail_map=None):
     per-code netlists of the Spectre results and the Maestro corners use. tb.scs itself stays the generated file (its
     hash is in manifest.json). Returns (text, {parameter: expression})."""
     import re
-    from .common import format_number
-    from .generator import bias_expr, table_expr, _tracked_value
+    from ..kernel.common import format_number
+    from ..kernel.generator import bias_expr, table_expr, _tracked_value
     regs = project.get('registers') or {}
     m = re.search(r'^parameters MAIN_CODE=(\d+)\s*$', tb_text, re.M)
     if not m or not entries:
@@ -178,7 +178,7 @@ def _link_or_copy(src, dest):
 
 
 def _state(design_root):
-    from .cellflow import _decode, read_state
+    from ..autodesign.cellflow import _decode, read_state
     doc = read_state(design_root)
     return doc, _decode(doc['graph'])
 
@@ -372,7 +372,7 @@ def _g(v, scale=1.0):
 # ------------------------------------------------------------------------------------------ build
 def _gain_min(g):
     try:
-        from .autosize import _valid_loop
+        from ..autodesign.autosize import _valid_loop
         return _valid_loop(g)
     except Exception:  # noqa: BLE001
         return None
@@ -422,7 +422,7 @@ def build(task, flow=None, isf=False, output=None):
     registers = list(project['registers'])
     manifest = read_json(cdir / 'manifest.json')
     # tail-resistor array (docs/RULES.md Tail resistor array): one tail code per main code, a column of the code table
-    from . import tailres
+    from ..kernel import tailres
     tail = tailres.summary(project)
     if tail:
         data['tail_r'] = tail
@@ -474,7 +474,7 @@ def build(task, flow=None, isf=False, output=None):
         sd = dest / 'schematic'
         sd.mkdir()
         if Path(sr['receipt']).is_file():
-            from . import receiptio
+            from ..kernel import receiptio
             # the copy leaves the export folder: its paths are written absolute (as recorded)
             (sd / 'native-receipt.json').write_text(json.dumps(receiptio.load(sr['receipt']), indent=2) + '\n')
         if sr.get('model_overrides'):
@@ -606,13 +606,13 @@ def build(task, flow=None, isf=False, output=None):
                       'physical_identity': manifest.get('physical_identity'), 'graph_hash': manifest.get('graph_hash'),
                       'cell_status': record.get('status'), 'chosen_project': tk.get('chosen_project'), 'candidate': cs.get('candidate')}
     if manifest.get('passive_model'):
-        from .passive_model import report_line
+        from ..kernel.passive_model import report_line
         pmod = manifest['passive_model']
         data['passive_model'] = {'sha256': pmod.get('sha256'), 'note': report_line(pmod),
                                  'kinds': {m: e.get('kind') for m, e in (pmod.get('magnets') or {}).items()}}
     data['verdict'] = _verdict(record, tk, cs, frozen)
     data['spec_judgement'] = tk.get('spec_judgement')
-    from .gainmodel import spec_supply, bank_logic_record
+    from ..autodesign.gainmodel import spec_supply, bank_logic_record
     data['supply'] = dict(spec_supply(tk.get('spec'), tk.get('spec_warnings') or ()),
                           design_vdd_v=(project.get('parameters') or {}).get('vdd'), cell=record.get('vdd'),
                           bank_logic=bank_logic_record(project))
@@ -632,7 +632,7 @@ def build(task, flow=None, isf=False, output=None):
     with open(dest / 'report.md', 'a', encoding='utf-8') as f:
         f.write('\n'.join(_report_sections(data, missing, steps)) + '\n')
     data['files'] = {str(p.relative_to(dest)): sha256(p) for p in sorted(dest.rglob('*')) if p.is_file() and p.name != 'delivery.json'}
-    from .packs import record_provenance
+    from ..kernel.packs import record_provenance
     data = record_provenance(data, project.get('family'))
     errors = validate(data)
     if errors:
@@ -645,7 +645,7 @@ def build(task, flow=None, isf=False, output=None):
 
 # ------------------------------------------------------------------------------------------ UI
 def _ui_conf():
-    from . import site
+    from ..kernel import site
     s = site.load()
     conf = s.get('delivery_ui') if isinstance(s.get('delivery_ui'), dict) else {}
     tool = (s.get('tools') or {}).get('delivery_ui')

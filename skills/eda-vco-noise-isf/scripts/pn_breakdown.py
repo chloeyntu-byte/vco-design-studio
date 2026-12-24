@@ -7,7 +7,7 @@ with the removal bound; slopes between offsets; a triage class. --compare puts e
 first one (per-role / per-block PN-contribution deltas) to show which source moved.
 
 Facts this relies on (checked on VCO Design Studio runs):
-  * Studio PN = 10*log10(2*out^2/amp^2), amp = |V1(OUTP)-V1(OUTN)| (vco_studio/simulator.py parse_result).
+  * Studio PN = 10*log10(2*out^2/amp^2), amp = |V1(OUTP)-V1(OUTN)| (vco_studio/kernel/simulator.py parse_result).
   * The per-source 'total' fields sum to out^2 (closure ~1), so share = total/out^2 and a source's
     PN contribution = 10*log10(2*total/amp^2). Removing a source entirely gains at most -10*log10(1-share).
   * Field names come from the PSF TYPE section and differ by model: BSIM3 rd,rs,id,fn,total;

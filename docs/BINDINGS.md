@@ -16,7 +16,7 @@ Example limits are not technology rules. Encode only limits verified from your d
 
 The global `roles` (`nmos`, `pmos`, `cap`, `res`, `ind`) are the devices of every part of the circuit. A gm core, a
 capacitor array and its switch often need different devices, so `module_roles` overrides them per circuit module
-(`vco_studio/modules.py`):
+(`vco_studio/kernel/modules.py`):
 
 ```json
 "module_roles": {
@@ -111,7 +111,7 @@ no measured data, and the demo binding declares none. Fit them on your own PDK a
 
 (the zeros are placeholders for your fitted values).
 
-- `osc_power`: the oscillating-power model of self-biased CMOS cores (`vco_studio/oscpower.py`), fitted from HB
+- `osc_power`: the oscillating-power model of self-biased CMOS cores (`vco_studio/autodesign/oscpower.py`), fitted from HB
   oscillating power against the DC tank scan of the same designs. Without all of `beta0`, `beta_p` and `smooth` the
   model is off: the presize steers on the scan DC power, the power/startup conflict and its early stop are not
   predicted, and the log says so. HB measurement decides as usual.

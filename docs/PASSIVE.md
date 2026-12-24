@@ -6,9 +6,9 @@ ships `flux_api.py`) is an optional external tool: DS reads its catalog, registr
 interface and never bundles or requires it. Earlier Flux versions have no `flux_api.py` and are not found.
 The graph fixes the class: ports P / N [/ CT] make an inductor, P1 P2 / S1 S2 [/ PCT SCT] make a transformer.
 
-Code: `vco_studio/fluxlink.py` (discovery and library), `vco_studio/passive_select.py` (project field, checks,
-records, CLI), `vco_studio/passive_model.py`, `passive_em.py`, `passive_metrics.py` (per-magnet models),
-`vco_studio/ui_passive.py`, `ui_passive_model.py` (Studio dialog).
+Code: `vco_studio/kernel/fluxlink.py` (discovery and library), `vco_studio/kernel/passive_select.py` (project field, checks,
+records, CLI), `vco_studio/kernel/passive_model.py`, `passive_em.py`, `passive_metrics.py` (per-magnet models),
+`vco_studio/studio/ui_passive.py`, `ui_passive_model.py` (Studio dialog).
 
 ## Finding Flux
 
@@ -233,7 +233,7 @@ crosses between the two tools is files:
 | Flux -> DS | Touchstone `.sNp` + port declaration | `launch passive import-snp P FILE --magnet M (--flux-meta CANDIDATE \| [--ports R1,R2,..] --reference stack_bottom)` | the correctness checks above refuse; with Flux metadata the ports map by label, never by position; without it DS reads the file's port names when it has them and you declare the stack-bottom reference (`provenance: user_declared`, geometry `unverified`). Works without Flux |
 | Flux -> DS | optional Flux metadata: the candidate JSON (`c<id>-candidate.json`, with `c<id>/job.json` beside it) | `import-snp --flux-meta` | read: the network record (Touchstone SHA-256, port definitions and order), technology, status, the design (structure and switches); from the job the Touchstone SHA-256, technology and process qualification. Structure alignment with the DS selection is a **warning** only (`exact` / `differs` / `unverified`, confirmed with `--accept`); the metadata is never required |
 | Flux -> DS | Flux candidate or design JSON | `launch passive adopt P --magnet M --from FILE` (**Adopt Flux structure…**) | only on your request; writes `magnetics.<M>` (structure, PGS / ring switches, port layout; taps stay the topology's; the sizes stay in Flux). Needs the Flux structure library |
-| DS reads Flux | the structure library (catalog, registry, checks, sketch, tap capability, quick model) in a child interpreter | `vco_studio/fluxlink.py` | optional: without Flux the pack's default magnets stay and generation and simulation run as before; Flux provenance goes into records, never into a hash |
+| DS reads Flux | the structure library (catalog, registry, checks, sketch, tap capability, quick model) in a child interpreter | `vco_studio/kernel/fluxlink.py` | optional: without Flux the pack's default magnets stay and generation and simulation run as before; Flux provenance goes into records, never into a hash |
 
 The import of Flux metadata, the structure alignment check, `adopt` and the candidate matching are kept as an
 interface and not extended.

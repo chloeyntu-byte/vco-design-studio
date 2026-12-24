@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Thin wrapper: the hand-calculation of the design flow lives in vco_studio/sizing.py (single source).
+"""Thin wrapper: the hand-calculation of the design flow lives in vco_studio/autodesign/sizing.py (single source).
 Same CLI as before: initial_sizing.py input.json [--output result.json]; `launch plan` is the preferred entry."""
 import sys
 from pathlib import Path

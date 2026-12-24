@@ -19,14 +19,15 @@ import signal
 import sys
 from pathlib import Path
 
-from .cliutil import (COMMAND_WRAPPER_ENV, EXIT_CANCELLED, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_INVALID, EXIT_MEASURE_FAILED,  # noqa: F401
-                      EXIT_OK, EXIT_TIMEOUT, InvalidRequest, _finite_float, _fraction, _positive_float)
-from .common import read_json, write_json, ROOT
-from .runner import SolverInterrupted
+from .kernel.cliutil import (
+    COMMAND_WRAPPER_ENV, EXIT_CANCELLED, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_INVALID, EXIT_MEASURE_FAILED, EXIT_OK,  # noqa: F401
+    EXIT_TIMEOUT, InvalidRequest, _finite_float, _fraction, _positive_float)
+from .kernel.common import read_json, write_json, ROOT
+from .kernel.runner import SolverInterrupted
 
 
 def build_parser():
-    from .site import version
+    from .kernel.site import version
     p = argparse.ArgumentParser(
         prog='launch',
         description='VCO Design Studio %s — topology catalog, spec-driven design flow, measured evidence. '
@@ -178,7 +179,7 @@ def build_parser():
     c.add_argument('--page', choices=['topology', 'viewer', 'devices', 'guide', 'tools', 'handoff'],
                    help='page to show first (guide: the topology page with its structure notes open; tools: the '
                    'advanced tools unfolded)')
-    from . import cli_ext
+    from .kernel import cli_ext
     cli_ext.register(sub)
     return p
 
@@ -217,7 +218,7 @@ def _set_overrides(project, items):
         except ValueError:
             parsed = value
         if key == 'naming':
-            from .naming import version
+            from .kernel.naming import version
             project[key] = version({key: parsed})
             continue
         if key == 'hierarchy':
@@ -228,18 +229,18 @@ def _set_overrides(project, items):
             continue
         if key == 'bank_style':
             # bank construction (docs/SCHEMATIC.md "Bank styles"): replicate | replicate_mcap | scaled
-            from .generator import BANK_STYLES
+            from .kernel.generator import BANK_STYLES
             if parsed not in BANK_STYLES:
                 raise InvalidRequest('bank_style must be one of %s, got %r' % (' | '.join(BANK_STYLES), parsed))
             project['bank_style'] = parsed
             continue
         if key == 'switch_device':
-            from .bank_device import PROJECT_SCHEMA, selection
+            from .kernel.bank_device import PROJECT_SCHEMA, selection
             project[key] = selection({'schema': PROJECT_SCHEMA, key: parsed})
             continue
         if key == 'capacitor':
             # capacitor kind (docs/SCHEMATIC.md "Capacitor kind"): mom | mim, or {"array"|"fixed"|"decap": kind}
-            from .fabrication import capacitor_kinds
+            from .kernel.fabrication import capacitor_kinds
             try:
                 capacitor_kinds({'capacitor': parsed})
             except ValueError as exc:
@@ -249,8 +250,8 @@ def _set_overrides(project, items):
         if key in ('capacitor_unit', 'switch_unit'):
             # MOM bank unit (docs/SCHEMATIC.md "Capacitor unit"): {"nh": N} | {"aspect": a} [+ "tol"];
             # per-bit bank switch split (docs/SCHEMATIC.md "Switch unit"): {"nf_max": N}; null removes the key
-            from .fabrication import capacitor_unit
-            from .generator import switch_unit
+            from .kernel.fabrication import capacitor_unit
+            from .kernel.generator import switch_unit
             try:
                 (capacitor_unit if key == 'capacitor_unit' else switch_unit)({key: parsed})
             except ValueError as exc:
@@ -263,7 +264,7 @@ def _set_overrides(project, items):
         if key == 'tail_r' or key.startswith('tail_r.'):
             # switched tail-resistor array (docs/SCHEMATIC.md "Tail resistor array"): tail_r=on|off|{json},
             # tail_r.<field>=value; off also drops array_scaling.tail_array
-            from . import tailres
+            from .kernel import tailres
             try:
                 if key == 'tail_r':
                     tailres.set_option(project, parsed)
@@ -274,7 +275,7 @@ def _set_overrides(project, items):
             continue
         if key == 'magnetics' or key.startswith('magnetics.'):
             # magnetic structure selection (docs/PASSIVE.md): magnetics.<M>.structure / mode / params|legs|pgs|ring.<k>
-            from .passive_select import SelectionError, set_item
+            from .kernel.passive_select import SelectionError, set_item
             try:
                 set_item(project, key, parsed)
             except SelectionError as exc:
@@ -283,7 +284,7 @@ def _set_overrides(project, items):
         if key == 'simulation.passive_model' or key.startswith('simulation.passive_model.'):
             # per-magnet pre-simulation model (docs/PASSIVE.md "Electrical model"):
             # simulation.passive_model.magnets.<M>.kind=ideal|quick|em|em_fit, .magnets.<M>=null, =null
-            from .passive_model import ModelError, set_item as model_set_item
+            from .kernel.passive_model import ModelError, set_item as model_set_item
             try:
                 model_set_item(project, key, parsed)
             except ModelError as exc:
@@ -313,10 +314,10 @@ def _set_overrides(project, items):
             if key not in project['parameters']:
                 raise InvalidRequest('unknown parameter %r; known: %s' % (key, ', '.join(sorted(project['parameters']))))
             project['parameters'][key] = parsed
-    from .naming import normalize_initial_conditions
+    from .kernel.naming import normalize_initial_conditions
     normalize_initial_conditions(project)
     if project.get('magnetics'):
-        from . import fluxlink, passive_select
+        from .kernel import fluxlink, passive_select
         try:
             lib = passive_select.library_for(project)
         except (fluxlink.FluxUnavailable, OSError):
@@ -336,18 +337,18 @@ def dispatch(args):
     if c == 'quickstart':
         return QUICKSTART % {'root': ROOT}, EXIT_OK
     if c == 'site':
-        from .site import describe
+        from .kernel.site import describe
         return describe(), EXIT_OK
     if c == 'spec-check':
-        from .spec import validate
+        from .kernel.spec import validate
         spec, warnings = validate(read_json(args.spec))
         return {'status': 'valid', 'spec': spec, 'warnings': warnings}, EXIT_OK
     if c == 'spec-fields':
-        from .spec import describe, EXAMPLE
+        from .kernel.spec import describe, EXAMPLE
         return {'fields': describe(), 'example': EXAMPLE}, EXIT_OK
     if c == 'bindings':
-        from .spec import canonical_pdk
-        from . import pdkreg
+        from .kernel.spec import canonical_pdk
+        from .kernel import pdkreg
         out = dict(read_json(ROOT / 'data/pdk_bindings/index.json'), bindings=pdkreg.catalog_rows())
         # every registered binding (site binding_dirs, $VCO_BINDINGS_PATH; docs/NEW_PDK.md), shipped ones first
         reg = pdkreg.registry()
@@ -366,21 +367,21 @@ def dispatch(args):
                 out['status'] = 'unknown_pdk'
         return out, EXIT_OK
     if c == 'catalog':
-        from .catalog import list_families
+        from .kernel.catalog import list_families
         return list_families(), EXIT_OK
     if c == 'baselines':
-        from .catalog import list_reference_baselines
+        from .kernel.catalog import list_reference_baselines
         return list_reference_baselines(), EXIT_OK
     if c == 'describe':
         if not args.family:
-            from .handoff import describe as tool_describe
+            from .studio.handoff import describe as tool_describe
             return tool_describe(), EXIT_OK
-        from .catalog import get_variant
+        from .kernel.catalog import get_variant
         out = get_variant(args.family, args.variant or getattr(args, 'variant_positional', None))
         out.pop('graph', None)
         return out, EXIT_OK
     if c == 'evidence-query':
-        from .evidence import query, default_indexes, compact
+        from .autodesign.evidence import query, default_indexes, compact
         out = query(args.index if args.index is not None else default_indexes(), pdk=args.pdk,
                     frequency_hz=args.frequency_hz, power_mw=args.power_mw, vdd_v=args.vdd_v, temp_c=args.temp_c,
                     main_bits=args.main_bits, offset=args.offset, frequency_tolerance=args.frequency_tolerance,
@@ -388,7 +389,7 @@ def dispatch(args):
                     variant=args.variant)
         return (out if args.full else compact(out)), EXIT_OK
     if c == 'evidence-point':
-        from .evidence import from_result
+        from .autodesign.evidence import from_result
         out = from_result(args.result, args.pdk, real_bank=True if args.real_bank else None)
         with Path(args.output).open('x') as f:
             f.write(json.dumps(out, allow_nan=False) + '\n')
@@ -421,19 +422,19 @@ def dispatch(args):
             except ValueError:
                 pass
             out.setdefault('simulation', {})[k] = v
-        from .naming import normalize_initial_conditions
+        from .kernel.naming import normalize_initial_conditions
         normalize_initial_conditions(out)
-        from .generator import make_graph
+        from .kernel.generator import make_graph
         make_graph(json.loads(json.dumps(out)))          # validates the overrides against the template
         write_json(args.output, out)
         return out, EXIT_OK
     if c == 'project':
-        from .catalog import default_project, new_project_hierarchy
+        from .kernel.catalog import default_project, new_project_hierarchy
         if Path(args.output).exists():
             raise FileExistsError('Project already exists: %s (choose a new --output)' % args.output)
         spec = None
         if args.spec:
-            from .spec import validate
+            from .kernel.spec import validate
             spec, _ = validate(read_json(args.spec))
         out = default_project(args.family, args.variant, args.binding, spec=spec)
         out = _set_overrides(out, args.set)
@@ -442,14 +443,14 @@ def dispatch(args):
         write_json(args.output, out)
         return out, EXIT_OK
     if c == 'generate':
-        from .generator import generate
+        from .kernel.generator import generate
         return generate(read_json(args.project), args.output), EXIT_OK
     if c == 'simulate':
-        from .simulator import run
+        from .kernel.simulator import run
         out = run(args.generated, args.output, args.timeout)
         return out, _measure_code(out)
     if c == 'bank-ac':
-        from .characterize import bank_ac
+        from .measure.characterize import bank_ac
         try:
             codes = [int(x) for x in args.codes.split(',')]
             freqs = [float(x) * 1e9 for x in args.freq_ghz.split(',')]
@@ -458,15 +459,15 @@ def dispatch(args):
         return bank_ac(args.generated, args.output, bank=args.bank, codes=codes, frequencies_hz=freqs,
                        vcm=args.vcm, tank_inductance_h=args.tank_inductance_h), EXIT_OK
     if c == 'representative':
-        from .representative import run
+        from .delivery.representative import run
         out = run(args.generated, args.output, read_json(args.codes), read_json(args.bank_ac_options) if args.bank_ac_options else None)
         return out, (EXIT_OK if out.get('status') == 'completed' else EXIT_MEASURE_FAILED)
     if c == 'optimize':
-        from .integrations import optimize
-        from .simulator import evaluate_candidate
+        from .studio.integrations import optimize
+        from .kernel.simulator import evaluate_candidate
         evaluator = evaluate_candidate
         if args.codes:
-            from .representative import optimizer_evaluator
+            from .delivery.representative import optimizer_evaluator
             evaluator = optimizer_evaluator(read_json(args.codes), read_json(args.bank_ac_options) if args.bank_ac_options else None)
         elif args.bank_ac_options:
             raise InvalidRequest('--bank-ac-options requires --codes')
@@ -475,7 +476,7 @@ def dispatch(args):
         return optimize(args.generated, read_json(args.variables), evaluator, args.output, algorithm=args.algorithm,
                         budget=args.budget, batch_size=min(4, args.budget)), EXIT_OK
     if c.startswith('flow-'):
-        from . import flow
+        from .delivery import flow
         if c == 'flow-init':
             return flow.init_task(read_json(args.spec), args.workspace), EXIT_OK
         if c == 'flow-status':
@@ -500,20 +501,20 @@ def dispatch(args):
             return flow.freeze(args.workspace, args.candidate, read_json(args.results), read_json(args.convergence), partial=args.partial,
                                design_reference=read_json(args.design_ref) if args.design_ref else None), EXIT_OK
     if c == 'diagnose':
-        from .site import describe
-        from .catalog import list_families
+        from .kernel.site import describe
+        from .kernel.catalog import list_families
         out = describe()
         out.update({'python_running': sys.version.split()[0], 'workspace': str(Path(args.workspace).resolve()),
                     'families': len(list_families())})
         return out, EXIT_OK
     if c == 'gui':
         if args.profile:
-            from .handoff import read_profile
+            from .studio.handoff import read_profile
             read_profile(args.profile)
-        from .ui import main as gui
+        from .studio.ui import main as gui
         return {'status': 'closed', 'exit': gui(workspace=args.workspace, project=args.project, runtime=args.runtime,
                                                 page=args.page, profile=args.profile)}, EXIT_OK
-    from . import cli_ext
+    from .kernel import cli_ext
     return cli_ext.dispatch(args)
 
 
@@ -526,10 +527,10 @@ def _measure_code(result):
 
 
 def _missing(command, module):
-    from .cli_ext import part
+    from .kernel.cli_ext import part
     return _error('missing_dependency', ModuleNotFoundError(
-        'launch %s needs the %s part of VCO Design Studio (vco_studio/%s.py), which is not installed'
-        % (command, part(module) or 'optional', module)), EXIT_INVALID)
+        'launch %s needs the %s part of VCO Design Studio (vco_studio/%s), which is not installed'
+        % (command, part(module) or 'optional', module.replace('.', '/'))), EXIT_INVALID)
 
 
 def _sigterm(signum, frame):
@@ -563,7 +564,7 @@ def take_command_wrapper(argv):
         i += 1
     if wrapper is not None:
         os.environ[COMMAND_WRAPPER_ENV] = wrapper
-        from . import site
+        from .kernel import site
         site.reset_cache()
     return out
 
@@ -592,12 +593,12 @@ def main(argv=None):
     except InvalidRequest as exc:
         return _error('invalid_request', exc, EXIT_INVALID)
     tail = None
-    from . import cli_ext
+    from .kernel import cli_ext
     absent = cli_ext.missing(argv[0]) if argv else None
     if absent:
         return _missing(argv[0], absent)
     if argv[:1] == ['postcal']:
-        from . import postcal
+        from .delivery import postcal
         try:
             return postcal.main(argv[1:]) or EXIT_OK
         except (KeyboardInterrupt, SolverInterrupted) as exc:
@@ -605,7 +606,7 @@ def main(argv=None):
     if argv[:1] == ['native']:
         # `launch native export|workspace ...`: the native Virtuoso schematic export (docs/SCHEMATIC.md),
         # the same as `python -m vco_studio.native ...`
-        from . import native
+        from .kernel import native
         try:
             return native.main(argv[1:]) or EXIT_OK
         except (KeyboardInterrupt, SolverInterrupted) as exc:
@@ -629,13 +630,13 @@ def main(argv=None):
                       interrupt_code(exc))
     except ModuleNotFoundError as exc:
         if str(exc.name or '').startswith(__package__ + '.'):
-            return _missing(args.command, exc.name.rsplit('.', 1)[1])
+            return _missing(args.command, exc.name[len(__package__) + 1:])
         return _error('operational', exc, EXIT_ERROR)
     except StopIteration as exc:
         return _error('invalid_request', ValueError('referenced item not found (check candidate/task ids)'), EXIT_INVALID)
     except (InvalidRequest, ValueError, FileExistsError, FileNotFoundError, KeyError, IsADirectoryError,
             NotADirectoryError, json.JSONDecodeError) as exc:
-        from .exttools import ToolMissing
+        from .kernel.exttools import ToolMissing
         return _error('missing_dependency' if isinstance(exc, ToolMissing) else 'invalid_request', exc, EXIT_INVALID)
     except Exception as exc:  # noqa: BLE001 - CLI boundary
         return _error('operational', exc, EXIT_ERROR)

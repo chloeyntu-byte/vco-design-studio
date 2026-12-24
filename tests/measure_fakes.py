@@ -1,0 +1,159 @@
+"""Synthetic design facts, a fake TB Generator and a fake Tank Scan Lab for the offline tests of the measure layer
+(vco_studio/measure): no generated design, no tool installation and no solver are needed."""
+import json
+from pathlib import Path
+
+CRASH_LOG = 'Internal error found in spectre during hierarchy flattening\nFATAL (SPECTRE-18): Segmentation fault\n'
+GOOD_LOG = 'spectre completes with 0 errors, 0 warnings, and 0 notices.\n'
+
+
+def facts(**extra):
+    """Facts of a fictional design: a 4-bit main and aux register, a VDC bias, VDD and VDDB."""
+    registers = {'main': {'bits': 4, 'default': 10, 'variable': 'MAIN_CODE', 'role': 'main_tuning'},
+                 'aux': {'bits': 4, 'default': 8, 'variable': 'AUX_CODE', 'role': 'second_harmonic_tuning'}}
+    out = {'design_dir': '/nonexistent/design', 'design_id': 'a' * 64, 'graph_hash': 'b' * 64, 'block': 'vco',
+           'structure': 'family/variant', 'family': 'family', 'variant': 'variant', 'pdk': 'demo_a', 'registers': registers,
+           'supplies': {'VDD': 1.0, 'VDDB': 1.0}, 'bias': {'VDC': 0.54},
+           'parameters': {'VDD': 1.0, 'VDC': 0.54, 'VDDB': 1.0, 'MAIN_CODE': 10, 'AUX_CODE': 8}, 'temp_c': 27.0, 'process': 'tt',
+           'project': {'family': 'family', 'registers': {'main': {'bits': 4, 'value': 10}, 'aux': {'bits': 4, 'value': 8}}}}
+    out.update(extra)
+    return out
+
+
+def defaults(project, main):
+    """The fictional design netlists a tracking aux (aux = main // 2 + 3) and a per-code bias."""
+    return {'MAIN_CODE': int(main), 'AUX_CODE': int(main) // 2 + 3, 'VDC': round(0.5 + 0.004 * int(main), 6), 'VDD': 1.0, 'VDDB': 1.0}
+
+
+def request():
+    """The part of a TB request the measure layer restates per point."""
+    return {'schema': 'vco.tb-request.v1', 'workspace': '/nonexistent/ws',
+            'variables': {'VDD': 1.0, 'VDC': 0.54, 'VDDB': 1.0, 'MAIN_CODE': 10, 'AUX_CODE': 8}, 'temperature_c': 27.0,
+            'models': [{'path': '/fixture/devices.inc', 'section': 'tt'}],
+            'analysis': {'frequency_hz': 9e9, 'harmonics': 15, 'offsets_hz': [10000.0]},
+            'registers': [{'name': 'REG_main', 'width': 4, 'code_variable': 'MAIN_CODE'},
+                          {'name': 'REG_aux', 'width': 4, 'code_variable': 'AUX_CODE'}]}
+
+
+def to_spec(request, completeness='suite'):
+    """A suite spec as far as the measure layer reads it."""
+    tests = [{'name': 'OSC_HB'}, {'name': 'OSC_PN'}, {'name': 'OSC_START'},
+             {'name': 'CM2F_AC', 'sweep_register': 'aux',
+              'points': [{'index': 0, 'excitation': 'passive', 'mode': 'cm'}, {'index': 1, 'excitation': 'dm', 'mode': 'dm'},
+                         {'index': 2, 'excitation': 'active', 'mode': 'cm'}]},
+             {'name': 'BANK_AC', 'fixture': 'bank'}, {'name': 'BANK_AC_AUX', 'fixture': 'bank'}]
+    return {'schema': 'vco-tbgen.spec.v1', 'completeness': completeness, 'request': request, 'registers': request['registers'],
+            'variables': dict(request['variables']),
+            'suite': {'tests': tests, 'excluded': [{'test': 'BIAS_DC', 'reason': 'the core is self-biased (no bias mirror)'}],
+                      'structure': {'cm_modes': [{'name': 'cm'}]}}}
+
+
+def output(value):
+    return {'type': 'expr', 'value': value}
+
+
+def osc_point(variables, f0=9.2e9, corner='nominal', point_id=0, state='completed', issues=()):
+    outputs = {'VCO_HB_F0_Hz': output(f0), 'VCO_HB_DIFF_PEAK_V': output(0.95), 'VCO_HB_VDD_SRC_PDC_W': output(2.5e-3),
+               'VCO_HB_VDD_SRC_IDC_A': output(2.5e-3), 'VCO_HB_PDC_TOTAL_W': output(2.6e-3),
+               'VCO_HBNOISE_PN_1000000Hz_dBc_Hz': output(-115.0), 'VCO_HBNOISE_FOM_1000000Hz_dB': output(190.5),
+               'VCO_HB_Z2_MAG_OHM': output(47.0), 'VCO_CODE_MAIN_CODE': output(variables.get('MAIN_CODE')),
+               'VCO_FUTURE_OUTPUT': output(1.0)}
+    if state != 'completed':
+        outputs = {k: {'type': 'expr', 'value': None, 'error': 'no data'} for k in outputs}
+    return {'schema': 'vco-tbgen.point-result.v1', 'backend': 'spectre', 'point_id': point_id, 'corner': corner, 'test': 'OSC_PN',
+            'variables': dict(variables, temperature=27.0), 'outputs': outputs, 'output_waveforms': {},
+            'tables': {'VCO_HBNOISE_CONTRIB_1MHz': {'offset_hz': 1e6, 'rows': [['MN1', 'id', 0.4]]}} if state == 'completed' else {},
+            'completion': {'state': state}, 'issues': list(issues)}
+
+
+class Solver:
+    """Stands in for ``vco_tbgen.spectre.run``: writes the files of a run directory and returns a run result.
+    ``plan`` lists what the successive calls do: 'ok', 'crash' (a segmentation fault), 'no_osc', 'raise'."""
+
+    def __init__(self, plan=('ok',)):
+        self.plan = list(plan)
+        self.calls = []
+
+    def __call__(self, spec, test, *, corners=None, overrides=None, profile=None, output=None, parallel=1, wrapper=None,
+                 keep_raw=False):
+        what = self.plan[min(len(self.calls), len(self.plan) - 1)]
+        self.calls.append({'test': test, 'overrides': dict(overrides or {}), 'profile': profile, 'output': output,
+                           'wrapper': wrapper, 'variables': dict(spec['variables']), 'request': spec['request']})
+        folder = Path(output) / 'nominal' / 'run00'
+        (folder / 'psf').mkdir(parents=True)
+        (folder / 'input.scs').write_text('// netlist\n')
+        (folder / 'psf' / 'hb.fd.pss_hb').write_text('raw data\n')
+        if what == 'raise':
+            raise OSError('solver executable not found')
+        (folder / 'psf' / 'spectre.out').write_text(CRASH_LOG if what == 'crash' else GOOD_LOG)
+        (folder / 'command.json').write_text(json.dumps({'returncode': 139 if what == 'crash' else 0}))
+        variables = dict(spec['variables'])
+        sweeps = {k: [int(x) for x in str(v).split()] for k, v in (overrides or {}).items() if ' ' in str(v)}
+        variables.update({k: v for k, v in (overrides or {}).items() if k not in sweeps})
+        rows = [variables]
+        for name, codes in sweeps.items():
+            rows = [dict(row, **{name: code}) for row in rows for code in codes]
+        if what == 'ok':
+            points = [osc_point(row, f0=9e9 + 1e8 * row.get('MAIN_CODE', 0), point_id=k) for k, row in enumerate(rows)]
+            status, issues = 'completed', []
+        elif what == 'no_osc':
+            issue = 'HB oscillator has no usable carrier (missing, non-finite, DC or numerical solution)'
+            points = [osc_point(rows[0], state='failed', issues=[issue])]
+            status, issues = 'failed', ['nominal: ' + issue]
+        else:
+            issue = 'missing zero-error Spectre terminal summary or Spectre exit status is not zero'
+            points = [osc_point(rows[0], state='failed', issues=[issue])]
+            status, issues = 'failed', ['nominal: ' + issue]
+        result = {'schema': 'vco-tbgen.run.v1', 'backend': 'spectre', 'status': status, 'test': test, 'profile': profile,
+                  'points': points, 'issues': issues, 'warnings': [], 'spec_hash': 'c' * 64}
+        (Path(output) / 'run.json').write_text(json.dumps(result))
+        return result
+
+
+def scan_code(index, params, f0=9e9, available=True):
+    """One code record of a ``tsl.scan.v1`` result."""
+    if not available:
+        return {'index': index, 'params': params, 'available': False, 'reason': 'No resolved impedance zero crossing', 'modules': {},
+                'devices': {}, 'point': {}}
+    return {'index': index, 'params': params, 'available': True, 'reason': None, 'warning': None, 'evaluated_at': 'resonance',
+            'f0_Hz': f0, 'f0_LC_Hz': f0 * 1.04, 'f_eval_Hz': None, 'Rp_LC_ohm': 450.0, 'Rp_loaded_ohm': 320.0, 'G_loss_S': 1 / 320.0,
+            'G_neg_S': 6e-3, 'G_LC_S': 1 / 450.0, 'G_other_S': 0.0, 'G_core_load_S': 8.5e-4, 'margin': 1.92, 'gain_kind': 'gm_Rp',
+            'gate_ratio': 1.0, 'Q_LC': 19.5, 'Q_loaded': 14.4, 'C_eff_F': 8.1e-13, 'L_eff_H': 4.2e-10, 'module_sum_error': 3e-13,
+            'bracket_rel': 1e-6, 'modes': [], 'gm_S': 0.012, 'gm_Rp': 3.84, 'gm_Z21': 3.84, 'Z21_ohm': 320.0,
+            'modules': {'tank_inductor': {'role': 'inductor', 'category': 'inductor', 'G_S': 1.6e-3, 'B_S': -0.044, 'C_F': None,
+                                          'L_H': 4.2e-10, 'Q': 27.4, 'share_pct': 52.7},
+                        'array_main': {'role': 'array', 'category': 'array_main', 'G_S': 5.8e-4, 'B_S': 0.040, 'C_F': 7.4e-13,
+                                       'L_H': None, 'Q': 69.5, 'share_pct': 18.9},
+                        'core': {'role': 'gm', 'category': 'core', 'G_S': 8.5e-4, 'B_S': 1.2e-3, 'C_F': 2.2e-14, 'L_H': None,
+                                 'Q': 1.4, 'share_pct': 28.0, 'G_neg_S': 6e-3, 'gm_S': 0.012}},
+            'devices': {'MN1': {'gm_S': 0.0129, 'gds_S': 0.0018, 'id_A': 0.00132, 'region': 2, 'region_name': 'sat', 'vgs_V': 0.539}},
+            'point': {'raw': 'the full engine record'}}
+
+
+class Scanner:
+    """Stands in for ``caplab.api.scan``; ``plan``: 'ok', 'crash', 'no_resonance' per call."""
+
+    def __init__(self, plan=('ok',)):
+        self.plan = list(plan)
+        self.calls = []
+
+    def __call__(self, netlist, hints=None, out=None, lock_prefix='auto', spectre='auto', env_script='auto', log=None):
+        what = self.plan[min(len(self.calls), len(self.plan) - 1)]
+        self.calls.append({'netlist': netlist, 'hints': hints, 'out': out, 'lock_prefix': lock_prefix})
+        folder = Path(out) / 'run1'
+        folder.mkdir(parents=True)
+        (folder / 'tsl.raw').write_text('raw data\n')
+        (folder / 'spectre.log').write_text(CRASH_LOG if what == 'crash' else GOOD_LOG)
+        sets = hints.get('per_code') or [{}]
+        if what == 'crash':
+            return {'schema': 'tsl.scan.v1', 'api_version': '1.2', 'ok': False, 'error': 'Spectre failed', 'codes': [], 'run_dir': out}
+        codes = [scan_code(k, params, f0=7e9 + 3e8 * params.get('MAIN_CODE', 0), available=what == 'ok') for k, params in enumerate(sets)]
+        return {'schema': 'tsl.scan.v1', 'api_version': '1.2', 'ok': what == 'ok', 'error': None if what == 'ok' else 'no result',
+                'run_dir': out, 'mode': 'active', 'recognition': {'source': 'hints', 'degraded': False, 'flags': []},
+                'ports': {'P': 'OUTP', 'N': 'OUTN'}, 'modules': {}, 'conditions': {}, 'warnings': [], 'notes': [], 'codes': codes}
+
+
+ROLES = {'dut': 'DUT', 'port': ['OUTP', 'OUTN'], 'port2': None, 'common': ['SN'], 'ties': [], 'gm': ['MN1', 'MN2'],
+         'modules': {'tank_inductor': {'category': 'inductor', 'instances': ['L1']},
+                     'array_main': {'category': 'array_main', 'instances': ['ICT']},
+                     'core': {'category': 'core', 'instances': ['MN1', 'MN2']}}, 'source': {'facts': 'test'}}

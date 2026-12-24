@@ -40,7 +40,7 @@ workbench, a script) decides whether they block:
 
 ## Symbol and schematic consistency
 
-Every native build reads the generated cells back from OA (`vco_studio/symcheck.py`) against its generation
+Every native build reads the generated cells back from OA (`vco_studio/kernel/symcheck.py`) against its generation
 manifest (receipt `planned_writes`: every cell and view the build's SKILL writes, the split / model-view auxiliaries
 `_SNP`, `_SNP_OPEN`, fmp, `_FIT` and `_QM` helpers included): each required view exists and opens (a cell with a
 symbol alone fails), each cell has a symbol view, the terminals of each schematic view (`schematic`,
@@ -69,7 +69,7 @@ Studio log and the command line (on stderr) name the command after a build that 
 
 ## MCO variable profile
 
-Every native export also writes `mco-variables.json` (schema `ds.mco_variables.v1`, `vco_studio/mco_profile.py`) next
+Every native export also writes `mco-variables.json` (schema `ds.mco_variables.v1`, `vco_studio/kernel/mco_profile.py`) next
 to `native-receipt.json` and records it in the receipt as `mco_variables` (path, digest, design directory, counts). A
 testbench generator reads it to give the MCO optimizer of the Maestro view its variables, links and corners. Regenerate
 it from an existing export directory, optionally with the task spec and the adopted code table:

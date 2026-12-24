@@ -1,4 +1,4 @@
-"""Device parameter recognition (data/pdk_param_aliases.json, vco_studio/pdkparams.py) and the FinFET fin rule.
+"""Device parameter recognition (data/pdk_param_aliases.json, vco_studio/kernel/pdkparams.py) and the FinFET fin rule.
 
 Every CDF below is synthetic: invented cell and parameter names with prompts and units in the form Virtuoso reports
 them, so the recognition rules are exercised without any real PDK."""

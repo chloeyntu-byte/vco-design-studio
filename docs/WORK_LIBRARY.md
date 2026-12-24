@@ -1,7 +1,7 @@
 # Work library and PDK lock
 
 A project can bind one **existing library of your Virtuoso workspace** as its *work library*
-(`vco_studio/worklib.py`). Three things follow from it:
+(`vco_studio/kernel/worklib.py`). Three things follow from it:
 
 1. **PDK lock.** The library is attached to a technology library. That attachment names the PDK, so the project
    binding is locked to the registered binding that declares this technology library.

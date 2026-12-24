@@ -9,7 +9,7 @@ description: Estimate first LC VCO inductance, capacitance, gm, tuning span and 
 
 Inputs: validated spec, family/variant, user binding/model limits, VDD, temperature, band/TR, power cap, PN offsets and budget. For hand sizing also record core power fraction, same-port Q at f0, target regeneration gain and gm/Id or measured negative conductance. Mark assumptions when data are absent. PN requirements guide selection and later measurement; algebra alone cannot predict compliance.
 
-Use `S=./launch`, `W=/path/to/task-root` and [calculation scope](../../docs/METHODS.md). Power → gm → target gm·Rp → Rp → Q → L/C → bank → swing is one method; `vco_studio/sizing.py` implements the hand calculation.
+Use `S=./launch`, `W=/path/to/task-root` and [calculation scope](../../docs/METHODS.md). Power → gm → target gm·Rp → Rp → Q → L/C → bank → swing is one method; `vco_studio/autodesign/sizing.py` implements the hand calculation.
 
 ## Choose a starting path
 

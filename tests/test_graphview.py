@@ -1,4 +1,4 @@
-"""Circuit graph page (vco_studio/graphview.py) and the structure notes (ui_guide.py): display-only models."""
+"""Circuit graph page (vco_studio/studio/graphview.py) and the structure notes (ui_guide.py): display-only models."""
 import fixture_env  # noqa: F401 - test bindings, no user site
 import copy
 import json

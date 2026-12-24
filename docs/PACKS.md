@@ -6,7 +6,7 @@ self-contained folder with a `pack.json` manifest (schema `vco.pack.v2`, or `vco
 an optional `block`, the kind of circuit block, default `vco`). An installed pack makes its family
 appear in the Studio, in the CLI (`launch catalog`, `baselines`, `describe`, `project` ...) and in the design flow.
 Without the pack the family is absent everywhere, and a project that names it is refused with `PackNotInstalled`.
-Code: `vco_studio/packs.py`.
+Code: `vco_studio/kernel/packs.py`.
 
 **What ships.** Studio bundles six schematic packs, Class-B, Du, Guo, Hegazi, Lim and Murphy. The
 `demo_a` binding is fictional. Pack generation and self-tests run offline with that binding.
@@ -56,7 +56,7 @@ written before this section keep the same fields in `design_recipe`, which is st
 ### Design strategies (`design_recipe.strategies`)
 
 The design flow is the same for every structure; what differs is in four slots, each filled by a strategy registered by
-name (`vco_studio/strategies.py`; `launch step list --family F --variant V` shows the choice per step):
+name (`vco_studio/autodesign/strategies.py`; `launch step list --family F --variant V` shows the choice per step):
 
 | slot | what it decides | built-in strategies |
 |---|---|---|

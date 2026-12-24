@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 from vco_studio import exttools, integrations as api, static_z, toolrun
-from vco_studio.common import electrical_hash
+from vco_studio.common import ROOT, electrical_hash
 
 
 class RealToolTests(unittest.TestCase):
@@ -300,12 +300,12 @@ class ToolProcess(unittest.TestCase):
         spec = api.action_spec('caplab', self.generated, output, port=['OUTP', 'OUTN'])
         (output / 'action.json').write_text(json.dumps(dict(spec, source_graph_hash='0')))
         done = subprocess.run([sys.executable, '-m', 'vco_studio.toolrun', str(output / 'action.json')],
-                              cwd=str(Path(api.__file__).resolve().parents[1]), stderr=subprocess.DEVNULL)
+                              cwd=str(ROOT), stderr=subprocess.DEVNULL)
         self.assertEqual(done.returncode, 1)
         self.assertIn('changed after', json.loads((output / 'result.json').read_text())['error']['message'])
 
     def launch(self, *args):
-        return subprocess.run([sys.executable, str(Path(api.__file__).resolve().parents[1] / 'run.py'), *map(str, args)], text=True,
+        return subprocess.run([sys.executable, str(ROOT / 'run.py'), *map(str, args)], text=True,
                               capture_output=True)
 
     def test_a_missing_tool_is_refused_before_anything_is_written(self):

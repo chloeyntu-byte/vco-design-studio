@@ -16,15 +16,16 @@ Use Python 3.11+ and run `tools/check.sh`. GUI tests require an X display. Keep 
 | entry | `launch` | all |
 
 `python tools/check_imports.py` checks it (also part of the tests). `known` lists the imports against the rule that still
-exist; it may only get shorter. A new module needs a line in the table.
+exist; it may only get shorter.
 
-A layer can have a `folder`: every module in `vco_studio/<folder>/` belongs to that layer without a line of its own and is
-named `folder.module` in `optional()` and in `cli_ext.py`. When a module moves into a folder, a forwarding file stays at
-its old place for callers outside the package (`sys.modules[__name__] = <the module>`, so both paths are the same module).
-The package itself imports the new place; the check reports an import, or an `optional()`, of a forwarding file.
+Every layer but `entry` has its folder, `vco_studio/<folder>/`. A new module goes into the folder of its layer and
+needs no line in the table; it is named `folder.module` in `optional()` and in `cli_ext.py`. When a module moves into
+a folder, a forwarding file stays at its old place for callers outside the package (`sys.modules[__name__] = <the
+module>`, so both paths are the same module). The package itself imports the new place; the check reports an import,
+or an `optional()`, of a forwarding file.
 
 Design Studio runs without the autodesign and delivery layers: the manual flow (topology, devices, schematic export,
 passives, testbench hand-off, `packaged.json`) does not change, `describe` lists only the commands that can run, and a
 command of a missing part ends with exit code 2 and the name of the part. Code of a lower layer that can use an upper one
 calls `common.optional('name')`, which returns None when the module is not there. Commands of a module are registered in
-`vco_studio/cli_ext.py`.
+`vco_studio/kernel/cli_ext.py`.

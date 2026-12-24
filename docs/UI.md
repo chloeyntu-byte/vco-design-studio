@@ -110,4 +110,4 @@ virtuoso-top-du.png (top levels), virtuoso-symbol-top.png (top symbol) and virtu
 transformer symbol); topology.png shows a topology from a structure pack that is not part of this repository. See
 [SCHEMATIC.md](SCHEMATIC.md) for the packaged hierarchy and top-level plans.
 
-`vco_studio/ui_fonts.py` matches the kit font preferences without case sensitivity for X servers exposing lowercase family names. The theme source is unchanged. Screenshot capture requires Pillow only for development; normal use does not.
+`vco_studio/studio/ui_fonts.py` matches the kit font preferences without case sensitivity for X servers exposing lowercase family names. The theme source is unchanged. Screenshot capture requires Pillow only for development; normal use does not.

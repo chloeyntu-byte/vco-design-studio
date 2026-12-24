@@ -1,7 +1,7 @@
 # PDK registry, binding onboarding and validation
 
 The program runs on any PDK for which a **binding** is installed. No code edit is needed: the set of accepted PDKs is
-the set of installed bindings (`vco_studio/pdkreg.py`). This page describes the registry, the binding capabilities
+the set of installed bindings (`vco_studio/kernel/pdkreg.py`). This page describes the registry, the binding capabilities
 that `launch pdk check` validates, and the onboarding procedure.
 
 A binding makes **schematic generation** (Spectre netlist, native Virtuoso schematic, CDL) correct for a PDK. Initial
@@ -134,7 +134,7 @@ every later binding of that PDK until one of its files is no longer readable.
 
 `pdk onboard` and **Resolve terminals and CDF** read every CDF parameter of a master with its prompt, units, type and
 default, and the Spectre `simInfo` (`instParameters`, `propMapping`). Each parameter is scored against the alias table
-`data/pdk_param_aliases.json` (`vco_studio/pdkparams.py`): per device kind (`mos`, `mom`, `mim`, `res`) it lists the
+`data/pdk_param_aliases.json` (`vco_studio/kernel/pdkparams.py`): per device kind (`mos`, `mom`, `mim`, `res`) it lists the
 canonical parameters of the Studio with candidate names, name patterns, prompt words, the expected CDF unit and value
 kind, and a plausible default range.
 
@@ -295,7 +295,7 @@ reference (`include.id` when the binding states one, else its file name) and sec
 registry block) are not identity. Moving the same files to another root (`launch pdk onboard --from mypdk --model-root
 OLD=NEW --out moved.json`) keeps every identity; a changed model file changes `physical_identity` and `binding_hash`.
 
-The model content also covers the files a listed file and section include (`vco_studio/modeldeps.py`, manifest
+The model content also covers the files a listed file and section include (`vco_studio/kernel/modeldeps.py`, manifest
 `model_closure`): Spectre `include` / `ahdl_include` and SPICE `.include` / `.inc` / `.lib` are followed recursively
 from the listed section; each dependency enters by its path relative to the listed file and its SHA-256. Editing a
 nested model file therefore changes `physical_identity`; moving the whole tree does not. The checks before a run

@@ -11,7 +11,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 from replay_fixture import create_result
-from vco_studio import chain, delivery, evidence, flow, simulator, steps
+from vco_studio import chain, evidence, flow, simulator, steps
+from vco_studio.delivery import package as delivery
 from vco_studio.common import read_json, sha256, write_json
 
 

@@ -48,7 +48,7 @@ class DescribeTests(unittest.TestCase):
         for row in d['depends']:
             self.assertEqual(set(row), {'tool', 'version', 'commit', 'use', 'optional'})
         self.assertLessEqual(set(X.EXCHANGE), set(d['commands']))
-        ui = ''.join(p.read_text(encoding='utf-8') for p in (cli.ROOT / 'vco_studio').glob('ui*.py'))
+        ui = ''.join(p.read_text(encoding='utf-8') for p in (cli.ROOT / 'vco_studio' / 'studio').glob('ui*.py'))
         for name, row in d['commands'].items():
             for key, where, who in (('consumes', 'arg', 'from'), ('produces', 'path', 'to')):
                 for x in row[key]:

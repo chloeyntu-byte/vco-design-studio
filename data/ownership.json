@@ -3,50 +3,29 @@
   "description": "Layers of the vco_studio package and the imports allowed between them (tools/check_imports.py). A lower part may use a higher one only through common.optional(), which returns None when it is not installed. known: imports against the rule that still exist; the list may only get shorter.",
   "layers": {
     "kernel": {
+      "folder": "kernel",
       "may_import": [],
-      "modules": [
-        "array_scaling", "bank_device", "catalog", "cdfprobe", "cellguard", "cli_ext", "cliutil", "common",
-        "design_facts", "device_params", "drawing", "exttools", "fabrication", "fluxlink", "generator",
-        "graph_symbols", "hierarchy", "ideal_passive", "identities", "interface_v1", "lvs_cdl", "magnetics",
-        "mco_profile", "modeldeps", "modules", "names_table", "naming", "native", "noise", "nport_presim",
-        "overlay", "packaged_file", "packs", "passive_class", "passive_em", "passive_metrics", "passive_model",
-        "passive_select", "pdk", "pdkparams", "pdkreg", "pn_check", "receiptio", "resistors", "runner",
-        "schemacheck", "schematic", "schematic_bus", "schematic_order", "schematic_place", "schematic_unit",
-        "simulator", "site", "solver_budget", "spec", "split_schematic", "static_z", "symcheck", "tailres",
-        "toolrun", "toolstatus", "topology_view", "vendored", "worklib"
-      ]
+      "modules": []
     },
     "measurement": {
       "folder": "measure",
       "may_import": ["kernel"],
-      "modules": [
-        "bankpre", "caplab_export", "characterize", "cmr_z11", "cmtest", "loopgain", "metricrules", "pvtcond",
-        "tankscan_lab"
-      ]
+      "modules": []
     },
     "studio": {
+      "folder": "studio",
       "may_import": ["kernel", "measurement"],
-      "modules": [
-        "graphview", "handoff", "integrations", "isf", "optimizer_session", "tb_launch", "tool_exchange",
-        "tools_cli", "ui", "ui_advanced", "ui_array", "ui_commands", "ui_device_settings", "ui_devices", "ui_fonts", "ui_guide",
-        "ui_handoff", "ui_packs", "ui_passive", "ui_passive_model", "ui_widgets", "ui_worklib"
-      ]
+      "modules": []
     },
     "autodesign": {
       "folder": "autodesign",
       "may_import": ["kernel", "measurement"],
-      "modules": [
-        "advisor", "autosize", "cellflow", "diagnosis", "evidence", "evidence_pack", "flowopts", "flowstatus",
-        "flowtable", "gainmodel", "guidance", "knowledge", "multistart", "oscpower", "pvtdesign", "select",
-        "sizing", "step_knowledge", "steps", "strategies", "tailsel"
-      ]
+      "modules": []
     },
     "delivery": {
       "folder": "delivery",
       "may_import": ["kernel", "measurement", "autodesign"],
-      "modules": [
-        "calibration", "chain", "delivery", "flow", "flows", "postcal", "representative", "stages"
-      ]
+      "modules": []
     },
     "entry": {
       "may_import": ["kernel", "measurement", "studio", "autodesign", "delivery"],

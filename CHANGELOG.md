@@ -20,6 +20,8 @@
   pack window can export a pack.
 - A native export started with a relative `--workspace` records the full path: `launch native netlist-post` and
   `launch native workspace` on its receipt work from any folder, also for receipts written before.
+- The modules of `vco_studio` are in folders by layer (`kernel`, `measure`, `studio`, `autodesign`, `delivery`). The old
+  import paths and `python -m vco_studio.<module>` still work: a forwarding file at each old place is the same module.
 - A Virtuoso job of the Studio (CDF check, discovery, schematic export) times out when it stops writing output, not after a
   fixed total time: a long CDF check on a busy host is no longer ended while it is still working.
 - Design Studio works without its automatic design and delivery parts: `describe` then lists only what can run, and a
