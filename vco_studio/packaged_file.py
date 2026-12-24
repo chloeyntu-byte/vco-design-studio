@@ -2,8 +2,8 @@
 
 The external layout tool reads this file instead of importing the Studio's schematic packaging. It holds the packaged
 hierarchy in the design's naming, its module table and names table, the Active_TOP / Passive_TOP split view with the
-split interface naming (connection points, Passive ports, feeds) and the control word mapping. With naming v2 it also
-holds the naming v1 view of the same design. Nothing here is hashed into a design identity; ``graph_hash`` ties the
+split interface naming (connection points, Passive ports, feeds), the control word mapping, and the circuit facts and
+slots of the design (design_facts). With naming v2 it also holds the naming v1 view of the same design. Nothing here is hashed into a design identity; ``graph_hash`` ties the
 file to its design. Field reference: docs/INTERFACE_V1.md "Packaged graph".
 """
 from __future__ import annotations
@@ -69,7 +69,7 @@ def build(graph, binding, project, cell='VCO_DUT', interface=None, graph_hash=No
     """The ds.packaged.v1 document of one design (graph / binding / project as written to the generated directory).
 
     ``interface``: an optional vco.interface.v1 document whose magnet roles and shields shape the split view."""
-    from . import naming
+    from . import design_facts, naming
     from .common import electrical_hash
     from .schematic import prepare
     from .schematic_bus import control_ports, member_aliases
@@ -87,6 +87,7 @@ def build(graph, binding, project, cell='VCO_DUT', interface=None, graph_hash=No
         doc['split'] = _split(prep, graph, binding, project, cell, interface)
     except ValueError as exc:
         doc['split'] = {'status': 'error', 'reason': str(exc)}
+    design_facts.add(doc, project, graph)
     doc['views'] = {}
     if doc['naming'] == 'v2':
         v1 = naming.unrename_graph(graph, family, variant)

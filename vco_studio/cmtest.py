@@ -34,11 +34,11 @@ DM_MODE = ('dm', {'OUTP': .5, 'OUTN': -.5}, None)
 
 
 def modes_of(project):
-    """CM test modes of a design: its structure's design_recipe.cm_modes (first = design mode, others reported)."""
-    from .catalog import recipe
+    """CM test modes of a design: its structure's electrical.cm_modes (first = design mode, others reported)."""
+    from .catalog import electrical
     from .naming import version
-    r = recipe(project['family'], project.get('variant'), version(project))
-    return [(m['name'], dict(m['nodes']), m.get('ref')) for m in r['cm_modes']]
+    modes = electrical(project['family'], project.get('variant'), version(project))['cm_modes']
+    return [(m['name'], dict(m['nodes']), m.get('ref')) for m in modes]
 
 
 def aux_tuned_per_code(project):

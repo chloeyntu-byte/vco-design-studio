@@ -21,7 +21,7 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
 
-__version__ = "1.1.0"
+__version__ = "1.1.2"
 
 # --- palette ---------------------------------------------------------------
 BG = "#111412"        # window
@@ -56,10 +56,11 @@ _CJK = ("Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei", "Micros
 
 
 def _pick(root, names):
-    have = set(tkfont.families(root))
+    # a Tk without Xft lists the X server's families in lower case ('liberation sans')
+    have = {n.lower(): n for n in tkfont.families(root)}
     for n in names:
-        if n in have:
-            return n
+        if n.lower() in have:
+            return have[n.lower()]
     return "TkDefaultFont"
 
 
@@ -108,7 +109,10 @@ def apply(root, product="flux", scale=None):
                      ("*Listbox.background", RAISED), ("*Text.background", RAISED),
                      ("*Entry.background", RAISED), ("*Canvas.background", PLOT_BG),
                      ("*Menu.background", PANEL), ("*Menu.activeBackground", _mix(PANEL, acc, .25)),
-                     ("*Menu.borderWidth", 1), ("*troughColor", BG)):
+                     ("*Menu.borderWidth", 1), ("*Menu.disabledForeground", MUTED), ("*Menu.selectColor", TEXT),
+                     ("*troughColor", BG),
+                     # Tk's own file dialogs draw their file list on a white canvas
+                     ("*cHull.canvas.foreground", INK)):
         root.option_add(pat, val)
 
     st = ttk.Style(root)
@@ -117,7 +121,7 @@ def apply(root, product="flux", scale=None):
                  lightcolor=LINE, darkcolor=LINE, troughcolor=BG, focuscolor=acc,
                  selectbackground=_mix(BG, acc, .35), selectforeground=TEXT, insertcolor=acc,
                  font=(fam, 10))
-    st.map(".", foreground=[("disabled", MUTED)])
+    st.map(".", foreground=[("disabled", MUTED)], background=[])      # clam: light grey under disabled labels
 
     st.configure("TFrame", background=BG)
     st.configure("Panel.TFrame", background=PANEL)
@@ -144,6 +148,9 @@ def apply(root, product="flux", scale=None):
     st.configure("Ghost.TButton", background=BG, foreground=DIM, bordercolor=BG, lightcolor=BG, darkcolor=BG)
     st.map("Ghost.TButton", foreground=[("active", TEXT), ("disabled", MUTED)], background=[("active", PANEL)])
     st.configure("Danger.TButton", foreground=ERR)
+    st.configure("TMenubutton", background=RAISED, foreground=TEXT, bordercolor=LINE, lightcolor=RAISED,
+                 darkcolor=RAISED, arrowcolor=DIM)
+    st.map("TMenubutton", background=[("active", "#2A302C")], foreground=[("disabled", MUTED)])
 
     for w in ("TEntry", "TCombobox", "TSpinbox"):
         st.configure(w, fieldbackground=RAISED, background=RAISED, foreground=TEXT, bordercolor=LINE,

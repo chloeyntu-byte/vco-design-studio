@@ -34,7 +34,46 @@
     "cell": {"type": "string", "description": "top cell the names table and split cell names use; CDL cells are <cell>_<subcircuit>"},
     "graph_hash": {"type": "string", "description": "manifest graph_hash of the generated design"},
     "packaged": {"$ref": "#/definitions/graph"},
-    "modules": {"type": "array", "description": "schematic module table: name, cell, kind, members, ports, port_order"},
+    "modules": {"type": "array", "description": "module table: name, cell, kind, members, ports, port_order; rows with wrapper false are top instances outside the schematic packaging",
+                "items": {"type": "object", "required": ["name", "kind", "members"],
+                          "properties": {"name": {"type": "string"}, "cell": {"type": ["string", "null"]}, "kind": {"type": "string"},
+                                         "members": {"type": "array", "items": {"type": "string"}}, "wrapper": {"type": "boolean"},
+                                         "magnet_role": {"enum": ["main", "tail"]}, "register": {"type": "string"}, "use": {"type": "string"},
+                                         "dc_ports": {"type": "array", "items": {"type": "string"}}}}},
+    "electrical": {
+      "type": "object",
+      "description": "circuit facts of the structure, nets in the design naming",
+      "required": ["output_dc", "ic_rule", "cm_modes", "winding_scales", "power_knob", "tail_r", "bias"],
+      "properties": {
+        "output_dc": {"enum": ["vdd", "half_vdd", "vdc"]},
+        "ic_rule": {"type": "object", "additionalProperties": {"type": "array"}},
+        "cm_modes": {"type": "array", "items": {"type": "object", "required": ["name", "nodes", "role"],
+                     "properties": {"name": {"type": "string"}, "nodes": {"type": "object"}, "ref": {"type": ["string", "null"]},
+                                    "role": {"enum": ["design", "reported"]}}}},
+        "winding_scales": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}},
+        "power_knob": {"type": "object", "required": ["param", "sign"], "properties": {"param": {"type": "string"}, "sign": {"enum": [1, -1]}}},
+        "tail_r": {"type": ["object", "null"]},
+        "bias": {"type": "object", "required": ["form", "net", "devices"],
+                 "properties": {"form": {"enum": ["current_source", "gate_voltage", "self_biased"]}, "net": {"type": ["string", "null"]},
+                                "devices": {"type": "array", "items": {"type": "string"}}}}
+      }
+    },
+    "slots": {
+      "type": "array",
+      "description": "replaceable parts of the design; words of vco_shared.roles",
+      "items": {
+        "type": "object",
+        "required": ["slot", "role", "interface", "impl", "params", "registers", "modules", "nets"],
+        "properties": {
+          "slot": {"type": "string"}, "role": {"type": "string"}, "interface": {"type": "string"},
+          "impl": {"type": ["string", "null"], "description": "<role>.<name>; null: the slot is off"},
+          "params": {"type": "object"},
+          "registers": {"type": "array", "items": {"type": "object", "required": ["name", "bits", "encoding", "polarity"]}},
+          "modules": {"type": "array", "items": {"type": "string"}},
+          "nets": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
     "names": {"type": "object", "description": "names table (docs/NAMING.md), the same as the generated names.json for the top cell"},
     "equivalent": {"type": "boolean"},
     "control_ports": {"type": "object", "description": "OA control port to MSB-first CDL members",

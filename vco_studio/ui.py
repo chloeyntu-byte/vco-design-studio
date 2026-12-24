@@ -1,5 +1,6 @@
 """VCO Design Studio: isolated, asynchronous Tk front end to the shared APIs."""
 from __future__ import annotations
+from .catalog import electrical_section
 from .vendored import fieldwork_tk as fw
 from .ui_fonts import normalize_family_case
 import copy
@@ -430,7 +431,7 @@ class StudioApp:
                 self.array_panel.schedule()
 
     def _update_tail_devices(self):
-        attachment = (self.current_variant.get('design_recipe') or {}).get('tail_r') or {}
+        attachment = electrical_section(self.current_variant).get('tail_r') or {}
         self.device_rows.set_tail(attachment, self.extra_project.get('tail_r'))
         if hasattr(self, 'topology') and hasattr(self.topology, 'set_tail'):
             self.topology.set_tail(self.extra_project.get('tail_r'))     # the drawing shows the array live
@@ -676,7 +677,7 @@ class StudioApp:
 
     def _build_tail_fields(self):
         """Tail resistor array checkbox + style (Tuning controls) for a structure whose pack declares a tail attach
-        point (design_recipe.tail_r); docs/SCHEMATIC.md "Tail resistor array". The array uses PDK devices (Circuit
+        point (electrical.tail_r); docs/SCHEMATIC.md "Tail resistor array". The array uses PDK devices (Circuit
         modules › Tail R array); its ideal LSB fallback (tail_r.r_lsb_ohm) is set in the project file or the CLI."""
         from . import tailres
         self.tail_vars = None

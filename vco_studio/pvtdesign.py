@@ -438,9 +438,10 @@ def _replica_array(graph, device, circuit, res):
 
 
 def mirror_for(ex, project, generated_dir, workdir=None, runner=None):
-    """A Mirror for a vdc-biased design, None for a width-power structure; raises when the bias device is not found."""
-    from .autosize import uses_vdc_knob
-    if not uses_vdc_knob(project['family'], project['variant']):
+    """A Mirror for a design whose bias follows a current mirror (bias strategy `mirror`, vco_studio/strategies.py:
+    current_source), None for another one; raises when the bias device is not found."""
+    from . import strategies
+    if not strategies.bias(project).mirror:
         return None
     return Mirror(ex, project, generated_dir, workdir=workdir, runner=runner)
 
@@ -787,7 +788,9 @@ def measure(ex, project, cell, e, cds, label, tr_target=None, mirror_runner=None
     out = {'design_key': design_key(e), 'label': label, 'tr_target': tr_target if tr_target is not None else cell.get('tr_min'),
            'points': {}, 'tt_tr_pct': (e or {}).get('tr_pct')}
     mirror = None
-    if A.uses_vdc_knob(project['family'], project['variant']):
+    from . import strategies
+    by_mirror = strategies.bias(project).mirror        # the bias follows a current mirror over the PVT condition
+    if by_mirror:
         gen = next((r.get('_generated') for c, r in sorted(tt.items()) if A._ok(r) and r.get('_generated')), None)
         try:
             if gen is None:
@@ -843,7 +846,7 @@ def measure(ex, project, cell, e, cds, label, tr_target=None, mirror_runner=None
                    'tail': tail_code(p, code),
                    'registers': regs_rec, 'corner': pt['corner'], 'temp_c': pt['temp_c'], 'vdd_pct': pt['vdd_pct'],
                    'vdd': par.get('vdd'), 'vdd_bank': par.get('vdd_bank'),
-                   'vdc': _vdc_at(p, code) if A.uses_vdc_knob(project['family'], project['variant']) else None,
+                   'vdc': _vdc_at(p, code) if by_mirror else None,
                    'bias_table': (p.get('bias_table') or {}).get('points'), 'status': r.get('status'),
                    'failure_class': r.get('failure_class'), 'f_hz': m.get('frequency_hz') if A._ok(r) else None,
                    'power_mw': m.get('power_mw') if A._ok(r) else None, 'amp_diff_peak_v': m.get('amplitude_diff_peak_v') if A._ok(r) else None,

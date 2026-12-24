@@ -105,7 +105,7 @@ def default_project(family, variant=None, binding=None, spec=None, naming='v2'):
     Every new project states ``bank_style`` explicitly (DEFAULT_BANK_STYLE, docs/SCHEMATIC.md "Bank styles")."""
     v = get_variant(family, variant)
     params = deepcopy(v['defaults']['parameters'])
-    for key in v.get('design_recipe', {}).get('winding_scales', {}):
+    for key in electrical_section(v).get('winding_scales') or {}:
         params.setdefault(key, 1.0)
     regs = deepcopy(v['defaults']['registers'])
     inherited = []
@@ -190,30 +190,42 @@ def _binding_pdk(ref):
 TWO_F_STEPS = ('aux_per_code', 'ratio', 'cmr_z11', 'none')
 
 
-def recipe(family, variant=None, naming='v1'):
-    """The structure's design recipe (packs/schematic/<family>/topologies/<variant>.json `design_recipe`): power knob, CM test
-    modes, 2f design step and HB start-up rule. The single place where a structure's flow differs from the common one
-    (`launch recipe --markdown` prints the flow from it)."""
-    v = get_variant(family, variant)
-    r = deepcopy(v.get('design_recipe') or {})
-    r.setdefault('power_knob', {'param': 'core_width_scale', 'sign': 1})
-    r.setdefault('cm_modes', [{'name': 'cm', 'nodes': {'OUTP': .5, 'OUTN': .5}, 'ref': None}])
-    if naming == 'v2':
-        from .naming import node_path
-        def net(node):
-            return node_path(node, family, v['id']) if node is not None else None
-        for mode in r['cm_modes']:
-            mode['nodes'] = {net(n): value for n, value in mode['nodes'].items()}
-            if 'ref' in mode:
-                mode['ref'] = net(mode['ref'])
-        if 'ic_rule' in r:
-            r['ic_rule'] = {net(n): value for n, value in r['ic_rule'].items()}
-    r.setdefault('two_f', {'step': 'none'})
-    if r['two_f']['step'] not in TWO_F_STEPS:
-        raise ValueError('unknown 2f step %r for %s/%s' % (r['two_f']['step'], family, variant))
-    r.setdefault('winding_scales', {})
+# Circuit facts of a structure: the topology file's top-level ``electrical`` section (docs/PACKS.md "Electrical facts").
+# A pack written before the section keeps them in ``design_recipe``; both are read, the section first.
+ELECTRICAL_KEYS = ('output_dc', 'ic_rule', 'cm_modes', 'winding_scales', 'power_knob', 'tail_r')
+RECIPE_TAIL_KEYS = ('auto_stage',)      # the strategy part of tail_r: stays in design_recipe
+OUTPUT_DC = ('vdd', 'half_vdd', 'vdc')
+CM_ROLES = ('design', 'reported')        # tuned to 2 f0 by a network of the structure | only observed
+
+
+def electrical_section(v):
+    """The circuit facts one topology document declares, as written (no defaults): ``electrical``, and for each key it
+    does not have the ``design_recipe`` field of the same name. Shares objects with ``v``: copy before changing."""
+    old, new = v.get('design_recipe') or {}, v.get('electrical') or {}
+    out = {k: new[k] if k in new else old[k] for k in ELECTRICAL_KEYS if k in new or k in old}
+    if 'tail_r' in out and 'tail_r' not in new:
+        out['tail_r'] = {k: x for k, x in out['tail_r'].items() if k not in RECIPE_TAIL_KEYS}
+        if not out['tail_r']:
+            del out['tail_r']
+    return out
+
+
+def _v2_nets(facts, family, variant):
+    from .naming import node_path
+
+    def net(node):
+        return node_path(node, family, variant) if node is not None else None
+    for mode in facts['cm_modes']:
+        mode['nodes'] = {net(n): value for n, value in mode['nodes'].items()}
+        if 'ref' in mode:
+            mode['ref'] = net(mode['ref'])
+    if 'ic_rule' in facts:
+        facts['ic_rule'] = {net(n): value for n, value in facts['ic_rule'].items()}
+
+
+def _check_winding_scales(scales, v):
     instances = {inst['name']: inst for inst in v['graph']['instances']}
-    for key, names in r['winding_scales'].items():
+    for key, names in scales.items():
         if not names or len(set(names)) != len(names):
             raise ValueError('winding scale targets must be nonempty and unique')
         for name in names:
@@ -221,6 +233,59 @@ def recipe(family, variant=None, naming='v1'):
             field = {'ind': 'l', 'res': 'r', 'mutual': 'coupling'}.get((inst or {}).get('role'))
             if field is None or field not in inst['parameters']:
                 raise ValueError('winding scale %s has an invalid target %s' % (key, name))
+
+
+def electrical(family, variant=None, naming='v1'):
+    """The circuit facts of a structure, with their defaults filled in: ``output_dc`` (DC level of the outputs),
+    ``ic_rule`` (start-up kick; {} = the differential kick), ``cm_modes`` (common-mode test modes; role
+    ``design``: a network of the structure is tuned to 2 f0 in this mode, ``reported``: only observed; default: the first
+    is the design mode), ``winding_scales`` (project parameter -> magnet elements it scales), ``power_knob`` (the parameter that
+    sets the current and its sign) and ``tail_r`` (attach point of the tail-resistor array, None without one). They hold
+    whatever design flow is used; how the flow uses them is the recipe (recipe())."""
+    v = get_variant(family, variant)
+    e = deepcopy(electrical_section(v))
+    e.setdefault('output_dc', 'vdd')
+    if e['output_dc'] not in OUTPUT_DC:
+        raise ValueError('unknown output_dc %r for %s/%s' % (e['output_dc'], family, variant))
+    e.setdefault('ic_rule', {})
+    e.setdefault('cm_modes', [{'name': 'cm', 'nodes': {'OUTP': .5, 'OUTN': .5}, 'ref': None}])
+    for index, mode in enumerate(e['cm_modes']):
+        mode.setdefault('role', 'reported' if index else 'design')
+        if mode['role'] not in CM_ROLES:
+            raise ValueError('unknown role %r of cm mode %s for %s/%s' % (mode['role'], mode['name'], family, variant))
+    e.setdefault('winding_scales', {})
+    e.setdefault('power_knob', {'param': 'core_width_scale', 'sign': 1})
+    e.setdefault('tail_r', None)
+    if naming == 'v2':
+        _v2_nets(e, family, v['id'])
+    _check_winding_scales(e['winding_scales'], v)
+    return e
+
+
+def recipe(family, variant=None, naming='v1'):
+    """The structure's design recipe (packs/schematic/<family>/topologies/<variant>.json `design_recipe`): the strategy
+    of each slot (`strategies`: bias, harmonic_2f, gain_knobs, candidates) with their parameters (2f design step, gain
+    knobs, base candidates), together with the circuit facts of electrical() (power knob, CM test modes, HB start-up rule). The single place where a structure's
+    flow differs from the common one (`launch recipe --markdown` prints the flow from it)."""
+    v = get_variant(family, variant)
+    r = deepcopy(v.get('design_recipe') or {})
+    # the circuit facts (electrical()) are returned with the recipe, under the field names they always had
+    for key, value in deepcopy(electrical_section(v)).items():
+        r[key] = dict(r.get(key) or {}, **value) if key == 'tail_r' else value
+    # the strategy slots (vco_studio/strategies.py: bias, harmonic_2f, gain_knobs, candidates): the pack's
+    # `strategies` line, else the fields of before (power_knob, two_f, gain_knobs, base_candidates); both forms are
+    # returned, consistent; a run's `--use` overrides apply here
+    from . import strategies
+    strategies.normalize(r, family, v.get('id', variant))
+    r.setdefault('power_knob', {'param': 'core_width_scale', 'sign': 1})
+    r.setdefault('cm_modes', [{'name': 'cm', 'nodes': {'OUTP': .5, 'OUTN': .5}, 'ref': None}])
+    if naming == 'v2':
+        _v2_nets(r, family, v['id'])
+    r.setdefault('two_f', {'step': 'none'})
+    if r['two_f']['step'] not in TWO_F_STEPS:
+        raise ValueError('unknown 2f step %r for %s/%s' % (r['two_f']['step'], family, variant))
+    r.setdefault('winding_scales', {})
+    _check_winding_scales(r['winding_scales'], v)
     for cand in r.get('base_candidates') or []:
         # ordered base redesign choices (Murphy NMOS, Guo, Du, Lim): VDD, winding scales and bank switch width only
         if not isinstance(cand, dict) or not cand or any(k not in {'vdd', 'bank_switch_scale'} | set(r['winding_scales']) for k in cand) \

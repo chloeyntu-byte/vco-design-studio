@@ -1,4 +1,4 @@
-"""Tool contract v1.5 of the Studio: describe --json, exit codes, status.json with cancel, command wrapper."""
+"""Tool contract v1.6 of the Studio: describe --json, exit codes, status.json with cancel, command wrapper."""
 import fixture_env  # noqa: F401
 
 import contextlib
@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -36,17 +37,55 @@ def _script(path, body):
 
 
 class DescribeTests(unittest.TestCase):
+    def test_describe_says_what_each_command_exchanges(self):
+        from vco_studio import catalog, cli, packs, tool_exchange as X
+        d = handoff.describe()
+        tools = {'ds', 'autodesign', 'layout-gen', 'flux', 'fmp', 'rc-annot', 'lrcopt', 'user', 'pdk', 'console'}
+        self.assertEqual((d['kinds'], [b['block'] for b in d['blocks']]), ([packs.OWN], ['vco']))
+        self.assertEqual(len(d['blocks'][0]['structures']), sum(len(f['variants']) for f in catalog.list_studio_families()))
+        self.assertIn('demo_a', d['blocks'][0]['pdks'])
+        for row in d['depends']:
+            self.assertEqual(set(row), {'tool', 'version', 'commit', 'use', 'optional'})
+        self.assertLessEqual(set(X.EXCHANGE), set(d['commands']))
+        ui = ''.join(p.read_text(encoding='utf-8') for p in (cli.ROOT / 'vco_studio').glob('ui*.py'))
+        for name, row in d['commands'].items():
+            for key, where, who in (('consumes', 'arg', 'from'), ('produces', 'path', 'to')):
+                for x in row[key]:
+                    self.assertNotEqual('schema' in x, 'format' in x, name)
+                    self.assertTrue(x[where] and x[who] and set(x[who]) <= tools, (name, x))
+            words = row['usage'].split()[1:]
+            argv = words[:2] if name in X.TWO_WORDS else words[:1]
+            text = subprocess.run([str(cli.ROOT / 'launch'), *argv, '--help'], capture_output=True, text=True).stdout if row['consumes'] else ''
+            for x in row['consumes']:                 # the argument exists
+                if x['arg'].startswith('--') or ' ' not in x['arg']:
+                    self.assertRegex(text, r'(?m)(^|[\s\[])%s\b' % re.escape(x['arg']), name)
+            for label in (row.get('entry') or '').split(' > '):
+                self.assertTrue(not label or "'%s" % label in ui, (name, label))
+
+    def test_the_chaining_table_is_the_one_of_describe(self):
+        from vco_studio import tool_exchange as X
+        text = X.DOC.read_text(encoding='utf-8')
+        self.assertEqual(text.split(X.BEGIN)[1].split(X.END)[0].strip(), X.markdown(),
+                         'run python -m vco_studio.tool_exchange --write')
+
     def test_describe_lists_native_postcal_passive_commands_and_probes(self):
         d = handoff.describe()
-        self.assertEqual((d['contract'], d['contract_revision']), ('vco.tool.contract.v1.5', 'v1.5'))
+        self.assertEqual((d['contract'], d['contract_revision']), ('vco.tool.contract.v1.6', '1.6'))
         self.assertIn('dirty', d)
         for name in ('native_export', 'native_netlist_post', 'postcal', 'passive_handoff', 'passive_import_snp',
                      'passive_adopt', 'passive_fit', 'to_layout', 'schematic_cdl', 'schematic_packaged'):
             self.assertIn(name, d['commands'])
             self.assertIn('inputs', d['commands'][name])
             self.assertIn('outputs', d['commands'][name])
-        kinds = {s['id']: s['kind'] for s in d['stages']}
+        kinds = {s['id']: s['kind'] for s in d['stages'] if s['command'] != 'run'}
         self.assertEqual(kinds, {'native_export': 'schematic', 'netlist_post': 'sim', 'postcal': 'sim'})
+        # the design flow: its stages are the flow table's, each with its steps (status.json of run / step run / autosize)
+        flow = [s for s in d['stages'] if s['command'] == 'run']
+        self.assertEqual([s['id'] for s in flow], ['prepare', 'tank', 'core', 'qualify', 'harmonic', 'review', 'deliver', 'learn'])
+        self.assertTrue(all(s['kind'] == 'sim' and s['steps'] for s in flow))
+        for name in ('run', 'step_run', 'autosize'):
+            self.assertTrue(d['commands'][name]['status'], name)
+            self.assertTrue(any(o.endswith('status.json') or 'status.json' in o for o in d['commands'][name]['outputs']), name)
         tools = d['requires']['optional_tools']
         self.assertEqual(set(tools), {'flux', 'fmp', 'virtuoso', 'spectre', 'lrcopt'})
         self.assertFalse(tools['flux']['available'])            # the test environment has no Flux
@@ -64,7 +103,7 @@ class DescribeTests(unittest.TestCase):
         self.assertEqual(d['commands']['generate']['resources'], [])
         self.assertEqual(d['commands']['simulate']['wrapped_by'], 'caller')      # never locks by itself
         self.assertEqual(d['commands']['native_export']['wrapped_by'], 'tool')
-        self.assertEqual(d['capabilities']['status_file'], ['native_export', 'postcal'])
+        self.assertEqual(sorted(d['capabilities']['status_file']), ['autosize', 'native_export', 'postcal', 'run', 'step_run'])
         self.assertEqual(d['command_wrapper']['env'], 'VCO_COMMAND_WRAPPER')
 
     def test_describe_survives_a_failing_probe(self):

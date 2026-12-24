@@ -321,9 +321,9 @@ def _aggregate(points, spec):
 
 
 def pvtdesign_uses_vdc(project):
-    from .autosize import uses_vdc_knob
+    from . import strategies
     try:
-        return uses_vdc_knob(project['family'], project['variant'])
+        return bool(strategies.bias(project).mirror)     # the bias follows the current-mirror replica over PVT
     except (KeyError, ValueError, OSError):
         return False
 

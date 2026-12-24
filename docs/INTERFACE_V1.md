@@ -59,6 +59,7 @@ The file uses schema `ds.packaged.v1` ([schema](../data/schemas/ds.packaged.v1.s
 | `modules`, `names`, `equivalent` | schematic module table (`name`, `cell`, `kind`, `members`, `ports`, `port_order`), names table ([Naming](NAMING.md)) and the packaging equivalence verdict |
 | `control_ports`, `control_bit_aliases` | OA control port to MSB-first members, and Studio control net to OA/CDL member name (see "Control ports") |
 | `split` | `status` `ok`, `unsupported` (structure without a split) or `error` with `reason`. With `ok`: `source` (`logical` or `interface`), `packaged` (TOP = `Active_TOP` + `Passive_TOP`), `names`, `cells` (subcircuit to CDL cell), `active_ports`, `passive_ports`, `contacts` (connection point to `[net, device.terminal]`), `outputs`, `feeds`, `port_points`, `control_ports` of Active_TOP, `native_nets` (below) |
+| `electrical`, `slots` | circuit facts and replaceable parts of the design ("Electrical facts and slots" below) |
 | `views.v1` | naming v2 designs only: the same design packaged under its naming v1 names (`packaged`, `modules`, `names`, `equivalent`) |
 
 The split view without an interface is the logical split: every magnet counts as shielded, so Passive_TOP has
@@ -72,6 +73,44 @@ the native name of every such net, `{"Passive_TOP": {"SN": ["SN__GM"]}}`; a net 
 Two legs on one net can give two names; a centre tap without a pin has none (`[]`). The choice follows the interface when one is given, so read the file written
 with the same interface as the export. It is `null`, with `native_nets_reason`, when the native export would refuse
 that interface.
+
+### Electrical facts and slots
+
+`electrical` states what the circuit is, so that no other tool has to declare it again. It comes from the topology's
+`electrical` section ([Structure packs](PACKS.md)) with every default filled in, nets in the design's naming:
+
+| Field | Content |
+|---|---|
+| `output_dc` | DC level of the outputs: `vdd`, `half_vdd` or `vdc` |
+| `ic_rule` | start-up kick, `{node: [reference level, sign]}`; empty for the differential kick on the outputs |
+| `cm_modes` | common-mode modes: `name`, `nodes` (`{node: weight}`), `ref`, `role`. `design`: a network of the structure is tuned to 2 f0 in this mode; `reported`: only observed |
+| `winding_scales` | project parameter to the magnet elements it scales |
+| `power_knob` | the parameter that sets the current, and the sign of its effect |
+| `tail_r` | attach point of the switched tail-resistor array, `refused` with the reason, or null |
+| `bias` | `form` (`current_source`, `gate_voltage`, `self_biased`), the bias `net` and the modules it drives; derived from the graph |
+
+The rows of `modules` also carry `dc_ports` (ports through which the operating current flows; the balanced legs of a
+pair count only when they carry it), `use` (the connection-point use in `<net>__<use>`; the bits of an array have their
+own points `B<k>` or `<use>_B<k>`), `magnet_role` (`main` tank magnet or `tail`, which includes a head magnet) and, for arrays, their `register`. Top
+instances that the schematic packaging does not wrap are listed after the others with `wrapper: false`: capacitor
+banks (`bank`), tail-resistor arrays (`resistor_array`), single current sources (`bias`), fixed capacitors
+(`fixed_cap`) and DECAP (`decap`). A primitive has `cell` null.
+
+`slots` lists the parts that can be replaced as a unit:
+
+| Field | Content |
+|---|---|
+| `slot`, `role` | name (`main`, `aux`, `tail_r`, or the magnet instance) and role (`bank`, `aux_bank`, `tail_r`, `tank_inductor`, `tail_inductor`) |
+| `interface` | `<role>@<version>` |
+| `impl` | `<role>.<name>`, for example `bank.binary` or `tail_r.thermometer`; null when the slot is off, which is listed with its attach point |
+| `params` | the project options in force; `knobs` names the project parameter of each role with its legal range (a lower limit of 0 is exclusive, null is open) |
+| `registers` | `name`, `bits`, `encoding` (`binary`, `thermometer`), `polarity`: what code 0 does (`zero_all_on`, `zero_all_off`) |
+| `modules`, `nets` | rows of `modules`, and the nets the part connects to |
+
+A magnet slot names the passive structure and its topology options (leg layout, shield, ring; null = default), never
+dimensions; `selected` is false while the project keeps the stock structure, and the name is `template` when no stock
+structure is known. The words are those of `vco_shared.roles`; `roles.check(document)` lists problems. Tools compare
+their own tables with these fields first; none of them changes a design identity.
 
 The LVS source of the same split comes from
 

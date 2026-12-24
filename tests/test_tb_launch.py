@@ -42,7 +42,7 @@ class HandoffTests(unittest.TestCase):
                     self.assertEqual(row['members_lsb_first'], [f'{prefix}<{k}>' for k in range(row['width'])])
                     self.assertIn(f"{prefix}<{row['width'] - 1}:0>", result['buses'])
 
-    def test_structure_section_follows_the_design_recipe(self):
+    def test_structure_section_follows_the_circuit_facts(self):
         def request(family, variant, hierarchy=None, tail_r=None, **parameters):
             with TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -68,7 +68,7 @@ class HandoffTests(unittest.TestCase):
         result, graph = request('hegazi', 'tail')
         structure = result['structure']
         self.assertEqual((structure['family'], structure['variant'], structure['tail_r']), ('hegazi', 'tail', False))
-        self.assertEqual(structure['two_f'], {'scheme': 'aux_per_code', 'sweep_register': 'aux'})
+        self.assertEqual(structure['two_f'], {'sweep_register': 'aux'})
         self.assertEqual(structure['bias']['scheme'], 'current_source')
         self.assertEqual(structure['bias']['variable'], 'VDC')
         replica = structure['bias']['replica']
@@ -118,7 +118,7 @@ class HandoffTests(unittest.TestCase):
         result, graph = request('du', 'autotracking')
         structure = result['structure']
         self.assertEqual(structure['bias'], {'scheme': 'self_biased'})
-        self.assertEqual(structure['two_f'], {'scheme': 'ratio'})
+        self.assertEqual(structure['two_f'], {'sweep_register': None})
         self.assertEqual(len(structure['cm_modes'][0]['nodes']), 4)
         self.assertEqual(sorted(structure['cm_modes'][0]['nodes'].values()), [-0.5, -0.5, 0.5, 0.5])
         self.assertEqual(len(result['initial_conditions']), 4)
@@ -130,7 +130,7 @@ class HandoffTests(unittest.TestCase):
         structure = result['structure']
         self.assertEqual({k: v for k, v in structure.items() if k != 'banks'},
                          {'family': 'class_b', 'variant': 'nmos', 'hierarchy': 'flat', 'bias': {'scheme': 'self_biased'},
-                          'two_f': {'scheme': 'none'}, 'cm_modes': [], 'tail_r': False})
+                          'two_f': {'sweep_register': None}, 'cm_modes': [], 'tail_r': False})
         self.assertEqual([row['register'] for row in structure['banks']], ['main'])
 
     def test_bias_replica_carries_the_tail_resistor_array(self):

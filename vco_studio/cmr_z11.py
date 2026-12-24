@@ -150,7 +150,22 @@ def _stats(f, z, band):
             'phase_min_deg': float(ph[m].min()), 'phase_max_deg': float(ph[m].max()), 'peaks': [(round(a / 1e9, 2), round(b, 1)) for a, b in near]}
 
 
-def optimize(graph, mode_nodes, spec, band, fit, z_floors=None, seed=7, gens=100, pop=10):
+def var_value(inst, par, device_caps=True):
+    """The present value of a design variable of the network (SI): the instance parameter `par`. A fixed capacitor
+    that the generator realized as a PDK device (MOM / MIM geometry: the generated graph has no parameter `c`, only
+    `fixed_cap` with the target and the device's modelled value) has its modelled value, the one network() uses.
+    device_caps False: the parameter only, as before 2026-12-24 (KeyError 'c' for such a capacitor)."""
+    p = inst['parameters']
+    if par in p or not device_caps or par != 'c' or inst.get('role') != 'cap':
+        return float(p[par])
+    from .fabrication import fixed_cap_value
+    v = fixed_cap_value(inst)
+    if v is None:
+        raise KeyError(par)
+    return float(v)
+
+
+def optimize(graph, mode_nodes, spec, band, fit, z_floors=None, seed=7, gens=100, pop=10, device_caps=True):
     """Differential evolution (numpy) on the Z11 solver. Cost = max|phase| over the band + peak imbalance penalty
     + shortfall below a |Z| floor; the floor is swept and the point with the largest minimum |Z| whose phase stays
     within PHASE_TARGET_DEG is chosen (else the flattest)."""
@@ -193,7 +208,7 @@ def optimize(graph, mode_nodes, spec, band, fit, z_floors=None, seed=7, gens=100
             a, b = sorted(st['peaks'], key=lambda q: -q[1])[:2]
             imb = abs(math.log(a[1] / b[1]))
         return st['phase_max_abs_deg'] + 20 * imb + 2.0 * max(0.0, floor - st['band_min_ohm'])
-    base = evaluate(np.array([float(by[n]['parameters'][spec['vars'][n][0]]) for n in names]))
+    base = evaluate(np.array([var_value(by[n], spec['vars'][n][0], device_caps) for n in names]))
     base_st = _stats(fwide, base, band)
     floors = z_floors or [base_st['band_min_ohm'] * k for k in (0.8, 1.0, 1.25)]
     rng = np.random.default_rng(seed)
@@ -223,9 +238,11 @@ def optimize(graph, mode_nodes, spec, band, fit, z_floors=None, seed=7, gens=100
     return {'base': base_st, 'pareto': results, 'chosen': pick}
 
 
-def design(generated_dir, output_dir, band_hz, lock=None):
+def design(generated_dir, output_dir, band_hz, lock=None, device_caps=True):
     """Full CMR design for one generated design (the mid code): fit, optimize, save Z11 documents and a plot.
-    band_hz: (2 f_low, 2 f_high) of the evaluated band. Returns {'overrides', 'fit', 'base', 'chosen', ...}."""
+    band_hz: (2 f_low, 2 f_high) of the evaluated band. Returns {'overrides', 'fit', 'base', 'chosen', ...}.
+    device_caps: a design variable that is a PDK fixed capacitor starts from the device's modelled value (var_value;
+    flow option cmr_device_caps)."""
     import numpy as np
     from .cmtest import scan, z2_return
     gen = Path(generated_dir).resolve()
@@ -248,7 +265,7 @@ def design(generated_dir, output_dir, band_hz, lock=None):
                            'model_phase_deg': float(np.degrees(np.angle(zm))), 'f2_hz': 2 * z2['f0_hz']}
     except Exception as exc:
         out['hb_check'] = {'error': str(exc)[:200]}
-    res = optimize(graph, spec['mode_nodes'], spec, band_hz, fit)
+    res = optimize(graph, spec['mode_nodes'], spec, band_hz, fit, device_caps=device_caps)
     out.update(base=res['base'], chosen=res['chosen'], pareto=[{'floor_ohm': r['floor_ohm'], 'x': r['x'], 'stats': r['stats']} for r in res['pareto']])
     top = graph['name']
     out['overrides'] = {'%s/%s' % (top, n): v for n, v in res['chosen']['values'].items()}

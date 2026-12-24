@@ -106,6 +106,19 @@ def _classify(folder, generated, output):
     return json.loads(proc.stdout)['ports']
 
 
+MODES_VERSION = (1, 5, 1)        # reads the 2f tests from structure.cm_modes; older ones would drop them without a word
+
+
+def _check_tool(folder, request):
+    if not request['structure']['cm_modes']:
+        return
+    text = (Path(folder) / 'vco_tbgen' / '__init__.py').read_text(encoding='utf-8')
+    found = re.search(r'''__version__\s*=\s*['"](\d+)\.(\d+)\.(\d+)''', text)
+    if found and tuple(map(int, found.groups())) < MODES_VERSION:
+        raise RuntimeError('VCO TB Generator %s at %s cannot build the second-harmonic tests of this structure: install '
+                           '1.5.1 or later' % ('.'.join(found.groups()), folder))
+
+
 def _voltage(parameters, key):
     return float(evaluate_expression(parameters[key], parameters))
 
@@ -194,26 +207,27 @@ def build_request(generated, output, classified, work, *, runtime=None, lock=Non
 
 
 def structure_section(project, graph, generated=None, *, cell=None, hierarchy=None, variables=None):
-    """The request's ``structure`` section, from the structure pack's design recipe: bias scheme (power_knob), 2f
-    scheme (two_f) and its modes (cm_modes, in the naming of this design), the tail-resistor array, the core
+    """The request's ``structure`` section, from the circuit facts of the design (catalog.electrical, design_facts): how it
+    is biased, the common-mode modes a network is tuned in (cm_modes, in the naming of this design; empty without one)
+    and the register swept with them (two_f.sweep_register, None without one), the tail-resistor array, the core
     devices whose drain currents define the large-signal 2f impedance, and the capacitor banks.  The TB Generator
-    decides from it which tests the testbench has (CM2F_AC with a 2f scheme, BIAS_DC with a current-source bias,
+    decides from it which tests the testbench has (CM2F_AC with cm_modes, BIAS_DC with a current-source bias,
     BANK_AC per capacitor bank); it holds no design rule.
 
     ``cell``: the DUT cell of the native export (its module cells are ``<cell>_<suffix>``); ``hierarchy``: the
     packaging of that export (default: the design's own); ``variables``: the testbench variables of the request."""
-    from . import cmtest
-    from .catalog import recipe
+    from . import cmtest, design_facts
+    from .catalog import electrical
     from .hierarchy import mode_of
     from .naming import version
     family, variant = project['family'], project.get('variant')
-    rec = recipe(family, variant, version(project))
+    facts = electrical(family, variant, version(project))
     mode = mode_of(graph, hierarchy)
     names = native_names(generated, mode)
     split = split_view(generated) if mode == 'split' else None
     variables = variables or {}
     has_vdc = any(port['name'] == 'VDC' for port in graph['ports'])
-    current_source = rec['power_knob']['param'] == 'vdc' and has_vdc
+    current_source = has_vdc and design_facts.bias_form(graph)['form'] != 'self_biased'
     bias = {'scheme': 'current_source' if current_source else 'self_biased'}
     if current_source:
         bias['variable'] = 'VDC'
@@ -222,18 +236,13 @@ def structure_section(project, graph, generated=None, *, cell=None, hierarchy=No
             bias['replica'] = replica
         else:
             bias['replica_note'] = why
-    scheme = rec['two_f']['step']
-    two_f = {'scheme': scheme}
     modes = []
-    if scheme != 'none':
-        if cmtest.aux_tuned_per_code(project):
-            two_f['sweep_register'] = 'aux'
-        for index, (name, nodes, ref) in enumerate(cmtest.modes_of(project)):
-            role = (rec['cm_modes'][index].get('role') or ('design' if index == 0 else 'reported'))
-            modes.append({'name': name, 'nodes': nodes, 'ref': ref, 'role': role})
+    if any(mode['role'] == 'design' for mode in facts['cm_modes']):
+        modes = [{'name': m['name'], 'nodes': m['nodes'], 'ref': m.get('ref'), 'role': m['role']} for m in facts['cm_modes']]
+    two_f = {'sweep_register': 'aux' if modes and cmtest.aux_tuned_per_code(project) else None}
     out = {'family': family, 'variant': variant, 'hierarchy': mode, 'bias': bias, 'two_f': two_f, 'cm_modes': modes,
            'tail_r': bool(graph.get('tail_r'))}
-    core = core_devices(graph, generated, mode) if scheme != 'none' else []
+    core = core_devices(graph, generated, mode) if modes else []
     if core:
         out['core'] = core
     # nodes of the modes that are not DUT ports: their path below the DUT instance of the native export
@@ -458,14 +467,14 @@ def bias_replica(project, graph, generated, variables=None):
 def start_kick(project, graph, variables):
     """HB / transient start-up kick as expressions of the testbench variables (generator.emit_tb, chain.match_delivery_hb):
     the structure's ic_rule (a multi-core is kicked in its oscillating mode), else +-0.5 mV on the outputs around the
-    output DC level (design_recipe.output_dc)."""
+    output DC level (electrical.output_dc)."""
     from . import naming
-    from .catalog import recipe
+    from .catalog import electrical
     from .generator import ic_rule
     family, variant = project['family'], project.get('variant')
     version = naming.version(graph)
     try:
-        odc = recipe(family, variant, version).get('output_dc')
+        odc = electrical(family, variant)['output_dc']
     except (ValueError, KeyError, OSError):
         odc = None
     cm = {'vdc': 'VDC', 'half_vdd': 'VDD*0.5'}.get(odc, 'VDD')
@@ -559,6 +568,7 @@ def prepare(generated, output, folder, *, open_ui=False, cancel=None, log=None):
                if profile.get(key)}
     lock = site_lock(work['library'])
     request = build_request(generated, output, classified, work, runtime=runtime, lock=lock)
+    _check_tool(folder, request)
     _export_dut(generated, output, work, request['dut'], profile, lock, cancel, log)
     if cancel is not None and cancel.is_set():
         raise InterruptedError('TB handoff cancelled')

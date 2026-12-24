@@ -11,7 +11,7 @@ import os
 import sys
 
 VENDOR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '_vendor')
-VCO_SHARED_VERSION = '0.2.0'
+VCO_SHARED_VERSION = '0.2.2'
 
 if VENDOR not in sys.path:
     sys.path.insert(0, VENDOR)

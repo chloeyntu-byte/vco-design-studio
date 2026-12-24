@@ -877,14 +877,12 @@
     ]
   },
   "qualification": "Seed topology. Verify implementation, operating point and performance with the target binding.",
-  "design_recipe": {
-    "power_knob": {
-      "param": "vdc",
-      "sign": 1
-    },
+  "electrical": {
+    "output_dc": "vdd",
     "cm_modes": [
       {
         "name": "cm",
+        "role": "reported",
         "nodes": {
           "OUTP": 0.5,
           "OUTN": 0.5
@@ -892,15 +890,26 @@
         "ref": "S"
       }
     ],
+    "power_knob": {
+      "param": "vdc",
+      "sign": 1
+    },
+    "tail_r": {
+      "refused": "NMOS tail current source MB (VDC mirror) already sets the current"
+    }
+  },
+  "design_recipe": {
+    "strategies": {
+      "bias": "current_source",
+      "harmonic_2f": "none",
+      "gain_knobs": "registry",
+      "candidates": "recipe_list"
+    },
     "two_f": {
       "step": "none",
       "note": "reference baseline without a 2f network"
     },
-    "output_dc": "vdd",
     "gain_knobs": [],
-    "gain_knobs_note": "removed 2026-11-16 with the other recipe gain probes (never won in 35 HB verifications)",
-    "tail_r": {
-      "refused": "NMOS tail current source MB (VDC mirror) already sets the current"
-    }
+    "gain_knobs_note": "removed 2026-11-16 with the other recipe gain probes (never won in 35 HB verifications)"
   }
 }

@@ -213,7 +213,7 @@ def run(generated_dir, output_dir, f_hz=None, timeout_s=300, span=0.4, points=40
 
     Quick scan mode (used by autosize presizing): at_peak=True evaluates at the resonance of the
     gm-cancelled tank (peak |Z_off| of the sweep) instead of a given f; merge_rule=True merges a multi-core by the
-    family's known oscillating mode (design_recipe.ic_rule) without an HB; gm_given reuses terminal gm values (same core
+    family's known oscillating mode (electrical.ic_rule) without an HB; gm_given reuses terminal gm values (same core
     operating point at another bank code); off_only skips the gm-on run (resonance and Rp only).
 
     at_z21_peak=True (PVT H1 without oscillation): f is only an estimate; the loop gain is taken at

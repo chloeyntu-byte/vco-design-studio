@@ -111,7 +111,8 @@ def markdown():
         ic = 'mode kick ' + ', '.join('%s %s%+d' % (n, b, s) for n, (b, s) in r['ic_rule'].items()) if r.get('ic_rule') else 'differential'
         pk = r['power_knob']
         gain_knobs = ', '.join('%s x%s' % (g['param'], '/'.join(str(f) for f in g['factors'])) for g in r.get('gain_knobs', [])) or '-'
-        bias = ' (per-code vdc)' if pk['param'] == 'vdc' else ''
+        from . import strategies
+        bias = ' (per-code vdc)' if strategies.of('bias', r).equalized else ''
         lines.append('| %s/%s | %s (%+d)%s | %s | %s | %s | %s | %s | %s |' % (fam, var, pk['param'], pk.get('sign', 1), bias, mode, t['step'], knobs, gain_knobs, ic, r.get('output_dc', 'vdd')))
     lines += ['', '## 2f steps', '']
     for k, (text, cmd) in STEP_TEXT.items():

@@ -333,7 +333,7 @@ def _module_pin(spec, packaged, name, term):
 
 def tail_overlay(spec, attach, cfg=None, nets=None, links=None, packaged=None):
     """The drawing with the switched tail resistor array (docs/SCHEMATIC.md "Tail resistor array"): for every side of
-    the structure's attachment (design_recipe.tail_r: {'n': {'terminals': ['MN1.s', ...]}, 'p': ...}) the moved source
+    the structure's attachment (electrical.tail_r: {'n': {'terminals': ['MN1.s', ...]}, 'p': ...}) the moved source
     pins leave the rail and meet on a source bus (net SN / SP), which reaches the rail through the array glyph
     (ref RTAIL_N / RTAIL_P, the generated top-level instance; terminals S and R). ``cfg``: tailres.config() of the
     project (style and LSB for the label); ``links``: source-net pairs joined by a link capacitor
@@ -797,8 +797,8 @@ def _tk_viewer_class():
             if cfg:
                 attach, _ = tailres.attachment(self.family, self.variant)
                 if attach:
-                    from .catalog import recipe
-                    rec = recipe(self.family, self.variant).get('tail_r') or {}
+                    from .catalog import electrical
+                    rec = electrical(self.family, self.variant)['tail_r'] or {}
                     spec = tail_overlay(spec, {k: rec[k] for k in attach}, cfg,
                                         links=tailres.link_pairs(self.family, self.variant), packaged=self.packaged)
             self.spec = spec

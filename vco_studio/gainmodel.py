@@ -984,10 +984,10 @@ def _recipe_knob(g):
 
 
 # built-in knobs ------------------------------------------------------------------------------------------------
-def _uses_vdc(ctx):
-    from . import autosize as A
-    p = ctx['project']
-    return A.uses_vdc_knob(p['family'], p['variant'])
+def _bias(ctx):
+    """The bias strategy of the design (vco_studio/strategies.py): which gain knobs it offers."""
+    from . import strategies
+    return strategies.bias(ctx['project'])
 
 
 def _apply_width(trial, pcell, factor, ctx):
@@ -1006,7 +1006,7 @@ def _predict_width(ctx, factor):
 def _width_applicable(ctx):
     if ctx.get('legacy'):
         return 'gain model off (cell gain_unified=false)'
-    if not _uses_vdc(ctx):
+    if not _bias(ctx).width_knob:
         return 'self-biased core: gm/Id is set by VDD and the width by the power (the bias knob moves both)'
     return None
 
@@ -1029,7 +1029,7 @@ def _bias_vdd_values(ctx):
 def _bias_vdd_applicable(ctx):
     if ctx.get('legacy'):
         return 'gain model off (cell gain_unified=false)'
-    if _uses_vdc(ctx):
+    if not _bias(ctx).supply_knob:
         return 'bias-voltage core: the bias is VDC (steered to the power by every shape)'
     if not vdd_free(ctx.get('cell')):
         return 'VDD fixed by the spec'
@@ -1169,7 +1169,7 @@ def from_descriptor(desc, apply=None, values=None, applicable=None, mode='screen
 
 # ------------------------------------------------------------------------------------------------ tail-resistor code
 # The tail-code knob (docs/RULES.md "Tail resistor array", docs/METHODS.md): registered from
-# tailres.knob(); it applies to a structure whose topology declares an attachment (design_recipe.tail_r, not refused)
+# tailres.knob(); it applies to a structure whose topology declares an attachment (electrical.tail_r, not refused)
 # when the cell lets it (cell option tail_r, default on) and the PVT design points are on (the table is chosen from the
 # H1 loop gain per main code). Applying it writes the project's opt-in key tail_r (absent = the old circuit). It is a
 # 'stage' knob: autosize._tail_stage measures and selects it after the screened probes, on the best verified design

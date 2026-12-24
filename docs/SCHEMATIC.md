@@ -179,7 +179,7 @@ the command line use `launch project-edit P --output P2 --set tail_r=on` (LSB 10
 `--set tail_r.r_lsb_ohm=12`, `--set tail_r.style=thermometer`), or `--set 'tail_r={"r_lsb_ohm": 8}'`.
 `--set tail_r=off` (or unticking the checkbox) removes the array and its sizing `array_scaling.tail_array`.
 
-Structures with a tail attachment (`design_recipe.tail_r` in the structure pack): Class-B NMOS and CMOS, Murphy
+Structures with a tail attachment (`electrical.tail_r` in the structure pack): Class-B NMOS and CMOS, Murphy
 NMOS and CMOS, Lim inverse-F, Guo wideband, Du auto-tracking and Hegazi voltage-biased. Class-B CMOS gets the NMOS
 side only: its PMOS side keeps the top current source. Structures whose current source sets the core current
 (Class-B tail, Hegazi tail and top) refuse it. The checkbox appears only for supported structures;

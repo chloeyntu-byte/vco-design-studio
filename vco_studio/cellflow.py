@@ -9,8 +9,11 @@ The flow of `launch autosize` (vco_studio/autosize.py, `launch recipe`) is cut i
 passes gets; off: codes -> [multistart] -> twof -> gain -> pvt, the order before R1 2026-12-22.)
 
 Each step reads the cell state, runs the same algorithm functions as before (autosize._bank_pretune, _presize, the
-_shape phases, _design_2f, _gain_min/_gain_check, _gain_recover, the candidate loop, _gain_variants) and returns the name
-of the next step of the default policy. The whole state (project, per-code results, evaluations, candidate table,
+_shape phases, _design_2f, _gain_min/_gain_check, _gain_recover, the candidate loop, _gain_variants) and returns a
+decision; the next step of the default policy is looked up in the flow table (vco_studio/flowtable.py: step -> decision
+-> next step, with an explicit return stack for a step that is called from several places, e.g. pvt). Skipping a step
+is a request to the engine (`launch run --skip`, `launch step run <step> --skip`, a task setting): the step is recorded
+as skipped and the flow continues as if it had produced nothing. The whole state (project, per-code results, evaluations, candidate table,
 keep/checkpoint, bias table, knob points, executor counters and caches) is serialized with object identity preserved
 (_encode/_decode), so a step can run in another process: `launch run` / `launch step run` reload it from
 <design>/state.json. Every step invocation writes <design>/steps/NNN-<step>/step.json (+ the state it started from,
@@ -31,25 +34,27 @@ import traceback
 from pathlib import Path
 
 from . import autosize as A
+from . import flowtable as T
+from . import strategies as X
 from .common import read_json, write_json
 from .solver_budget import BudgetExhausted, DEFAULT_TOTAL
 
-CELL_STEPS = ('seed', 'bank', 'presize', 'realize', 'equalize', 'codes', 'gain', 'pvt', 'multistart', 'twof', 'recover',
-              'alternatives', 'explore')
+# The steps, their order and their transitions are the flow table's (vco_studio/flowtable.py); the names below are views
+# of it kept for the callers of this module.
+CELL_STEPS = T.CELL
 # the delivery chain G after the cell design
-DELIVERY_STEPS = ('regress', 'calibrate', 'converge', 'freeze', 'schematic', 'tb', 'maestro', 'verify', 'deliver')
+DELIVERY_STEPS = T.DELIVERY
 # the default policy order over A-G: spec -> select -> pdk -> seed ... explore -> regress ... deliver -> learn
-ALL_STEPS = ('spec', 'select', 'pdk') + CELL_STEPS + DELIVERY_STEPS + ('learn',)
+ALL_STEPS = T.ORDER
 # steps outside the policy order: tool (managed: a local script between steps); verify (the full PVT grid) is a delivery
 # step
-EXTRA_STEPS = ('tool',)
-TASK_STEPS = ('spec', 'select', 'pdk') + DELIVERY_STEPS + ('learn',) + EXTRA_STEPS
+EXTRA_STEPS = T.SIDE_STEPS
+TASK_STEPS = tuple(n for n in ALL_STEPS if n not in CELL_STEPS) + EXTRA_STEPS
 # chains of a task: 'full' (A-G, the default of a new task) and 'design' (spec -> select -> seed ... explore -> learn,
 # the policy before the delivery chain; states written before it carry no chain and continue as 'design')
 CHAINS = ('full', 'design')
-INNER = ('realize', 'equalize', 'codes', 'multistart', 'twof', 'gain', 'pvt')      # base design steps under the candidate budget stop
 EXECUTORS = ('program', 'agent-operator', 'agent-managed')
-END = '__end__'                       # a cell step that ends the cell design early (presize: infeasible, early stop)
+END = T.END                           # a cell step that ends the cell design early (presize: infeasible, early stop)
 # loop guard (docs/RULES.md Stopping rule): a step transition A -> B repeated from an unchanged state
 # (design hash, candidate, rounds, targets, chain verdicts) is a loop without progress; the flow leaves it
 LOOP_REPEATS = 1                      # earlier occurrences of the same transition from the same state before the guard acts
@@ -193,6 +198,7 @@ class CellFlow:
         self.composite = True                # realize runs the whole _shape (realize/equalize/codes) when the policy runs
         self._open = None
         self.result = None                   # the finalized autosize record once the flow ends
+        self.tracker = None                  # status.json of the running command (vco_studio/flowstatus.py), if any
 
     # ---------------------------------------------------------------- creation / persistence
     @classmethod
@@ -200,6 +206,7 @@ class CellFlow:
                presize=True, solver_budget=DEFAULT_TOTAL, extra=None):
         """The setup of autosize() before its design steps (cell defaults, per-run timeout, executor, starting project).
         Raises like autosize() did (e.g. an unknown structure)."""
+        X.activate(cell.get('family'), cell.get('variant'), (extra or {}).get('use'))     # this run's strategy overrides
         st, ex, log = _setup(cell, workdir, budget, seed, log, timeout_s, lock_command, gain, presize, solver_budget)
         st.update(extra or {})
         flow = cls(root or Path(workdir) / 'design', workdir, st, ex, log)
@@ -213,8 +220,14 @@ class CellFlow:
         chain = task.get('chain') or 'design'
         if chain not in CHAINS:
             raise StepRefused('chain must be one of %s' % (CHAINS,))
-        st = {'stage': 'task', 'next': 'spec', 'task': task, 'done': False, 'n': 0,
-              'after_cell': 'regress' if chain == 'full' else 'learn', 'mode': task.get('mode', 'unmanaged'), 'history': []}
+        st = {'stage': 'task', 'next': T.CHAINS[chain][0], 'task': task, 'done': False, 'n': 0,
+              'mode': task.get('mode', 'unmanaged'), 'history': [], 'return_stack': []}
+        if task.get('skip'):
+            # steps the task skips (steps.init skip=...): {step: {by, source, reason}}
+            st['skip'] = dict(task['skip'])
+        if task.get('use'):
+            # strategy overrides of the task (steps.init use=...): {slot: {name, by, source}}
+            st['use'] = dict(task['use'])
         workdir = Path(root) / 'work'
         flow = cls(root, workdir, st, None, _file_log(Path(root)))
         flow.save()
@@ -239,6 +252,9 @@ class CellFlow:
             ex.log = log
             if legacy_tsl:
                 A.tsl_cache_adopt(ex, legacy_tsl)
+        _migrate(st)
+        if st.get('cell'):
+            X.activate(st['cell'].get('family'), st['cell'].get('variant'), st.get('use'))
         return cls(root, workdir, st, ex, log)
 
     def _graph(self):
@@ -356,11 +372,22 @@ class CellFlow:
             self.log('step %s: input state not saved: %s' % (name, str(exc)[:160]))
         cur = self.st.get('cur') or {}
         self._open = {'schema': STEP_SCHEMA, 'n': n, 'step': name, 'executor': executor, 'mode': self.st.get('mode', 'unmanaged'),
+                      'stage': T.ROWS[name]['stage'] if name in T.ROWS else None,
                       'context': {'stage': self.st.get('stage'), 'candidate': cur.get('i'), 'tag': cur.get('tag')},
                       'params': params or {}, 'started': time.time(), '_dir': d, '_t0': time.time(),
                       '_solver': self._snapshot_counts(), '_hb': getattr(self.ex, 'used', None) if self.ex else None,
                       '_dirs': self._rundirs(), '_ev': self._evidence_mtimes()}
+        self._track('started', self._open)
         return self._open
+
+    def _track(self, event, rec):
+        """Progress of the running command (status.json); never changes the flow."""
+        if self.tracker is None or rec is None:
+            return
+        try:
+            getattr(self.tracker, event)(rec)
+        except Exception as exc:  # noqa: BLE001
+            self.log('status.json not updated: %s' % str(exc)[:160])
 
     def _rec_close(self, status='ok', error=None, next_step=None, override=None):
         r = self._open
@@ -393,6 +420,8 @@ class CellFlow:
             out['outcome_error'] = str(exc)[:200]
         if override:
             out.update({k: v for k, v in override.items() if v not in (None, {}, [])})
+        if status == 'skipped' and not T.ROWS.get(r['step'], {}).get('ends_cell'):
+            out['verdict'] = 'skipped'
         out['next'] = next_step
         out['finished'] = time.time()
         try:
@@ -401,6 +430,7 @@ class CellFlow:
             self.log('step record not written: %s' % str(exc)[:160])
         self.st.setdefault('history', []).append({'n': out['n'], 'step': out['step'], 'executor': out['executor'],
                                                   'status': status, 'verdict': out.get('verdict'), 'next': next_step})
+        self._track('finished', out)
         return out
 
     # ---------------------------------------------------------------- running
@@ -420,6 +450,7 @@ class CellFlow:
         if params and executor != 'agent-managed':
             raise StepRefused('unmanaged mode runs the default policy: step parameters are not accepted (%s); switch the '
                               'task to managed mode first (launch step mode --task T managed)' % ', '.join(sorted(params)))
+        skip = self._skip_request(name, params)
         try:
             pre_text = _dumps(self.document())
         except Exception as exc:  # noqa: BLE001 - persistence must not change the design outcome
@@ -431,7 +462,8 @@ class CellFlow:
             self._open = None
             self.log('step record not opened: %s' % str(exc)[:200])
         try:
-            nxt = self._dispatch(name, params)
+            # the step returns a decision; the flow table gives the next step (call / return through the return stack)
+            nxt = self._route(name, self._dispatch(name, params, skip))
         except (KeyboardInterrupt, SystemExit):
             self._rec_close('interrupted', next_step=name)
             raise
@@ -444,22 +476,32 @@ class CellFlow:
                 raise
             return self._fail(exc, name, pre_text)
         st.pop('blocked', None)
+        if skip:
+            self._note_skip(name, skip)
+        ends_cell = T.row(name)['ends_cell']
+        after = nxt
+        if ends_cell:
+            nxt = None                     # the last cell step: the chain continues after the cell record (below)
         loop = self._loop_seen(name, nxt)
         if loop is not None:
             nxt = self._loop_break(name, nxt, loop)
             if nxt is None:
                 return self._loop_blocked(name, loop)
-        if name == 'explore' or nxt == END:
-            # the end of the cell design: autosize's record (autosize.json); a task continues with learn (after an early
-            # infeasible stop there is no design to deliver: learn directly)
+        if ends_cell or nxt == END:
+            # the end of the cell design: autosize's record (autosize.json); a task continues with the step after the
+            # cell design in its chain (after an early infeasible stop there is no design to deliver: flow table
+            # EARLY_END, learn directly)
             self.result = self._finalize()
             st['status'] = self.result['status']
             if st.get('task'):
                 self._handoff()
-            nxt = st.get('after_cell') if nxt != END else ('learn' if st.get('task') else None)
+            nxt = after if nxt != END else T.EARLY_END[self._chain_name()]
         st['next'] = nxt
         st['done'] = nxt is None
-        rec = self._rec_close('ok', next_step=st['next'])
+        if skip:
+            rec = self._rec_close('skipped', next_step=st['next'], override={'skipped': skip})
+        else:
+            rec = self._rec_close('ok', next_step=st['next'])
         self.save()
         if name == 'deliver':
             self._prune_snapshots()
@@ -528,12 +570,14 @@ class CellFlow:
         cur = st.get('cur') or {}
         breaks = st.setdefault('loop_no_progress', [])
         scope = [stage, cur.get('i'), cur.get('tag'), cur.get('pvt_round')] if stage == 'candidate' else [stage]
-        if stage == 'candidate' and not cur.get('booked') and name != 'alternatives' and nxt != 'alternatives':
-            escape = 'alternatives'
-        elif stage == 'final' and name != 'explore' and nxt != 'explore':
-            escape = 'explore'
+        esc = T.LOOP_ESCAPE.get(stage)
+        if stage == 'candidate' and not cur.get('booked') and name != esc and nxt != esc:
+            escape = esc
+        elif stage == 'final' and name != esc and nxt != esc:
+            escape = esc
         else:
             escape = END
+        st['return_stack'] = []            # a pending call belongs to the loop that is left
         if any(b.get('scope') == scope for b in breaks):
             escape = END
         loop = dict(loop, scope=scope, action='end' if escape == END else escape)
@@ -657,6 +701,8 @@ class CellFlow:
         if fn is None:
             raise StepRefused('unknown step %r (steps: %s)' % (name, ', '.join(ALL_STEPS)))
         opts = set(inspect.signature(fn).parameters)
+        if T.skippable(name):
+            opts.update(('skip', 'skip_reason'))   # the engine's skip request (`launch step run <step> --skip [--why]`)
         for k in params:
             if k.startswith('cell.'):
                 if name in TASK_STEPS:
@@ -686,7 +732,90 @@ class CellFlow:
             return (st.get('post') or {}).get('best_project')
         return st.get('project')
 
-    def _dispatch(self, name, params):
+    # ---------------------------------------------------------------- the flow table (vco_studio/flowtable.py)
+    def _chain_name(self):
+        """The chain of this flow in the flow table: the task's ('full' / 'design'), 'cell' for a cell alone (autosize)."""
+        task = self.st.get('task')
+        return (task.get('chain') or 'design') if task else 'cell'
+
+    def _route(self, name, decision):
+        """(step, decision) -> the next step, by the flow table. `decision`: a word of the step's row, or (word, data)
+        where the target is a call (the data stays in the return frame). Returns a step name, END, or None (the end
+        of the chain)."""
+        data = None
+        if isinstance(decision, tuple):
+            decision, data = decision
+        target = T.target(name, decision)
+        frames = self.st.setdefault('return_stack', [])
+        if target == T.RETURN:
+            frame = self._pop_frame(name)
+            return self._route(frame['step'], getattr(self, '_r_' + frame['step'])(frame))
+        if frames and frames[-1].get('called') == name:
+            frames.pop()                   # the called step went elsewhere (a redesign, a budget stop): the call is dropped
+        if target.startswith(T.CALL):
+            callee = target[len(T.CALL):]
+            frames.append(dict(data or {}, step=name, called=callee))
+            return callee
+        if target == T.NEXT:
+            return T.chain_next(self._chain_name(), name)
+        return target
+
+    def _frame(self, name):
+        """The return frame of the called step `name` (who called it and where that step resumes); without one (a state
+        entered at the step by hand) the caller the scope implies."""
+        frames = self.st.get('return_stack') or []
+        if frames and frames[-1].get('called') == name:
+            return frames[-1]
+        return dict(_DEFAULT_FRAME['candidate' if self.st.get('stage') == 'candidate' else 'final'], called=name)
+
+    def _pop_frame(self, name):
+        frame = self._frame(name)
+        frames = self.st.get('return_stack') or []
+        if frames and frames[-1] is frame:
+            frames.pop()
+        return frame
+
+    # ---------------------------------------------------------------- skipping (flow table `skippable`)
+    def _skip_request(self, name, params):
+        """Is this call of `name` skipped? By the step option `skip` (managed: `launch step run <step> --skip`), else by
+        the flow's skip list (`launch run --skip a,b`, a task setting). Returns {by, source, reason} or None; refuses a
+        step the flow table does not let skip, and a skip the state cannot honour."""
+        req = None
+        opt = params.pop('skip', None)
+        why = params.pop('skip_reason', None)
+        if opt not in (None, False, 0, 'false', 'no', '0'):
+            req = {'by': 'the managing agent', 'source': 'step option skip', 'reason': why or (opt if isinstance(opt, str) and opt not in ('true', 'yes', '1') else None)}
+        elif name in (self.st.get('skip') or {}):
+            req = dict(self.st['skip'][name])
+        if req is None:
+            return None
+        if not T.skippable(name):
+            raise StepRefused('step %s cannot be skipped (skippable: %s)' % (name, ', '.join(n for n in ALL_STEPS if T.skippable(n))))
+        check = getattr(self, '_skip_ok_' + name, None)
+        bad = check() if check else None
+        if bad:
+            raise StepRefused('step %s cannot be skipped here: %s' % (name, bad))
+        return req
+
+    def _skip(self, name, req):
+        """The step is skipped: its `_skip_<step>` hook books "the step produced nothing" where the later steps look
+        for its output and returns the decision (default: 'skipped')."""
+        why = 'skipped by %s' % req.get('by', 'request')
+        if req.get('reason'):
+            why += ': %s' % req['reason']
+        hook = getattr(self, '_skip_' + name, None)
+        return hook(why) if hook else 'skipped'
+
+    def _note_skip(self, name, req):
+        """The skip in the cell record (autosize.json `skipped_steps`), once the cell has one."""
+        record = self.st.get('record')
+        if isinstance(record, dict):
+            cur = self.st.get('cur') or {}
+            record.setdefault('skipped_steps', []).append({'step': name, 'n': self.st.get('n'), 'by': req.get('by'),
+                                                           'source': req.get('source'), 'reason': req.get('reason'),
+                                                           'candidate': cur.get('tag') if self.st.get('stage') == 'candidate' else None})
+
+    def _dispatch(self, name, params, skip=None):
         fn = getattr(self, '_s_' + name, None)
         if fn is None:
             raise StepRefused('unknown step %r' % name)
@@ -701,9 +830,11 @@ class CellFlow:
                 raise StepRefused('VDD is fixed by the spec (%g V): param.vdd cannot change it (docs/RULES.md Supply)' % cur_v)
         if design:
             self._current_project()['parameters'].update(design)
-        if name in INNER and self.st.get('stage') == 'candidate':
-            return self._inner(lambda: fn(**prm))
-        return fn(**prm)
+        body = (lambda: self._skip(name, skip)) if skip else (lambda: fn(**prm))
+        if T.row(name)['budget'] == 'candidate' and self.st.get('stage') == 'candidate':
+            # a base-design step under the candidate budget stop
+            return self._inner(body)
+        return body()
 
     # ---------------------------------------------------------------- the steps (bodies of the former autosize())
     def _s_seed(self, no_seed=None):
@@ -711,6 +842,11 @@ class CellFlow:
             self._setup_task_cell(no_seed)
         st, ex, cell = self.st, self.ex, self.st['cell']
         record, seed, opts = st['record'], st['opts']['seed'], st['opts']
+        if st.get('skip') or st.get('use'):
+            # the flow settings the cell starts with (a later change is appended by steps._flow_settings)
+            record.setdefault('flow_settings', []).append({k: v for k, v in (
+                ('skip', sorted(st.get('skip') or {})), ('use', {a: b.get('name') for a, b in (st.get('use') or {}).items()}),
+                ('at_step', st.get('n')), ('next', 'seed')) if v not in ([], {})})
         project = st['project']
         fixes = A._legalize(project)
         if fixes:
@@ -730,20 +866,21 @@ class CellFlow:
             raise A.DesignInvalid('no legal starting design for this cell (device or bank geometry outside PDK limits)')
         q_before, q_after = A._apply_q(project, cell)
         record['q'] = {'template_q_at_f0': q_before, 'q_at_f0': q_after, 'target': cell.get('q_target', 20)}
-        knob = A.PowerKnob(cell, project)
+        # the strategies of the structure (vco_studio/strategies.py): the pack's choice, or this run's `--use`
+        rec = A._recipe(cell['family'], cell['variant'])
+        bias, s2f = X.of('bias', rec), X.harmonic(rec)
+        if st.get('use'):
+            why = bias.check(project)
+            if why:
+                raise A.DesignInvalid('bias strategy %s does not fit this structure: %s' % (bias.name, why))
+            record['strategies'] = X.record(rec)
+        knob = bias.knob(cell, project)
         record['power_knob'] = knob.kind
         st['keep'] = {}
         # A + B: base L/C split; then aux calibration; then one L/C-split variant (L x1.4, else x0.7)
-        rec = A._recipe(cell['family'], cell['variant'])
         record['recipe'] = {'power_knob': rec['power_knob'], 'two_f': rec['two_f']['step'], 'gain_knobs': rec.get('gain_knobs', [])}
         step2f = rec['two_f']['step']
-        has_aux = 'aux' in project['registers'] and step2f == 'aux_per_code'
-        if has_aux and A._aux_tracks_tank(project):
-            # single-ended aux bank on the tank nodes (Murphy): the aux share of the tank C follows the main code (fixed
-            # k fixes the single-ended/differential C ratio that places 2f), so every scan and HB endpoint tunes both
-            # banks together; the 2f step sets the tracking offset and the aux size
-            project['registers']['aux'].update(track='main', offset=int(cell.get('aux_track_offset', 0)), split=True)
-            record['aux_split'] = {'track': 'main', 'offset': project['registers']['aux']['offset']}
+        s2f.seed(project, cell, record)          # the 2f registers of the starting design (e.g. an aux bank that tracks)
         st['project'] = project
         st['rec'] = rec
         st['step2f'] = step2f
@@ -754,7 +891,8 @@ class CellFlow:
         # set of design choices (e.g. a lower supply or a different winding). Each candidate gets its own cell budget and
         # its own gain recovery, so candidates are compared as recovered designs (a candidate that ranks lower before
         # recovery can be the only one that passes after it) and a design that passes with the template keeps it.
-        st['variants_in'] = [{}] + [dict(c) for c in (rec.get('base_candidates') or [])]
+        cands = X.candidates(rec).overrides(rec)     # the candidates strategy of the structure (default: the pack's list)
+        st['variants_in'] = [{}] + [dict(c) for c in cands]
         from . import gainmodel as G
         dz = G.vdd_design(project)
         if dz and dz.get('derived'):
@@ -782,18 +920,17 @@ class CellFlow:
         # never designed: they come last, a fallback when no seeded candidate passes (vco_studio/multistart.
         # template_candidate; right after the seed it would preempt the recipe order)
         from . import multistart as M
-        if seed and record.get('seed') and rec.get('base_candidates') and M.option(cell, 'seed_template_candidate'):
+        if seed and record.get('seed') and cands and M.option(cell, 'seed_template_candidate'):
             tp = A._project(cell)
             if cell.get('params'):
                 tp['parameters'].update(cell['params'])
-            tc = M.template_candidate(project['parameters'], tp['parameters'], rec['base_candidates'], cell.get('params'))
+            tc = M.template_candidate(project['parameters'], tp['parameters'], cands, cell.get('params'))
             A._legalize(tp)
             if tc and A._legal(tp):
                 # the candidate starts from the template design itself (not the seed's L/bank, which belong to the seed's
                 # choice, and need not start from the seed's tank)
                 A._apply_q(tp, cell)
-                if 'aux_split' in record:
-                    tp['registers']['aux'].update(track='main', offset=int(cell.get('aux_track_offset', 0)), split=True)
+                s2f.seed(tp, cell, {})          # the same 2f register setup as the seeded start
                 st['variants_in'].append(tc)
                 st['template_cand'], st['project_template'] = tc, tp
                 record['seed_template_candidate'] = tc
@@ -827,30 +964,28 @@ class CellFlow:
                 # VDD a design variable: every candidate starts at the supply (and total width) the supply plan chose
                 prj['parameters'].update(st['vdd_choice'])
             prj['parameters'].update(over)
-            if rec['power_knob']['param'] == 'vdc':
-                vmax = max(float(prj['parameters']['vdd']), float(rec['power_knob'].get('max_v', 0) or 0))
-                prj['parameters']['vdc'] = round(min(float(prj['parameters'].get('vdc', 0.5)), vmax), 6)
+            X.of('bias', rec).start_candidate(prj, rec['power_knob'])    # the bias of the start within its range
             tag = 'base' if i == 0 else 'base-' + '-'.join('%s%g' % (k.replace('_scale', ''), v) for k, v in sorted(over.items()))
             if from_template:
                 tag = 'base-template'
             st['cur'] = self._new_cur(i, over, tag, i == 0, prj)
             st['stage'] = 'candidate'
-            return 'bank' if st['opts']['presize'] else 'realize'
+            return 'candidate' if st['opts']['presize'] else 'candidate_unsized'
         return self._pick()
 
     def _new_cur(self, i, over, tag, first, prj, pvt_round=0):
         """A base candidate's working state; prj0 is its starting design (a PVT TR redesign restarts from it)."""
         return {'i': i, 'over': over, 'tag': tag, 'first': first, 'prj': prj, 'prj0': copy.deepcopy(prj), 'pvt_round': pvt_round,
-                'kn': A.PowerKnob(self.st['cell'], prj),
+                'kn': X.of('bias', self.st['rec']).knob(self.st['cell'], prj),
                 'out': {'presize': None, 'multistart': None, 'two_f': {'step': self.st['step2f'], 'complete': False}, 'aux': None,
                         'budget_stopped': None, 'bank_pretune': None},
                 'sp': 0.5, 'e': None, 'cds': {}, 'shape': None, 'booked': False}
 
-    def _s_bank(self, skip=False):
+    def _s_bank(self):
         """The capacitor array alone first (switch width, bias resistance), then the tank scan."""
         cur = self.st['cur']
         warm = cur.get('warm') or {}
-        if not skip and warm.get('bank_prj') is not None:
+        if warm.get('bank_prj') is not None:
             # flow option redesign_warm: the search runs on the candidate's starting bank (the project the earlier
             # round's pre-tune searched, so its bank-ac measurements are reused) against the new C-ratio window; the
             # result goes to the current design the round starts from
@@ -862,14 +997,12 @@ class CellFlow:
                         cur['prj']['parameters'][k] = ref['parameters'][k]
                 info = dict(info, warm='searched on the starting bank of the candidate, applied to the current design')
             cur['out']['bank_pretune'] = info
-        elif not skip:
+        else:
             cur['out']['bank_pretune'] = A._bank_pretune(self.ex, cur['prj'], self.st['cell'], cur['tag'])
-        return 'presize'
+        return 'tuned'
 
-    def _s_presize(self, skip=False, max_scans=8):
+    def _s_presize(self, max_scans=8):
         cur = self.st['cur']
-        if skip:
-            return 'realize'
         # the start of the presize, for the multi-start review (vco_studio/multistart.py)
         cur['start_params'] = copy.deepcopy(cur['prj']['parameters'])
         try:
@@ -895,7 +1028,7 @@ class CellFlow:
                     stop = self._supply_plan()
                     if stop is not None:
                         return self._stop_infeasible(stop)
-                return 'realize'
+                return 'sized'
             if P.enabled(self.st['cell'], self.st['opts']['gain']):
                 # the acceptance is the H1 PVT loop gain: the minimum power is estimated for it
                 steps, prec = P.presize_steps(self.ex, cur['prj'], self.st['cell'], steps, self.st.get('vdd_up') or [])
@@ -911,22 +1044,23 @@ class CellFlow:
                 stop = self._supply_plan()
                 if stop is not None:
                     return self._stop_infeasible(stop)
-        return 'realize'
+        return 'sized'
 
     def _plan_applies(self):
-        """The supply plan will model every design level: VDD free with binding levels, gain model on, a self-biased core
-        with an oscillating-power model and the gain flow on (the preconditions of _supply_plan)."""
+        """The supply plan will model every design level: VDD free with binding levels, gain model on, a bias strategy
+        that can plan the supply (self-biased core with an oscillating-power model) and the gain flow on (the
+        preconditions of _supply_plan)."""
         from . import gainmodel as G
         st, cell, cur = self.st, self.st['cell'], self.st['cur']
         if cell.get('gain_unified', True) is False or not st['opts']['gain'] or not G.vdd_free(cell):
             return False
-        if not cell.get('vdd_levels') or cur['kn'].kind == 'vdc' or not A._osc_model(cur['prj'])[0]:
+        if not cell.get('vdd_levels') or not A._bias(cur['kn']).supply_plan(cur['prj']):
             return False
         return True
 
     def _supply_plan(self):
-        """Supply plan of the template candidate: for a self-biased core with an
-        oscillating-power model, the unified gain model predicts per supply level (VDD a design variable: the binding's
+        """Supply plan of the template candidate: where the bias strategy can plan the supply (a self-biased core with
+        an oscillating-power model), the unified gain model predicts per supply level (VDD a design variable: the binding's
         levels; VDD fixed: the spec supply only) the minimum power for the acceptance gain with the TR held. Fixed or free,
         a trusted prediction far below the acceptance stops the cell (early gain stop); free, the cheapest level becomes the
         candidate's supply (core total width with m from the plan, presize re-run there) and the others, in plan order,
@@ -937,7 +1071,7 @@ class CellFlow:
         if cell.get('gain_unified', True) is False:
             return None
         steps = cur['out'].get('presize')
-        if not st['opts']['gain'] or not isinstance(steps, list) or cur['kn'].kind == 'vdc' or not A._osc_model(cur['prj'])[0]:
+        if not st['opts']['gain'] or not isinstance(steps, list) or not A._bias(cur['kn']).supply_plan(cur['prj']):
             return None
         if not A._presize_state(steps):
             return None
@@ -981,7 +1115,7 @@ class CellFlow:
         for prj in (cur['prj'], cur['prj0']):
             prj['parameters'].update(choice)
         cur['over'] = dict(cur['over'], **choice)
-        cur['kn'] = A.PowerKnob(cell, cur['prj'])
+        cur['kn'] = X.of('bias', st['rec']).knob(cell, cur['prj'])
         from . import flowopts as O
         if O.on(cell, 'checks_first'):
             # the multi-start review restarts the presize from the start of the presize it reviews. That is this one, at
@@ -1006,16 +1140,16 @@ class CellFlow:
         record['evaluation'] = None
         cur['out']['infeasible'] = info
         if quiet:
-            return END
+            return 'infeasible'
         if info.get('kind') == 'gain':
             self.ex.log('presize: INFEASIBLE, predicted %s gain at the power target at most %.3g (best supply %s V) x %g < %g; the '
                         'cell stops (cell.infeasible_gain_ratio overrides)' % (info['point'], info['g_best_pred'], info['vdd_best'],
                                                                               info['threshold'], info['gain_required']))
-            return END
+            return 'infeasible'
         self.ex.log('presize: INFEASIBLE, predicted minimum %.3g mW for the acceptance gain (best supply %s V) = %.2f x the cap '
                     '%.3g mW >= %g x; the cell stops (cell.infeasible_power_ratio overrides)'
                     % (info['p_min_accept_mw'], info['vdd_best'], info['ratio'], info['p_cap_mw'], info['threshold']))
-        return END
+        return 'infeasible'
 
     def _inner(self, body):
         """The candidate budget stop of the base design (realize .. gain): a stop below the cell's total cap ends this
@@ -1066,11 +1200,16 @@ class CellFlow:
         cur['shape'] = A._shape_begin(cur['prj'], sp, cur['tag'], 1.0 if p_frac is None else float(p_frac))
         return self._phase('realize')
 
-    def _s_equalize(self, skip=False):
-        cur = self.st['cur']
-        if skip:
-            cur['shape']['done'].append('equalize')
-            return 'codes'
+    def _skip_ok_equalize(self):
+        if not (self.st.get('cur') or {}).get('shape'):
+            return 'the base design is not at its equalize phase'
+        return None
+
+    def _skip_equalize(self, why):
+        self.st['cur']['shape']['done'].append('equalize')
+        return 'skipped'
+
+    def _s_equalize(self):
         return self._phase('equalize')
 
     def _s_codes(self, tr_shrink=None):
@@ -1092,7 +1231,7 @@ class CellFlow:
             return self._after_shape({'status': 'failed', 'reason': 'design invalid: ' + str(exc)[:200], 'rows': []}, cur['prj'], {})
         if sh['result'] is not None:
             return self._after_shape(*sh['result'])
-        return A.SHAPE_PHASES[A.SHAPE_PHASES.index(phase) + 1]
+        return 'phase'                     # the next phase of the shape (flow table: realize -> equalize -> codes)
 
     def _phase_boundary(self, phase, sh):
         """Hook of the composite realize: each finished phase closes its step record and saves a resumable state."""
@@ -1121,8 +1260,8 @@ class CellFlow:
         if self._checks_first():
             # flow option checks_first: gain and pvt first; multistart and twof only for a candidate that passes them
             cur['order'], cur['review'] = 'checks_first', None
-            return 'gain'
-        return 'multistart' if self._multistart_due() else 'twof'
+            return 'evaluated'
+        return 'evaluated_review' if self._multistart_due() else 'evaluated_2f'
 
     def _checks_first(self):
         """Flow option checks_first applies: on for the cell, the loop gain is measured, a base candidate is open."""
@@ -1144,7 +1283,7 @@ class CellFlow:
         e = cur['e']
         if cur.get('review') is None and self._cand_passes(e):
             cur['review'] = 'open'
-            return 'multistart' if self._multistart_due() else 'twof'
+            return 'review' if self._multistart_due() else 'review_2f'
         if cur.get('review') is None:
             why = 'checks_first: the candidate does not pass gain / PVT (%s)' % (
                 (e or {}).get('status') if (e or {}).get('status') == 'failed' else
@@ -1225,16 +1364,17 @@ class CellFlow:
         return (self.st.get('stage') == 'candidate' and M.enabled(self.st['cell'])
                 and bool(M.scanned((cur.get('out') or {}).get('presize') if isinstance((cur.get('out') or {}).get('presize'), list) else None)))
 
-    def _s_multistart(self, skip=False, restarts=None, max_alternatives=None):
+    def _skip_multistart(self, why):
+        self.st['cur']['out']['multistart'] = {'skipped': why}
+        return 'skipped'
+
+    def _s_multistart(self, restarts=None, max_alternatives=None):
         """Multi-start review (docs/METHODS.md, vco_studio/multistart.py): the presize's best scanned state and presize
         restarts from the moved start; distinct end states get the base design and the loop gain; the best by the
         ranking continues."""
         from . import multistart as M
         st, ex, cur = self.st, self.ex, self.st['cur']
         first = cur.get('order') == 'checks_first'
-        if skip:
-            cur['out']['multistart'] = {'skipped': 'skipped by the managing agent'}
-            return 'twof'
         cell = dict(st['cell'])
         if restarts is not None:
             cell['multistart_restarts'] = int(restarts)
@@ -1261,15 +1401,17 @@ class CellFlow:
                 keep.update(best=e, project=copy.deepcopy(prj), codes=copy.deepcopy(cds), partial=True)
                 write_json(self.workdir / 'checkpoint.json', keep)
             ex.log('multistart: adopted %s' % info['chosen'])
-        return 'twof'
+        return 'reviewed'
 
-    def _s_twof(self, skip=False):
+    def _skip_twof(self, why):
+        st, cur = self.st, self.st['cur']
+        cur['out']['two_f'] = {'step': st['step2f'], 'complete': False, 'skipped': why}
+        return self._close_base() if cur.get('order') == 'checks_first' else 'skipped'
+
+    def _s_twof(self):
         st, ex, cur = self.st, self.ex, self.st['cur']
         first = cur.get('order') == 'checks_first'
-        if skip:
-            cur['out']['two_f'] = {'step': st['step2f'], 'complete': False, 'skipped': 'skipped by the managing agent'}
-            return self._close_base() if first else 'gain'
-        # flow option redesign_warm: the aux codes of the candidate's earlier PVT TR round start the per-code search
+        # flow option redesign_warm: what the 2f strategy kept of the candidate's earlier PVT TR round starts the search
         prev_aux = (cur.get('warm') or {}).get('prev_aux')
         kw = {'prev_aux': prev_aux} if prev_aux else {}
         e, prj, cds, info2f = A._design_2f(ex, cur['prj'], st['cell'], cur['kn'], cur['e'], cur['cds'], st['rec'], cur['tag'],
@@ -1285,14 +1427,19 @@ class CellFlow:
                 info2f['complete'] = False
                 e, prj, cds = cur['e'], cur['prj'], cur['cds']
         cur['out']['two_f'] = info2f
-        if info2f.get('aux'):
-            cur['out']['aux'] = dict(info2f['aux'], variant=cur['tag'])
+        search = X.harmonic(st['rec']).search_record(info2f)
+        if search:
+            cur['out']['aux'] = dict(search, variant=cur['tag'])
         cur['two_f_changed'] = e is not cur['e']          # for the step verdict (the design the candidate continues with)
         cur['e'], cur['prj'], cur['cds'] = e, prj, cds
         if first:
             cur['review'] = 'done'
             return self._close_base()
-        return 'gain'
+        return 'designed'
+
+    def _r_gain(self, frame):
+        """The pvt step it called returned: the candidate goes on to its review (checks first) or its base design ends."""
+        return self._review_next() if frame.get('resume') == 'review' else self._post_base()
 
     def _s_gain(self):
         st, ex, cell = self.st, self.ex, self.st['cell']
@@ -1309,14 +1456,12 @@ class CellFlow:
             # before the multi-start review and the 2f step: the candidate's budget stays open for them (_close_base)
             e['variant'] = 'base'
             if P.enabled(cell, st['opts']['gain']) and e['status'] != 'failed':
-                st['pvt_return'] = 'review'
-                return 'pvt'
+                return 'points', {'resume': 'review'}
             return self._review_next()
         ex.budget = st['opts']['budget']
         e['variant'] = 'base'
         if P.enabled(cell, st['opts']['gain']) and e['status'] != 'failed':
-            st['pvt_return'] = 'post_base'
-            return 'pvt'
+            return 'points', {'resume': 'post_base'}
         return self._post_base()
 
     def _pvt_cap(self, e):
@@ -1356,31 +1501,30 @@ class CellFlow:
         s = (e or {}).get('pvt_stopped')
         return bool(s) and s.get('design_key') == P.design_key(e)
 
-    def _s_pvt(self, skip=False):
+    def _skip_pvt(self, why):
+        st = self.st
+        e = st['cur']['e'] if st['stage'] == 'candidate' else st['post']['best']
+        if e:
+            e['pvt_skipped'] = why
+        return 'skipped'
+
+    def _s_pvt(self):
         """PVT design points H1/H2/H3 of the current design (docs/RULES.md PVT design points, docs/METHODS.md):
         acceptance with the H1 loop gain and the PVT band; the TT gain targets from the H1/TT ratio; a band short by the
         PVT shrink raises the TT TR target and redesigns the candidate from the bank step (bounded rounds)."""
         from . import pvtdesign as P
         st, ex, cell = self.st, self.ex, self.st['cell']
         cand = st['stage'] == 'candidate'
-        ret = st.pop('pvt_return', None) or ('post_base' if cand else 'explore')
-
-        def back():
-            if ret == 'review':
-                return self._review_next()
-            return self._post_base() if ret == 'post_base' else ret
+        # who called (return stack): the step ends with 'return' and the caller resumes (_r_gain, _r_recover)
+        ret = self._frame('pvt').get('resume')
         if cand:
             cur = st['cur']
             e, prj, cds, tag = cur['e'], cur['prj'], cur['cds'], cur['tag']
         else:
             post = st['post']
             e, prj, cds, tag = post['best'], post['best_project'], post['codes'], 'final'
-        if skip:
-            if e:
-                e['pvt_skipped'] = 'skipped by the managing agent'
-            return back()
         if not e or e.get('status') == 'failed' or not P.enabled(cell, st['opts']['gain']) or P.valid(e) or self._pvt_stopped(e):
-            return back()
+            return 'return'
         rnd = int(cur.get('pvt_round', 0)) if cand else None
         used0 = ex.used
         try:
@@ -1391,7 +1535,7 @@ class CellFlow:
             # a candidate budget stop of the PVT points keeps the step's return target (after a gain
             # recovery: alternatives); before, _inner sent it to _post_base -> recover -> pvt -> ... without end
             self._pvt_budget_stop(e, tag, exc)
-            return back()
+            return 'return'
         if ret == 'review':
             # checks_first: the points come before the multi-start review and the 2f step, whose HB budget they do not eat
             ex.budget += max(0, ex.used - used0)
@@ -1485,24 +1629,24 @@ class CellFlow:
                     # flow option redesign_warm: the round starts from the current design (its L, bank, core and bias
                     # are near the answer: the tank scan re-solves the bank and L for the raised TR target), not from
                     # the candidate's starting project; the bank pre-tune is searched on the starting bank (measurements
-                    # reused, _s_bank); the aux codes found so far start the 2f search (_s_twof)
+                    # reused, _s_bank); what the 2f strategy found so far starts its next search (_s_twof)
                     start = copy.deepcopy(prj)
                     start.pop('bias_table', None)
                     nc = self._new_cur(cur['i'], cur['over'], '%s-pvt%d' % (base, rnd + 1), False, start, rnd + 1)
                     nc['prj0'] = copy.deepcopy(cur['prj0'])
                     warm0 = cur.get('warm') or {}
                     nc['warm'] = {'from': cur['tag'], 'bank_prj': copy.deepcopy(warm0.get('bank_prj') or cur['prj0']),
-                                  'prev_aux': copy.deepcopy(e.get('aux_map') or warm0.get('prev_aux'))}
+                                  'prev_aux': copy.deepcopy(X.harmonic(st['rec']).warm_start(e) or warm0.get('prev_aux'))}
                     row['warm_start'] = cur['tag']
                 else:
                     nc = self._new_cur(cur['i'], cur['over'], '%s-pvt%d' % (base, rnd + 1), False, copy.deepcopy(cur['prj0']), rnd + 1)
                 nc['base_tag'] = base
                 st['cur'] = nc
-                return 'bank' if st['opts']['presize'] else 'realize'
+                return 'redesign' if st['opts']['presize'] else 'redesign_unsized'
         if e['status'] != 'failed' and keep.get('best') is not None and (keep.get('partial') or A._better(e, keep['best'])):
             keep.update(best=e, project=copy.deepcopy(prj), codes=copy.deepcopy(cds))
             write_json(self.workdir / 'checkpoint.json', keep)
-        return back()
+        return 'return'
 
     def _pvt_tr_stop(self, stop, row):
         """The TT TR target of the current candidate is unreachable (pvtdesign.tr_unreachable): no further raise in this
@@ -1588,7 +1732,7 @@ class CellFlow:
         if cur.get('recover_runs'):
             # the gain recovery of this candidate ran already (a later budget stop must not start it
             # again, nor drop its record): the candidate is booked
-            return 'alternatives'
+            return 'base_done'
         back = self._prior_fallback()
         if back:
             return back
@@ -1600,8 +1744,8 @@ class CellFlow:
             st['multi'] = True          # the template is recovered here like any candidate, then the supplies follow
         if st['multi'] and st['opts']['gain'] and (e['status'] != 'pass' or (A._valid_loop(e.get('gain')) or 0) < float(cell.get('gain_target', GAIN_TARGET)) - 1e-9):
             # like every structure: a design below the gain target 4 is pushed towards it (kept only if it ranks better)
-            return 'recover'
-        return 'alternatives'
+            return 'base_short'
+        return 'base_done'
 
     def _prior_fallback(self):
         """Flow option pvt_prior, the fallback of a prior that asks too much: the first round of a candidate at the prior TT
@@ -1633,14 +1777,19 @@ class CellFlow:
         nc = self._new_cur(cur['i'], cur['over'], '%s-tr0' % base, False, copy.deepcopy(cur['prj0']), 0)
         nc['base_tag'] = base
         st['cur'] = nc
-        return 'bank' if st['opts']['presize'] else 'realize'
+        return 'redo' if st['opts']['presize'] else 'redo_unsized'
 
-    def _s_recover(self, skip=False):
+    def _skip_recover(self, why):
+        return 'skipped' if self.st['stage'] == 'candidate' else 'final_skipped'
+
+    def _r_recover(self, frame):
+        """The pvt step it called returned: the recovered candidate is booked / the recovered chosen design is explored."""
+        return 'final' if frame.get('resume') == 'final' else 'recovered'
+
+    def _s_recover(self):
         st, ex, cell = self.st, self.ex, self.st['cell']
         if st['stage'] == 'candidate':
             cur = st['cur']
-            if skip:
-                return 'alternatives'
             cur['recover_runs'] = int(cur.get('recover_runs') or 0) + 1
             e, prj, cds, rinfo = A._gain_recover(ex, cur['prj'], cell, cur['e'], cur['cds'], st['rec'])
             cur['out']['recovery'] = rinfo
@@ -1651,12 +1800,9 @@ class CellFlow:
             if stop is not None:
                 return self._stop_measured(stop)
             if self._pvt_due(e):
-                st['pvt_return'] = 'alternatives'
-                return 'pvt'
-            return 'alternatives'
+                return 'points', {'resume': 'candidate'}
+            return 'recovered'
         post, record, keep = st['post'], st['record'], st['keep']
-        if skip:
-            return 'explore'
         # also entered when a code does not oscillate (no-start): repairing the gain is what that design needs
         best, best_project, codes, recovery = A._gain_recover(ex, post['best_project'], cell, post['best'], post['codes'], st['rec'])
         record['gain_recovery'] = recovery
@@ -1664,17 +1810,17 @@ class CellFlow:
             record['two_f_base'] = record.get('two_f')
             rtf = recovery['two_f'] or {}
             record['two_f'] = dict(rtf, complete=rtf.get('complete', not any(rtf.get(k) for k in ('skipped', 'error', 'budget_limited', 'rejected', 'gain_remeasure'))))
-            if rtf.get('aux'):
-                st['aux_info'].append(dict(rtf['aux'], variant=best.get('variant')))
+            search = X.harmonic(st['rec']).search_record(rtf)
+            if search:
+                st['aux_info'].append(dict(search, variant=best.get('variant')))
         if best['status'] != 'failed':
             keep.update(best=best, project=best_project, codes=codes)
             write_json(self.workdir / 'checkpoint.json', keep)
         A._swing(best, post['ctype'], post['vdd'])
         post.update(best=best, best_project=best_project, codes=codes)
         if self._pvt_due(best):
-            st['pvt_return'] = 'explore'
-            return 'pvt'
-        return 'explore'
+            return 'points', {'resume': 'final'}
+        return 'final'
 
     def _measured_stop(self, e, rinfo):
         """Measured gain stop (docs/RULES.md Stopping rule): after a gain recovery of a base candidate
@@ -1812,7 +1958,7 @@ class CellFlow:
             st['aux_info'].append(out['aux'])
         if out['budget_stopped']:
             record['base_budget_stopped'] = out['budget_stopped']
-        knob = A.PowerKnob(cell, project)
+        knob = X.of('bias', st['rec']).knob(cell, project)
         split = 0.0 if st['opts']['presize'] else 0.5
         ev['variant'] = 'base'
         best, best_project = ev, copy.deepcopy(project)
@@ -1830,16 +1976,19 @@ class CellFlow:
             if 'gain' not in best:            # measured already when the 2f step compared designs
                 best['gain'] = A._gain_min(ex, codes, 'base')
             A._gain_check(best, cell)
-        return 'recover' if gain and not recovered else 'explore'
+        return 'chosen_short' if gain and not recovered else 'chosen'
 
-    def _s_explore(self, variants=None, skip=False):
+    def _skip_explore(self, why):
+        """No variants: the chosen design becomes the cell result (the step still writes the cell record)."""
+        self._s_explore(variants=[])
+        return 'skipped'
+
+    def _s_explore(self, variants=None):
         st, ex, cell, keep, record = self.st, self.ex, self.st['cell'], self.st['keep'], self.st['record']
         post, rec, gain, aux_info = st['post'], st['rec'], st['opts']['gain'], st['aux_info']
         best, best_project, knob, split = post['best'], post['best_project'], post['knob'], post['split']
         ctype, vdd = post['ctype'], post['vdd']
-        if skip:
-            variants = []
-        elif variants is not None:
+        if variants is not None:
             variants = [tuple(v) for v in variants]
         else:
             variants = A._gain_variants(knob, best.get('gain'), best.get('swing')) if best['status'] != 'failed' else []
@@ -1847,7 +1996,12 @@ class CellFlow:
                                        'swing': best.get('swing'), 'p_max_mw': best.get('p_max_mw')}]
         base_project = copy.deepcopy(best_project)
         best_eval_base = best
-        base_eval_aux_map = best.get('aux_map')
+        prev_2f = X.harmonic(rec).warm_start(best)
+        from . import flowopts as O
+        # flow options of the variants (T6 2026-12-24): a variant with its own power target keeps it through its 2f
+        # step; a variant of a design whose 2f strategy reports it aligned may keep what it inherits
+        keep_power = O.on(cell, 'variant_power_keep')
+        inherits_2f = O.on(cell, 'variant_2f_quick') and bool(X.harmonic(rec).aligned(record.get('two_f') or {}))
         for variant_name, kind, factor in variants:
             if best['status'] == 'failed' or ex.budget - ex.used < 9:
                 break
@@ -1871,6 +2025,11 @@ class CellFlow:
                 p_base = best_eval_base.get('p_center_mw') or best_eval_base.get('p_max_mw') or cell['p_cap_mw']
                 p_frac = factor * p_base / cell['p_cap_mw']
             knob.points = []
+            kw2f = {}
+            if keep_power and p_frac != 1.0:
+                kw2f['p_frac'] = p_frac          # the variant's own power target holds through its 2f step
+            if inherits_2f:
+                kw2f['inherited'] = True
             try:
                 ev2, p2, codes2 = A._shape(ex, trial, cell, knob, split_v, variant_name, p_frac=p_frac, tr_shrink=(kind != 'L'))
             except A.DesignInvalid as exc:
@@ -1879,9 +2038,10 @@ class CellFlow:
             info2f = None
             if ev2['status'] != 'failed':
                 # every candidate runs its structure's 2f step (L, core or power change the 2f network relation)
-                ev2, p2, codes2, info2f = A._design_2f(ex, p2, cell, knob, ev2, codes2, rec, variant_name, prev_aux=base_eval_aux_map, gain=gain)
-                if info2f.get('aux'):
-                    aux_info.append(dict(info2f['aux'], variant=variant_name))
+                ev2, p2, codes2, info2f = A._design_2f(ex, p2, cell, knob, ev2, codes2, rec, variant_name, prev_aux=prev_2f, gain=gain, **kw2f)
+                search = X.harmonic(rec).search_record(info2f)
+                if search:
+                    aux_info.append(dict(search, variant=variant_name))
             ev2['variant'] = variant_name
             A._swing(ev2, ctype, vdd)
             if gain and ev2['status'] != 'failed':
@@ -1896,6 +2056,9 @@ class CellFlow:
             tried.append({'variant': variant_name, 'kind': kind, 'factor': factor, 'status': ev2['status'], 'two_f': info2f if ev2['status'] != 'failed' else None,
                           'fom_1m_worst': ev2.get('fom_1m_worst'), 'gain': ev2.get('gain'), 'swing': ev2.get('swing'),
                           'p_max_mw': ev2.get('p_max_mw')})
+            if keep_power and kind == 'power':
+                # what the variant is: its power target and what it ended at
+                tried[-1].update(p_target_mw=round(p_frac * cell['p_cap_mw'], 6), p_center_mw=ev2.get('p_center_mw'))
             if _pvt_brief(ev2):
                 tried[-1]['pvt'] = _pvt_brief(ev2)
             ok, why = A._better_decide(ev2, best)
@@ -1921,7 +2084,7 @@ class CellFlow:
             from . import tailres
             record['design']['tail_r'] = best_project['tail_r']
             record['tail_r'] = tailres.summary(best_project)
-        return None
+        return 'finished'
 
     # ---------------------------------------------------------------- task steps (spec, select, cell setup, learn)
     def _task_spec(self):
@@ -1939,7 +2102,7 @@ class CellFlow:
         task['spec'] = spec
         task['spec_warnings'] = warnings
         task['spec_judgement'] = spec_judgement(spec, task.get('family'), task.get('variant'))
-        return 'select'
+        return task['spec_judgement'].get('verdict') or 'checked'
 
     def _s_select(self, family=None, variant=None):
         """Structure: the given family/variant, else the top of the lookup ranking (select.rank)."""
@@ -1961,7 +2124,22 @@ class CellFlow:
             family, variant, how = usable[0]['family'], usable[0]['variant'], 'top of the lookup ranking'
         v = get_variant(family, variant)
         task['chosen'] = {'family': family, 'variant': v['id'], 'how': how}
-        return 'pdk' if self._chain() == 'full' else 'seed'
+        return 'given' if how == 'given' else 'ranked'
+
+    def _skip_ok_select(self):
+        if not (self.st.get('task') or {}).get('family'):
+            return 'the task gives no structure (launch run --family F [--variant V])'
+        return None
+
+    def _skip_select(self, why):
+        """The structure given with the task, without the lookup ranking."""
+        from .catalog import get_variant
+        task = self.st['task']
+        if not task.get('spec'):
+            task['spec'], task['spec_warnings'] = self._task_spec()
+        v = get_variant(task['family'], task.get('variant'))
+        task['chosen'] = {'family': task['family'], 'variant': v['id'], 'how': 'given (select skipped)'}
+        return 'skipped'
 
     def _chain(self):
         return (self.st.get('task') or {}).get('chain') or 'design'
@@ -1971,6 +2149,11 @@ class CellFlow:
         """PDK binding of the chosen structure: model files with hashes, roles, limits, bank switch, supplies, native."""
         from . import chain
         return chain.pdk(self)
+
+    def _skip_pdk(self, why):
+        from . import chain
+        chain._set(self, 'pdk', 'skipped', {'note': why}, ['SKIPPED'])
+        return 'skipped'
 
     def _s_regress(self, codes=None, evidence=None, timeout_s=300):
         from . import chain
@@ -1988,26 +2171,48 @@ class CellFlow:
         from . import chain
         return chain.freeze(self, partial=partial)
 
-    def _s_schematic(self, skip=False, timeout_s=1800):
+    def _s_schematic(self, timeout_s=1800):
         from . import chain
-        return chain.schematic(self, skip=skip, timeout_s=timeout_s)
+        return chain.schematic(self, timeout_s=timeout_s)
 
-    def _s_tb(self, skip=False, tb_level='auto', codes='ends', offsets=None):
+    def _s_tb(self, tb_level='auto', codes='ends', offsets=None):
         from . import chain
-        return chain.tb(self, skip=skip, tb_level=tb_level, codes=codes, offsets=offsets)
+        return chain.tb(self, tb_level=tb_level, codes=codes, offsets=offsets)
 
-    def _s_maestro(self, skip=False, tol_f_rel=0.005, tol_p_rel=0.05, tol_pn_db=1.0, model_check_codes='ends'):
+    def _s_maestro(self, tol_f_rel=0.005, tol_p_rel=0.05, tol_pn_db=1.0, model_check_codes='ends'):
         from . import chain
-        return chain.maestro(self, skip=skip, tol_f_rel=tol_f_rel, tol_p_rel=tol_p_rel, tol_pn_db=tol_pn_db,
+        return chain.maestro(self, tol_f_rel=tol_f_rel, tol_p_rel=tol_p_rel, tol_pn_db=tol_pn_db,
                              model_check_codes=model_check_codes)
+
+    def _skip_chain(self, name):
+        """A delivery step skipped: its chain function books the skip (the delivery lists the item as missing)."""
+        from . import chain
+        getattr(chain, name)(self, skip=True)
+        return 'skipped'
+
+    def _skip_schematic(self, why):
+        return self._skip_chain('schematic')
+
+    def _skip_tb(self, why):
+        return self._skip_chain('tb')
+
+    def _skip_maestro(self, why):
+        return self._skip_chain('maestro')
+
+    def _skip_verify(self, why):
+        return self._skip_chain('verify')
+
+    def _skip_learn(self, why):
+        self.st['task']['learn'] = {'skipped': why}
+        return 'skipped'
 
     def _s_deliver(self, isf=False, ui=False):
         from . import chain
         return chain.deliver(self, isf=isf, ui=ui)
 
-    def _s_verify(self, stage='pvt', codes='representative', gain='h1', timeout_s=300, max_runs=1000, skip=False):
+    def _s_verify(self, stage='pvt', codes='representative', gain='h1', timeout_s=300, max_runs=1000):
         from . import chain
-        return chain.verify(self, stage=stage, codes=codes, gain=gain, timeout_s=timeout_s, max_runs=max_runs, skip=skip)
+        return chain.verify(self, stage=stage, codes=codes, gain=gain, timeout_s=timeout_s, max_runs=max_runs)
 
     def _s_tool(self, tool=None, argv=None, timeout_s=7200):
         from . import chain
@@ -2083,9 +2288,10 @@ class CellFlow:
         if not (task.get('no_seed') if no_seed is None else no_seed):
             from .select import table_results
             seed = A._warm_seed(table_results(), cell)
+        X.activate(cell['family'], cell['variant'], st.get('use'))                        # this run's strategy overrides
         part, ex, log = _setup(cell, self.workdir, task.get('budget', 64), seed, None, task.get('timeout_s', 300), None,
                                True, True, task.get('solver_budget', DEFAULT_TOTAL))
-        keep = {k: st[k] for k in ('task', 'after_cell', 'mode', 'n', 'history', 'last_failure') if k in st}
+        keep = {k: st[k] for k in ('task', 'mode', 'n', 'history', 'last_failure', 'return_stack', 'skip', 'use') if k in st}
         st.clear()
         st.update(part)
         st.update(keep)
@@ -2108,7 +2314,246 @@ class CellFlow:
         on_disk = (self.workdir / 'autosize.json').is_file()       # the cell record (found through cell_dir)
         task['learn'] = learn(task['dir'], autosize_record=None if on_disk else self.result, cell_dir=str(self.workdir),
                               lesson=lesson, apply=bool(apply))
-        return None
+        return 'applied' if task['learn'].get('applied') else 'planned'
+
+    # ---------------------------------------------------------------- step judgements (verdict, diagnosis, output)
+    # One per step, called by outcome() when the step record is closed. The words and codes are the step's row of the
+    # flow table (flowtable.py `verdicts`, `diagnosis`).
+    def _o_spec(self):
+        task = self.st.get('task') or {}
+        j = task.get('spec_judgement') or {}
+        diag = ['SPEC_' + str(i.get('name')).upper() + '_' + str(i.get('verdict')).upper() for i in j.get('items') or []
+                if i.get('verdict') not in ('ok', None)]
+        return j.get('verdict'), diag, {'spec_judgement': j, 'spec_warnings': task.get('spec_warnings')}
+
+    def _o_select(self):
+        task = self.st.get('task') or {}
+        return 'ranked' if task.get('ranking') else 'given', [], {'chosen': task.get('chosen'), 'ranking': task.get('ranking')}
+
+    def _o_chain(self, name):
+        """A step of the chain module (vco_studio/chain.py: pdk, the delivery steps, tool): what it booked."""
+        c = ((self.st.get('task') or {}).get('chain_state') or {}).get(name) or {}
+        more = {}
+        if c.get('solver_processes') is not None:
+            more['solver_processes'] = c['solver_processes']     # flow children: counted from their solver receipts
+        return c.get('verdict'), list(c.get('diagnosis') or []), c.get('output') or {}, more
+
+    def _o_learn(self):
+        lr = (self.st.get('task') or {}).get('learn') or {}
+        return ('skipped' if lr.get('skipped') else 'applied' if lr.get('applied') else 'planned', [],
+                {k: lr.get(k) for k in ('digest', 'plan', 'applied', 'results', 'lessons_pending')})
+
+    def _o_seed(self):
+        st, record = self.st, self.st.get('record') or {}
+        out = {'q': record.get('q'), 'legalized': record.get('legalized'), 'seed': record.get('seed'), 'seed_rejected': record.get('seed_rejected'),
+               'power_knob': record.get('power_knob'), 'recipe': record.get('recipe'), 'candidates': st.get('variants_in'), 'start': _params(st.get('project'))}
+        return 'legal', ['SEED_REJECTED'] if record.get('seed_rejected') else [], out
+
+    def _o_bank(self):
+        cur = self.st.get('cur') or {}
+        diag = []
+        b = (cur.get('out') or {}).get('bank_pretune')
+        if not b:
+            verdict = 'skipped'
+        else:
+            m = b.get('meets') or {}
+            verdict = 'meets' if m and all(m.values()) else ('error' if b.get('error') else 'short')
+            diag += ['BANK_C_RATIO_SHORT'] if m and not m.get('c_ratio') else []
+            diag += ['BANK_Q_NOT_FLAT'] if m and not m.get('q_flat') else []
+        return verdict, diag, {'bank_pretune': b, 'parameters': _params(cur.get('prj'))}
+
+    def _o_presize(self):
+        st, cur, record = self.st, self.st.get('cur') or {}, self.st.get('record') or {}
+        diag = []
+        steps = (cur.get('out') or {}).get('presize')
+        last = A._presize_state(steps) if isinstance(steps, list) else None
+        stopped = [x['stopped'] for x in steps or [] if isinstance(steps, list) and 'stopped' in x]
+        if not isinstance(steps, list):
+            verdict = 'error' if steps else 'skipped'
+        elif last is None:
+            verdict = 'no_scan'
+            diag.append('SCAN_FAILED')
+        else:
+            verdict = 'margin_ok' if (last.get('margin_governing') or 0) >= 2.0 else 'margin_low'
+            if (last.get('margin_governing') or 0) < 2.0:
+                diag.append('MARGIN_LOW')
+            if last.get('tr_pct') is not None and last['tr_pct'] < 100 * st['cell'].get('tr_min', 0.3):
+                diag.append('TR_SHORT')
+        out = {'scan_state': last, 'stopped': stopped, 'parameters': _params(cur.get('prj'))}
+        sp = A._startup_summary(steps)
+        if sp and sp.get('conflict'):
+            diag.append('POWER_STARTUP_CONFLICT')
+            out['startup_power'] = {k: sp.get(k) for k in ('regime', 'vdd', 'p_min_start_mw', 'p_min_accept_mw', 'p_cap_mw',
+                                                           'rp_needed_ohm', 'vdd_estimates', 'vdd_best')}
+        if (cur.get('out') or {}).get('infeasible'):
+            verdict = 'infeasible'
+            diag.append('INFEASIBLE_POWER')
+            out['infeasible'] = cur['out']['infeasible']
+            if record.get('diagnosis'):
+                out['diagnosis'] = record['diagnosis']
+        return verdict, diag, out
+
+    def _o_shape(self, name):
+        """The three phases of a base design (realize, equalize, codes): the phase's own verdict, then what the
+        evaluation says once there is one."""
+        cur = self.st.get('cur') or {}
+        e = cur.get('e')
+        out, diag, verdict = {}, [], None
+        sh = cur.get('shape') or {}
+        if name == 'realize':
+            mid = sh.get('mid') if sh else None
+            if e is not None and not sh.get('done'):
+                verdict = e.get('status')          # composite run without phase records (mocked shape)
+            elif mid is None:
+                verdict = 'failed'
+            else:
+                verdict = 'oscillating' if A._ok(mid) else ('no_start' if mid.get('failure_class') in A.NO_START else 'failed')
+                out['mid'] = {'f_hz': ((mid.get('metrics') or {}).get('frequency_hz')), 'p_mw': ((mid.get('metrics') or {}).get('power_mw')),
+                              'failure_class': mid.get('failure_class'), 'error': (mid.get('error') or '')[:160] or None}
+            if verdict == 'no_start':
+                diag.append('NO_START')
+        elif name == 'equalize':
+            eq = sh.get('eq')
+            verdict = 'table' if eq and eq.get('points') else ('skipped' if eq else 'none')
+            out['equalize'] = eq
+        else:
+            verdict = (e or {}).get('status')
+        if e is not None:
+            out['evaluation'] = _ev_brief(e)
+            out['results'] = _result_paths(cur.get('cds'))
+            verdict = verdict if name != 'codes' else e.get('status')
+            if e.get('status') == 'failed' and A._no_start(e):
+                diag.append('NO_START')
+            for k, v in (e.get('checks') or {}).items():
+                if not v:
+                    diag.append(T.CHECK_CODES.get(k, k.upper()))
+            if e.get('budget_stopped'):
+                diag.append('BUDGET_STOPPED')
+        out['parameters'] = _params(sh.get('project') or cur.get('prj'))
+        return verdict, diag, out
+
+    def _o_realize(self):
+        return self._o_shape('realize')
+
+    def _o_equalize(self):
+        return self._o_shape('equalize')
+
+    def _o_codes(self):
+        return self._o_shape('codes')
+
+    def _o_multistart(self):
+        cur = self.st.get('cur') or {}
+        diag = []
+        ms = (cur.get('out') or {}).get('multistart') or {}
+        if ms.get('skipped'):
+            verdict = 'skipped'
+        elif ms.get('agree'):
+            verdict = 'agree'
+        else:
+            verdict = 'main_kept' if ms.get('chosen') == 'main' else 'alternative_adopted'
+            diag.append('PATH_DEPENDENT')
+        if ms.get('budget_stopped'):
+            diag.append('BUDGET_STOPPED')
+        out = {'multistart': {k: ms.get(k) for k in ('chosen', 'agree', 'starts', 'evaluated', 'main_evaluation', 'dropped', 'solver_runs', 'solver_processes')},
+               'evaluation': _ev_brief(cur.get('e'))}
+        return verdict, diag, out
+
+    def _o_twof(self):
+        st, cur = self.st, self.st.get('cur') or {}
+        tf = (cur.get('out') or {}).get('two_f') or {}
+        changed = cur.get('two_f_changed')
+        s2f = _strategy_2f(st, tf)
+        verdict = 'skipped' if tf.get('skipped') else ('not_applicable' if not s2f.applies else
+                                                        ('adopted' if (changed if changed is not None else s2f.adopted(tf)) else 'not_adopted'))
+        # who decided and on which numbers: every adoption decision of the step (autosize._better_decide), the PVT
+        # re-check of a changed design (flow option checks_first) last
+        out = {'two_f': _brief_2f(tf), 'decisions': _decisions_2f(tf, s2f), 'aligned': s2f.aligned(tf), 'evaluation': _ev_brief(cur.get('e'))}
+        return verdict, [], out
+
+    def _o_gain(self):
+        st, cur = self.st, self.st.get('cur') or {}
+        e = cur.get('e')
+        diag = []
+        g = (e or {}).get('gain') or {}
+        v = A._valid_loop(g)
+        verdict = 'unchecked' if v is None else ('pass' if (e.get('checks') or {}).get('gain') else 'short')
+        if verdict != 'pass':
+            diag.append('GAIN_LOW' if v is not None else 'GAIN_UNCHECKED')
+        out = {'gain_min': v, 'per_code': g.get('per_code'), 'evaluation': _ev_brief(e), 'next_recover': st.get('next') == 'recover'}
+        return verdict, diag, out
+
+    def _o_pvt(self):
+        from . import pvtdesign as P
+        st = self.st
+        cur, post = st.get('cur') or {}, st.get('post') or {}
+        diag = []
+        ev = cur.get('e') if st.get('stage') == 'candidate' else post.get('best')
+        rounds = st.get('pvt_rounds') or []
+        last = rounds[-1] if rounds else {}
+        if st.get('stage') == 'candidate' and cur.get('e') is None and last.get('action') == 'tr_raise':
+            verdict = 'redesign'
+            diag += ['PVT_BAND_SHORT', 'PVT_TR_RAISED']
+        elif ev and ev.get('pvt_skipped'):
+            verdict = 'skipped'
+        elif self._pvt_stopped(ev) and not P.valid(ev):
+            verdict = 'budget_stopped'
+            diag.append('PVT_BUDGET_STOPPED')
+        elif not P.valid(ev):
+            verdict = 'unchecked'
+        else:
+            pv = ev['pvt']
+            ok_b, ok_g = (pv.get('band') or {}).get('ok'), pv.get('gain_ok')
+            verdict = 'pass' if ok_b and ok_g else ('band_short' if ok_g else ('gain_short' if ok_b else 'band_gain_short'))
+            if not ok_b:
+                diag.append('PVT_BAND_SHORT')
+            if not ok_g:
+                diag.append('PVT_GAIN_LOW')
+            if last.get('action') in ('tr_at_cap', 'rounds_exhausted', 'edge_missing', 'tr_unreachable'):
+                diag.append('PVT_TR_' + last['action'].upper())
+            if last.get('defect'):
+                diag.append('PVT_ROUND_DEGENERATE')
+        out = {'pvt': (P.brief((ev or {}).get('pvt')) if P.valid(ev) else None), 'round': last,
+               'points': ((ev or {}).get('pvt') or {}).get('points') if P.valid(ev) else None,
+               'targets': {k: st['cell'].get(k) for k in ('tr_min', 'tr_min_spec', 'gain_min', 'gain_target')},
+               'evaluation': _ev_brief(ev), 'next': st.get('next')}
+        return verdict, diag, out
+
+    def _o_recover(self):
+        st = self.st
+        cur, post, record = st.get('cur') or {}, st.get('post') or {}, st.get('record') or {}
+        diag = []
+        r = (cur.get('out') or {}).get('recovery') if st.get('stage') == 'candidate' else record.get('gain_recovery')
+        verdict = 'skipped' if not r or r.get('skipped') else ('adopted' if r.get('adopted') else 'not_adopted')
+        out = {'recovery': {k: r.get(k) for k in ('entry', 'skipped', 'adopted', 'stopped', 'sims_used', 'tr_scan_offset')} if r else None,
+               'attempts': [{k: a.get(k) for k in ('kind', 'factor', 'status', 'gain_min', 'tr_pct', 'reason', 'adopted', 'decision')} for a in (r or {}).get('attempts', [])],
+               'two_f': _brief_2f((r or {}).get('two_f') or {}) or None,
+               'evaluation': _ev_brief(cur.get('e') if st.get('stage') == 'candidate' else post.get('best'))}
+        if (cur.get('out') or {}).get('infeasible') and st.get('stage') == 'candidate':
+            # measured gain stop (gainmodel.measured_stop): the cell ends infeasible with what the acceptance needs
+            verdict = 'infeasible'
+            diag.append('INFEASIBLE_GAIN_MEASURED')
+            out['infeasible'] = cur['out']['infeasible']
+            if record.get('diagnosis'):
+                out['diagnosis'] = record['diagnosis']
+        return verdict, diag, out
+
+    def _o_alternatives(self):
+        st = self.st
+        cur, post, record = st.get('cur') or {}, st.get('post') or {}, st.get('record') or {}
+        verdict = 'chosen' if st.get('stage') == 'final' else 'next_candidate'
+        out = {'candidates': st.get('cand_log'), 'next_candidate': {'tag': cur.get('tag'), 'overrides': cur.get('over')} if st.get('stage') == 'candidate' else None,
+               'chosen': _ev_brief(post.get('best')) if post else None, 'startup_vdd': record.get('startup_vdd')}
+        return verdict, [], out
+
+    def _o_explore(self):
+        record = self.st.get('record') or {}
+        diag = []
+        out = {'variants': [{k: v.get(k) for k in ('variant', 'kind', 'factor', 'status', 'fom_1m_worst', 'reason', 'decision')} for v in record.get('variants') or []],
+               'evaluation': _ev_brief(record.get('evaluation')), 'design': record.get('design')}
+        if record.get('diagnosis'):
+            out['diagnosis'] = record['diagnosis']
+            diag.append('CELL_' + str(record['diagnosis'].get('primary') or 'failed').upper())
+        return record.get('status'), diag, out
 
     # ---------------------------------------------------------------- end of the flow
     def _budget_exhausted(self, exc):
@@ -2198,6 +2643,17 @@ class CellFlow:
         return record
 
 
+def _chain_judgement(name):
+    def judge(self):
+        return self._o_chain(name)
+    judge.__doc__ = 'The judgement of the chain step %s (what vco_studio/chain.py booked for it).' % name
+    return judge
+
+
+for _n in ('pdk',) + DELIVERY_STEPS + EXTRA_STEPS:
+    setattr(CellFlow, '_o_' + _n, _chain_judgement(_n))
+
+
 def _setup(cell, workdir, budget=64, seed=None, log=None, timeout_s=300, lock_command=None, gain=True, presize=True,
            solver_budget=DEFAULT_TOTAL):
     t0 = time.time()
@@ -2239,7 +2695,8 @@ def _setup(cell, workdir, budget=64, seed=None, log=None, timeout_s=300, lock_co
     Path(workdir).mkdir(parents=True, exist_ok=True)
     log = log or _file_log(workdir)
     try:
-        n_cand = 1 + len(A._recipe(cell['family'], cell['variant']).get('base_candidates') or [])
+        rec0 = A._recipe(cell['family'], cell['variant'])
+        n_cand = 1 + len(X.candidates(rec0).overrides(rec0))
     except (ValueError, KeyError, OSError):
         n_cand = 1
     # the cell's total solver-process cap covers every base candidate with its gain recovery (otherwise the template
@@ -2267,6 +2724,25 @@ def _setup(cell, workdir, budget=64, seed=None, log=None, timeout_s=300, lock_co
 
 
 # ------------------------------------------------------------------------------------------ helpers
+# the caller a called step returns to when the state has no return frame for it (entered by hand; a state written before
+# the return stack that carries no return address): the scope's own
+_DEFAULT_FRAME = {'candidate': {'step': 'gain', 'resume': 'post_base'}, 'final': {'step': 'recover', 'resume': 'final'}}
+# states written before the flow table kept one return address of the pvt step (`pvt_return`)
+_LEGACY_RETURN = {'review': {'step': 'gain', 'resume': 'review'}, 'post_base': {'step': 'gain', 'resume': 'post_base'},
+                  'alternatives': {'step': 'recover', 'resume': 'candidate'}, 'explore': {'step': 'recover', 'resume': 'final'}}
+
+
+def _migrate(st):
+    """A state written before the flow table (2026-12-24): its one-shot return address of the pvt step becomes a frame
+    of the return stack; `after_cell` is the chain's now (flow table CHAINS). In place."""
+    ret = st.pop('pvt_return', None)
+    frames = st.setdefault('return_stack', [])
+    if ret in _LEGACY_RETURN and not frames and st.get('next') == 'pvt':
+        frames.append(dict(_LEGACY_RETURN[ret], called='pvt'))
+    st.pop('after_cell', None)
+    return st
+
+
 def _supply_setup(cell, project, seed=None):
     """VDD as a requirement or a design variable (docs/RULES.md Supply). cell['vdd_fixed']: given by the command / task
     (a fixed --vdd / --param vdd / spec vdd_v), else False (the design chooses). Free: the binding's design levels
@@ -2394,210 +2870,35 @@ def _result_paths(cds):
 
 
 def outcome(flow, name):
-    """Verdict, diagnosis codes and the output summary of a step."""
-    st = flow.st
-    cur, post, record = st.get('cur') or {}, st.get('post') or {}, st.get('record') or {}
-    out, diag, verdict = {}, [], None
-    e = cur.get('e')
-    task = st.get('task') or {}
-    if name == 'spec':
-        j = task.get('spec_judgement') or {}
-        verdict = j.get('verdict')
-        diag = ['SPEC_' + str(i.get('name')).upper() + '_' + str(i.get('verdict')).upper() for i in j.get('items') or []
-                if i.get('verdict') not in ('ok', None)]
-        out = {'spec_judgement': j, 'spec_warnings': task.get('spec_warnings')}
-        return {'verdict': verdict, 'diagnosis': diag, 'output': out}
-    if name == 'select':
-        return {'verdict': 'ranked' if task.get('ranking') else 'given', 'diagnosis': [],
-                'output': {'chosen': task.get('chosen'), 'ranking': task.get('ranking')}}
-    if name in ('pdk',) + DELIVERY_STEPS + EXTRA_STEPS:
-        c = (task.get('chain_state') or {}).get(name) or {}
-        out = {'verdict': c.get('verdict'), 'diagnosis': list(c.get('diagnosis') or []), 'output': c.get('output') or {}}
-        if c.get('solver_processes') is not None:
-            out['solver_processes'] = c['solver_processes']     # flow children: counted from their solver receipts
-        return out
-    if name == 'learn':
-        lr = task.get('learn') or {}
-        return {'verdict': 'applied' if lr.get('applied') else 'planned', 'diagnosis': [],
-                'output': {k: lr.get(k) for k in ('digest', 'plan', 'applied', 'results', 'lessons_pending')}}
-    if name == 'seed':
-        verdict = 'legal'
-        out = {'q': record.get('q'), 'legalized': record.get('legalized'), 'seed': record.get('seed'), 'seed_rejected': record.get('seed_rejected'),
-               'power_knob': record.get('power_knob'), 'recipe': record.get('recipe'), 'candidates': st.get('variants_in'), 'start': _params(st.get('project'))}
-        if record.get('seed_rejected'):
-            diag.append('SEED_REJECTED')
-    elif name == 'bank':
-        b = (cur.get('out') or {}).get('bank_pretune')
-        if not b:
-            verdict = 'skipped'
-        else:
-            m = b.get('meets') or {}
-            verdict = 'meets' if m and all(m.values()) else ('error' if b.get('error') else 'short')
-            diag += ['BANK_C_RATIO_SHORT'] if m and not m.get('c_ratio') else []
-            diag += ['BANK_Q_NOT_FLAT'] if m and not m.get('q_flat') else []
-        out = {'bank_pretune': b, 'parameters': _params(cur.get('prj'))}
-    elif name == 'presize':
-        steps = (cur.get('out') or {}).get('presize')
-        last = A._presize_state(steps) if isinstance(steps, list) else None
-        stopped = [x['stopped'] for x in steps or [] if isinstance(steps, list) and 'stopped' in x]
-        if not isinstance(steps, list):
-            verdict = 'error' if steps else 'skipped'
-        elif last is None:
-            verdict = 'no_scan'
-            diag.append('SCAN_FAILED')
-        else:
-            verdict = 'margin_ok' if (last.get('margin_governing') or 0) >= 2.0 else 'margin_low'
-            if (last.get('margin_governing') or 0) < 2.0:
-                diag.append('MARGIN_LOW')
-            if last.get('tr_pct') is not None and last['tr_pct'] < 100 * st['cell'].get('tr_min', 0.3):
-                diag.append('TR_SHORT')
-        out = {'scan_state': last, 'stopped': stopped, 'parameters': _params(cur.get('prj'))}
-        sp = A._startup_summary(steps)
-        if sp and sp.get('conflict'):
-            diag.append('POWER_STARTUP_CONFLICT')
-            out['startup_power'] = {k: sp.get(k) for k in ('regime', 'vdd', 'p_min_start_mw', 'p_min_accept_mw', 'p_cap_mw',
-                                                           'rp_needed_ohm', 'vdd_estimates', 'vdd_best')}
-        if (cur.get('out') or {}).get('infeasible'):
-            verdict = 'infeasible'
-            diag.append('INFEASIBLE_POWER')
-            out['infeasible'] = cur['out']['infeasible']
-            if record.get('diagnosis'):
-                out['diagnosis'] = record['diagnosis']
-    elif name in ('realize', 'equalize', 'codes'):
-        sh = cur.get('shape') or {}
-        if name == 'realize':
-            mid = sh.get('mid') if sh else None
-            if e is not None and not sh.get('done'):
-                verdict = e.get('status')          # composite run without phase records (mocked shape)
-            elif mid is None:
-                verdict = 'failed'
-            else:
-                verdict = 'oscillating' if A._ok(mid) else ('no_start' if mid.get('failure_class') in A.NO_START else 'failed')
-                out['mid'] = {'f_hz': ((mid.get('metrics') or {}).get('frequency_hz')), 'p_mw': ((mid.get('metrics') or {}).get('power_mw')),
-                              'failure_class': mid.get('failure_class'), 'error': (mid.get('error') or '')[:160] or None}
-            if verdict == 'no_start':
-                diag.append('NO_START')
-        elif name == 'equalize':
-            eq = sh.get('eq')
-            verdict = 'table' if eq and eq.get('points') else ('skipped' if eq else 'none')
-            out['equalize'] = eq
-        else:
-            verdict = (e or {}).get('status')
-        if e is not None:
-            out['evaluation'] = _ev_brief(e)
-            out['results'] = _result_paths(cur.get('cds'))
-            verdict = verdict if name != 'codes' else e.get('status')
-            if e.get('status') == 'failed' and A._no_start(e):
-                diag.append('NO_START')
-            for k, v in (e.get('checks') or {}).items():
-                if not v:
-                    diag.append({'center': 'F_CENTER', 'tr': 'TR_SHORT', 'power': 'P_HIGH', 'gain': 'GAIN_LOW',
-                                 'pvt_band': 'PVT_BAND_SHORT'}.get(k, k.upper()))
-            if e.get('budget_stopped'):
-                diag.append('BUDGET_STOPPED')
-        out['parameters'] = _params(sh.get('project') or cur.get('prj'))
-    elif name == 'multistart':
-        ms = (cur.get('out') or {}).get('multistart') or {}
-        if ms.get('skipped'):
-            verdict = 'skipped'
-        elif ms.get('agree'):
-            verdict = 'agree'
-        else:
-            verdict = 'main_kept' if ms.get('chosen') == 'main' else 'alternative_adopted'
-            diag.append('PATH_DEPENDENT')
-        if ms.get('budget_stopped'):
-            diag.append('BUDGET_STOPPED')
-        out = {'multistart': {k: ms.get(k) for k in ('chosen', 'agree', 'starts', 'evaluated', 'main_evaluation', 'dropped', 'solver_runs', 'solver_processes')},
-               'evaluation': _ev_brief(e)}
-    elif name == 'twof':
-        tf = (cur.get('out') or {}).get('two_f') or {}
-        changed = cur.get('two_f_changed')
-        verdict = 'skipped' if tf.get('skipped') else ('not_applicable' if tf.get('step') == 'none' else
-                                                        ('adopted' if (changed if changed is not None else _two_f_adopted(tf)) else 'not_adopted'))
-        # who decided and on which numbers: every adoption decision of the step (autosize._better_decide), the PVT
-        # re-check of a changed design (flow option checks_first) last
-        out = {'two_f': _brief_2f(tf), 'decisions': _decisions_2f(tf), 'evaluation': _ev_brief(e)}
-    elif name == 'gain':
-        g = (e or {}).get('gain') or {}
-        v = A._valid_loop(g)
-        verdict = 'unchecked' if v is None else ('pass' if (e.get('checks') or {}).get('gain') else 'short')
-        if verdict != 'pass':
-            diag.append('GAIN_LOW' if v is not None else 'GAIN_UNCHECKED')
-        out = {'gain_min': v, 'per_code': g.get('per_code'), 'evaluation': _ev_brief(e), 'next_recover': st.get('next') == 'recover'}
-    elif name == 'pvt':
-        from . import pvtdesign as P
-        ev = e if st.get('stage') == 'candidate' else post.get('best')
-        rounds = st.get('pvt_rounds') or []
-        last = rounds[-1] if rounds else {}
-        if st.get('stage') == 'candidate' and cur.get('e') is None and last.get('action') == 'tr_raise':
-            verdict = 'redesign'
-            diag += ['PVT_BAND_SHORT', 'PVT_TR_RAISED']
-        elif ev and ev.get('pvt_skipped'):
-            verdict = 'skipped'
-        elif flow._pvt_stopped(ev) and not P.valid(ev):
-            verdict = 'budget_stopped'
-            diag.append('PVT_BUDGET_STOPPED')
-        elif not P.valid(ev):
-            verdict = 'unchecked'
-        else:
-            pv = ev['pvt']
-            ok_b, ok_g = (pv.get('band') or {}).get('ok'), pv.get('gain_ok')
-            verdict = 'pass' if ok_b and ok_g else ('band_short' if ok_g else ('gain_short' if ok_b else 'band_gain_short'))
-            if not ok_b:
-                diag.append('PVT_BAND_SHORT')
-            if not ok_g:
-                diag.append('PVT_GAIN_LOW')
-            if last.get('action') in ('tr_at_cap', 'rounds_exhausted', 'edge_missing', 'tr_unreachable'):
-                diag.append('PVT_TR_' + last['action'].upper())
-            if last.get('defect'):
-                diag.append('PVT_ROUND_DEGENERATE')
-        out = {'pvt': (P.brief((ev or {}).get('pvt')) if P.valid(ev) else None), 'round': last,
-               'points': ((ev or {}).get('pvt') or {}).get('points') if P.valid(ev) else None,
-               'targets': {k: st['cell'].get(k) for k in ('tr_min', 'tr_min_spec', 'gain_min', 'gain_target')},
-               'evaluation': _ev_brief(ev), 'next': st.get('next')}
-    elif name == 'recover':
-        r = (cur.get('out') or {}).get('recovery') if st.get('stage') == 'candidate' else record.get('gain_recovery')
-        verdict = 'skipped' if not r or r.get('skipped') else ('adopted' if r.get('adopted') else 'not_adopted')
-        out = {'recovery': {k: r.get(k) for k in ('entry', 'skipped', 'adopted', 'stopped', 'sims_used', 'tr_scan_offset')} if r else None,
-               'attempts': [{k: a.get(k) for k in ('kind', 'factor', 'status', 'gain_min', 'tr_pct', 'reason', 'adopted', 'decision')} for a in (r or {}).get('attempts', [])],
-               'two_f': _brief_2f((r or {}).get('two_f') or {}) or None,
-               'evaluation': _ev_brief(e if st.get('stage') == 'candidate' else post.get('best'))}
-        if (cur.get('out') or {}).get('infeasible') and st.get('stage') == 'candidate':
-            # measured gain stop (gainmodel.measured_stop): the cell ends infeasible with what the acceptance needs
-            verdict = 'infeasible'
-            diag.append('INFEASIBLE_GAIN_MEASURED')
-            out['infeasible'] = cur['out']['infeasible']
-            if record.get('diagnosis'):
-                out['diagnosis'] = record['diagnosis']
-    elif name == 'alternatives':
-        verdict = 'chosen' if st.get('stage') == 'final' else 'next_candidate'
-        out = {'candidates': st.get('cand_log'), 'next_candidate': {'tag': cur.get('tag'), 'overrides': cur.get('over')} if st.get('stage') == 'candidate' else None,
-               'chosen': _ev_brief(post.get('best')) if post else None, 'startup_vdd': record.get('startup_vdd')}
-    elif name == 'explore':
-        verdict = record.get('status')
-        out = {'variants': [{k: v.get(k) for k in ('variant', 'kind', 'factor', 'status', 'fom_1m_worst', 'reason', 'decision')} for v in record.get('variants') or []],
-               'evaluation': _ev_brief(record.get('evaluation')), 'design': record.get('design')}
-        if record.get('diagnosis'):
-            out['diagnosis'] = record['diagnosis']
-            diag.append('CELL_' + str(record['diagnosis'].get('primary') or 'failed').upper())
-    return {'verdict': verdict, 'diagnosis': list(dict.fromkeys(diag)), 'output': out}
+    """Verdict, diagnosis codes and the output summary of a step. The judgement is the step's own: its `_o_<step>`
+    method of the flow (next to its `_s_<step>`), returning (verdict, diagnosis codes, output[, more record fields]);
+    the verdict words and diagnosis codes a step can give are declared in its row of the flow table
+    (flowtable `verdicts`, `diagnosis`). The engine only dispatches."""
+    fn = getattr(flow, '_o_' + name, None)
+    if fn is None:
+        return {'verdict': None, 'diagnosis': [], 'output': {}}
+    res = fn()
+    out = {'verdict': res[0], 'diagnosis': list(dict.fromkeys(res[1])), 'output': res[2]}
+    if len(res) > 3:
+        out.update(res[3])
+    return out
 
 
-def _two_f_adopted(tf):
-    for k in ('aux', 'ratio', 'cmr', 'aux_size'):
-        v = tf.get(k)
-        if isinstance(v, dict) and (v.get('adopted') or v.get('applied')):
-            return True
-    return bool(tf.get('final_design') == '2f result')
+def _strategy_2f(st, tf):
+    """The 2f strategy a 2f record was made by (its `strategy`, else its step, else the structure's)."""
+    name = tf.get('strategy') or tf.get('step')
+    if name in X.registered('harmonic_2f'):
+        return X.get('harmonic_2f', name)
+    return X.harmonic(st.get('rec') or {})
 
 
-def _decisions_2f(tf):
-    """The adoption decisions recorded in a 2f record, in the order they were taken."""
-    out = []
-    for k in ('aux', 'aux_size', 'ratio', 'cmr', 'pvt_recheck'):
-        v = tf.get(k)
-        if isinstance(v, dict) and v.get('decision'):
-            out.append('%s: %s' % (k, v['decision']))
+def _decisions_2f(tf, s2f):
+    """The adoption decisions recorded in a 2f record, in the order they were taken: the strategy's own, then the PVT
+    re-check of a changed design."""
+    out = list(s2f.decisions(tf))
+    v = tf.get('pvt_recheck')
+    if isinstance(v, dict) and v.get('decision'):
+        out.append('pvt_recheck: %s' % v['decision'])
     if tf.get('decision'):
         out.append(tf['decision'])
     if tf.get('rejected'):
@@ -2612,19 +2913,50 @@ def _brief_2f(tf):
 
 # ------------------------------------------------------------------------------------------ entry points
 def conduct_cell(cell, workdir, budget=64, seed=None, log=None, timeout_s=300, lock_command=None, gain=True, presize=True,
-                 solver_budget=DEFAULT_TOTAL, reload=False, root=None, composite=True):
+                 solver_budget=DEFAULT_TOTAL, reload=False, root=None, composite=True, skip=None, use=None, status_dir=None):
     """autosize(): the default policy over the cell steps in this process (executor 'program'). reload=True rebuilds the
-    flow from disk before every step (the resumability check of tests/test_steps.py)."""
+    flow from disk before every step (the resumability check of tests/test_steps.py). skip: {step: {by, source, reason}}
+    (steps.skip_setting), use: strategy overrides {slot: {...}}; status_dir: keep <status_dir>/status.json
+    (vco_studio/flowstatus.py)."""
+    extra = {'return_stack': []}
+    if skip:
+        bad = [n for n in skip if n not in CELL_STEPS]
+        if bad:
+            raise StepRefused('step(s) to skip that are not cell steps: %s' % ', '.join(bad))
+        extra['skip'] = dict(skip)
+    if use:
+        extra['use'] = dict(use)
     flow = CellFlow.create(cell, workdir, root=root, budget=budget, seed=seed, log=log, timeout_s=timeout_s,
-                           lock_command=lock_command, gain=gain, presize=presize, solver_budget=solver_budget)
+                           lock_command=lock_command, gain=gain, presize=presize, solver_budget=solver_budget, extra=extra)
+    composite = composite and 'equalize' not in (skip or {})
     flow.composite = composite
-    while not flow.st.get('done') and flow.st.get('next'):
-        rec = flow.run_step(flow.st['next'])
-        if rec and rec.get('status') == 'failed':
-            break
-        if reload and not flow.st.get('done'):
-            flow = CellFlow.load(flow.root, log=log)
-            flow.composite = composite
-    if flow.result is None:
-        raise RuntimeError('design flow ended without a record')
+    tracker = None
+    if status_dir:
+        from .flowstatus import Tracker
+        tracker = Tracker(status_dir, 'autosize', flow)
+        tracker.__enter__()
+    try:
+        while not flow.st.get('done') and flow.st.get('next'):
+            flow.tracker = tracker
+            rec = flow.run_step(flow.st['next'])
+            if rec and rec.get('status') == 'failed':
+                break
+            if reload and not flow.st.get('done'):
+                flow = CellFlow.load(flow.root, log=log)
+                flow.composite = composite
+                if tracker is not None:
+                    tracker.flow = flow
+        if flow.result is None:
+            raise RuntimeError('design flow ended without a record')
+        if tracker is not None and flow.result.get('status') != 'pass':
+            # `launch autosize` exits 1 for a cell that does not pass (a failed measurement, contract v1.5)
+            tracker.fail('cell status %s' % flow.result.get('status'))
+    except BaseException as exc:
+        if tracker is not None:
+            tracker.__exit__(type(exc), exc, exc.__traceback__)
+            tracker = None
+        raise
+    finally:
+        if tracker is not None:
+            tracker.__exit__(None, None, None)
     return flow.result

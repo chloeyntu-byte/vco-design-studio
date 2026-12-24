@@ -908,14 +908,12 @@
     ]
   },
   "qualification": "Seed topology. Verify implementation, operating point and performance with the target binding.",
-  "design_recipe": {
-    "power_knob": {
-      "param": "vdc",
-      "sign": -1
-    },
+  "electrical": {
+    "output_dc": "half_vdd",
     "cm_modes": [
       {
         "name": "cm",
+        "role": "reported",
         "nodes": {
           "OUTP": 0.5,
           "OUTN": 0.5
@@ -923,12 +921,10 @@
         "ref": null
       }
     ],
-    "two_f": {
-      "step": "none",
-      "note": "reference baseline without a 2f network"
+    "power_knob": {
+      "param": "vdc",
+      "sign": -1
     },
-    "output_dc": "half_vdd",
-    "gain_knobs": [],
     "tail_r": {
       "n": {
         "terminals": [
@@ -936,8 +932,23 @@
           "MN2.s"
         ]
       },
-      "auto_stage": false,
       "note": "N side only: NMOS sources SN->VSS; the PMOS side keeps its top current source MBP (VDC), which sets the current, so it gets no array. Reference baseline: a designer option only, autosize does not add the tail stage (auto_stage false)"
+    }
+  },
+  "design_recipe": {
+    "strategies": {
+      "bias": "current_source",
+      "harmonic_2f": "none",
+      "gain_knobs": "registry",
+      "candidates": "recipe_list"
+    },
+    "two_f": {
+      "step": "none",
+      "note": "reference baseline without a 2f network"
+    },
+    "gain_knobs": [],
+    "tail_r": {
+      "auto_stage": false
     }
   }
 }

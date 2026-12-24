@@ -2,7 +2,7 @@
 import copy, json, math, re
 from pathlib import Path
 from .common import ROOT,read_json,write_json,sha256,electrical_hash,evaluate_expression,format_number
-from .catalog import get_variant,default_project,LEGACY_BANK_STYLE
+from .catalog import get_variant,default_project,electrical_section,LEGACY_BANK_STYLE
 from .fabrication import LEGACY_CAPACITOR,refresh_binding
 from . import array_scaling, bank_device, ideal_passive, naming, overlay, pdkparams, resistors
 from . import modules as _modules
@@ -26,10 +26,10 @@ def expand_model_paths(binding):
 
 
 def ic_rule(family,variant=None,naming_version='v1'):
-    """HB start-up kick of a structure (design_recipe.ic_rule): node -> (DC reference, sign of the 0.5 mV kick) in the
+    """HB start-up kick of a structure (electrical.ic_rule): node -> (DC reference, sign of the 0.5 mV kick) in the
     oscillating mode; {} when the structure uses the default differential kick."""
-    from .catalog import recipe
-    try:return {k:tuple(v) for k,v in (recipe(family,variant,naming_version).get('ic_rule') or {}).items()}
+    from .catalog import electrical
+    try:return {k:tuple(v) for k,v in electrical(family,variant,naming_version)['ic_rule'].items()}
     except (ValueError,KeyError,OSError):return {}
 
 def resolve_project(project):
@@ -749,7 +749,7 @@ def make_graph(project):
             graph['instances'].append(extra);prev=nxt
         graph.setdefault('notes',[]).append('%s split into %d series capacitors (unit below the model domain)'%(inst['name'],n)) if isinstance(graph.get('notes',[]),list) else None
     top_instances = {inst['name']: inst for inst in g['instances']}
-    for key, names in v.get('design_recipe', {}).get('winding_scales', {}).items():
+    for key, names in (electrical_section(v).get('winding_scales') or {}).items():
         factor = evaluate_expression(par.get(key, 1.0))
         if not math.isfinite(factor) or factor <= 0:
             raise ValueError(key + ' must be positive and finite')
@@ -1002,10 +1002,10 @@ def emit_tb(graph,project):
     temp=p.get('temp_c',27);harms=int(settings.get('harmonics',15));tstab=settings.get('tstab_ns',60);guess=p['frequency_guess_ghz']
     lines.append('opts options temp='+str(temp)+' tnom=27 reltol='+str(settings.get('reltol',1e-4))+' save=selected')
     reference=get_variant(project['family'],project['variant'])
-    from .catalog import recipe
-    try:odc=recipe(project['family'],project.get('variant')).get('output_dc','vdd')
+    from .catalog import electrical
+    try:odc=electrical(project['family'],project.get('variant'))['output_dc']
     except (ValueError,KeyError,OSError):odc='vdd'
-    cm={'vdc':vdc,'half_vdd':vdd*.5}.get(odc,vdd)     # DC level of the outputs (design_recipe.output_dc)
+    cm={'vdc':vdc,'half_vdd':vdd*.5}.get(odc,vdd)     # DC level of the outputs (electrical.output_dc)
     # start-up kick in the oscillating mode, centred on each node's DC bias. Fixed template
     # numbers are not used: the bias moves during sizing (Guo gate = vdc), and a multi-core must be kicked in its
     # oscillating mode (Du: N2 with OUTP, N1 with OUTN), otherwise the DC-consistent IC excites only a decaying mode.

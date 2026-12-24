@@ -12,7 +12,7 @@
   "version": "1.0.0",
   "order": 20,
   "api": {
-    "ds": ">=1.2.4"
+    "ds": ">=1.3.8"
   },
   "requires": [],
   "license": "MIT",
@@ -79,7 +79,7 @@
     "schematic/nmos.json": "b8a11086cef49fc688281db82a667fa364ecb511eb12f174c0c54f727d65232d",
     "schematic/nmos.ui.json": "ea9c96543e9a34504a2b513ef50b51580e983fcd49ec127066828a21477880ae",
     "selftest.json": "be6f8795c5f861a139dd50472790ad95184846c8bb8a9e6535f8a480edc1dfd9",
-    "topologies/cmos.json": "869f9cbb26c4eb619ee5a1d2f3e97391ab0177584da98a674ba04c93ec419535",
-    "topologies/nmos.json": "e359840181d04b555f5d0e7acb573509f4a0ab25e041fc213469223953b1f694"
+    "topologies/cmos.json": "c6cbe0d49f6202f4431f6b922f75aa98ccb6979d79e54b929a2a875c1808d139",
+    "topologies/nmos.json": "9d4c1e1c14fd46b6a803b82a517eca885bc1f42e0ca2d04b5b230b014c5b75d2"
   }
 }

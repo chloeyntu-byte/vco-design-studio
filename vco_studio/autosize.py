@@ -47,7 +47,8 @@ def _recipe(family, variant):
 
 
 def uses_vdc_knob(family, variant):
-    """Power knob of the structure (design_recipe.power_knob): the bias voltage vdc, or the core width."""
+    """Is the structure's power knob the bias voltage (bias strategy current_source, vco_studio/strategies.py)? Kept
+    for callers outside the design flow; the flow asks the bias strategy."""
     return _recipe(family, variant)['power_knob']['param'] == 'vdc'
 
 
@@ -601,27 +602,38 @@ def _lc_scale(project, ratio, split):
     p['L_scale'] = round(float(p['L_scale']) * ratio / applied, 6)
 
 
+def _bias(knob):
+    """The bias strategy of a power knob (vco_studio/strategies.py slot `bias`)."""
+    from . import strategies
+    return strategies.bias_of_knob(knob)
+
+
 class PowerKnob:
+    """The power knob of one design: the parameter the structure's bias strategy names (vco_studio/strategies.py slot
+    `bias`), the measured (knob, power) points and the secant step. What depends on the kind of bias (range, step
+    sizes, limits) is the strategy's."""
+
     def __init__(self, cell, project):
-        key = (cell['family'], cell['variant'])
-        pk = _recipe(*key)['power_knob']
+        from . import strategies
+        rec = _recipe(cell['family'], cell['variant'])
+        pk = rec['power_knob']
+        b = strategies.of('bias', rec)
+        self.strategy = b.name
         self.kind = pk['param']
         self.direction = int(pk.get('sign', 1))
         self.vdd = float(project['parameters']['vdd'])
-        # upper bound of a vdc knob: VDD unless the recipe allows a gate bias above the supply (Guo: gate winding to
-        # VDC, max_v = device nominal)
-        self.vmax = max(self.vdd, float(pk.get('max_v', 0) or 0)) if self.kind == 'vdc' else self.vdd
+        self.vmax = self.vdd
         self.points = []
         self.local_fit = bool(cell.get('local_power_fit', True))
         self.power_mode = None
         self.network = None
-        # core-width window from the presize oscillating-power model (vco_studio/oscpower.py, cell 'width_window' of the
-        # same supply): a supply-limited core keeps the acceptance startup margin (narrowing it does not lower the
-        # oscillating power) and is not widened past the useful margin (widening adds device C, not power)
-        w = cell.get('width_window') or {}
         self.window = None
-        if self.kind != 'vdc' and w and abs(float(w.get('vdd', -1)) - self.vdd) < 1e-9:
-            self.window = (w.get('min'), w.get('max'))
+        b.knob_init(self, cell, pk)          # the knob's range (and a width window) by the bias strategy
+
+    @property
+    def bias(self):
+        """The bias strategy of this knob (a knob of a state written before the strategies: by its parameter)."""
+        return _bias(self)
 
     def get(self, project):
         return float(project['parameters'][self.kind])
@@ -643,36 +655,23 @@ class PowerKnob:
 
     def step(self, project, power, target, failed=False):
         """Return the next knob value; secant on (knob, P) when two points exist."""
+        b = self.bias
         x = self.get(project)
         if failed:
-            new = x + 0.08 * self.direction if self.kind == 'vdc' else x * 1.4
+            new = b.step_failed(self, x)
         elif len(self.points) >= 2:
             (x1, p1), (x2, p2) = sorted(self.points, key=lambda t: abs(t[1] - target))[:2]
             if abs(p2 - p1) < 1e-6:
-                new = x * (target / power) if self.kind != 'vdc' else x + 0.05 * self.direction * (1 if target > power else -1)
+                new = b.step_flat(self, x, power, target)
             else:
                 new = x1 + (target - p1) * (x2 - x1) / (p2 - p1)
         else:
-            if self.kind == 'vdc':
-                new = x + self.direction * max(min(0.25 * (target / power - 1), 0.12), -0.12)
-            else:
-                new = x * (target / power) ** 0.9
+            new = b.step_point(self, x, power, target)
         # A stale/nonmonotonic secant must not move against the recipe's measured
         # power direction. Fall back to the bounded one-point step in that case.
         if not failed and (new - x) * self.direction * (target - power) <= 0:
-            if self.kind == 'vdc':
-                new = x + self.direction * max(min(0.25 * (target / power - 1), 0.12), -0.12)
-            else:
-                new = x * (target / power) ** 0.9
-        if self.kind == 'vdc':
-            new = min(max(new, x - 0.15, 0.2), x + 0.15, self.vmax)
-        else:
-            new = min(max(new, x * 0.4, 0.05), x * 2.5)
-            lo, hi = getattr(self, 'window', None) or (None, None)
-            if lo is not None and new < lo:
-                new = max(lo, min(x, lo)) if x >= lo else x       # never narrowed below the acceptance margin
-            if hi is not None and not failed and new > hi:
-                new = max(hi, x) if x <= hi else x                # a core that did not start may still widen
+            new = b.step_point(self, x, power, target)
+        new = b.clamp(self, x, new, failed)      # the knob's range and the largest move of one step
         project['parameters'][self.kind] = round(new, 6)
         return new
 
@@ -852,13 +851,14 @@ def _realize_noise(cell, knob, prev):
     that converges is the mid code of the three-code evaluation, which measured the same design again with hbnoise
     (`<label>-pn`); with the option the HB that can be the last one (the first, and every one after an oscillating
     result: 45 % of the realize sequences of the 42-cell regression converge at the first HB) carries the noise analysis
-    and the repeat is not needed (autosize._with_noise keeps a result that has its PN). Not for a vdc structure with the
-    per-code bias table: the table is part of the design identity, so its mid code is measured on the table design.
+    and the repeat is not needed (autosize._with_noise keeps a result that has its PN). Not for a structure with a
+    per-code bias table (bias strategy `equalized`): the table is part of the design identity, so its mid code is
+    measured on the table design.
     prev: the previous iteration's result, None at the first."""
     from . import flowopts
     if not flowopts.on(cell, 'hb_dedupe'):
         return False
-    if knob is not None and knob.kind == 'vdc' and cell.get('equalize', True):
+    if knob is not None and _bias(knob).equalized and cell.get('equalize', True):
         return False
     return prev is None or _ok(prev)
 
@@ -957,7 +957,7 @@ def _realize(ex, project, cell, knob, split=0.5, max_iter=5, label='mid', p_frac
                 x = knob.get(project)
                 no_start_at = x
                 mid_x = (x + osc_hi) / 2
-                if abs(mid_x - x) > (2e-3 if knob.kind == 'vdc' else 0.01 * abs(x)):
+                if abs(mid_x - x) > _bias(knob).min_move(x):
                     project['parameters'][knob.kind] = round(mid_x, 6)
                     last = None
                     continue
@@ -973,7 +973,7 @@ def _realize(ex, project, cell, knob, split=0.5, max_iter=5, label='mid', p_frac
                 elif headroom:
                     knob.step(project, None, target, failed=True)
                 moved = abs(knob.get(project) - before) > 1e-6
-                if not moved and knob.kind == 'vdc' and widen < 2:
+                if not moved and _bias(knob).widen_for_gain and widen < 2:
                     widen += 1
                     _scale_param_legal(project, 'core_width_scale', 1.4)
                 elif not moved:
@@ -1516,7 +1516,7 @@ def _presize(ex, project, cell, max_scans=8, knob=None):
     # oscillating-power model (self-biased CMOS, design_recipe.osc_power): size the core for the predicted HB power, not
     # the DC power of the scan (several times the DC power for a hard-starting core)
     yr, bscale = None, None
-    if knob is not None and knob.kind != 'vdc' and cell.get('osc_power_model', True):
+    if knob is not None and _bias(knob).osc_power and cell.get('osc_power_model', True):
         from . import oscpower
         yr, bscale = _osc_model(project)
         if _osc_model_hint(project):
@@ -1543,8 +1543,7 @@ def _presize(ex, project, cell, max_scans=8, knob=None):
         center = (f_lo + f_hi) / 2
         tr = (f_hi - f_lo) / center
         margin = lo.get('margin') or 0
-        vdc_knob = knob is not None and knob.kind == 'vdc'
-        if vdc_knob and hi.get('margin'):
+        if knob is not None and _bias(knob).equalized and hi.get('margin'):
             margin = (margin + hi['margin']) / 2          # equalized by the per-code bias table (_equalize)
         pdc = lo.get('dc_power_mw')
         p_target = cell.get('p_target_frac', 0.92) * cell['p_cap_mw']
@@ -1608,7 +1607,7 @@ def _presize(ex, project, cell, max_scans=8, knob=None):
             before = knob.get(project)
             knob.record(before, pdc, project=project, mode='dc')
             knob.step(project, pdc, p_target)
-            if abs(knob.get(project) - before) > 1e-6 and knob.kind != 'vdc':
+            if abs(knob.get(project) - before) > 1e-6 and _bias(knob).rescan_after_power_step:
                 pts = []
                 continue
         if hold_L:
@@ -1631,8 +1630,8 @@ def _presize(ex, project, cell, max_scans=8, knob=None):
             converged = True
             break
         if c_ok and tr_ok and not g_ok and p_ok:
-            if vdc_knob and float(project['parameters'].get('core_width_scale', 1)) < 8:
-                # wider core at the same power (the next scan re-steers vdc): higher gm/Id
+            if knob is not None and _bias(knob).widen_for_gain and float(project['parameters'].get('core_width_scale', 1)) < 8:
+                # wider core at the same power (the next scan re-steers the bias): higher gm/Id
                 _scale_param_legal(project, 'core_width_scale', min(max((2.0 / max(margin, 0.3)) ** 0.5, 1.15), 1.6))
                 pts = []                     # device capacitance changed: re-identify c
                 continue
@@ -1941,14 +1940,19 @@ def _presize_state(steps):
 
 
 def _equalize(ex, project, cell, knob, mid):
-    """Per-code bias table of vdc structures: the power spec holds at
+    """The equalize step: what the structure's bias strategy does for the codes away from the band center
+    (vco_studio/strategies.py: current_source builds the per-code bias table, _bias_table; self_biased nothing).
+    Returns (project, info); info None when nothing was done."""
+    return _bias(knob).equalize(ex, project, cell, knob, mid)
+
+
+def _bias_table(ex, project, cell, knob, mid):
+    """Per-code bias table of a bias-voltage structure (bias strategy current_source): the power spec holds at
     the band center only, so vdc of the other evaluated codes is set to give the mid code's loop gain gm*Z21 (as constant
     as the bias allows; the lowest code, usually the weakest, gets more bias, the highest less). From DC tank scans,
     no HB: the mid code at its vdc and at vdc + 0.05 give gm(vdc) (the operating point does not depend on the bank code),
     gm-given scans give Z21 at the end codes; the lowest code is checked once more and corrected by a secant step.
-    Returns (project with bias_table, info); width-power structures are returned unchanged."""
-    if knob.kind != 'vdc' or not cell.get('equalize', True) or not _ok(mid):
-        return project, None
+    Returns (project with bias_table, info)."""
     bits = project['registers']['main']['bits']
     top, midc = 2 ** bits - 1, 2 ** (bits - 1)
     f0, tr = cell['f0_hz'], cell.get('tr_min', 0.30)
@@ -2053,18 +2057,14 @@ def _endpoints(ex, project, cell, aux=None, mid_result=None):
                 if _ok(r2):
                     r = r2
                     break
-        tab = project.get('bias_table')
-        if (not _ok(r) and r.get('failure_class') in NO_START and tab and tab.get('param') == 'vdc'
+        if (not _ok(r) and r.get('failure_class') in NO_START and project.get('bias_table')
                 and ex.budget - ex.used >= 2):
             # the power spec holds at the band center only: an end code that does not start gets more bias in the
-            # per-code table (the minimum-power mid bias need not start the end codes)
-            pk = _recipe(project['family'], project['variant'])['power_knob']
-            vmax = max(float(project['parameters']['vdd']), float(pk.get('max_v', 0) or 0))
-            v0 = float(tab['points'].get(str(code), project['parameters'].get('vdc', 0.5)))
-            for dv in (0.05, 0.10, 0.15):
-                v = round(min(vmax, v0 + dv * int(pk.get('sign', 1))), 6)
-                if abs(v - v0) < 1e-6:
-                    break
+            # per-code table (the minimum-power mid bias need not start the end codes); the values to try are the bias
+            # strategy's (none when the bias is not per code)
+            from . import strategies
+            rec_b = _recipe(project['family'], project['variant'])
+            for v in strategies.of('bias', rec_b).end_code_bias(project, code, rec_b['power_knob']):
                 trial = copy.deepcopy(project)
                 trial['bias_table']['points'][str(code)] = v
                 r2 = measure(_set_code(trial, main=code, aux=aux, guess_hz=guess), 'code%d-bias%.2f' % (code, v))
@@ -2761,13 +2761,16 @@ def _ratio_search(trial, worst_base, extend=0, grid=RATIO_GRID, aligned=RATIO_AL
 
 
 @executor_scope
-def _ratio_design(ex, project, cell, codes, knobs):
+def _ratio_design(ex, project, cell, codes, knobs, grid=None, keep_aligned=None):
     """Design of a 2f network that is not tuned per code (Lim: drain bank tracking the gate bank; Du: shared mode with
     CC). knobs = (drift knob, level knob): a ratio parameter that equalizes the 2f alignment over the codes (fixed vs
     switched capacitance) and one that moves all codes together (coupling k, the Lim xi-k / Du k_eff condition).
     Joint grid with AC only (classic passive CM test, f0 of a trial from the passive DM resonance), continued past its
     edge while the best trial is on the edge and not aligned (_ratio_search); objective = worst |f_2f/(2 f0) - 1| over
-    the evaluated codes. Returns the chosen factors; measured PN decides adoption."""
+    the evaluated codes. grid: the factor grid of the two knobs (default RATIO_GRID; a 2f strategy may give its own,
+    vco_studio/strategies.py Ratio). keep_aligned: a bound on the worst detune at the design's own factors below which
+    they are kept without a grid search (a variant of a design that was aligned, flow option variant_2f_quick).
+    Returns the chosen factors; measured PN decides adoption."""
     from .cmtest import scan, DM_MODE, peaks
     from .generator import generate
     project = copy.deepcopy(project)
@@ -2785,6 +2788,14 @@ def _ratio_design(ex, project, cell, codes, knobs):
     base = {c: _detune(tabs[c], codes[c]['metrics']['frequency_hz']) for c in ok}
     if any(v is None for v in base.values()):
         return {'skipped': 'no 2f resonance found', 'detune': base}
+    if keep_aligned is not None and _ratio_worst(base) <= keep_aligned:
+        ex.log('2f ratio design %s: worst detune %.1f%% at the inherited factors is within %.0f%%: kept, no grid search'
+               % (knobs, 100 * _ratio_worst(base), 100 * keep_aligned))
+        return {'trial_directories': [], 'knobs': list(knobs), 'detune_base': {str(c): round(v, 4) for c, v in base.items()},
+                'worst_base': round(_ratio_worst(base), 4), 'chosen_factors': [1.0] * len(knobs),
+                'worst_after': round(_ratio_worst(base), 4),
+                'kept': 'aligned at the inherited factors (worst detune %.1f %% <= %.0f %%): no grid search'
+                        % (100 * _ratio_worst(base), 100 * keep_aligned)}
     seen = {(1.0, 1.0): base}
     trial_paths = []
 
@@ -2819,7 +2830,7 @@ def _ratio_design(ex, project, cell, codes, knobs):
             ex.log('ratio trial %s failed: %s' % (fac, str(exc)[:120]))
             return None
     worst = _ratio_worst
-    best, extended = _ratio_search(trial, worst(base), _ratio_extend(cell))
+    best, extended = _ratio_search(trial, worst(base), _ratio_extend(cell), **({'grid': grid} if grid else {}))
     info = {'trial_directories': trial_paths, 'knobs': list(knobs), 'detune_base': {str(c): round(v, 4) for c, v in base.items()},
             'worst_base': round(worst(base), 4), 'chosen_factors': list(best[1]), 'worst_after': round(best[0], 4),
             'detune_after': {str(c): (round(v, 4) if v is not None else None) for c, v in (seen.get(tuple(round(x, 4) for x in best[1])) or {}).items()},
@@ -2832,8 +2843,10 @@ def _ratio_design(ex, project, cell, codes, knobs):
 
 
 @executor_scope
-def _cmr(ex, project, cell, knob, ev, codes, judge=None):
-    """CMR network design (vco_studio/cmr_z11.py) on the mid code for the measured band, applied as overrides."""
+def _cmr(ex, project, cell, knob, ev, codes, judge=None, p_frac=1.0):
+    """CMR network design (vco_studio/cmr_z11.py) on the mid code for the measured band, applied as overrides.
+    p_frac: the power target fraction the changed design is re-shaped at (an explore variant keeps its own)."""
+    from . import flowopts
     from .cmr_z11 import design
     mid = 2 ** (project['registers']['main']['bits'] - 1)
     r = codes.get(mid) if _ok(codes.get(mid)) else next((x for x in codes.values() if _ok(x)), None)
@@ -2843,7 +2856,10 @@ def _cmr(ex, project, cell, knob, ev, codes, judge=None):
     ex.cmr_used = getattr(ex, 'cmr_used', 0) + 1
     run_dir = _trial_dir(ex, project, 'cmr')
     try:
-        d = design(r['_generated'], run_dir, band, lock=ex.lock_command)
+        # flow option cmr_device_caps (off: the design as before 2026-12-24, which fails with KeyError 'c' on a design
+        # whose network capacitor is a PDK device)
+        d = design(r['_generated'], run_dir, band, lock=ex.lock_command,
+                   **({} if flowopts.on(cell, 'cmr_device_caps') else {'device_caps': False}))
     except BudgetExhausted:
         raise
     except Exception as exc:
@@ -2857,7 +2873,7 @@ def _cmr(ex, project, cell, knob, ev, codes, judge=None):
     trial.setdefault('overrides', {}).update(d['overrides'])
     knob.points = []
     try:
-        ev2, p2, codes2 = _shape(ex, trial, cell, knob, 0.0, 'cmr')
+        ev2, p2, codes2 = _shape(ex, trial, cell, knob, 0.0, 'cmr', **({} if p_frac == 1.0 else {'p_frac': p_frac}))
     except DesignInvalid as exc:
         info['reshaped'] = {'status': 'failed', 'reason': str(exc)[:200]}
         return info
@@ -2911,16 +2927,24 @@ def _gain_min(ex, codes, label):
     return result
 
 
-def _design_2f(ex, project, cell, knob, ev, codes, rec, label, prev_aux=None, gain=True):
+def _design_2f(ex, project, cell, knob, ev, codes, rec, label, prev_aux=None, gain=True, p_frac=1.0, inherited=False):
     """The structure's 2f step (design_recipe.two_f, `launch recipe`), the same for the base design and every variant.
+    p_frac: the power target fraction a design the step changes is re-shaped at (default: the cell's; an explore
+    variant with its own power target passes it, flow option variant_power_keep). inherited: the design starts from
+    one whose 2f step reported it aligned (an explore variant, flow option variant_2f_quick): the strategy may keep
+    what it inherits when its own check still holds.
     aux_per_code: per-code selection, then a range-driven aux re-size compared after its own selection;
     ratio/cmr_z11: constraint status first, then worst-code four-offset mean FoM (_better).
     Every adoption compares designs with their loop gain measured (gain=True): a 2f change is a FoM step and may not
     cost startup gain unnoticed (an aux re-size can lower the loop gain). Re-centering after a 2f change
     moves the bank, not L (split 0): L is the gain lever."""
+    from . import strategies
+    s2f = strategies.harmonic(rec)
     step = rec['two_f']['step']
     info = {'step': step}
-    if ev['status'] == 'failed' or step == 'none':
+    if s2f.name != step:
+        info['strategy'] = s2f.name          # a strategy that is a form of the step (a pack's own, an override)
+    if ev['status'] == 'failed' or not s2f.applies:
         return ev, project, codes, info
 
     def judge(e, cds, lab):
@@ -2931,80 +2955,16 @@ def _design_2f(ex, project, cell, knob, ev, codes, rec, label, prev_aux=None, ga
                 # an incomplete gain is invalid (fail closed): the comparison keeps the other design; recorded
                 info['gain_remeasure'] = 'budget exhausted: ' + e['gain']['budget_stopped']
         return e
-    if step == 'aux_per_code':
-        ev1, p1, c1, cal = _aux_calibrate(ex, project, cell, ev, codes, quick=label != 'base', prev_aux=prev_aux,
-                                          judge=lambda e, cds: judge(e, cds, label + '-aux'))
-        info['aux'] = cal
-        info['budget_limited'] = cal.get('budget_limited', False)
-        if cal.get('skipped'):
-            info['skipped'] = cal['skipped']
-        if ex.budget - ex.used >= 12:
-            size = _aux_size(ex, p1, cell, c1)
-            info['aux_size'] = size
-            f = (size or {}).get('chosen_factor', 1.0)
-            if abs(f - 1) > 0.02:
-                trial = copy.deepcopy(p1)
-                trial['parameters']['aux_cap_scale'] = round(float(trial['parameters']['aux_cap_scale']) * f, 6)
-                knob.points = []
-                try:
-                    ev2, p2, c2 = _shape(ex, trial, cell, knob, 0.0, label + '-auxsize')
-                    if ev2['status'] != 'failed':
-                        ev2, p2, c2, cal2 = _aux_calibrate(ex, p2, cell, ev2, c2, judge=lambda e, cds: judge(e, cds, label + '-auxsize-aux'))
-                        size['calibration'] = cal2
-                        judge(ev2, c2, label + '-auxsize')
-                        judge(ev1, c1, label + '-aux')
-                except DesignInvalid as exc:
-                    ev2 = {'status': 'failed', 'reason': str(exc)[:200], 'rows': []}
-                size['resized'] = {'status': ev2['status'], 'fom_score_worst': ev2.get('fom_score_worst'),
-                                   'original_fom_score_worst': ev1.get('fom_score_worst'),
-                                   'gain_min': _valid_loop(ev2.get('gain')), 'original_gain_min': _valid_loop(ev1.get('gain'))}
-                ok, why = _better_floor_decide(ev2, ev1, _tr_floor(ev)) if ev2['status'] != 'failed' else (False, 'the re-sized design failed')
-                size['adopted'] = bool(ok)
-                size['decision'] = _decision(ok, why, 're-sized aux bank', 'design after the per-code aux selection')
-                if size['adopted']:
-                    info['budget_limited'] = cal2.get('budget_limited', False)
-                    return ev2, p2, c2, info
-        return ev1, p1, c1, info
-    if ex.budget - ex.used < 12:
+    if s2f.min_budget and ex.budget - ex.used < s2f.min_budget:
         info['skipped'] = 'budget'
         return ev, project, codes, info
-    if step == 'ratio':
-        r = _ratio_design(ex, project, cell, codes, tuple(rec['two_f']['knobs']))
-        info['ratio'] = r
-        if r.get('skipped'):
-            info['skipped'] = r['skipped']
-        facs, params = r.get('chosen_factors'), r.get('knobs')
-        if facs and any(abs(x - 1) > 0.02 for x in facs):
-            trial = copy.deepcopy(project)
-            for k, x in zip(params, facs):
-                trial['parameters'][k] = round(float(trial['parameters'].get(k, 1.0)) * x, 6)
-            knob.points = []
-            try:
-                ev2, p2, c2 = _shape(ex, trial, cell, knob, 0.0, label + '-ratio')
-            except DesignInvalid as exc:
-                ev2, p2, c2 = {'status': 'failed', 'reason': str(exc)[:200], 'rows': []}, trial, {}
-            judge(ev2, c2, label + '-ratio')
-            judge(ev, codes, label)
-            r['reshaped'] = {'status': ev2['status'], 'fom_score_worst': ev2.get('fom_score_worst'), 'base_fom_score_worst': ev.get('fom_score_worst'),
-                             'gain_min': _valid_loop(ev2.get('gain')), 'base_gain_min': _valid_loop(ev.get('gain'))}
-            ok, why = _better_floor_decide(ev2, ev, _tr_floor(ev))
-            r['adopted'] = bool(ok)
-            r['decision'] = _decision(ok, why, 'ratio design', 'design before the 2f step')
-            if r['adopted']:
-                return ev2, p2, c2, info
-        return ev, project, codes, info
-    if step == 'cmr_z11':
-        c = _cmr(ex, project, cell, knob, ev, codes, judge=lambda e, cds, lab: judge(e, cds, label + '-' + lab))
-        adopted = c.pop('_adopted', None)
-        info['cmr'] = c
-        if c.get('error'):
-            info['error'] = c['error']
-        if c.get('skipped'):
-            info['skipped'] = c['skipped']
-        if c.get('adopted') and adopted:
-            return adopted[0], adopted[1], adopted[2], info
-        return ev, project, codes, info
-    return ev, project, codes, info
+    more = {}
+    if p_frac != 1.0:
+        more['p_frac'] = p_frac
+    if inherited:
+        more['inherited'] = True
+    e2, p2, c2 = s2f.design(ex, project, cell, knob, ev, codes, rec, label, info, judge, prev=prev_aux, **more)
+    return e2, p2, c2, info
 
 
 def _aux_tracks_tank(project):
@@ -3497,24 +3457,8 @@ def _gain_probes(rec, ctx=None):
     multiplier m at the same power, bias-voltage cores), and the Rp knobs of every structure (TR margin, bank C ratio,
     aux Q, L up). The channel length stays at the PDK minimum. Returns dicts {param, kind, name,
     factors, note, knob, skipped}."""
-    from . import gainmodel as G
-    G.ensure_builtin()
-    ctx = dict(ctx or {})
-    ctx.setdefault('rec', rec)
-    out = []
-    if 'project' not in ctx:
-        # descriptive call (no design): every knob with its declared values
-        for g in rec.get('gain_knobs', []):
-            out.append(dict(g, kind='param', name='recipe:' + g['param']))
-        for k in G.REGISTRY:
-            out.append({'param': k.param, 'kind': _LEGACY_KIND.get(k.name, k.kind), 'name': k.name, 'knob_kind': k.kind,
-                        'factors': [] if callable(k._values) else list(k._values), 'note': k.note, 'mode': k.mode})
-        return out
-    for knob, values, why in G.knobs(ctx):
-        out.append({'param': knob.param, 'kind': 'param' if knob.name.startswith('recipe:') else _LEGACY_KIND.get(knob.name, knob.kind),
-                    'name': knob.name, 'knob_kind': knob.kind, 'factors': values, 'note': knob.note, 'knob': knob,
-                    'skipped': why, 'mode': getattr(knob, 'mode', 'screen')})
-    return out
+    from . import strategies
+    return strategies.gain_knobs(rec).probes(rec, ctx)       # the structure's gain_knobs strategy (default: registry)
 
 
 _LEGACY_KIND = {'tr_margin': 'tr_margin', 'bank_ratio': 'bank_ratio', 'aux_q': 'aux_q', 'L': 'L', 'width': 'width',
@@ -3632,12 +3576,12 @@ RECOVER_PRUNE_MARGIN = 0.25    # a value is dropped before its scan when its mod
 RECOVER_PRUNE_PLAN_MARGIN = 0.5   # ... for a supply-plan prediction (the margin of the plan's early gain stop)
 
 
-def _probe_tiers(probes):
-    """Flow option recover_prune: the recovery knobs in two tiers. First: the recipe knobs, tr_margin, bank_ratio, any
-    knob registered from outside, and the stage knob (tail_r.table); second: RECOVER_TIER2 in that order."""
-    first = [q for q in probes if q['name'] not in RECOVER_TIER2]
-    second = sorted([q for q in probes if q['name'] in RECOVER_TIER2], key=lambda q: RECOVER_TIER2.index(q['name']))
-    return [first, second] if second else [first]
+def _probe_tiers(probes, rec=None):
+    """Flow option recover_prune: the recovery knobs in two tiers, by the structure's gain_knobs strategy
+    (vco_studio/strategies.py; default: the recipe knobs, tr_margin, bank_ratio, any knob registered from outside and
+    the stage knob tail_r.table first; RECOVER_TIER2 in that order second)."""
+    from . import strategies
+    return strategies.gain_knobs(rec).tiers(probes, rec)
 
 
 def _prediction_prunes(probe, pred, ctx, cell, ev, base_gain):
@@ -3720,7 +3664,7 @@ def _recover_probes(ex, project, cell, ev, codes, rec, info, target, failed, bas
     from . import flowopts
     prune = flowopts.on(cell, 'recover_prune')
     probes = _gain_probes(rec, ctx)
-    tiers = _probe_tiers(probes) if prune else [probes]
+    tiers = _probe_tiers(probes, rec) if prune else [probes]
     nver = int(cell.get('recovery_verify', 2))
     # rank: TR at least TR_min first, then the governing margin (startup gain / 2 at the target power)
     tr_min_pct = 100 * cell.get('tr_min', 0.30)
@@ -4306,9 +4250,10 @@ def _tail_stage(ex, project, cell, ev, codes, rec, info, ctx, src, broken, recov
             src_e, src_p, src_c = e0, base, c0
         meas_codes = sorted(int(c) for c in src_c)
         power_code = src_e.get('power_code', meas_codes[len(meas_codes) // 2])
-        # vdc structures: the current mirror of the PVT condition, replica with the array (pvtdesign.Mirror)
+        # bias through a current mirror: the mirror of the PVT condition, replica with the array (pvtdesign.Mirror)
         mirror = None
-        if uses_vdc_knob(src_p['family'], src_p['variant']):
+        from . import strategies
+        if strategies.bias(src_p).mirror:
             try:
                 gen = ex._generate(_set_code(src_p, main=0), label + '-mirror')
                 mirror = P.mirror_for(ex, src_p, gen)
@@ -4510,15 +4455,16 @@ def tr_trim_trial(src_e, src_p, recovery_cell):
 
 def _gain_variants(knob, g, swing=None):
     """Exploration variants (name, kind, factor) of a design that meets the startup acceptance; a low gain is the gain
-    recovery's job (L up is one of its probes). Excess gain: a smaller core at the same current (vdc structures) or lower
-    power. Low swing (any structure, docs/RULES.md Swing): L up, a larger Rp at the same current."""
+    recovery's job (L up is one of its probes). Excess gain: the variant of the bias strategy (current_source: a smaller
+    core at the same current; self_biased: lower power). Low swing (any structure, docs/RULES.md Swing): L up, a larger
+    Rp at the same current."""
     from .sizing import GAIN_EXCESS, GAIN_ACCEPT
     gm = _loop(g) if (g and not g.get('error') and g.get('valid')) else None
     if not isinstance(gm, (int, float)) or not math.isfinite(gm) or gm < GAIN_ACCEPT:
         return []
     out = []
     if gm > GAIN_EXCESS:
-        out.append(('gain_nominal_width', 'width', 0.65) if knob.kind == 'vdc' else ('power_low', 'power', 0.55))
+        out.append(_bias(knob).excess_gain_variant())
     sw = (swing or {}).get('min_amp_v'), (swing or {}).get('limit_v')
     if sw[0] and sw[1] and sw[0] / sw[1] < SWING_EXPLORE:
         out.append(('swing_L', 'L', 1.4))
@@ -4535,15 +4481,17 @@ def _swing(ev, ctype, vdd):
     ev['swing'] = {'core_type': ctype, 'limit_v': limit, 'max_amp_v': amax, 'min_amp_v': amin, 'max_over_limit': amax / limit}
 
 
-def autosize(cell, workdir, budget=64, seed=None, log=None, timeout_s=300, lock_command=None, gain=True, presize=True, solver_budget=DEFAULT_TOTAL):
+def autosize(cell, workdir, budget=64, seed=None, log=None, timeout_s=300, lock_command=None, gain=True, presize=True, solver_budget=DEFAULT_TOTAL,
+             skip=None, use=None, status_dir=None):
     """Size one cell. cell: {pdk, family, variant, f0_hz, p_cap_mw, tr_min, main_bits, q_target}.
     The default policy over the design steps (vco_studio/cellflow.py, docs/METHODS.md): seed -> bank ->
     presize -> realize -> equalize -> codes -> [multistart] -> twof -> gain -> [recover] -> alternatives (per base candidate) ->
     [recover] -> explore, in this process (executor 'program'); the state and one record per step are written under
     <workdir>/design, so a stopped cell can be continued step by step (`launch run --design <workdir>/design`)."""
     from .cellflow import conduct_cell
+    more = {k: v for k, v in (('skip', skip), ('use', use), ('status_dir', status_dir)) if v}
     return conduct_cell(cell, workdir, budget=budget, seed=seed, log=log, timeout_s=timeout_s, lock_command=lock_command,
-                        gain=gain, presize=presize, solver_budget=solver_budget)
+                        gain=gain, presize=presize, solver_budget=solver_budget, **more)
 
 
 # ------------------------------------------------------------------------------------------ campaign
@@ -4603,9 +4551,8 @@ def _warm_seed(done, cell):
     params['L_scale'] = round(params['L_scale'] * ratio ** 0.5, 6)
     for k in ('bank_cap_scale', 'aux_cap_scale'):
         params[k] = round(params[k] * ratio ** 0.5, 6)
-    key = (cell['family'], cell['variant'])
-    if not uses_vdc_knob(*key):
-        params['core_width_scale'] = round(params['core_width_scale'] * cell['p_cap_mw'] / best['cell']['p_cap_mw'], 6)
+    from . import strategies
+    strategies.bias(cell['family'], cell['variant']).rescale_seed(params, cell['p_cap_mw'] / best['cell']['p_cap_mw'])
     return {'parameters': params, 'registers': {k: {'value': v['value']} for k, v in best['design']['registers'].items() if k == 'aux'},
             'source': cell_key(best['cell'])}
 
@@ -4688,7 +4635,14 @@ def cli_register(sub):
                    '(docs/RULES.md Tail resistor array; default: on for structures that declare the attachment)')
     c.add_argument('--flow-opt', action='append', default=[], metavar='NAME=VALUE',
                    help='flow option of the cell design, all on by default (vco_studio/flowopts.py): pvt_prior, checks_first, '
-                        'recover_prune, redesign_warm, hb_dedupe; e.g. --flow-opt checks_first=false')
+                        'recover_prune, redesign_warm, hb_dedupe, cmr_device_caps, variant_power_keep, variant_2f_quick; '
+                        'e.g. --flow-opt checks_first=false')
+    c.add_argument('--skip', metavar='STEP[,STEP...]',
+                   help='cell steps to skip (flow table: skippable steps only, `launch step list`), e.g. --skip twof,multistart; '
+                        'each is recorded (status skipped) and the flow continues as if it had produced nothing')
+    c.add_argument('--use', action='append', default=[], metavar='SLOT=STRATEGY',
+                   help="use this strategy in a slot instead of the structure pack's choice (vco_studio/strategies.py): "
+                        'bias=..., harmonic_2f=none|aux_per_code|ratio|cmr_z11, gain_knobs=..., candidates=recipe_list|none')
     c.add_argument('--seed-from', help='lookup-table results.jsonl to warm start from (default: shipped table)')
     c.add_argument('--no-seed', action='store_true')
     c.add_argument('--capacitor', help='capacitor kind (docs/SCHEMATIC.md "Capacitor kind"): mom | mim or JSON '
@@ -4774,7 +4728,18 @@ def cli_dispatch(args):
             seed = _warm_seed(table_results(args.seed_from), cell)
         if Path(args.output).exists() and any(Path(args.output).iterdir()):
             raise FileExistsError('output exists and is not empty: ' + args.output)
-        rec = autosize(cell, args.output, budget=args.budget, seed=seed, solver_budget=args.solver_budget)
+        skip = None
+        if getattr(args, 'skip', None):
+            from .steps import skip_setting
+            skip = skip_setting(args.skip, source='launch autosize --skip')
+        # <output>/status.json (contract v1.5): stages and steps of the flow table, heartbeat, control/cancel -> exit 3
+        use = None
+        if getattr(args, 'use', None):
+            from . import strategies
+            use = strategies.merge_use({}, strategies.parse_use(args.use, source='launch autosize --use'))
+            strategies.validate_use(cell['family'], cell['variant'], use)
+        rec = autosize(cell, args.output, budget=args.budget, seed=seed, solver_budget=args.solver_budget, skip=skip,
+                       use=use, status_dir=args.output)
         rec.pop('history', None)
         return rec, (EXIT_OK if rec['status'] == 'pass' else EXIT_MEASURE_FAILED)
     if args.command == 'campaign':

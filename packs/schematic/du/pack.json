@@ -12,7 +12,7 @@
   "version": "1.0.0",
   "order": 50,
   "api": {
-    "ds": ">=1.2.4"
+    "ds": ">=1.3.8"
   },
   "requires": [],
   "license": "MIT",
@@ -71,6 +71,6 @@
     "schematic/autotracking.json": "09ab39bd3db86195c7a553144af6ddbbcc36887fbd12ad3a03f2f38d5f47759c",
     "schematic/autotracking.ui.json": "1705fa329d9e66dcdb53aa4d9cc63071d03a36707ad35ced2b59c0e59c6edfb4",
     "selftest.json": "467f6c7dfe167aaf424f3c55d2a09f5f4a6df901385bd58f9899b31f79bccee5",
-    "topologies/autotracking.json": "84dc2d0e538954969e02800e2134a24ab3b3629258f907db1cf8568782706162"
+    "topologies/autotracking.json": "bb164521aa07e160aa73b895ce060775d8b0f15da88e6e9643871abde1fa804b"
   }
 }

@@ -1,13 +1,13 @@
 # Tool inputs and outputs
 
-See [Integrations](INTEGRATIONS.md) for configuration and [the interface contract](INTERFACE_V1.md) for file hand-offs to the external layout tool.
+See [Integrations](INTEGRATIONS.md) for configuration and [the interface contract](INTERFACE_V1.md) for file hand-offs to the external layout tool. [Chaining the tools by hand](MANUAL_FLOW.md) lists every file a command reads or writes and which tool it comes from or goes to.
 Use the run profile to preserve the generated design identity and chosen template between tools. Native export
 uses the split interface, a DECAP receipt and optional Touchstone / segmented-fit inputs. Native netlist-post
 uses a verified export receipt. Post-layout calibration reads the extracted deck and explicit code and frequency inputs.
 
 ## Tool contract
 
-`./launch describe --json` describes the Studio for a caller (contract `vco.tool.contract.v1.5`; `contract_revision` v1.5; `commit` and `dirty` of the installation): every
+`./launch describe --json` describes the Studio for a caller (contract `vco.tool.contract.v1.6`; `contract_revision` 1.6; `commit` and `dirty` of the installation): every
 command a caller can start with its usage, input and output files, the lock resources it uses (`resources`:
 `spectre`, `virtuoso`, or none; `external_eda` true when it runs an external EDA tool (`eda`: the same value under its former name); `wrapped_by` `tool` when it puts the
 command wrapper in front of each external process, `caller` when the caller must run the command under its lock) (`generate`, `to_layout`, `schematic_cdl`,
@@ -34,6 +34,15 @@ No other exit code is used.
 `pgid`, a heartbeat every 5 s, stages, progress, outputs and the error. Cancel a run by sending SIGTERM to its process
 group or by creating `<output>/control/cancel`; the command stops its Spectre and Virtuoso children, rolls back
 what the native build wrote, writes the state `cancelled` and exits with 3.
+
+The design flow keeps the same file: `launch run --task T` writes `T/status.json` (`--design D`: `D/status.json`),
+`launch step run --task T` likewise, `launch autosize --output O` writes `O/status.json`. Its `stages` are the stages
+of the flow table (`launch step list`: prepare, tank, core, qualify, harmonic, review, deliver, learn), each with
+`steps`: the state of every step (`pending`, `running`, `done`, `skipped`, `failed`, `cancelled`), its verdict, the
+base candidate and PVT round it last ran for, how often it ran (`runs`) and its solver processes; `current` names the
+running step and `flow` the chain, the next step, the skip list and the strategy overrides. A cancel stops the solver
+children and leaves the design state at the start of the interrupted step: the same `launch run` continues from it
+(remove `control/cancel` first).
 
 A caller that schedules the external commands itself passes its lock prefix with `--command-wrapper "PREFIX"`
 (anywhere before a `--`) or the environment variable `VCO_COMMAND_WRAPPER`. It replaces the site `sim_lock_command`

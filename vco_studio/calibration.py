@@ -281,7 +281,8 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
     c = flow._candidate(state, candidate_id)
     base_dir = Path(c['directory'])
     base = read_json(base_dir / 'project.json')
-    if recipe(base['family'], base.get('variant'))['two_f']['step'] != 'aux_per_code':
+    from . import strategies
+    if not strategies.harmonic(recipe(base['family'], base.get('variant'))).per_code:
         raise ValueError('flow-calibrate requires design_recipe.two_f.step=aux_per_code; use flow-sweep for this structure')
     regs = base['registers']
     if 'aux' not in regs or (regs['aux'].get('track') and not regs['aux'].get('split')):

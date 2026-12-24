@@ -241,12 +241,12 @@ Flux Studio、磁件拟合工具、Tank Scan Lab、Z11 和 **external circuit op
 
 Studio 提供六个原理图结构包。原生导出支持 Active_TOP、Passive_TOP 和连接两者的顶层。
 可使用逻辑分离生成 SKILL，也可通过外部 `vco.interface.v1` 文件读取版图连接点与 Passive 模型。
-版图生成器是独立工具，通过文件与 Studio 交接。详见[原生导出](docs/NATIVE.md)和[交接契约](docs/INTERFACE_V1.md)。
+版图生成器是独立工具，通过文件与 Studio 交接。详见[原生导出](docs/NATIVE.md)、[交接契约](docs/INTERFACE_V1.md)和[手动串联各工具](docs/MANUAL_FLOW.md)。
 示例工艺仅供离线验证。真实工艺规则、模型和工具配置由用户提供。
 
 ## 内置共用库（Vendored libraries）
 
-`_vendor/vco_shared` 是 **vco-shared 0.2.0** 的原样拷贝：`vco.interface.v1` 的哈希规则与分离命名（`vcoif`）、
+`_vendor/vco_shared` 是 **vco-shared 0.2.2** 的原样拷贝：`vco.interface.v1` 的哈希规则与分离命名（`vcoif`）、
 cds.lib 解析（`edautil.cdslib`）、Touchstone 无源性判据（`touchstone`）、包规则（`packkit`）和界面主题（`uikit`），与版图工具、Flux 等共用。DS 经
 `vco_studio/vendored.py` 导入（只把 `_vendor` 加入一次 `sys.path`，拒绝其他来源的副本）。金标向量不随仓库发布；
 设置 `VCO_SHARED_GOLDEN` 指向 vco-shared 的 `golden/` 后 `tests/test_vendored.py` 会逐条核对，否则跳过。

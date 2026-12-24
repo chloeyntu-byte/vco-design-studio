@@ -751,9 +751,8 @@ class _Builder:
         top = 0.0
         source = 'VDD'
         try:
-            from .catalog import recipe
-            from .naming import version
-            knob = recipe(self.project['family'], self.project.get('variant'), version(self.project))['power_knob']
+            from .catalog import electrical
+            knob = electrical(self.project['family'], self.project.get('variant'))['power_knob']
             if knob.get('param') == 'vdc':
                 top = float(knob.get('max_v') or 0)
                 source = 'recipe power_knob (vdc): [0.2, max(VDD, max_v)] as autosize.PowerKnob'

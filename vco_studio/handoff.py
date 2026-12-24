@@ -23,7 +23,7 @@ from .common import ROOT
 
 PROFILE_SCHEMA = 'vco.run.profile.v1'
 STATUS_SCHEMA = 'vco.tool.status.v1'
-CONTRACT = 'vco.tool.contract.v1.5'
+CONTRACT = 'vco.tool.contract.v1.6'
 CONTRACT_FIELDS = {'hierarchy': '§27.14', 'tool': 'v1'}
 DEFAULT_CELL = 'VCO_DUT'
 STALE_S = 30                      # contract v1.1: no heartbeat for 30 s = lost
@@ -700,8 +700,22 @@ COMMANDS = {
                   'outputs': ['O/tankscan_lab.json (legacy engine: O/tankscan.json)']},
     'cm_test': {'usage': 'launch cm-test --project J --output O --codes C --f-ghz F', 'inputs': ['project.json'],
                 'outputs': ['O/cmtest.json']},
-    'autosize': {'usage': 'launch autosize --pdk P --family F --f0-ghz F0 --power-mw P [...]', 'inputs': ['PDK binding'],
-                 'outputs': ['autosize.json in the cell folder']},
+    'autosize': {'usage': 'launch autosize --pdk P --family F --f0-ghz F0 --power-mw P --output O [--skip STEP,...] [...]',
+                 'inputs': ['PDK binding'],
+                 'outputs': ['O/autosize.json', 'O/design/state.json', 'O/design/steps/NNN-<step>/step.json', 'O/status.json'],
+                 'status': True},
+    # the design flow (flow table: launch step list): the default policy over the steps, or one step
+    'run': {'usage': 'launch run --task T | --design D [--until STEP] [--from STEP] [--skip STEP,...] [--use SLOT=STRATEGY] '
+                     '[--set cell.KEY=VALUE]',
+            'inputs': ['design task (launch flow-init) or design directory of a cell'],
+            'outputs': ['T/design/state.json', 'T/design/steps/NNN-<step>/step.json', 'T/design/work/autosize.json',
+                        'T/delivery/delivery.json (full chain)', 'T/status.json (--design: D/status.json)'],
+            'status': True},
+    'step_run': {'usage': 'launch step run [STEP] --task T [--managed] [--set KEY=VALUE] [--skip] [--rerun]',
+                 'inputs': ['design task or design directory'],
+                 'outputs': ['T/design/state.json', 'T/design/steps/NNN-<step>/step.json', 'T/status.json'], 'status': True},
+    'step_list': {'usage': 'launch step list [--task T | --family F [--variant V]] [--chain full|design]',
+                  'inputs': [], 'outputs': ['the flow table: stages, steps, skippable, strategy slots (stdout JSON)']},
     'campaign': {'usage': 'launch campaign GRID --outdir O', 'inputs': ['grid JSON'],
                  'outputs': ['O/results.jsonl', 'O/cells/<key>/autosize.json']},
     'verify': {'usage': 'launch verify --stage pvt|mc|postsim ...', 'inputs': ['design task'],
@@ -712,12 +726,21 @@ COMMANDS = {
                     'inputs': ['project.json', 'cds.lib'], 'outputs': ['project.json']},
     'tb': {'usage': 'launch tb --project J [--open-ui] [--output O]', 'inputs': ['project.json (bound work library)'],
            'outputs': ['O/generated', 'O/handoff (TB Generator request)']},
+    'mco_variables': {'usage': 'launch mco-variables EXPORT_DIR [--design D] [--lut L] [--output F]',
+                      'inputs': ['native export directory', 'generated design directory (optional)', 'LUT JSON (optional)'],
+                      'outputs': ['F (ds.mco_variables.v1)']},
+    'deliver': {'usage': 'launch deliver TASK [--candidate C] [--output O] [--provisional]', 'inputs': ['design task'],
+                'outputs': ['O/delivery.json', 'O/lut.json']},
+    'pack_list': {'usage': 'launch pack list [--json]', 'inputs': [], 'outputs': ['pack rows (stdout JSON)']},
+    'pack_install': {'usage': 'launch pack install SOURCE [--to ROOT] [--trust-code]', 'inputs': ['pack zip or folder'], 'outputs': []},
+    'pack_export': {'usage': 'launch pack export ID --out ZIP', 'inputs': [], 'outputs': ['ZIP']},
+    'pdk_ids': {'usage': 'launch pdk ids [--out F]', 'inputs': [], 'outputs': ['F (ic.pdk_ids.v1)']},
 }
 
 # contract v1.5 items 1 and 4: the lock resource of the external tool a command runs, and who applies the command
 # wrapper: 'tool' = the command puts it in front of each external process; 'caller' = one bounded solver command that
 # never locks by itself (the caller runs the whole command under its lock; autosize and verify do so internally).
-_RESOURCES = {'spectre': {'tool': ('postcal', 'cm_test', 'autosize', 'campaign', 'verify'),
+_RESOURCES = {'spectre': {'tool': ('postcal', 'cm_test', 'autosize', 'campaign', 'verify', 'run', 'step_run'),
                           'caller': ('simulate', 'bank_ac', 'representative', 'optimize', 'flow_measure', 'flow_sweep',
                                      'flow_converge', 'flow_calibrate', 'loopgain', 'tank_scan')},
               'virtuoso': {'tool': ('native_export', 'native_netlist_post', 'pdk_onboard', 'worklib_set', 'tb'),
@@ -728,17 +751,30 @@ for _resource, _users in _RESOURCES.items():
     for _who, _names in _users.items():
         for _name in _names:
             COMMANDS[_name].update(external_eda=True, resources=[_resource], wrapped_by=_who)
+# the design flow also runs batch Virtuoso in its delivery steps (schematic, tb, maestro)
+for _name in ('run', 'step_run'):
+    COMMANDS[_name]['resources'] = ['spectre', 'virtuoso']
 for _entry in COMMANDS.values():
     _entry['eda'] = _entry['external_eda']          # former name, kept for callers that read it
 
 
+def _flow_stages():
+    """The stages of the design flow (flow table, vco_studio/flowtable.py) as status.json of `launch run` / `step run` /
+    `autosize` reports them; their steps are in each stage's `steps`."""
+    from . import flowtable as T
+    return [{'id': s['id'], 'label': s['zh'], 'label_en': s['en'], 'kind': 'sim', 'command': 'run', 'steps': list(s['steps'])}
+            for s in T.stages('full')]
+
+
 def describe():
-    """``launch describe --json``: the tool self-description of the contract v1.5."""
+    """``launch describe --json``: the tool self-description of the contract v1.6 (``consumes`` / ``produces`` of the
+    commands: tool_exchange)."""
     from . import site
     from .cli import COMMAND_WRAPPER_ENV
     from .site import version
+    from . import catalog, pdkreg, tool_exchange
     tools = optional_tools()
-    commands = {k: dict(v, usage=v['usage'] % '|'.join(GUI_PAGES) if k == 'gui' else v['usage'])
+    commands = {k: dict(v, usage=v['usage'] % '|'.join(GUI_PAGES) if k == 'gui' else v['usage'], **tool_exchange.of(k))
                 for k, v in COMMANDS.items()}
     wrapper = os.environ.get(COMMAND_WRAPPER_ENV)
     commit = _git(ROOT, 'rev-parse', 'HEAD')
@@ -746,7 +782,11 @@ def describe():
         'tool': 'ds', 'name': 'VCO Design Studio', 'version': version(),
         'commit': commit,
         'dirty': bool(_git(ROOT, 'status', '--porcelain', '--untracked-files=no')) if commit else None,
-        'contract': CONTRACT, 'contract_revision': 'v1.5',
+        'contract': CONTRACT, 'contract_revision': '1.6',
+        'blocks': [{'block': 'vco', 'pdks': pdkreg.ids(),
+                    'structures': ['%s/%s' % (f['id'], v['id']) for f in catalog.list_studio_families() for v in f['variants']]}],
+        'kinds': ['schematic'],
+        'depends': tool_exchange.depends(),
         'commands': commands,
         'pages': list(GUI_PAGES),
         # kind sim: started by the console or the user only; schematic: a native Virtuoso export, not a simulation
@@ -754,7 +794,8 @@ def describe():
                     'command': 'native_export'},
                    {'id': 'netlist_post', 'label': 'Post-layout netlist (config_post)', 'kind': 'sim',
                     'command': 'native_netlist_post'},
-                   {'id': 'postcal', 'label': 'Post-layout code calibration', 'kind': 'sim', 'command': 'postcal'}],
+                   {'id': 'postcal', 'label': 'Post-layout code calibration', 'kind': 'sim', 'command': 'postcal'}]
+                  + _flow_stages(),
         'requires': {'profile_fields': ['schema', 'design.generated_dir'], 'optional_tools': tools},
         'capabilities': {'packaged_graph': 'ds.packaged.v1', 'cdl_hierarchy': ['flat', 'split'],
                          'flux_handoff': 'ds.flux_handoff.v1', 'active_cells': 'ds.active_cells.v1',

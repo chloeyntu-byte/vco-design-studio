@@ -30,8 +30,12 @@ def with_two_banks():
                                    pins_msb_first=[pin.replace('main_', 'aux_', 1)
                                                    for pin in main_register['pins_msb_first']]))
     variant['defaults']['registers']['aux'] = {'bits': 4, 'value': 0}
-    # the 2f design step of a structure with an aux bank: aux code per main code
-    variant.setdefault('design_recipe', {})['two_f'] = {'step': 'aux_per_code'}
+    # the 2f design step of a structure with an aux bank: aux code per main code (the strategy line of the pack's
+    # declaration and the recipe field say the same, vco_studio/strategies.py)
+    recipe = variant.setdefault('design_recipe', {})
+    recipe['two_f'] = {'step': 'aux_per_code'}
+    if 'strategies' in recipe:
+        recipe['strategies'] = dict(recipe['strategies'], harmonic_2f='aux_per_code')
     return variant
 
 

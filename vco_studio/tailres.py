@@ -135,21 +135,21 @@ def nominal_r(cfg, code, side='n'):
 
 
 def sides(family, variant):
-    """Attachment of a structure (design_recipe.tail_r): {'n': {...}, 'p': {...}} or raises for a structure that
+    """Attachment of a structure (electrical.tail_r): {'n': {...}, 'p': {...}} or raises for a structure that
     refuses the array (current-source bias)."""
-    from .catalog import recipe
-    rec = recipe(family, variant).get('tail_r')
+    from .catalog import electrical
+    rec = electrical(family, variant)['tail_r']
     if not rec:
-        raise ValueError('%s/%s declares no tail resistor attachment (design_recipe.tail_r)' % (family, variant))
+        raise ValueError('%s/%s declares no tail resistor attachment (electrical.tail_r)' % (family, variant))
     if rec.get('refused'):
         raise ValueError('%s/%s: tail_r refused: %s' % (family, variant, rec['refused']))
     return {k: v for k, v in rec.items() if k in ('n', 'p')}
 
 
 def link_pairs(family, variant):
-    """Source-net pairs joined by a link capacitor (design_recipe.tail_r.link: [["p", "n"]]); [] for most structures."""
-    from .catalog import recipe
-    return [tuple(x) for x in (recipe(family, variant).get('tail_r') or {}).get('link', [])]
+    """Source-net pairs joined by a link capacitor (electrical.tail_r.link: [["p", "n"]]); [] for most structures."""
+    from .catalog import electrical
+    return [tuple(x) for x in (electrical(family, variant)['tail_r'] or {}).get('link', [])]
 
 
 def _pdk(binding):
@@ -500,7 +500,7 @@ def apply(g, p, par, bit_name, scaling=None):
         record['sides'][side] = {'net': net, 'rail': rail, 'moved': moved, 'cell': cname, 'r_lsb_ohm': r_lsb,
                                  'r_nominal_ohm': nominal_r(cfg, code, side), 'switch': sw,
                                  'units': sum(segments(cfg['style'])), 'unit': unit}
-    # source link capacitors (design_recipe.tail_r.link, Lim only: its single PMOS and NMOS sources are not joined, the
+    # source link capacitors (electrical.tail_r.link, Lim only: its single PMOS and NMOS sources are not joined, the
     # RF current returns from one source to the other): a floating MOM between the two source nets,
     # so the arrays carry DC only at those nodes. No other structure gets a capacitor.
     for k, (a, b) in enumerate(link_pairs(p['family'], p['variant'])):
@@ -852,14 +852,20 @@ def select_fom(model, codes, gain_min=2.5, gain_margin=0.0, p_spec_mw=None, powe
             'objective': OBJECTIVE}
 
 
-def apply_table(project, table, cfg=None):
-    """Write a selected table into a project's tail_r (in place; cfg updates r_lsb etc.); returns the project."""
+def set_table(project, table, cfg=None):
+    """Write a code table {main code: tail code} into a project's tail_r (in place; cfg updates r_lsb etc.), validated;
+    returns the project."""
     tr = dict(project.get('tail_r') or {}, **(cfg or {}))
     tr['table'] = {str(int(k)): int(v) for k, v in table.items()}
     tr.pop('code', None)
     project['tail_r'] = tr
     config(project)                      # validates
     return project
+
+
+def apply_table(project, table, cfg=None):
+    """Adopt a selected table (the gain recovery's `apply`): set_table."""
+    return set_table(project, table, cfg)
 
 
 def knob():
@@ -901,7 +907,7 @@ BALANCE_DROP_MAX = 1.0               # balance prior: the top stack at most R0 (
 
 
 def attachment(family, variant):
-    """(sides, None) of a structure that declares a tail-resistor attachment (design_recipe.tail_r), else (None, reason)."""
+    """(sides, None) of a structure that declares a tail-resistor attachment (electrical.tail_r), else (None, reason)."""
     try:
         return sorted(sides(family, variant)), None
     except (ValueError, KeyError, OSError) as exc:
@@ -923,11 +929,11 @@ DEFAULT_R_LSB_OHM = 10.0            # LSB the Design page / `project-edit --set 
 
 
 def supported(family, variant):
-    """(True, note) when the structure's pack declares a tail attach point (design_recipe.tail_r, not refused), else
+    """(True, note) when the structure's pack declares a tail attach point (electrical.tail_r, not refused), else
     (False, reason): the Design page shows the tail-resistor checkbox only for supported structures."""
-    from .catalog import recipe
+    from .catalog import electrical
     try:
-        rec = recipe(family, variant).get('tail_r')
+        rec = electrical(family, variant)['tail_r']
     except (ValueError, KeyError, OSError) as exc:
         return False, str(exc)[:200]
     if not rec:

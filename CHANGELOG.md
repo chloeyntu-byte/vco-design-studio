@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+- Circuit facts have their own section: `electrical` in each topology file (`output_dc`, `ic_rule`, `cm_modes`,
+  `winding_scales`, `power_knob`, `tail_r`), read through `catalog.electrical()`; `design_recipe` keeps what the design flow
+  decides. A pack with these fields in `design_recipe` still reads the same. The bundled packs need DS 1.3.8 or later.
+  No graph or netlist changes.
+- `packaged.json` exports the facts: `electrical` (with the bias form), `slots` (banks, tail-resistor array and magnets
+  with their implementation, options, registers and nets), and a complete `modules` table: arrays, current sources, fixed
+  capacitors and DECAP have rows, and rows carry the magnet role, the register, the connection-point use and the ports
+  through which the operating current flows ([field list](docs/INTERFACE_V1.md#electrical-facts-and-slots)).
+- The testbench request takes its `structure` section from these facts. `two_f.scheme` is gone: `cm_modes` lists the
+  common-mode modes a network is tuned in and `two_f.sweep_register` the register swept with them. This needs VCO TB
+  Generator 1.5.1; an older one is refused where it would leave out the 2f tests.
+- `describe --json` reports contract v1.6: `blocks`, `kinds`, `depends`, and for every command the files it reads and
+  writes with the tool they come from or go to; the same table is in [Chaining the tools by hand](docs/MANUAL_FLOW.md).
+- vco-shared 0.2.2: colours of file dialogs, menu buttons and disabled entries.
+- Three flow options, on by default (`launch run --set cell.<name>=false` gives the behaviour before):
+  `cmr_device_caps`: the CMR network design of the `cmr_z11` 2f strategy reads a design variable that is a PDK fixed
+  capacitor from the device's modelled value. Before, the design failed with `KeyError 'c'` on every structure whose
+  network capacitor is realized as a PDK device (the generated graph has no parameter `c`), so the 2f network was never
+  re-designed. `variant_power_keep`: the lower-power variant of the explore step keeps its power target through its 2f
+  step (the 2f re-shape used the cell's target, which made the variant another full-power design); the variant records
+  `p_target_mw` and `p_center_mw`. `variant_2f_quick`: a variant of a design whose 2f strategy reports it aligned
+  keeps the inherited 2f factors while its own detune stays within the alignment bound (ratio: no grid search).
+- Strategy slots (`vco_studio/strategies.py`): what differs between structures in the design flow is in four slots
+  filled by strategies registered by name: `bias` (`current_source`, `self_biased`), `harmonic_2f` (`none`,
+  `aux_per_code`, `ratio`, `cmr_z11`), `gain_knobs` (`registry`) and `candidates` (`recipe_list`, `none`). A structure
+  pack chooses in one line, `design_recipe.strategies`; the fields `power_knob`, `two_f`, `gain_knobs` and
+  `base_candidates` keep the parameters and still describe a pack without that line. The steps call the slot methods
+  and no longer branch on the kind of structure. `launch run --use harmonic_2f=none` (also `launch autosize --use`)
+  overrides the pack's choice for one design and is recorded; a pack can register its own strategy in its hooks
+  module (docs/PACKS.md "Design strategies"). `launch step list --family F` shows the strategy of each slot per step.
+  The bundled packs declare their strategies (files_sha256 refreshed). No design result changes.
+- Flow table (`vco_studio/flowtable.py`): the design steps, their stage (prepare / tank / core / qualify / harmonic /
+  review / deliver / learn), whether a step may be skipped, the strategy slots it calls and "decision -> next step" are
+  one data table. A step function returns a decision; the engine looks the next step up, with an explicit return stack
+  (state `return_stack`) for a step that is called from several places (pvt from gain and recover). States written
+  before it continue (the one-shot return address becomes a frame). No design result changes.
+- Skipping is a request to the engine: `launch run --skip twof,multistart` (kept in the design state, `--skip none`
+  clears), `launch step run <step> --skip` (managed; `--set skip=true` still works), `launch autosize --skip`, or a task
+  setting. A skipped step is recorded (`status: skipped`, who, why), autosize.json lists it in `skipped_steps`, and
+  the flow continues as if the step had produced nothing; a step the table does not let skip is refused (exit 2).
+- `launch step list` groups the steps by stage and gives the execution order; `launch step show` has the step's row
+  (`flow`: stage, skippable, slots, next steps, the verdicts and diagnosis codes the step can give). Step records
+  carry `stage`. The verdict of a step is computed by the step itself; the engine no longer branches on the step name.
+- `launch run`, `launch step run` and `launch autosize` keep `status.json` (schema `vco.tool.status.v1`: the stages of
+  the flow table with their steps, state, verdict, candidate and round; heartbeat; `control/cancel` or SIGTERM cancels
+  with exit code 3 and the state resumes at the interrupted step). `describe --json` lists `run`, `step_run`,
+  `step_list` and the flow stages.
 - Tool contract v1.5 alignment: `describe --json` reports `contract` `vco.tool.contract.v1.5` (`contract_revision`
   kept), the installation's `dirty` state, and per command its lock `resources` (`spectre` / `virtuoso` / none) and
   `external_eda` (also as `eda`); the commands that run Spectre or Virtuoso (`simulate`, `bank_ac`, the `flow_*` measurements, `autosize`,

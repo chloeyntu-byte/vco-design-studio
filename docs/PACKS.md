@@ -22,7 +22,7 @@ A schematic pack may hold:
 | path | content |
 |---|---|
 | `pack.json` | `id`, `kind`, `family`, `name` / `summary` (`en`, `zh`), `version`, `order` (UI order), `api` (`ds: ">=1.2.0"`), `requires`, `license`, `catalog` (`family` or `reference_baseline`), `ui` flags, `provides`, `files_sha256` |
-| `topologies/<variant>.json` | structure template (electrical graph, defaults) and `design_recipe` |
+| `topologies/<variant>.json` | structure template (electrical graph, defaults) and `design_recipe`, with the line that chooses the structure's design strategies (below) |
 | `schematic/<variant>.json`, `<variant>.ui.json` | packaging spec and paper-style drawing ([SCHEMATIC.md](SCHEMATIC.md)) |
 | `papers/index.json`, `papers/figures/*` | paper index fragment and figure crops (only for packs whose license allows it) |
 | `knowledge/structure.md`, `knowledge/cards/*.json` | structure notes and family-specific knowledge cards |
@@ -30,8 +30,54 @@ A schematic pack may hold:
 | `magnets.json` | magnet recipes used as the stock structure of the passive-structure selection ([PASSIVE.md](PASSIVE.md)) |
 | `coefficients.json` | optional per-PDK / per-structure numbers the flow uses; without it the core defaults apply |
 | `selftest.json` | reference projects with expected identities (below) |
-| `hooks/__init__.py` | optional Python for behaviour that cannot be data (the example pack has none) |
+| `hooks/__init__.py` | optional Python for behaviour that cannot be data (the example pack has none), e.g. a design strategy of the pack's own (below) |
 | `README.md`, `LICENSE` | what the pack is and its license |
+
+### Electrical facts (`electrical`)
+
+The topology file's top-level `electrical` section states what the circuit is, independent of how it is designed:
+
+```json
+"electrical": {
+  "output_dc": "vdd",
+  "cm_modes": [{"name": "cm", "nodes": {"OUTP": 0.5, "OUTN": 0.5}, "ref": "S", "role": "design"}],
+  "power_knob": {"param": "vdc", "sign": 1},
+  "tail_r": {"refused": "a tail current source already sets the current"}
+}
+```
+
+`output_dc`, `ic_rule`, `cm_modes`, `winding_scales`, `power_knob` and `tail_r` are all optional; code reads them through
+`catalog.electrical(family, variant)`, which fills in the defaults, and `packaged.json` exports them to the other tools
+([field list](INTERFACE_V1.md#electrical-facts-and-slots)). `cm_modes[].role` is `design` when a network of the structure is tuned to
+twice the oscillation frequency in that mode and `reported` when the mode is only observed (default: the first mode is
+`design`). `tail_r` gives the source terminals of the core per side (`n`, `p`), or `refused` with the reason. Packs
+written before this section keep the same fields in `design_recipe`, which is still read.
+
+### Design strategies (`design_recipe.strategies`)
+
+The design flow is the same for every structure; what differs is in four slots, each filled by a strategy registered by
+name (`vco_studio/strategies.py`; `launch step list --family F --variant V` shows the choice per step):
+
+| slot | what it decides | built-in strategies |
+|---|---|---|
+| `bias` | which parameter sets the power and how the bias behaves over codes and PVT | `current_source` (bias voltage VDC, per-code bias table, current-mirror replica), `self_biased` (core width, supply plan) |
+| `harmonic_2f` | the 2f (common-mode return) design | `none`, `aux_per_code`, `ratio`, `cmr_z11` |
+| `gain_knobs` | the knobs of the gain recovery, their order and tiers | `registry` |
+| `candidates` | the base redesign candidates after the template | `recipe_list`, `none` |
+
+```json
+"design_recipe": {
+  "strategies": {"bias": "current_source", "harmonic_2f": "aux_per_code", "gain_knobs": "registry", "candidates": "recipe_list"},
+  "two_f": {"step": "aux_per_code"}, "gain_knobs": [], "base_candidates": []
+}
+```
+
+An entry is a name or `{"name": ..., <parameters>}`. The parameters of the built-in strategies are
+`electrical.power_knob` (sign, max_v) and the recipe fields `two_f` (knobs, vars, ...; `ratio` also takes `grid`), `gain_knobs` and `base_candidates`;
+a pack without `strategies` is read from those fields alone. A declaration that contradicts them is refused by
+`launch pack verify`. To tune a structure another way, register a strategy (a class with the slot's method table,
+`strategies.METHODS`) in the pack's `hooks/__init__.py` and name it in this line; the steps and the flow table do not
+change. For one run, `launch run --use harmonic_2f=none` (or another slot) overrides the pack's choice and is recorded.
 
 `ui` flags: `independent_aux: false` (no independent aux control in the Studio), `keep_target_cell: true` (keep
 `VCO_<family>_<variant>` as the Virtuoso cell name). `catalog: reference_baseline` lists the pack under

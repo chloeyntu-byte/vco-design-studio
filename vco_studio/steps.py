@@ -2,7 +2,8 @@
 the task design state (<task>/design/state.json, one record per step call), and the two operating modes.
 
   unmanaged (default policy): `launch run` (executor 'program') or an agent operator calling `launch step run` without
-      parameters in the policy's order (executor 'agent-operator'); no knowledge lookups, no parameter changes, no skips.
+      parameters in the policy's order (executor 'agent-operator'); no knowledge lookups, no parameter changes. Steps are
+      skipped only by the flow's skip list (`launch run --skip a,b`, a task setting; flow table `skippable`).
       Run failures (simulator unreachable, locks, disk) are fixed by the operator and the step is run again.
   managed: the agent calls `launch step context` before and `launch step record` after every step, may set step options
       and design parameters (`--set`), rerun a step from its input state (`--rerun`) and hand back to `launch run --from`
@@ -21,6 +22,7 @@ import json
 import time
 from pathlib import Path
 
+from . import flowtable as T
 from .cellflow import ALL_STEPS, CHAINS, EXTRA_STEPS, CellFlow, StepRefused, read_state
 from .common import ROOT, read_json, write_json
 
@@ -372,7 +374,14 @@ for _steps, _name, _text in (
          'a PVT TR redesign round starts from the current design, reuses bank-ac measurements and the earlier aux codes '
          '(default on; off: restart from the candidate\'s starting project)'),
         (('realize', 'codes'), 'hb_dedupe', 'the realize HB that can be the last one runs with noise, so codes does not repeat '
-                                            'the mid code (width-knob structures; default on)')):
+                                            'the mid code (width-knob structures; default on)'),
+        (('twof', 'recover', 'explore'), 'cmr_device_caps',
+         'the CMR network design (2f strategy cmr_z11) reads a design variable that is a PDK fixed capacitor from the '
+         "device's modelled value (default on; off: as before 2026-12-24, the design fails with KeyError 'c')"),
+        (('explore',), 'variant_power_keep', 'the lower-power variant keeps its power target through its 2f step (default on; '
+                                             'off: the 2f re-shape goes back to full power)'),
+        (('explore',), 'variant_2f_quick', 'a variant of a design whose 2f strategy reports it aligned keeps the inherited 2f '
+                                           'factors while its own detune stays within the bound (ratio: no grid search; default on)')):
     for _s in _steps:
         CONTRACTS[_s]['options']['cell.' + _name] = _text
 DELIVERY = ['launch flow-add <task> --project <task>/design/chosen_project.json --reason "design flow (launch run)" --evidence <id>',
@@ -382,18 +391,66 @@ DELIVERY = ['launch flow-add <task> --project <task>/design/chosen_project.json 
 DELIVERY_STEPS_NOTE = 'delivery chain steps: regress -> calibrate -> converge -> freeze -> schematic -> tb -> maestro -> verify -> deliver -> learn'
 
 
-def list_steps():
-    return [{'step': n, 'does': CONTRACTS[n]['does'], 'options': sorted(CONTRACTS[n]['options'])} for n in ALL_STEPS]
+def _table_row(n, structure=None):
+    """A step as the flow table has it (stage, label, skippable, strategy slots) with its contract summary; with a
+    structure (family, variant[, overrides]) also the strategy the structure uses in each slot."""
+    d = T.describe(n)
+    row = {'step': n, 'stage': d['stage'], 'label': d['label'], 'order': d['order'], 'skippable': d['skippable'],
+           'slots': d['slots'], 'does': CONTRACTS[n]['does'], 'options': sorted(CONTRACTS[n]['options'])}
+    if d['skippable']:
+        row['skip_effect'] = d['skip_effect']
+    if structure and d['slots']:
+        row['strategies'] = {slot: _strategy_of(structure, slot) for slot in d['slots']}
+    return row
+
+
+def _strategy_of(structure, slot):
+    """The strategy a structure uses in a slot (vco_studio/strategies.py), None before the strategies exist."""
+    try:
+        from . import strategies
+    except ImportError:
+        return None
+    return strategies.chosen(structure[0], structure[1], slot, (structure[2] if len(structure) > 2 else None))
+
+
+def list_steps(structure=None):
+    return [_table_row(n, structure) for n in ALL_STEPS]
 
 
 def list_extra_steps():
-    return [{'step': n, 'does': CONTRACTS[n]['does'], 'options': sorted(CONTRACTS[n]['options'])} for n in EXTRA_STEPS]
+    return [_table_row(n) for n in EXTRA_STEPS]
 
 
-def contract(name):
+def list_stages(chain='full', structure=None):
+    """`launch step list`: the steps grouped by stage (flow table), each stage in execution order."""
+    return [dict({k: s[k] for k in ('id', 'zh', 'en', 'does')}, steps=[_table_row(n, structure) for n in s['steps']])
+            for s in T.stages(chain)]
+
+
+def structure_of(task=None, family=None, variant=None):
+    """(family, variant, strategy overrides) for the strategy columns of `step list` / `step show`: of a task's design
+    state, else the given structure; None when neither is given."""
+    if task:
+        st = CellFlow.load(design_root(task)).st
+        cell, tk = st.get('cell') or {}, st.get('task') or {}
+        ch = tk.get('chosen') or {}
+        fam = cell.get('family') or ch.get('family') or tk.get('family')
+        if fam:
+            return (fam, cell.get('variant') or ch.get('variant') or tk.get('variant'),
+                    {k: v.get('name') for k, v in (st.get('use') or {}).items()})
+    if family:
+        from .catalog import get_variant
+        return (family, get_variant(family, variant)['id'], None)
+    return None
+
+
+def contract(name, structure=None):
     if name not in CONTRACTS:
         raise StepRefused('unknown step %r (steps: %s; side steps: %s)' % (name, ', '.join(ALL_STEPS), ', '.join(EXTRA_STEPS)))
     c = dict(CONTRACTS[name], step=name)
+    c['flow'] = T.describe(name)           # stage, skippable, strategy slots, decision -> next step
+    if structure and c['flow']['slots']:
+        c['strategies'] = {slot: _strategy_of(structure, slot) for slot in c['flow']['slots']}
     c['order'] = list(ALL_STEPS)
     c['side_steps'] = list(EXTRA_STEPS)
     if name in EXTRA_STEPS:
@@ -427,8 +484,20 @@ def design_root(task):
     raise FileNotFoundError('not a task (no task.json, see launch flow-init) or design directory: %s' % p)
 
 
+def skip_setting(names, by='user', source='launch run --skip', reason=None):
+    """A skip list for the flow: names (a list or 'a,b'; '' / 'none' = nothing) -> {step: {by, source, reason}}. Every
+    name must be a step the flow table lets skip (flowtable.check_skip), else StepRefused."""
+    if isinstance(names, str):
+        names = [] if names.strip().lower() in ('', 'none') else [x.strip() for x in names.split(',')]
+    try:
+        names = T.check_skip(list(names or []))
+    except ValueError as exc:
+        raise StepRefused(str(exc))
+    return {n: {'by': by, 'source': source, 'reason': reason} for n in names}
+
+
 def init(task, family=None, variant=None, mode='unmanaged', budget=64, solver_budget=None, gain_budget=48, no_seed=False,
-         timeout_s=300, q_target=20, chain='full', cell_options=None):
+         timeout_s=300, q_target=20, chain='full', cell_options=None, skip=None, use=None):
     """Create <task>/design/state.json (next step: spec). Options are the cell settings of `launch autosize`; chain
     'full' (default) runs A-G (spec -> select -> pdk -> design -> delivery chain -> learn), 'design' stops the chain
     after the cell design (spec -> select -> seed ... explore -> learn)."""
@@ -449,6 +518,22 @@ def init(task, family=None, variant=None, mode='unmanaged', budget=64, solver_bu
     if cell_options:
         # cell settings of the task's design (launch run --set cell.<key>=v): applied when the seed step sets the cell up
         opts['cell_options'] = dict(cell_options)
+    if skip:
+        # steps the task skips (a task setting; `launch run --skip a,b` on the first call): {step: {by, source, reason}}
+        opts['skip'] = skip if isinstance(skip, dict) else skip_setting(skip, source='task setting')
+        bad = [n for n in opts['skip'] if n not in T.CHAINS[chain]]
+        if bad:
+            raise StepRefused('step(s) to skip that are not in the %s chain: %s' % (chain, ', '.join(bad)))
+        if 'select' in opts['skip'] and not family:
+            raise StepRefused('select cannot be skipped: the task gives no structure (--family F [--variant V])')
+    if use:
+        # strategy overrides of the task (`launch run --use SLOT=STRATEGY` on the first call): {slot: {name, ...}}
+        from . import strategies
+        use = strategies.merge_use({}, use)
+        if family and use:
+            strategies.validate_use(family, variant, use)
+        if use:
+            opts['use'] = use
     flow = CellFlow.create_task(root, opts)
     _decisions_file(root).touch()
     return flow.document()['summary']
@@ -593,6 +678,7 @@ def run(task, name=None, rerun=False, managed=False, executor=None, require_deci
     Managed: options/parameters (param.<name>=v, cell.<key>=v), rerun of an earlier step from its input state; the
     previous managed step must carry a recorded decision (step record)."""
     why = params.pop('why', None)
+    status_dir = params.pop('status_dir', None)
     flow = _load(task)
     if managed and flow.st.get('mode', 'unmanaged') != 'managed':
         set_mode(task, 'managed', why or 'switched by step run --managed')
@@ -620,9 +706,25 @@ def run(task, name=None, rerun=False, managed=False, executor=None, require_deci
             raise StepRefused('managed mode: record the decision on step %d (%s) first: launch step record --task T '
                               '--decision "..." --why "..."' % (last['n'], last['step']))
     flow.composite = False             # an agent runs the shape phases as separate steps
-    rec = flow.run_step(name, params, executor=executor)
+    rec = _tracked(flow, status_dir, 'step run', lambda: flow.run_step(name, params, executor=executor))
     doc = read_state(flow.root)        # after a retryable failure the state on disk is the start of the failed step
-    return {'record': rec, 'state': doc['summary'], 'next': doc['next'], 'done': bool(doc['done']), 'last_failure': doc.get('last_failure')}
+    out = {'record': rec, 'state': doc['summary'], 'next': doc['next'], 'done': bool(doc['done']), 'last_failure': doc.get('last_failure')}
+    if status_dir:
+        out['status_file'] = str(Path(status_dir).resolve() / 'status.json')
+    return out
+
+
+def _tracked(flow, status_dir, command, body):
+    """Run `body()` with <status_dir>/status.json kept (vco_studio/flowstatus.py); without a directory just run it."""
+    if not status_dir:
+        return body()
+    from .flowstatus import Tracker
+    with Tracker(status_dir, command, flow) as tracker:
+        flow.tracker = tracker
+        try:
+            return body()
+        finally:
+            flow.tracker = None
 
 
 def _side(flow, name, params, mode, executor, require_decision=True):
@@ -662,14 +764,19 @@ def cell_settings(items):
     return out
 
 
-def conduct(task=None, until=None, start=None, design=None, executor='program', cell_set=None):
+def conduct(task=None, until=None, start=None, design=None, executor='program', cell_set=None, skip=None, use=None,
+            status_dir=None):
     """`launch run`: the default policy from the current state (or from the input state of `start`) until the flow ends,
     a step fails, or the step `until` has run. cell_set: cell settings (flow options, ...) written into the cell before
-    the first step of this call (a task whose cell is not set up yet keeps them for its seed step)."""
+    the first step of this call (a task whose cell is not set up yet keeps them for its seed step). skip: the flow's
+    skip list ({step: {...}} of skip_setting, {} clears it; None keeps what the state has). use: strategy overrides
+    ({slot: {...}}; None keeps). status_dir: the directory whose status.json this run keeps."""
     root = Path(design).resolve() if design else design_root(task)
     flow = CellFlow.load(root)
     if start:
         flow = _rollback(flow, start)
+    if skip is not None or use is not None:
+        _flow_settings(flow, skip, use)
     if cell_set:
         st = flow.st
         if isinstance(st.get('cell'), dict):
@@ -683,17 +790,27 @@ def conduct(task=None, until=None, start=None, design=None, executor='program', 
         else:
             raise StepRefused('this design state has no cell to set')
         flow.save()
-    flow.composite = until not in ('realize', 'equalize')
+    # the shape phases run as separate steps when the run stops at one of them or skips one
+    flow.composite = until not in ('realize', 'equalize') and 'equalize' not in (flow.st.get('skip') or {})
     records = []
-    while not flow.st.get('done') and flow.st.get('next'):
-        name = flow.st['next']
-        rec = flow.run_step(name, executor=executor)
-        records.append(_brief_record(rec))
-        if rec.get('status') in ('failed', 'blocked') or (until and until in (name, rec.get('step'))):
-            break
+
+    def loop():
+        while not flow.st.get('done') and flow.st.get('next'):
+            name = flow.st['next']
+            rec = flow.run_step(name, executor=executor)
+            records.append(_brief_record(rec))
+            if rec.get('status') in ('failed', 'blocked') or (until and until in (name, rec.get('step'))):
+                break
+    _tracked(flow, status_dir, 'run', loop)
     doc = read_state(root)             # after a retryable failure the state on disk is the start of the failed step
     out = {'design_root': str(root), 'steps': records, 'next': doc['next'], 'done': doc['done'], 'status': doc.get('status'),
            'last_failure': doc.get('last_failure'), 'blocked': _blocked(doc), 'summary': doc['summary']}
+    if status_dir:
+        out['status_file'] = str(Path(status_dir).resolve() / 'status.json')
+    if flow.st.get('skip'):
+        out['skip'] = sorted(flow.st['skip'])
+    if flow.st.get('use'):
+        out['use'] = {k: v.get('name') for k, v in flow.st['use'].items()}
     if doc['done'] and doc.get('status'):
         out['delivery'] = _delivery_hint(doc)
     if doc.get('status') not in (None, 'pass') or out['blocked']:
@@ -703,6 +820,31 @@ def conduct(task=None, until=None, start=None, design=None, executor='program', 
             if (flow.workdir / 'diagnosis.json').is_file():
                 out['diagnosis']['file'] = str(flow.workdir / 'diagnosis.json')
     return out
+
+
+def _flow_settings(flow, skip=None, use=None):
+    """Write the flow's skip list and strategy overrides into the state (and the cell record once there is one); a
+    change is noted in the state history."""
+    st = flow.st
+    chain = flow._chain_name()
+    change = {}
+    if skip is not None:
+        bad = [n for n in skip if n not in T.CHAINS[chain]]
+        if bad:
+            raise StepRefused('step(s) to skip that are not in the %s chain of this flow: %s' % (chain, ', '.join(bad)))
+        if 'select' in skip and st.get('next') in ('spec', 'select') and not (st.get('task') or {}).get('family'):
+            raise StepRefused('select cannot be skipped: the task gives no structure (--family F [--variant V])')
+        if sorted(skip) != sorted(st.get('skip') or {}):
+            change['skip'] = sorted(skip)
+        st['skip'] = dict(skip)
+    if use is not None:
+        from . import strategies
+        strategies.apply_use(flow, use, change)
+    if change:
+        st.setdefault('history', []).append(dict(change, at=time.time(), n=st.get('n')))
+        if isinstance(st.get('record'), dict):
+            st['record'].setdefault('flow_settings', []).append(dict(change, at_step=st.get('n'), next=st.get('next')))
+    flow.save()
 
 
 def _diagnosis(flow):
@@ -869,9 +1011,14 @@ def cli_register(sub):
     c = sub.add_parser('step', help=h, description=h)
     ss = c.add_subparsers(dest='step_cmd', metavar='<step command>')
     ss.required = True
-    ss.add_parser('list', help='the steps in policy order with their options')
-    x = ss.add_parser('show', help='contract of one step (inputs, outputs, verdicts, failures, knowledge, skills, scripts)')
+    x = ss.add_parser('list', help='the flow table: the steps grouped by stage (skippable, strategy slots), the execution '
+                                   'order and the options')
+    _structure_args(x)
+    x.add_argument('--chain', choices=CHAINS, default='full', help='the chain to list (default full)')
+    x = ss.add_parser('show', help='contract of one step (stage, skippable, strategy slots and next steps; inputs, outputs, '
+                                   'verdicts, failures, knowledge, skills, scripts)')
     x.add_argument('name')
+    _structure_args(x)
     x = ss.add_parser('run', help='run one step (default: the next step of the policy)')
     x.add_argument('name', nargs='?')
     x.add_argument('--task', required=True, help='task directory (flow-init) or design directory')
@@ -879,6 +1026,8 @@ def cli_register(sub):
     x.add_argument('--managed', action='store_true', help='switch the task to managed mode first (recorded)')
     x.add_argument('--why', help='reason of the mode switch')
     x.add_argument('--rerun', action='store_true', help='managed: run an earlier step again from its input state')
+    x.add_argument('--skip', action='store_true', help='managed: skip this step (flow table: skippable steps only); the '
+                                                       'record gets status skipped, the flow continues without its output')
     x = ss.add_parser('context', help='context pack before a step (state, diagnosis, contract; managed: knowledge and references)')
     x.add_argument('name', nargs='?')
     x.add_argument('--task', required=True)
@@ -919,8 +1068,25 @@ def cli_register(sub):
     c.add_argument('--from', dest='start', help='restart from the input state of the latest call of this step')
     c.add_argument('--set', action='append', default=[], metavar='cell.KEY=VALUE',
                    help='cell setting of the design, e.g. a flow option: cell.pvt_prior=false, cell.checks_first=false, '
-                        'cell.recover_prune=false, cell.redesign_warm=false, cell.hb_dedupe=false (all on by default)')
+                        'cell.recover_prune=false, cell.redesign_warm=false, cell.hb_dedupe=false, cell.cmr_device_caps=false, '
+                        'cell.variant_power_keep=false, cell.variant_2f_quick=false (all on by default)')
+    c.add_argument('--skip', metavar='STEP[,STEP...]',
+                   help='steps the flow skips from now on (kept in the design state; `none` clears the list): skippable '
+                        'steps only (launch step list), e.g. --skip twof,multistart. A skipped step is recorded (status '
+                        'skipped) and the flow continues as if it had produced nothing')
+    c.add_argument('--skip-reason', help='why (recorded with every skipped step)')
+    c.add_argument('--use', action='append', default=[], metavar='SLOT=STRATEGY',
+                   help="use this strategy in a slot instead of the structure pack's choice, for this design (kept in the "
+                        'design state, recorded): harmonic_2f=none|aux_per_code|ratio|cmr_z11, gain_knobs=registry, and '
+                        'before the seed step bias=current_source|self_biased, candidates=recipe_list|none; a pack may '
+                        'register more (launch step list --task T shows the choice); SLOT=default returns to the pack')
     _init_args(c, task=False)
+
+
+def _structure_args(x):
+    x.add_argument('--task', help="show the strategies of this task's structure (with its --use overrides)")
+    x.add_argument('--family', help='show the strategies of this structure')
+    x.add_argument('--variant')
 
 
 def _init_args(x, task=True):
@@ -954,24 +1120,36 @@ def cli_dispatch(args):
     try:
         if args.command == 'run':
             cell_set = cell_settings(getattr(args, 'set', None))
+            skip = None if args.skip is None else skip_setting(args.skip, reason=args.skip_reason)
+            use = None
+            if args.use:
+                from . import strategies
+                use = strategies.parse_use(args.use)
             if args.task and not (Path(args.task) / 'design' / 'state.json').is_file() and (Path(args.task) / 'task.json').is_file():
-                init(args.task, cell_options=cell_set, **_init_kw(args))
-                cell_set = None
-            out = conduct(task=args.task, design=args.design, until=args.until, start=args.start, cell_set=cell_set)
+                init(args.task, cell_options=cell_set, skip=skip, use=use, **_init_kw(args))
+                cell_set = use = None
+            out = conduct(task=args.task, design=args.design, until=args.until, start=args.start, cell_set=cell_set,
+                          skip=skip, use=use, status_dir=args.task or args.design)
             failed = (bool(out.get('last_failure')) and not out['done'] or bool(out.get('blocked'))
                       or any(s and s.get('status') in ('failed', 'blocked') for s in out['steps']))
             from .cli import EXIT_MEASURE_FAILED
             return out, (EXIT_MEASURE_FAILED if failed else EXIT_OK)
         cmd = args.step_cmd
         if cmd == 'list':
-            return {'steps': list_steps(), 'side_steps': list_extra_steps(), 'chains': {
+            structure = structure_of(args.task, args.family, args.variant)
+            return {'stages': list_stages(args.chain, structure), 'order': list(T.CHAINS[args.chain]),
+                    'structure': None if not structure else {'family': structure[0], 'variant': structure[1], 'use': structure[2] or {}},
+                    'steps': list_steps(structure), 'side_steps': list_extra_steps(),
+                    'skip': 'launch run --skip a,b (kept in the state) | launch step run <step> --skip (managed) | task setting '
+                            '(steps.init skip=...); skippable steps only',
+                    'chains': {
                         'full': 'spec -> select -> pdk -> seed ... explore -> regress -> calibrate -> converge -> freeze -> '
                                 'schematic -> tb -> maestro -> verify -> deliver -> learn (default)',
                         'design': 'spec -> select -> seed ... explore -> learn'},
                     'modes': {'unmanaged': 'default policy (launch run, or step run without parameters)',
                               'managed': 'agent: step context -> step run [--set] -> step record; side steps verify, tool'}}, EXIT_OK
         if cmd == 'show':
-            return contract(args.name), EXIT_OK
+            return contract(args.name, structure_of(args.task, args.family, args.variant)), EXIT_OK
         if cmd == 'init':
             return init(args.task, **_init_kw(args)), EXIT_OK
         if cmd == 'prune':
@@ -998,7 +1176,11 @@ def cli_dispatch(args):
             params = _parse_set(args.set)
             if args.why:
                 params['why'] = args.why
-            out = run(args.task, args.name, rerun=args.rerun, managed=args.managed, **params)
+            if args.skip:
+                params['skip'] = True
+                if args.why:
+                    params['skip_reason'] = args.why
+            out = run(args.task, args.name, rerun=args.rerun, managed=args.managed, status_dir=args.task, **params)
             return out, _code(out['record'])
     except StepRefused as exc:
         from .cli import InvalidRequest

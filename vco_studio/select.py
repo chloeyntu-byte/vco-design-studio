@@ -211,7 +211,6 @@ def seed_from_evidence(cell):
     (same pdk/family/variant, smallest log-distance in f and P), rescaled like a lookup seed."""
     from .evidence import load_points, default_indexes
     from .site import resolve
-    from .autosize import uses_vdc_knob
     best = None
     for r in load_points(default_indexes()):
         if r.get('pdk') != cell['pdk'] or r.get('architecture') != cell['family'] or r.get('variant') != cell['variant']:
@@ -237,8 +236,8 @@ def seed_from_evidence(cell):
     for k in ('bank_cap_scale', 'aux_cap_scale'):
         if isinstance(params.get(k), (int, float)):
             params[k] = round(params[k] * ratio ** 0.5, 6)
-    if not uses_vdc_knob(cell['family'], cell['variant']) and isinstance(params.get('core_width_scale'), (int, float)):
-        params['core_width_scale'] = round(params['core_width_scale'] * cell['p_cap_mw'] / r['power_mw'], 6)
+    from . import strategies
+    strategies.bias(cell['family'], cell['variant']).rescale_seed(params, cell['p_cap_mw'] / r['power_mw'])
     regs = {k: {'bits': v['bits'], 'value': v['value']} for k, v in proj['registers'].items()}
     out = {'parameters': params, 'registers': regs,
            'source': 'evidence %s (%.3f GHz, %.2f mW, %s)' % (r['id'][:12], r['frequency_hz'] / 1e9, r['power_mw'], r.get('pdk')),
@@ -474,8 +473,8 @@ def cli_dispatch(args):
                 project['overrides'] = s['overrides']
                 project['seed']['overrides_unscaled'] = sorted(s['overrides'])
                 project['seed']['note'] += '; device overrides copied WITHOUT scaling (%d instances): check them for the new f0/power' % len(s['overrides'])
-            from .autosize import uses_vdc_knob
-            if uses_vdc_knob(args.family, project['variant']):
+            from . import strategies
+            if strategies.bias(args.family, project['variant']).equalized:
                 project['seed']['note'] += '; vdc (tail/gate bias) copied from the source design: retune it for the power target (power is nonlinear in vdc)'
         else:
             project['seed'] = {'source_cell': None, 'note': 'no measured design for this family/PDK yet; template sizing'}

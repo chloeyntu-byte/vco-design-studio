@@ -1230,11 +1230,25 @@
     "source": null,
     "sha256": "b6e82e7336be142fcddb70b4fed555ce278b6e6190f0cc7e63162df969b1d225"
   },
-  "design_recipe": {
-    "power_knob": {
-      "param": "vdc",
-      "sign": 1,
-      "max_v": 1.0
+  "electrical": {
+    "output_dc": "vdc",
+    "ic_rule": {
+      "OUTP": [
+        "vdc",
+        1
+      ],
+      "OUTN": [
+        "vdc",
+        -1
+      ],
+      "DUT.DP": [
+        "vdd",
+        -1
+      ],
+      "DUT.DN": [
+        "vdd",
+        1
+      ]
     },
     "cm_modes": [
       {
@@ -1246,6 +1260,38 @@
         "ref": null
       }
     ],
+    "winding_scales": {
+      "gate_L_scale": [
+        "LGA",
+        "LGB",
+        "RSLGA",
+        "RSLGB",
+        "RPLGA",
+        "RPLGB"
+      ]
+    },
+    "power_knob": {
+      "param": "vdc",
+      "sign": 1,
+      "max_v": 1.0
+    },
+    "tail_r": {
+      "n": {
+        "terminals": [
+          "MN1.s",
+          "MN2.s"
+        ]
+      },
+      "note": "core sources were on VSS (head network at VDD untouched); vdc gate bias: the PVT mirror replica has no source resistor"
+    }
+  },
+  "design_recipe": {
+    "strategies": {
+      "bias": "current_source",
+      "harmonic_2f": "cmr_z11",
+      "gain_knobs": "registry",
+      "candidates": "recipe_list"
+    },
     "two_f": {
       "step": "cmr_z11",
       "mode_nodes": [
@@ -1290,36 +1336,7 @@
       "ref_band_center_hz": 22000000000.0,
       "bounds_note": "L/C bounds are for a 2f band centred at ref_band_center_hz (template 11 GHz); they scale by ref/actual centre (same impedance level), k does not"
     },
-    "ic_rule": {
-      "OUTP": [
-        "vdc",
-        1
-      ],
-      "OUTN": [
-        "vdc",
-        -1
-      ],
-      "DUT.DP": [
-        "vdd",
-        -1
-      ],
-      "DUT.DN": [
-        "vdd",
-        1
-      ]
-    },
-    "output_dc": "vdc",
     "gain_knobs": [],
-    "winding_scales": {
-      "gate_L_scale": [
-        "LGA",
-        "LGB",
-        "RSLGA",
-        "RSLGB",
-        "RPLGA",
-        "RPLGB"
-      ]
-    },
     "base_candidates": [
       {
         "gate_L_scale": 4.0
@@ -1333,16 +1350,7 @@
         "vdd": 0.55
       }
     ],
-    "gain_knobs_note": "removed 2026-11-16: across 331 archived runs the recipe probes (core width x1.5/x2.5, Lim drain winding x2/x2.5) were HB-verified 35 times and never won; the general L-up (37) and TR-margin (24) probes did",
-    "tail_r": {
-      "n": {
-        "terminals": [
-          "MN1.s",
-          "MN2.s"
-        ]
-      },
-      "note": "core sources were on VSS (head network at VDD untouched); vdc gate bias: the PVT mirror replica has no source resistor"
-    }
+    "gain_knobs_note": "removed 2026-11-16: across 331 archived runs the recipe probes (core width x1.5/x2.5, Lim drain winding x2/x2.5) were HB-verified 35 times and never won; the general L-up (37) and TR-margin (24) probes did"
   },
   "qualification": "Seed topology. Verify implementation, operating point and performance with the target binding."
 }

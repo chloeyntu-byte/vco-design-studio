@@ -1666,18 +1666,25 @@
     "source": null,
     "sha256": "32ae57ee16395cdbad819904181d8e00d52d1abd47af1582245b2315acd017ea"
   },
-  "design_recipe": {
-    "power_knob": {
-      "param": "core_width_scale",
-      "sign": 1
-    },
-    "hb": {
-      "timeout_scale": 3.0,
-      "note": "2026-11-24 P0-4: two coupled cores (8 core devices, two banks): tstab costs 12.8-22.6 s per simulated ns on target technology at 10 GHz (Du 6 s/ns) and a low-margin design settles after 35 ns (453 s); target technology 20 GHz 230-255 s. The HB per-run limit (autosize.hb_timeout) is scaled by this factor v28: target technology 10G/5mW and 20G/10mW still timed out at 600 s on off-center low-Q intermediate states: 3.0."
-    },
-    "osc_power": {
-      "y_rail": 0.643,
-      "note": "2026-11-24 P1-7: self-biased CMOS oscillating-power model (vco_studio/oscpower.py): P_rail = y_rail VDD^2 / Rp at the band-center code; fit on 245 v25/v26 target technology/target technology HB results, data/evidence/oscpower-20261124"
+  "electrical": {
+    "output_dc": "half_vdd",
+    "ic_rule": {
+      "OUTP": [
+        "cm",
+        1
+      ],
+      "OUTN": [
+        "cm",
+        -1
+      ],
+      "DUT.UN": [
+        "cm",
+        1
+      ],
+      "DUT.UP": [
+        "cm",
+        -1
+      ]
     },
     "cm_modes": [
       {
@@ -1698,29 +1705,10 @@
         "role": "reported"
       }
     ],
-    "two_f": {
-      "step": "aux_per_code"
+    "power_knob": {
+      "param": "core_width_scale",
+      "sign": 1
     },
-    "output_dc": "half_vdd",
-    "ic_rule": {
-      "OUTP": [
-        "cm",
-        1
-      ],
-      "OUTN": [
-        "cm",
-        -1
-      ],
-      "DUT.UN": [
-        "cm",
-        1
-      ],
-      "DUT.UP": [
-        "cm",
-        -1
-      ]
-    },
-    "gain_knobs": [],
     "tail_r": {
       "n": {
         "terminals": [
@@ -1736,6 +1724,26 @@
       },
       "note": "NMOS sources (VSS) and PMOS sources (VDD) each get an array (same code), no bypass capacitor"
     }
+  },
+  "design_recipe": {
+    "strategies": {
+      "bias": "self_biased",
+      "harmonic_2f": "aux_per_code",
+      "gain_knobs": "registry",
+      "candidates": "recipe_list"
+    },
+    "hb": {
+      "timeout_scale": 3.0,
+      "note": "2026-11-24 P0-4: two coupled cores (8 core devices, two banks): tstab costs 12.8-22.6 s per simulated ns on target technology at 10 GHz (Du 6 s/ns) and a low-margin design settles after 35 ns (453 s); target technology 20 GHz 230-255 s. The HB per-run limit (autosize.hb_timeout) is scaled by this factor v28: target technology 10G/5mW and 20G/10mW still timed out at 600 s on off-center low-Q intermediate states: 3.0."
+    },
+    "osc_power": {
+      "y_rail": 0.643,
+      "note": "2026-11-24 P1-7: self-biased CMOS oscillating-power model (vco_studio/oscpower.py): P_rail = y_rail VDD^2 / Rp at the band-center code; fit on 245 v25/v26 target technology/target technology HB results, data/evidence/oscpower-20261124"
+    },
+    "two_f": {
+      "step": "aux_per_code"
+    },
+    "gain_knobs": []
   },
   "qualification": "Seed topology. Verify implementation, operating point and performance with the target binding."
 }

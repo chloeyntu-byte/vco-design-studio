@@ -85,6 +85,12 @@ def _set(flow, name, verdict, output=None, diagnosis=(), solver_processes=None):
         _cs(flow)[name]['solver_processes'] = solver_processes
 
 
+def _verdict(flow, name):
+    """What a chain step returns to the engine: its verdict. The next step is the flow table's (vco_studio/flowtable.py:
+    the chain steps follow the task chain in order, whatever the verdict)."""
+    return (_cs(flow).get(name) or {}).get('verdict') or 'done'
+
+
 def _flow_solvers(flow):
     """Solver processes of the task's flow candidates (receipts, flow.budget_usage): the children of the delivery steps
     run outside the cell's solver ledger, so the step records count them here."""
@@ -365,7 +371,7 @@ def pdk(flow):
     if check['verdict'] == 'missing':
         raise StepBlocked('PDK binding incomplete for %s/%s on %s: %s' % (ch.get('family'), ch.get('variant'), spec['pdk'],
                           '; '.join(check['missing'])), verdict='missing', output=brief, diagnosis=diag)
-    return 'seed'
+    return _verdict(flow, 'pdk')
 
 
 # ------------------------------------------------------------------------------------------ G: regress
@@ -400,9 +406,11 @@ def regress_codes(project, record=None, mains=None):
     regs = project['registers']
     bits = int(regs['main']['bits'])
     mains = list(range(2 ** bits)) if mains in (None, 'all') else [int(m) for m in mains]
-    step2f = (recipe(project['family'], project.get('variant')).get('two_f') or {}).get('step')
+    from . import strategies
+    # the code table is per main code when the structure's 2f strategy says so (strategies `per_code`)
+    per_code = strategies.harmonic(recipe(project['family'], project.get('variant'))).per_code
     amap = {}
-    if 'aux' in regs and step2f == 'aux_per_code':
+    if 'aux' in regs and per_code:
         raw = ((record or {}).get('evaluation') or {}).get('aux_map') or {}
         amap = {int(k): int(v) for k, v in raw.items() if v is not None}
     out = []
@@ -556,7 +564,7 @@ def regress(flow, codes=None, evidence=None, timeout_s=300):
                                     'harmonics_raised': cs.get('harmonics_raised'),
                                     'failed_codes': failed, 'point_violations': point_viol,
                                     'solver_calls': len(rg['calls'])}, diag, _delta(s0, _flow_solvers(flow)))
-    return 'calibrate'
+    return _verdict(flow, 'regress')
 
 
 # ------------------------------------------------------------------------------------------ G: calibrate
@@ -656,8 +664,9 @@ def calibrate(flow, timeout_s=300, max_joint_states=200000):
     spec = _spec(flow)
     regs = base['registers']
     mains = list(range(2 ** int(regs['main']['bits'])))
-    step2f = (recipe(base['family'], base.get('variant')).get('two_f') or {}).get('step')
-    aux_cal = step2f == 'aux_per_code' and 'aux' in regs and not (regs['aux'].get('track') and not regs['aux'].get('split'))
+    from . import strategies
+    per_code = strategies.harmonic(recipe(base['family'], base.get('variant'))).per_code      # 2f strategy: calibrated per code
+    aux_cal = per_code and 'aux' in regs and not (regs['aux'].get('track') and not regs['aux'].get('split'))
     cp = cs.setdefault('calibrate_progress', {'per_code': {}, 'calls': 0})
     d = _chain_dir(flow, 'calibrate')
     attempts = {}
@@ -751,7 +760,7 @@ def calibrate(flow, timeout_s=300, max_joint_states=200000):
                                       'fallback': fallback, 'tr_bound': bound,
                                       'per_code': cp['per_code'] if aux_cal else None, 'calls': cp['calls']}, diag,
          _delta(s0, _flow_solvers(flow)))
-    return 'converge'
+    return _verdict(flow, 'calibrate')
 
 
 # ------------------------------------------------------------------------------------------ G: converge, freeze
@@ -847,7 +856,7 @@ def converge(flow, harmonics=None, tstab_ns=120, timeout_s=300, picks=None):
                          'unconverged side: launch run --task %s --from regress (a new candidate measured with %d)'
                          % (low, F.MEASURE_HARMONICS, tdir, F.MEASURE_HARMONICS))
     _set(flow, 'converge', verdict, out, diag, _delta(s0, _flow_solvers(flow)))
-    return 'freeze'
+    return _verdict(flow, 'converge')
 
 
 def design_pvt_states(record):
@@ -906,7 +915,7 @@ def freeze(flow, partial=None):
     out['attempts'] = tried
     cs['freeze'] = {'verdict': verdict, 'reason': reason}
     _set(flow, 'freeze', verdict, out, diag)
-    return 'schematic'
+    return _verdict(flow, 'freeze')
 
 
 # ------------------------------------------------------------------------------------------ G: schematic, tb, maestro
@@ -922,7 +931,7 @@ def schematic(flow, skip=False, timeout_s=1800):
     cs = _cs(flow)
     if skip:
         _set(flow, 'schematic', 'skipped', {'note': 'managed skip: the delivery lists the schematic as missing'}, ['SKIPPED'])
-        return 'tb'
+        return _verdict(flow, 'schematic')
     cand, cdir = _candidate(flow)
     binding = read_json(cdir / 'binding.json')
     nat = native_check(binding, _used_roles(cdir))
@@ -965,7 +974,7 @@ def schematic(flow, skip=False, timeout_s=1800):
         sr['measurement_points'] = receipt['measurement_points']
     cs['schematic_receipt'] = sr
     _set(flow, 'schematic', 'verified', sr, ['MODEL_OVERRIDES'] if overrides else [])
-    return 'tb'
+    return _verdict(flow, 'schematic')
 
 
 def _tbgen():
@@ -1127,7 +1136,7 @@ def tb(flow, skip=False, tb_level='auto', codes='ends', offsets=None):
     cs = _cs(flow)
     if skip:
         _set(flow, 'tb', 'skipped', {'note': 'managed skip: the delivery lists the testbench as missing'}, ['SKIPPED'])
-        return 'maestro'
+        return _verdict(flow, 'tb')
     sr = cs.get('schematic_receipt')
     if not sr:
         raise StepBlocked('no exported DUT schematic (schematic step: %s): the testbench needs the native DUT'
@@ -1245,7 +1254,7 @@ def tb(flow, skip=False, tb_level='auto', codes='ends', offsets=None):
                         % (hb_settings['harmonics'], F.MEASURE_HARMONICS, _task_dir(flow)))
     cs['tb_receipt'] = tr
     _set(flow, 'tb', 'prepared', tr, diag)
-    return 'maestro'
+    return _verdict(flow, 'tb')
 
 
 def _num(v):
@@ -1843,7 +1852,7 @@ def maestro(flow, skip=False, tol_f_rel=0.005, tol_p_rel=0.05, tol_pn_db=1.0, mo
     cs = _cs(flow)
     if skip:
         _set(flow, 'maestro', 'skipped', {'note': 'managed skip: the delivery lists the Maestro run and the comparison as missing'}, ['SKIPPED'])
-        return 'verify'
+        return _verdict(flow, 'maestro')
     tr = cs.get('tb_receipt')
     if not tr:
         raise StepBlocked('no delivery testbench (tb step: %s)' % ((cs.get('tb') or {}).get('verdict')), verdict='blocked',
@@ -1924,7 +1933,7 @@ def maestro(flow, skip=False, tol_f_rel=0.005, tol_p_rel=0.05, tol_pn_db=1.0, mo
          (['MAESTRO_DEVIATION'] if verdict == 'deviations' else []) + (['MAESTRO_CAUSE_TO_INVESTIGATE'] if any('investigate' in c['cause'] for c in causes) else [])
          + (['MAESTRO_COVERAGE_INCOMPLETE'] if gaps else []),
          getattr(flow, '_model_check_runs', 0))        # CLI runs of the model check (the Maestro points run inside tbgen)
-    return 'verify'
+    return _verdict(flow, 'maestro')
 
 
 # ------------------------------------------------------------------------------------------ G: deliver, verify
@@ -1949,7 +1958,7 @@ def deliver(flow, isf=False, ui=False):
         out['ui'] = delivery.open_ui(out['output'], rdb=run if run.is_file() else None)
     verdict = 'complete' if not out['missing'] else 'partial'
     _set(flow, 'deliver', verdict, out, ['DELIVERY_MISSING_' + m['item'].upper().replace('-', '_') for m in out['missing']])
-    return 'learn'
+    return _verdict(flow, 'deliver')
 
 
 VERIFY_COMMANDS = {
@@ -1973,12 +1982,12 @@ def verify(flow, stage='pvt', codes='representative', gain='h1', timeout_s=300, 
     cs.pop('verify_pvt', None)          # a rerun never reports an earlier grid
     if skip:
         _set(flow, 'verify', 'skipped', {'note': 'managed skip: the delivery lists the PVT grid as missing'}, ['SKIPPED'])
-        return 'deliver'
+        return _verdict(flow, 'verify')
     if stage in ('mc', 'postsim'):
         _set(flow, 'verify', 'todo', {'stage': stage, 'command': VERIFY_COMMANDS[stage].replace('<task>', str(tdir)),
                                       'note': 'Monte Carlo and post-layout are interfaces only in this stage (RULES '
                                               '"Not qualified in this stage")'})
-        return 'deliver'
+        return _verdict(flow, 'verify')
     if stage != 'pvt':
         from .cellflow import StepRefused
         raise StepRefused('verify stage must be pvt, mc or postsim')
@@ -2008,7 +2017,7 @@ def verify(flow, stage='pvt', codes='representative', gain='h1', timeout_s=300, 
                 rows.append(row)
         if not rows:
             _set(flow, 'verify', 'blocked', {'note': 'no adopted code states (calibrate step) to verify'}, ['NO_LUT'])
-            return 'deliver'
+            return _verdict(flow, 'verify')
         write_json(d / 'codes.json', rows)
         cmd += ['--codes', d / 'codes.json'] + ([] if frozen else ['--candidate', cand])
         source = 'calibrate step adopted states (%s)' % ('explicit main codes %s' % sorted(want) if want is not None else 'provisional, not frozen')
@@ -2026,7 +2035,7 @@ def verify(flow, stage='pvt', codes='representative', gain='h1', timeout_s=300, 
     if not data or data.get('schema') != 'vco.verification.pvt.v2':
         _set(flow, 'verify', 'failed', {'command': r['cmd'], 'returncode': r['returncode'], 'stderr_tail': r.get('stderr_tail'),
                                         'stdout': r['stdout'], 'elapsed_s': r['elapsed_s']}, ['PVT_VERIFY_FAILED'])
-        return 'deliver'
+        return _verdict(flow, 'verify')
     j = data.get('judgement') or {}
     pts = data.get('points') or []
     failed = [p for p in pts if p.get('status') != 'measured']
@@ -2051,7 +2060,7 @@ def verify(flow, stage='pvt', codes='representative', gain='h1', timeout_s=300, 
            'later': {s: VERIFY_COMMANDS[s].replace('<task>', str(tdir)) for s in ('mc', 'postsim')}}
     cs['verify_pvt'] = {'summary': summary_path, 'judgement': j, 'files': data.get('files')}
     _set(flow, 'verify', verdict, out, diag, (data.get('solver_processes') or {}).get('total'))
-    return 'deliver'
+    return _verdict(flow, 'verify')
 
 
 # ------------------------------------------------------------------------------------------ E: tool (managed)

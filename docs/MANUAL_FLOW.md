@@ -1,0 +1,41 @@
+# Chaining the tools by hand
+
+The Studio does not run the layout generator, the extractor or the passive tool for you. Each tool writes files, and
+you open them in the next one. This page lists what the Studio reads and writes; the other tools have the same table.
+
+A usual round:
+
+1. **Generate** writes the design directory. The layout generator reads it (with `packaged.json` in it).
+2. `launch schematic cdl` writes the LVS source and the black-box rules for the same design.
+3. The layout generator returns `interface.json`. `launch native export --hierarchy split --interface interface.json`
+   writes `Active_TOP` and `Passive_TOP` into a library.
+4. Flux solves Passive_TOP from the same `interface.json` and gives the Touchstone file for `--snp`.
+5. The extractor reads `active-cells.json` and writes the `av_extracted` views of the active cells.
+6. `launch native netlist-post` writes the post-layout netlist, `launch postcal` measures codes on it.
+
+The table is also in `launch describe --json` (`consumes`, `produces` of each command). A name with a version is a
+document schema, the others are file formats. `ds.generated` is a generated design directory.
+
+<!-- exchange:begin -->
+| Input: from, file, argument | Command and window entry | Output: to, file, path |
+|---|---|---|
+| ds: vco.run.profile.v1 `--profile`<br>ds / user: vco.project.v2 `--project` | `launch gui`<br>Design hand-off > Open profile… | - |
+| ds / user: vco.project.v2 `project` (required) | `launch generate`<br>Generate | layout-gen / lrcopt / ds / user: ds.generated `--output`<br>layout-gen: ds.packaged.v1 `--output/packaged.json`<br>rc-annot / user: spectre `--output/circuit.scs` |
+| ds: ds.generated `--design` (required)<br>layout-gen / flux: vco.interface.v1 `--interface` | `launch to-layout`<br>Design hand-off > Save layout profile… | lrcopt / ds: vco.run.profile.v1 `--profile-out`<br>layout-gen: ds.packaged.v1 `packaged.json beside the profile` |
+| ds: ds.generated `family` (required)<br>layout-gen: vco.interface.v1 `--decap-from`, or its DECAP receipt | `launch schematic cdl` | layout-gen / rc-annot: cdl `--out`<br>layout-gen: svrf `--out stem .lvsbox.svrf`<br>rc-annot: vco.layout.mos_models.v1 `--out stem .mos_models.json` |
+| ds: ds.generated `family` (required)<br>layout-gen / flux: vco.interface.v1 `--interface` | `launch schematic packaged` | layout-gen: ds.packaged.v1 `--out` |
+| ds: ds.generated `generated` (required)<br>layout-gen / flux: vco.interface.v1 `--interface`<br>flux: vco.interface.v1 `--flux-interface`<br>flux / user: touchstone `--snp`, Passive_TOP<br>fmp: fmp.segleg.model.v1 `--segmented-fit`<br>layout-gen: vco.interface.v1 `--decap-from`, or its DECAP receipt | `launch native export`<br>Generate | rc-annot / user: oa `--library/--cell`<br>rc-annot: ds.active_cells.v1 `--output/active-cells.json`, split export<br>ds: vco.native.v2 `--output/native-receipt.json` |
+| ds: vco.native.v2 `receipt` (required)<br>layout-gen / flux: vco.interface.v1 `--interface` (required)<br>rc-annot: oa `cells named by the receipt` (required), av_extracted views | `launch native netlist-post` | rc-annot / ds / user: spectre `--output` |
+| ds / rc-annot: spectre `--netlist` (required)<br>user: json `--frequency-guesses` (required)<br>ds: vco.lut.v1 `--lut`<br>ds: vco.project.v2 `--project` | `launch postcal` | user: json `--output/lut-delta.json`<br>user: vco.tool.status.v1 `--output/status.json` |
+| ds: vco.native.v2 `export_dir` (required)<br>ds: ds.generated `--design`<br>ds: vco.lut.v1 `--lut` | `launch mco-variables` | user: ds.mco_variables.v1 `--output`, Maestro Circuit Optimizer |
+| ds: vco.project.v2 `--project` (required) | `launch tb`<br>Advanced tools (optional) > Open VCO TB Generator | user: vco.tb-request.v1 `--output/handoff/tb-request.json`, VCO TB Generator |
+| ds: vco.task.v2 `task` (required) | `launch deliver` | user: vco.delivery.v1 `--output/delivery.json`<br>lrcopt / ds: vco.lut.v1 `--output/lut.json` |
+| ds: vco.project.v2 `project` (required)<br>layout-gen: vco.interface.v1 `--interface` | `launch passive handoff`<br>Passive structures… > Hand off to Flux for EM… | flux: ds.flux_handoff.v1 `package folder in the run root` |
+| ds: vco.project.v2 `project` (required)<br>flux / user: touchstone `snp` (required)<br>flux: json `--flux-meta`, candidate JSON<br>layout-gen / flux: vco.interface.v1 `--interface` | `launch passive import-snp`<br>Passive structures… > Import EM result… | ds: vco.project.v2 `project (updated)` |
+| ds: vco.project.v2 `project` (required)<br>flux: json `--from` (required), candidate or design JSON | `launch passive adopt`<br>Passive structures… > Adopt Flux structure… | ds: vco.project.v2 `project (updated)` |
+| ds: vco.project.v2 `project` (required) | `launch passive fit`<br>Passive structures… > Fit EM result | ds: vco.project.v2 `project (updated)` |
+| user / ds: vco.pack.v2 `source` (required) | `launch pack install`<br>Structure packs > Install zip… | - |
+| - | `launch pack export` | ds / user: vco.pack.v2 `--out` |
+| - | `launch pdk ids` | user: ic.pdk_ids.v1 `--out` |
+| pdk / user: oa `--workspace`, Virtuoso workspace with the PDK library | `launch pdk onboard`<br>Library and PDK detection > Re-discover devices of the workspace (Virtuoso) | ds / user: vco.binding.v1 `--out` |
+<!-- exchange:end -->
