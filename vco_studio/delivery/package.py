@@ -348,8 +348,10 @@ def _report_sections(data, missing, steps=()):
         L += ['', '## Full PVT grid (verify step, `verification/`)', '',
               '- %d points, main codes %s; verdict %s (acceptance: H1 loop gain and the guaranteed band; the rest is data)'
               % (pv.get('points') or 0, pv.get('codes'), pv.get('verdict')),
-              '- H1 %s code %s: loop gain %s (>= %s): %s; lowest over the measured codes at that condition %s'
-              % (h1.get('condition'), h1.get('code'), _g(h1.get('gain')), h1.get('gain_min'), h1.get('pass'), _g(h1.get('gain_min_over_codes'))),
+              '- H1 %s code %s: loop gain %s (>= %s): %s; lowest over the measured codes at that condition %s; measured by: %s'
+              % (h1.get('condition'), h1.get('code'), _g(h1.get('gain')), h1.get('gain_min'), h1.get('pass'), _g(h1.get('gain_min_over_codes')),
+                 h1.get('gain_method') or 'loopgain two-step (DC operating point + AC), at the HB frequency, at the Re Z21 peak '
+                                          'of its sweep when the point does not oscillate'),
               '- Guaranteed band [%s, %s] = [%s, %s] GHz, center %s GHz, TR %s %% (spec %s %%): %s'
               % (b.get('f_lo_condition'), b.get('f_hi_condition'), _g(b.get('f_lo_hz'), 1e9), _g(b.get('f_hi_hz'), 1e9),
                  _g(b.get('center_hz'), 1e9), _g(b.get('tr_pct')), b.get('tr_spec_pct'), b.get('pass')), '',

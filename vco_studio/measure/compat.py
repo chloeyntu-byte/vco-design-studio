@@ -7,6 +7,9 @@ measurement.  These functions build that record from an entry result, with the d
     bank_rows(out, bank, codes)     run_tests(BANK_AC)  -> the rows of ``characterize.bank_ac`` that bankpre.summarize reads
     bias_curve(out)                 run_tests(BIAS_DC)  -> [(gate voltage, |current|)] of ``pvtdesign.Mirror``
     scan_records(out, design_dir)   scan()              -> {main code: the vco.loopgain.v3 record of ``tankscan_lab.scan``}
+    gain_record(entry, design_dir)  scan(f_eval=...)    -> the vco.loopgain.v3 record of ``launch loopgain`` (loop gain at the HB frequency)
+    cm_curves(out)                  run_tests(CM2F_AC)  -> the impedance curves of ``cmtest.scan`` per excitation, mode and aux code
+    z2_record(out)                  run_tests(OSC_HB)   -> the large-signal 2f impedance record of ``cmtest.z2_return``
 
 They go when the flow reads the rows themselves.
 """
@@ -71,6 +74,66 @@ def bias_curve(out):
         raise CompatError('BIAS_DC: no bias_iv curve in %s' % point.get('run_dir'))
     samples = read_json(Path(row['attachment']))['samples']
     return [(float(x), abs(complex(re, im))) for x, re, im in samples]
+
+
+# ------------------------------------------------------------------------------------------------- 2f return path
+
+def _complex_curve(path):
+    return [(float(x), complex(re, im)) for x, re, im in read_json(Path(path))['samples']]
+
+
+def cm_curves(out):
+    """The impedance curves of a CM2F_AC result (one point, the aux register swept or not) as ``cmtest.scan`` returns
+    them: ``{'passive': {mode: {aux: [(f_hz, Z)]}}, 'active': {mode: {aux: curve}}}``; the differential tank mode of
+    a swept design is ``passive['dm']``.  ``aux`` is the code of a swept aux register, None without a sweep.  A
+    failed point is an error."""
+    point = out['points'][0]
+    if point['status'] != 'measured':
+        raise CompatError('CM2F_AC failed (%s): %s' % (point.get('failure_class'), point.get('run_dir')))
+    swept = isinstance((point['point']['state'] or {}).get('aux'), list)
+    res = {'passive': {}, 'active': {}}
+    for row in out['rows']:
+        metric = row['metric']
+        if metric not in ('zcurve_passive', 'zcurve_active', 'zcurve_dm') or not row.get('attachment'):
+            continue
+        aux = int(row['state']['aux']) if swept else None
+        curve = _complex_curve(row['attachment'])
+        if metric == 'zcurve_dm':
+            res['passive'].setdefault('dm', {})[aux] = curve
+        else:
+            res[metric[len('zcurve_'):]].setdefault((row.get('qual') or {}).get('mode'), {})[aux] = curve
+    if not res['passive'] and not res['active']:
+        raise CompatError('CM2F_AC: no impedance curve in %s' % point.get('run_dir'))
+    return res
+
+
+def z2_record(out, mode=None):
+    """The large-signal 2f return impedance of an OSC_HB result (one point) as ``cmtest.z2_return`` returns it:
+    {'mode', 'f0_hz', 'v1_dm_v', 'z2_ohm', 'z2_phase_deg', 'z2': [re, im]} (``z2`` None when the test has no value;
+    the 2f voltage and current the earlier record also listed are not outputs of the test).  A failed point is an
+    error."""
+    point = out['points'][0]
+    if point['status'] != 'measured':
+        raise CompatError('OSC_HB failed (%s): %s' % (point.get('failure_class'), point.get('run_dir')))
+    values = {}
+    for row in out['rows']:
+        if row['value'] is None:
+            continue
+        qual = row.get('qual') or {}
+        if row['metric'] == 'z2' and qual.get('part') in ('mag', 'phase'):
+            values['z2_' + qual['part']] = float(row['value'])
+            mode = qual.get('mode') or mode
+        elif row['metric'] in ('f0', 'amp_diff_peak') and not qual:
+            values[row['metric']] = float(row['value'])
+    if 'f0' not in values:
+        raise CompatError('OSC_HB: no oscillation frequency in %s' % point.get('run_dir'))
+    mag, phase = values.get('z2_mag'), values.get('z2_phase')
+    z = None
+    if mag is not None and phase is not None:
+        z = complex(mag * math.cos(math.radians(phase)), mag * math.sin(math.radians(phase)))
+    return {'mode': mode, 'f0_hz': values['f0'], 'v1_dm_v': values.get('amp_diff_peak'), 'v2_mode_v': None, 'i2_core_a': None,
+            'z2_ohm': mag if z is not None else None, 'z2_phase_deg': phase if z is not None else None,
+            'z2': [z.real, z.imag] if z is not None else None, 'entry': 'measure.tb OSC_HB', 'receipt': point.get('receipt_path')}
 
 
 # ------------------------------------------------------------------------------------------------- tank scan
@@ -150,6 +213,22 @@ def scan_record(entry, design_dir, roles=None):
             'code': state.get('main'), 'codes': {k: v for k, v in state.items() if k != 'bias'},
             'bias': {'vdc': (state.get('bias') or {}).get('VDC'), 'vdd': point['condition']['supplies'].get('VDD')},
             'samples': None, 'receipt': entry.get('receipt_path')}
+
+
+def gain_record(entry, design_dir, roles=None):
+    """The vco.loopgain.v3 record ``launch loopgain`` gave for one design state, from one entry of ``scan()['codes']``
+    evaluated at a given frequency (``f_eval``) or at the resonance: ``scan_record`` with where it was evaluated
+    (``evaluated_at``: 'given f' as the earlier loopgain says it, or the tank resonance) and the frequency of the
+    evaluation as ``f_hz``.  The flow reads gm_Z21_ext, Z21_ohm, gate_drain_ratio, gm_Rp_ext, margin, Rp_diff_ohm,
+    valid, port and merged of it (autosize._gain_record); ``gm_Rp_op`` (the operating-point gm of the earlier
+    loopgain) has no counterpart and is absent."""
+    record = scan_record(entry, design_dir, roles)
+    given = (entry.get('point') or {}).get('f_hz')
+    if given is not None:
+        record['evaluated_at'] = 'given f'
+        record['f_eval_hz'] = float(given)
+    record['measurement'] = 'tank scan at a given frequency' if given is not None else 'tank scan at the tank resonance'
+    return record
 
 
 def scan_records(out, design_dir, roles=None):

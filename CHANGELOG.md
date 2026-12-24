@@ -42,6 +42,22 @@
   - `measure/compat.py`: the earlier records (bank rows, replica curve, `vco.loopgain.v3`) from entry results, for the
     flow code that switches one measurement at a time (cell option `measure_entry`, automatic design changelog).
   - `measure/pvtcond.py` holds the verification grid `GRID` beside the design points.
+  - `after_run(kind, cwd, record)` (T5b-2a): called once for every solver process that started, when its run has
+    ended or the call was interrupted; `record` = state, exit status, stop reason, start and elapsed time
+    (`tb.process_record`, `scan.process_record`). The pair of `before_run`: a caller that keeps a ledger closes the
+    entry it opened. `pid` is stated when the tool gives it (VCO TB Generator 1.5.6).
+  - `measure/cmtest.py`: `code_table(source=)`: who measures the curves and the large-signal Z2 of a CM table.
+    `SpectreSource` (default) is the module's own netlists as before; `EntrySource` reads `CM2F_AC` and `OSC_HB` of the
+    design's testbench through `run_tests` (`dm=True` asks for the differential excitation without a swept register,
+    VCO TB Generator 1.5.6 `analysis.cm2f_dm`). `dm_resonance(curve, f0)`. `cmr_z11.design(source=)`,
+    `cmr_z11.passive_curve`, `cmr_z11.sweep_range`: the CMR network design reads the same source.
+  - `measure/compat.py`: `cm_curves` (CM2F_AC → the curves of `cmtest.scan`), `z2_record` (OSC_HB → the record of
+    `cmtest.z2_return`), `gain_record` (a scan at a given frequency or at the resonance → the `vco.loopgain.v3` record
+    of `launch loopgain`).
+  - `tb.noise_summary` calls `kernel.noise.summarize` (the public grouping); same output.
+- Delivery: the PVT grid rows, `pvt_grid.csv` and the H1 judgement carry `gain_method` (how the loop gain was
+  measured: the two-step loopgain at the HB frequency or at its Re Z21 peak, Tank Scan Lab at a given frequency or at
+  the tank resonance); the delivery report states it on the H1 line.
 - Circuit facts have their own section: `electrical` in each topology file (`output_dc`, `ic_rule`, `cm_modes`,
   `winding_scales`, `power_knob`, `tail_r`), read through `catalog.electrical()`; `design_recipe` keeps what the design flow
   decides. A pack with these fields in `design_recipe` still reads the same. The bundled packs need DS 1.3.8 or later.

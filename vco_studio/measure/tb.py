@@ -25,7 +25,9 @@ older one is refused for OSC_HB / OSC_PN); when one is missing they are left out
 directory generated before that section existed falls back to what the request declares.
 
 Solver processes: ``before_run(kind, cwd)`` is called before each one starts (kind: ``hb_pn`` for OSC_HB / OSC_PN,
-``probe`` for OSC_START, ``dc_ac`` for the others) and refuses it by raising; ``cancel_event`` ends the running ones
+``probe`` for OSC_START, ``dc_ac`` for the others) and refuses it by raising; ``after_run(kind, cwd, record)`` is
+called once for every process that was started, when the run it belongs to has ended (``process_record``: exit
+status, elapsed time, how it stopped), also when the call is interrupted; ``cancel_event`` ends the running ones
 and returns the points as ``cancelled``; ``timeout_s`` is the time limit of one process.  Neither a refused nor a
 cancelled point leaves a result behind.
 
@@ -309,32 +311,15 @@ def noise_summary(table, top=NOISE_TOP):
     flicker] in V^2/Hz for every noisy instance), by the grouping rule of ``kernel.noise`` (tail, core, bank,
     tank_loss, resistor ...): {'offset_hz', 'groups', 'classes', 'top_instances'} as ``noise.contributors`` gives
     them (every group, the ``top`` largest instances); None for a table without the rows (an older TB Generator)."""
-    from ..kernel.noise import _group
+    from ..kernel import noise
     try:
-        rows = [(str(r[0]), float(r[1]), float(r[2])) for r in (table or {}).get('rows') or [] if float(r[1]) > 0]
+        rows = [(str(r[0]), float(r[1]), float(r[2])) for r in (table or {}).get('rows') or []]
     except (TypeError, ValueError, IndexError):
         return None                          # not the table of TB Generator 1.5.4: a diagnostic never fails a point
-    grand = sum(total for _name, total, _f in rows)
-    if not rows or grand <= 0:
-        return None
-    groups = {}
-    for name, total, flicker in rows:
-        acc = groups.setdefault(_group(name), [0.0, 0.0])
-        acc[0] += total
-        acc[1] += flicker
-    out_groups = sorted(({'group': g, 'share': round(v[0] / grand, 4), 'flicker_share': round(v[1] / v[0], 4) if v[0] else 0.0}
-                         for g, v in groups.items()), key=lambda x: -x['share'])
-    classes = {}
-    for g in out_groups:
-        c = classes.setdefault(g['group'].split('(')[0], {'share': 0.0, 'flicker': 0.0})
-        c['share'] += g['share']
-        c['flicker'] += g['share'] * g['flicker_share']
-    classes = {k: {'share': round(v['share'], 4), 'flicker_share': round(v['flicker'] / v['share'], 4) if v['share'] else 0.0}
-               for k, v in classes.items()}
-    largest = sorted(rows, key=lambda r: -r[1])[:top]
-    return {'offset_hz': (table or {}).get('offset_hz'), 'groups': out_groups, 'classes': classes,
-            'top_instances': [{'instance': name, 'share': round(total / grand, 4),
-                               'flicker_share': round(flicker / total, 4) if total else 0.0} for name, total, flicker in largest]}
+    try:
+        return noise.summarize(rows, (table or {}).get('offset_hz'), top)
+    except ValueError:
+        return None                          # no rows, or no noise at the offset
 
 
 def diagnostics(item):
@@ -588,6 +573,46 @@ def _load_cached(folder, key):
     return receipt
 
 
+def process_record(cwd, admitted=None, interrupted=False):
+    """How one solver process of the TB Generator ended, for ``after_run``: {'state': finished | failed, 'exit_code',
+    'stop_reason': None | timeout | cancelled | interrupted, 'start_epoch', 'elapsed_s', 'pid'}, the fields the cell
+    ledger keeps of a process (kernel.runner.run_bounded).  Read from the ``command.json`` the TB Generator leaves in
+    the run directory of the process; without one the process was cut off with the call (``failed`` / ``interrupted``).
+    ``pid`` is None unless the tool states it; with a lock prefix the elapsed time includes the wait for the lock."""
+    try:
+        own = json.loads((Path(cwd) / 'command.json').read_text())
+    except (OSError, ValueError):
+        own = None
+    now = time.time()
+    if not isinstance(own, dict):
+        start = admitted or now
+        return {'state': 'failed', 'exit_code': None, 'stop_reason': 'interrupted', 'start_epoch': start,
+                'elapsed_s': max(0.0, now - start), 'pid': None}
+    start = own.get('start') or admitted or now
+    elapsed = own.get('elapsed_seconds')
+    stop = 'timeout' if own.get('timeout') else 'cancelled' if own.get('cancelled') else (
+        'interrupted' if interrupted and own.get('returncode') is None else None)
+    return {'state': 'finished', 'exit_code': own.get('returncode'), 'stop_reason': stop, 'start_epoch': start,
+            'elapsed_s': float(elapsed) if isinstance(elapsed, (int, float)) else max(0.0, now - start), 'pid': own.get('pid')}
+
+
+def _settle(ctx, kind, admitted, settled, interrupted=False):
+    """Tell ``after_run`` how the processes admitted so far ended (once each).  The callback keeps accounts: what it
+    raises is logged and does not change the result of the point."""
+    after = ctx.get('after_run')
+    if after is None:
+        return
+    for cwd in sorted(admitted):
+        if cwd in settled:
+            continue
+        settled.add(cwd)
+        try:
+            after(kind, cwd, process_record(cwd, admitted[cwd], interrupted))
+        except Exception as exc:                # noqa: BLE001 - accounting never fails a measurement
+            if ctx.get('log'):
+                ctx['log']('after_run failed for %s: %s' % (cwd, str(exc)[:160]))
+
+
 def _cancelled(job, attempts=()):
     """The record of a point that was cancelled: no rows, no receipt, nothing to reuse."""
     return {'supply_roles': {}, 'power_missing': False, 'key': job['key'], 'point': job['point'], 'run_dir': str(job['folder']),
@@ -627,15 +652,17 @@ def _run_point(job, ctx):
             refused, control = [], {}
             if cancel is not None:
                 control['cancel_event'] = cancel
-            if ctx.get('before_run') is not None:
-                kind = solver_kind(test)
-
-                def admit(cwd, _ask=ctx['before_run'], _kind=kind):
-                    try:
-                        _ask(_kind, cwd)
-                    except BaseException as error:      # the caller refuses this process (a spent budget)
-                        refused.append(error)
-                        raise
+            kind = solver_kind(test)
+            admitted, settled = {}, set()               # run directory of a started process -> when it was admitted
+            if ctx.get('before_run') is not None or ctx.get('after_run') is not None:
+                def admit(cwd, _ask=ctx.get('before_run'), _kind=kind):
+                    if _ask is not None:
+                        try:
+                            _ask(_kind, cwd)
+                        except BaseException as error:      # the caller refuses this process (a spent budget)
+                            refused.append(error)
+                            raise
+                    admitted[str(cwd)] = time.time()
                 control['before_run'] = admit
             stopped = False
             for number in (1, 2):
@@ -647,9 +674,14 @@ def _run_point(job, ctx):
                                            output=str(attempt), parallel=ctx['inner_parallel'], wrapper=ctx['wrapper'],
                                            keep_raw=ctx['keep_raw'], **control)
                 except (OSError, RuntimeError) as exc:
+                    _settle(ctx, kind, admitted, settled)
                     if refused:
                         raise refused[0]                # not a result of the point: nothing is written, nothing kept
                     result, error = None, '%s: %s' % (type(exc).__name__, exc)
+                except BaseException:
+                    _settle(ctx, kind, admitted, settled, interrupted=True)     # the call was interrupted
+                    raise
+                _settle(ctx, kind, admitted, settled)
                 if refused:
                     raise refused[0]
                 stopped = bool((result or {}).get('cancelled')) or (
@@ -721,7 +753,8 @@ def _run_point(job, ctx):
 
 def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design', lock=None, parallel=None, out_dir,
               pvt=None, work=None, hierarchy=None, request=None, offsets_hz=OFFSETS, analysis=None, view='schematic',
-              cache=True, keep_raw=False, runner=None, log=None, before_run=None, cancel_event=None, timeout_s=None):
+              cache=True, keep_raw=False, runner=None, log=None, before_run=None, cancel_event=None, timeout_s=None,
+              after_run=None):
     """Run one named test of the suite testbench at several points; see the module docstring.
 
     design_dir: generated directory of Design Studio.
@@ -744,6 +777,10 @@ def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design',
     before_run: ``before_run(kind, cwd)`` is called before every solver process starts (kind: ``solver_kind(test)``,
         the classes of the cell ledger; cwd: the run directory of the process).  An exception it raises (a spent
         budget) keeps the process from starting and leaves ``run_tests``; the point gets no receipt and no result.
+    after_run: ``after_run(kind, cwd, record)`` is called once for every solver process that started (the pair of
+        ``before_run``: same kind and run directory), after the run of its point has ended or was interrupted;
+        ``record`` is ``process_record``: state, exit_code, stop_reason, start_epoch, elapsed_s, pid.  A process that
+        ``before_run`` refused, or a point taken from the cache, has none.  What the callback raises is logged only.
     cancel_event: a ``threading.Event``; once set, the running solver processes are ended, points that have not
         started do not start, and those points come back with status ``cancelled``, without rows and without a result
         to reuse.  Results that were already complete are returned as usual.
@@ -769,7 +806,7 @@ def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design',
         if str(test) in ('OSC_HB', 'OSC_PN'):
             tools.require('tbgen', TBGEN_POWER, 'power and fom of %s (DC outputs of the bias sources and registers)' % test,
                           found=identity)
-        if before_run is not None or cancel_event is not None:
+        if before_run is not None or cancel_event is not None or after_run is not None:
             tools.require('tbgen', TBGEN_CONTROL, 'the admission callback and the cancellation of solver runs', found=identity)
     except tools.ToolTooOld as exc:
         raise MeasureError(str(exc)) from exc
@@ -800,7 +837,8 @@ def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design',
     ctx = {'facts': facts, 'test': test, 'fidelity': fidelity, 'backend': backend, 'view': view, 'base': base, 'pvt': pvt,
            'offsets_hz': offsets_hz, 'analysis': analysis, 'to_spec': request_module.to_spec, 'runner': runner,
            'wrapper': _wrapper(lock), 'keep_raw': keep_raw, 'cache': cache, 'tool': tool, 'log': log,
-           'inner_parallel': workers, 'before_run': before_run, 'cancel_event': stopper, 'timeout_s': timeout_s}
+           'inner_parallel': workers, 'before_run': before_run, 'after_run': after_run, 'cancel_event': stopper,
+           'timeout_s': timeout_s}
     todo = list(jobs.values())
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(todo) or 1)) as pool:
         try:

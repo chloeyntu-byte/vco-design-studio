@@ -508,5 +508,162 @@ class Diagnostics(Harness):
         self.assertEqual(json.loads((Path(entry['receipt_path']).parent / 'code.json').read_text())['code']['modes'], [])
 
 
+# ------------------------------------------------------------------------------------------------- settlement
+class Settlement(Harness):
+    """after_run: how every started solver process ended, and what the flow writes into the cell ledger with it."""
+
+    def test_every_started_process_is_reported_once(self):
+        seen, ended = [], []
+        solver = F.Solver()
+        out = self.run_tests(solver, [{'state': {'main': 0}}, {'state': {'main': 15}}],
+                             before_run=lambda kind, cwd: seen.append((kind, cwd)),
+                             after_run=lambda kind, cwd, record: ended.append((kind, cwd, record)))
+        self.assertEqual([(kind, cwd) for kind, cwd, _ in ended], seen)
+        self.assertEqual(len(ended), 2)
+        for _kind, cwd, record in ended:
+            self.assertEqual(sorted(record), ['elapsed_s', 'exit_code', 'pid', 'start_epoch', 'state', 'stop_reason'])
+            self.assertEqual((record['state'], record['exit_code'], record['stop_reason']), ('finished', 0, None))
+            self.assertGreaterEqual(record['elapsed_s'], 0.0)
+        self.assertEqual([p['status'] for p in out['points']], ['measured', 'measured'])
+        # a result that is reused starts no process: nothing is reported
+        self.run_tests(solver, [{'state': {'main': 0}}], after_run=lambda *a: ended.append(a))
+        self.assertEqual(len(ended), 2)
+        # the callback alone (no admission) still learns of the process, and the tool is asked for the hook
+        self.run_tests(solver, [{'state': {'main': 3}}], after_run=lambda *a: ended.append(a))
+        self.assertEqual((len(ended), solver.calls[-1]['control']), (3, ['before_run']))
+
+    def test_the_record_is_what_the_tool_left_of_the_process(self):
+        folder = self.out / 'run00'
+        folder.mkdir()
+        (folder / 'command.json').write_text(json.dumps({'cwd': str(folder), 'start': 100.0, 'returncode': 0, 'elapsed_seconds': 12.5}))
+        self.assertEqual(tb.process_record(folder), {'state': 'finished', 'exit_code': 0, 'stop_reason': None, 'start_epoch': 100.0,
+                                                     'elapsed_s': 12.5, 'pid': None})
+        (folder / 'command.json').write_text(json.dumps({'start': 100.0, 'returncode': None, 'timeout': True, 'elapsed_seconds': 3.0, 'pid': 77}))
+        self.assertEqual(tb.process_record(folder), {'state': 'finished', 'exit_code': None, 'stop_reason': 'timeout', 'start_epoch': 100.0,
+                                                     'elapsed_s': 3.0, 'pid': 77})
+        (folder / 'command.json').write_text(json.dumps({'start': 100.0, 'returncode': None, 'cancelled': True, 'elapsed_seconds': 1.0}))
+        self.assertEqual(tb.process_record(folder)['stop_reason'], 'cancelled')
+        (folder / 'command.json').write_text(json.dumps({'start': 100.0, 'returncode': 139, 'elapsed_seconds': 2.0}))
+        self.assertEqual((tb.process_record(folder)['exit_code'], tb.process_record(folder)['state']), (139, 'finished'))
+        # no record of the tool: the process was cut off with the call
+        (folder / 'command.json').unlink()
+        cut = tb.process_record(folder, admitted=50.0)
+        self.assertEqual((cut['state'], cut['exit_code'], cut['stop_reason'], cut['start_epoch']), ('failed', None, 'interrupted', 50.0))
+
+    def test_a_crash_and_its_retry_are_two_processes(self):
+        ended = []
+        out = self.run_tests(F.Solver(['crash', 'ok']), [{'state': {'main': 0}}], after_run=lambda kind, cwd, record: ended.append((cwd, record)))
+        self.assertEqual(out['points'][0]['retried'], True)
+        self.assertEqual([Path(cwd).parts[-3] for cwd, _ in ended], ['attempt1', 'attempt2'])
+        self.assertEqual([record['exit_code'] for _, record in ended], [139, 0])
+
+    def test_a_refused_process_is_not_reported_and_a_failing_callback_changes_nothing(self):
+        ended, said = [], []
+
+        def refuse(kind, cwd):
+            raise BudgetExhausted('cell solver budget exhausted (%s)' % kind)
+        with self.assertRaises(BudgetExhausted):
+            self.run_tests(F.Solver(), [{'state': {'main': 0}}], before_run=refuse, after_run=lambda *a: ended.append(a))
+        self.assertEqual(ended, [])
+
+        def broken(kind, cwd, record):
+            raise RuntimeError('ledger unreadable')
+        out = self.run_tests(F.Solver(), [{'state': {'main': 0}}], after_run=broken, log=said.append)
+        self.assertEqual(out['points'][0]['status'], 'measured')
+        self.assertTrue(any('after_run failed' in line and 'ledger unreadable' in line for line in said), said)
+
+    def test_an_interrupted_call_reports_the_process_as_cut_off(self):
+        ended = []
+
+        class Interrupted(F.Solver):
+            def __call__(self, spec, test, **kw):
+                folder = Path(kw['output']) / 'nominal' / 'run00'
+                folder.mkdir(parents=True)
+                kw['before_run'](str(folder))
+                raise KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_tests(Interrupted(), [{'state': {'main': 0}}], after_run=lambda kind, cwd, record: ended.append(record))
+        self.assertEqual([(r['state'], r['stop_reason'], r['exit_code']) for r in ended], [('failed', 'interrupted', None)])
+        self.assertEqual(self.receipts(), [])
+
+    def test_the_scan_reports_its_processes(self):
+        ended = []
+        scanner = F.Scanner()
+        out = self.scan(scanner, [0, 15], after_run=lambda kind, cwd, record: ended.append((kind, cwd, record)))
+        self.assertEqual([(kind, cwd) for kind, cwd, _ in ended], [('dc_ac', str(Path(out['run_dir']) / 'run1'))])
+        record = ended[0][2]
+        self.assertEqual((record['state'], record['exit_code'], record['ok'], record['stop_reason'], record['pid']),
+                         ('finished', 0, True, None, None))
+        self.assertEqual(scanner.calls[0]['control_keys'], ['before_run'])
+        # the time the tool measured for the process (its manifest) is the elapsed time
+        folder = self.out / 'run1'
+        folder.mkdir()
+        (folder / 'spectre.log').write_text(F.GOOD_LOG)
+        self.assertEqual(S.process_record(str(folder), 10.0, 99.0, seconds=4.25)['elapsed_s'], 4.25)
+        self.assertEqual(S.process_record(str(folder), 10.0, 14.0)['elapsed_s'], 4.0)
+        # a run that timed out: the process has no exit status, the reason says why
+        ended.clear()
+        out = self.scan(F.Scanner(['timeout']), [3], timeout_s=1, after_run=lambda kind, cwd, record: ended.append(record))
+        self.assertEqual(out['codes'][0]['failure_class'], 'timeout')
+        self.assertEqual([(r['state'], r['exit_code'], r['stop_reason']) for r in ended], [('finished', 0, None)])   # the fake wrote a clean log
+        (folder / 'spectre.log').write_text('ERROR\n')
+        self.assertEqual(S.process_record(str(folder), 0.0, 1.0, result={'timed_out': True}, last=True)['stop_reason'], 'timeout')
+        self.assertEqual(S.process_record(str(folder), 0.0, 1.0, result={'stopped': True}, last=True)['stop_reason'], 'cancelled')
+        cut = S.process_record(str(folder), 0.0, 1.0, interrupted=True)
+        self.assertEqual((cut['state'], cut['stop_reason'], cut['exit_code'], cut['ok']), ('failed', 'interrupted', None, False))
+        # a cached scan starts nothing
+        ended.clear()
+        self.scan(scanner, [0, 15], after_run=lambda kind, cwd, record: ended.append(record))
+        self.assertEqual(ended, [])
+
+    def test_the_flow_settles_the_ledger_like_the_bounded_runner(self):
+        from vco_studio.autodesign import autosize as A
+        from vco_studio.kernel import solver_budget as SB
+        ledger = SolverBudget(self.out / 'ledger.json', hb_limit=4, total_limit=8)
+        with SB.scope(ledger):
+            hooks = A._entry_hooks()
+        self.assertEqual(sorted(hooks), ['after_run', 'before_run'])
+        out = self.run_tests(F.Solver(), [{'state': {'main': 0}}], **hooks)
+        cwd = Path(out['points'][0]['run_dir']) / 'attempt1' / 'nominal' / 'run00'
+        receipt = json.loads((cwd / 'solver-process.json').read_text())
+        # the receipt of the run directory: reserved before the start, terminal after it (METHODS, Cell solver accounting)
+        self.assertEqual((receipt['schema'], receipt['kind'], receipt['state'], receipt['exit_code'], receipt['stop_reason']),
+                         ('vco.solver.process.v1', 'hb_pn', 'finished', 0, None))
+        for key in ('pid', 'exit_code', 'start_epoch', 'elapsed_s', 'reserved_epoch', 'reservation', 'ledger', 'cwd', 'argv'):
+            self.assertIn(key, receipt)                                # the keys run_bounded leaves
+        entry = json.loads((self.out / 'ledger.json').read_text())['reservations'][receipt['reservation'] - 1]
+        self.assertEqual(entry, receipt)                               # the ledger entry is settled with the same record
+        self.assertEqual(ledger.snapshot()['counts']['hb_pn'], 1)      # settling charges nothing more
+        # the scan: both receipts are terminal as well
+        self.scan(F.Scanner(), [0], **hooks)
+        states = [json.loads(p.read_text())['state'] for p in sorted(self.out.rglob('solver-process.json'))]
+        self.assertEqual(states, ['finished', 'finished'])
+        self.assertEqual([r['state'] for r in json.loads((self.out / 'ledger.json').read_text())['reservations']], ['finished', 'finished'])
+        # a refused process keeps its denied receipt, and nothing is settled for it
+        ledger2 = SolverBudget(self.out / 'ledger2.json', hb_limit=0, total_limit=8)
+        with SB.scope(ledger2):
+            hooks2 = A._entry_hooks()
+        with self.assertRaises(BudgetExhausted):
+            self.run_tests(F.Solver(), [{'state': {'main': 15}}], **hooks2)
+        denied = [json.loads(p.read_text()) for p in sorted(self.out.rglob('solver-process.json'))]
+        self.assertEqual(sorted(d['state'] for d in denied), ['denied', 'finished', 'finished'])
+        # an interrupted call: the reservation ends as failed / interrupted
+        ledger3 = SolverBudget(self.out / 'ledger3.json', hb_limit=4, total_limit=8)
+        with SB.scope(ledger3):
+            hooks3 = A._entry_hooks()
+
+        class Interrupted(F.Solver):
+            def __call__(self, spec, test, **kw):
+                folder = Path(kw['output']) / 'nominal' / 'run00'
+                folder.mkdir(parents=True)
+                kw['before_run'](str(folder))
+                raise KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_tests(Interrupted(), [{'state': {'main': 7}}], **hooks3)
+        cut = json.loads((self.out / 'ledger3.json').read_text())['reservations'][0]
+        self.assertEqual((cut['state'], cut['stop_reason'], cut['exit_code']), ('failed', 'interrupted', None))
+        self.assertIn('error', cut)
+
+
 if __name__ == '__main__':
     unittest.main()

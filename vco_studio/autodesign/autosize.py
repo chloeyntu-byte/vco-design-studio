@@ -1058,7 +1058,10 @@ def _entry_on(ex, name, cell=None):
     """Does the measurement `name` of this cell go through the measure-layer entries (flow option measure_entry,
     flowopts.py; default: no)?"""
     from . import flowopts
-    return flowopts.measure_on(cell if cell is not None else (getattr(ex, 'cell', None) or {}), name)
+    if cell is None:
+        cell = getattr(ex, 'cell', None)
+    # an executor without cell options (a helper called outside the cell flow, a stand-in of a test): the default
+    return flowopts.measure_on(cell if isinstance(cell, dict) else {}, name)
 
 
 def _entry_tools(name):
@@ -1067,7 +1070,7 @@ def _entry_tools(name):
     measures anything, instead of a measurement that fails inside the step and is taken for a failed solver run."""
     from ..measure import scan as MS, tb as MT, tools
     what = 'the cell option measure_entry (%s)' % name
-    if name == 'scan':
+    if name in ('scan', 'gain'):
         tools.require('caplab', MS.TSL_CONTROL, what)
     else:
         tools.require('tbgen', MT.TBGEN_CONTROL, what)
@@ -1076,14 +1079,66 @@ def _entry_tools(name):
 def _entry_admit(ex=None):
     """The `before_run(kind, cwd)` of a measure-layer entry call: every solver process the entry starts is admitted
     by and charged to the cell ledger in effect (kernel.solver_budget, as run_bounded does for the earlier measurement
-    code); a spent budget raises BudgetExhausted and the process does not start. Without a ledger nothing is charged."""
+    code); a spent budget raises BudgetExhausted and the process does not start. The ledger is the one in scope, else
+    the executor's own (a measurement started ahead in a worker thread, prefetch_gain, is outside every scope: the
+    earlier loopgain child got the executor's ledger explicitly). Without a ledger nothing is charged."""
     from ..kernel import solver_budget as SB
-    path = SB.current_path()
+    path = SB.current_path() or getattr(getattr(ex, 'solver_budget', None), 'path', None)
 
     def admit(kind, cwd):
         if path:
             SB.SolverBudget(path).reserve(kind, cwd, ['measure-entry', kind])
     return admit
+
+
+# how a loop gain was measured (gain record `method`, PVT point `gain_method`; docs/RULES.md Startup gain)
+GAIN_METHODS = {
+    'loopgain': 'loopgain two-step (DC operating point + AC, terminal gm) at the HB frequency',
+    'loopgain_peak': 'loopgain two-step at the Re Z21 peak of its sweep (no oscillation)',
+    'tsl_f': 'Tank Scan Lab through measure.scan at a given frequency (the HB frequency)',
+    'tsl_resonance': 'Tank Scan Lab through measure.scan at the tank resonance (no oscillation)'}
+
+
+def _gain_by_entry(ex, project, cell=None):
+    """Is the loop gain of this design measured through the measure-layer entry (measure.scan at the HB frequency)?
+    Flow option measure_entry name `gain`, and the structure is not one whose loop gain keeps the earlier measurement
+    (coefficient `gain_measure`, gainmodel.gain_measure: a per-structure fact of the gm definition, not a switch)."""
+    if not _entry_on(ex, 'gain', cell):
+        return False
+    from . import gainmodel
+    return gainmodel.gain_measure(project) == 'tsl'
+
+
+def _entry_settle(ex=None):
+    """The `after_run(kind, cwd, record)` of a measure-layer entry call, the pair of _entry_admit: the receipt the
+    admission wrote into the run directory of the process (solver-process.json, state `reserved`) gets its terminal
+    state (state, exit_code, stop_reason, start_epoch, elapsed_s, pid as far as the tool states it) and the ledger entry
+    of the reservation is settled with it, as kernel.runner.run_bounded does for the earlier measurement code (METHODS,
+    Cell solver accounting). A process without a reservation (no ledger in effect, a refused one) is left alone."""
+    from ..kernel import solver_budget as SB
+
+    def settle(kind, cwd, record):
+        path = Path(cwd) / 'solver-process.json'
+        try:
+            receipt = read_json(path)
+        except (OSError, ValueError):
+            return
+        if receipt.get('state') != 'reserved' or not receipt.get('reservation'):
+            return
+        receipt.update({k: record.get(k) for k in ('pid', 'exit_code', 'start_epoch', 'elapsed_s')})
+        receipt.update(state=record.get('state') or 'finished', stop_reason=record.get('stop_reason'))
+        if record.get('state') == 'failed':
+            receipt['error'] = record.get('error') or 'the measure-layer call was interrupted'
+        write_json(path, receipt)
+        ledger = receipt.get('ledger')
+        if ledger and Path(ledger).is_file():
+            SB.SolverBudget(ledger).settle(receipt)
+    return settle
+
+
+def _entry_hooks(ex=None):
+    """before_run / after_run of a measure-layer entry call: admission by and settlement in the cell ledger."""
+    return {'before_run': _entry_admit(ex), 'after_run': _entry_settle(ex)}
 
 
 def _scan_entry(ex, project, dest, codes, f_hint):
@@ -1104,7 +1159,7 @@ def _scan_entry(ex, project, dest, codes, f_hint):
     generate(p0, dest / 'design')
     try:
         out = MS.scan(dest / 'design', codes, out_dir=dest / 'measure', lock=ex.lock_command or False, f_hint=f_hint,
-                      timeout_s=300, before_run=_entry_admit(ex))
+                      timeout_s=300, **_entry_hooks(ex))
     except MS.MeasureError as exc:
         raise tankscan_lab.ScanError(str(exc))
     broken = [c for c in out['codes'] if c['status'] != 'measured' and c['failure_class'] in MS.NOT_CACHED + ('cancelled',)]
@@ -1440,7 +1495,7 @@ def _bank_pretune(ex, project, cell, tag):
                 # flow option measure_entry: the BANK_AC test of the testbench, every code in one AC run per frequency
                 from ..measure import compat as MC, tb as MT
                 out = MT.run_tests(d / 'gen', 'BANK_AC', [{'f_hz': f} for f in (0.9 * f0, f0, 1.1 * f0)], out_dir=d / 'measure',
-                                   lock=ex.lock_command or False, timeout_s=180, before_run=_entry_admit(ex))
+                                   lock=ex.lock_command or False, timeout_s=180, **_entry_hooks(ex))
                 res = {'rows': MC.bank_rows(out, 'main', codes)}
             else:
                 res = bank_ac(d / 'gen', d / 'bankac', bank='main', codes=list(codes), frequencies_hz=[0.9 * f0, f0, 1.1 * f0],
@@ -2579,10 +2634,44 @@ def _fom_score(r):
     return sum(m['fom_%d_db' % o] for o in (10000, 100000, 1000000, 10000000)) / 4
 
 
+CM_TIMEOUT_S = 600        # one solver process of a CM table (the time limit of the earlier scans)
+
+
+def _cm_source(ex, gen, out, f_hz, **kw):
+    """Who measures a CM table of this cell: with the flow option measure_entry name `cm` the measure-layer entry
+    (cmtest.EntrySource: CM2F_AC + OSC_HB of the design's testbench, charged to and settled in the cell ledger), else
+    {} (the module's own netlists, as before). Returned as the keyword of cmtest.code_table."""
+    if not _entry_on(ex, 'cm'):
+        return {}
+    from ..measure.cmtest import EntrySource
+    _entry_tools('cm')
+    return {'source': EntrySource(gen, out, f_hz, lock=ex.lock_command, hooks=_entry_hooks(ex), timeout_s=CM_TIMEOUT_S, **kw)}
+
+
 def _cm_run(ex, gen, out, f_hz, aux, hb, cal):
     from ..measure.cmtest import code_table
     return code_table(gen, out, f_hz, aux, hb=hb and cal is None, lock=ex.lock_command, cal=cal,
-                      before_run=ex.before_run, passive_only=not hb)
+                      before_run=ex.before_run, passive_only=not hb, **_cm_source(ex, gen, out, f_hz))
+
+
+def _dm_resonance(ex, gen, f0):
+    """Passive differential tank resonance of a generated design near f0 (the 2f ratio design follows the fundamental
+    of a trial with it): a DM sweep 0.5 .. 2 x f0 at 200 points per decade. With the flow option measure_entry name
+    `cm` it is the differential excitation of the CM2F_AC test on that sweep (TB Generator 1.5.6; an older one has no
+    differential excitation without a swept register: then the earlier DM scan, logged once per executor)."""
+    from ..measure import cmtest
+    if _entry_on(ex, 'cm'):
+        from ..measure import tools
+        if tools.at_least(tools.identity('tbgen').get('version'), cmtest.EntrySource.DM_WITHOUT_SWEEP):
+            src = _cm_source(ex, gen, Path(gen) / 'dm', f0, dm=True, analysis={'cm2f_lo': 0.5, 'cm2f_hi': 2.0})['source']
+            return cmtest.dm_resonance(src.curves(None)['passive']['dm'][None], f0)
+        if not getattr(ex, '_dm_fallback_logged', False):
+            ex._dm_fallback_logged = True
+            ex.log('2f ratio design: VCO TB Generator below %s has no differential excitation without a swept register; '
+                   'the DM resonance uses the earlier scan' % cmtest.EntrySource.DM_WITHOUT_SWEEP)
+    d = cmtest.scan(gen, Path(gen) / 'dm', f0 * 0.5, f0 * 2, 'passive', [cmtest.DM_MODE], None, lock=ex.lock_command,
+                    before_run=ex.before_run)['dm'][None]
+    return cmtest.dm_resonance(d, f0)
 
 
 def prefetch_cm(ex, items):
@@ -2704,8 +2793,9 @@ def _trial_table(ex, trial, code, r, tab, tag, aux='all', f0=None, generated=Non
     if not generated: generate(p, g)
     cal = dict((tab or {}).get('cal') or {}, view=(tab or {}).get('view'))
     ex.cm_trials = getattr(ex, 'cm_trials', 0) + 1
-    return code_table(g, g / 'cm', f0 or r['metrics']['frequency_hz'], aux, hb=False, lock=ex.lock_command, cal=cal,
-                      before_run=ex.before_run, passive_only=aux is None)
+    f_hz = f0 or r['metrics']['frequency_hz']
+    return code_table(g, g / 'cm', f_hz, aux, hb=False, lock=ex.lock_command, cal=cal,
+                      before_run=ex.before_run, passive_only=aux is None, **_cm_source(ex, g, g / 'cm', f_hz))
 
 
 def _shortness(tab):
@@ -2839,7 +2929,6 @@ def _ratio_design(ex, project, cell, codes, knobs, grid=None, keep_aligned=None)
     vco_studio/autodesign/strategies.py Ratio). keep_aligned: a bound on the worst detune at the design's own factors below which
     they are kept without a grid search (a variant of a design that was aligned, flow option variant_2f_quick).
     Returns the chosen factors; measured PN decides adoption."""
-    from ..measure.cmtest import scan, DM_MODE, peaks
     from ..kernel.generator import generate
     project = copy.deepcopy(project)
     for k in knobs:
@@ -2850,8 +2939,7 @@ def _ratio_design(ex, project, cell, codes, knobs, grid=None, keep_aligned=None)
         return {'skipped': 'cm-test unavailable'}
 
     def fdm(gen, f0):
-        d = scan(gen, Path(gen) / 'dm', f0 * 0.5, f0 * 2, 'passive', [DM_MODE], None, lock=ex.lock_command, before_run=ex.before_run)['dm'][None]
-        return min(peaks(d) or [max(d, key=lambda q: abs(q[1]))], key=lambda q: abs(math.log(q[0] / f0)))[0]
+        return _dm_resonance(ex, gen, f0)
     fd0 = {c: fdm(codes[c]['_generated'], codes[c]['metrics']['frequency_hz']) for c in ok}
     base = {c: _detune(tabs[c], codes[c]['metrics']['frequency_hz']) for c in ok}
     if any(v is None for v in base.values()):
@@ -2926,8 +3014,15 @@ def _cmr(ex, project, cell, knob, ev, codes, judge=None, p_frac=1.0):
     try:
         # flow option cmr_device_caps (off: the design as before 2026-12-24, which fails with KeyError 'c' on a design
         # whose network capacitor is a PDK device)
-        d = design(r['_generated'], run_dir, band, lock=ex.lock_command,
-                   **({} if flowopts.on(cell, 'cmr_device_caps') else {'device_caps': False}))
+        kw = {} if flowopts.on(cell, 'cmr_device_caps') else {'device_caps': False}
+        if _entry_on(ex, 'cm'):
+            # flow option measure_entry `cm`: the passive CM curve and the HB Z2 of the design come from the testbench
+            # (CM2F_AC on the range the fit reads, OSC_HB)
+            from ..measure.cmr_z11 import sweep_range
+            f0 = float(r['metrics']['frequency_hz'])
+            lo, hi = sweep_range(band)
+            kw.update(_cm_source(ex, r['_generated'], run_dir, f0, analysis={'cm2f_lo': lo / f0, 'cm2f_hi': hi / f0}))
+        d = design(r['_generated'], run_dir, band, lock=ex.lock_command, **kw)
     except BudgetExhausted:
         raise
     except Exception as exc:
@@ -3249,9 +3344,13 @@ def prefetch_gain(ex, results):
         if not _ok(r) or not r.get('_generated'):
             continue
         gen = Path(r['_generated'])
-        out = gen / 'loopgain'
-        if any(_valid_record(d) for d in (gen / 'loopgain', gen / 'loopgain-retry')) or out.exists():
-            continue
+        if _entry_on(ex, 'gain') and _gain_by_entry(ex, read_json(gen / 'project.json')):
+            if (gen / GAIN_ENTRY_DIR).exists():
+                continue
+        else:
+            out = gen / 'loopgain'
+            if any(_valid_record(d) for d in (gen / 'loopgain', gen / 'loopgain-retry')) or out.exists():
+                continue
         if any(Path(x['_generated']) == gen for x in todo):
             continue
         todo.append(r)
@@ -3260,7 +3359,10 @@ def prefetch_gain(ex, results):
     rt = ex._rt()
     for r in todo:
         gen = Path(r['_generated'])
-        ex.start_side('lg', gen / 'loopgain', _loopgain_child, ex, gen, gen / 'loopgain', r, rt.cancel)
+        if _entry_on(ex, 'gain') and _gain_by_entry(ex, read_json(gen / 'project.json')):
+            ex.start_side('lg', gen / GAIN_ENTRY_DIR, _gain_entry_run, ex, gen, r['metrics']['frequency_hz'], _entry_hooks(ex))
+        else:
+            ex.start_side('lg', gen / 'loopgain', _loopgain_child, ex, gen, gen / 'loopgain', r, rt.cancel)
     ex.log('parallel: loop gain of %d designs' % len(todo))
     return len(todo)
 
@@ -3278,8 +3380,9 @@ def _gain(ex, r, label):
     common solver ledger (ex.lg_used counts aggregate calls). Returns None when there is nothing to measure, a dict with 'error' on failure."""
     if not _ok(r) or not r.get('_generated'):
         return None
-    from .sizing import gain_class
     gen = Path(r['_generated'])
+    if _entry_on(ex, 'gain') and _gain_by_entry(ex, read_json(gen / 'project.json')):
+        return _gain_entry(ex, r, label)
     out = gen / 'loopgain'
     cached = {}
     side = ex.take_side('lg', out) if hasattr(ex, 'take_side') else None
@@ -3334,6 +3437,14 @@ def _gain(ex, r, label):
     if lg is None:
         ex.log('%s gain: loopgain failed (see %s)' % (label, gen / 'loopgain-lock.log'))
         return {'error': 'loopgain failed', 'log': str(gen / 'loopgain-lock.log')}
+    return _gain_record(ex, r, gen, lg, out, label, 'loopgain')
+
+
+def _gain_record(ex, r, gen, lg, out, label, method):
+    """The gain record of a measured design from its vco.loopgain.v3 record `lg` (<out>/loopgain.json): the same for
+    the earlier loopgain and for the measure-layer entry (measure.compat.gain_record); `method` (GAIN_METHODS) says
+    which of them measured it."""
+    from .sizing import gain_class
     # the acceptance uses the loop gain gm*Z21 (drain current -> gate voltage); equal to gm*Rp_drain when the gates sit on
     # the opposite drains, and including the transformer for drain-gate coupled cores (Guo, Lim)
     loop = lg.get('gm_Z21_ext')
@@ -3344,7 +3455,7 @@ def _gain(ex, r, label):
     g = {'gm_loop': loop, 'gain_label': mlabel, 'n': n, 'gm_z21': lg.get('gm_Z21_ext'), 'z21_ohm': lg.get('Z21_ohm'),
          'gm_rp': lg.get('gm_Rp_ext'), 'gm_rp_op': lg.get('gm_Rp_op'), 'margin': lg.get('margin'), 'rp_ohm': lg.get('Rp_diff_ohm'),
          'valid': bool(lg.get('valid') and loop is not None), 'port': lg.get('port'), 'merged': [(m['node'], m['to']) for m in lg.get('merged', [])],
-         'class': gain_class(loop), 'path': str(out / 'loopgain.json')}
+         'class': gain_class(loop), 'path': str(out / 'loopgain.json'), 'method': GAIN_METHODS[method]}
     if loop is None:
         g['error'] = 'loopgain did not measure gm_Z21_ext'
     try:
@@ -3356,6 +3467,80 @@ def _gain(ex, r, label):
 
 
 _gain._vco_real = True
+
+GAIN_ENTRY_DIR = 'gain'                 # <generated>/gain: the loop gain through the measure-layer entry at the HB frequency
+GAIN_RESONANCE_DIR = 'gain-resonance'   # ... at the tank resonance (a design point that does not oscillate)
+GAIN_TIMEOUT_S = 300                    # one Spectre process of the scan (the time limit of the earlier loopgain)
+
+
+def _gain_entry_run(ex, gen, f_hz, hooks, f_hint=None):
+    """The loop gain of a generated design through the measure-layer entry: measure.scan.scan of its own state (the
+    codes and bias it netlists), evaluated at `f_hz` (the HB frequency); `f_hz` None: at the tank resonance the scan
+    finds in its window around `f_hint`. Writes and returns the vco.loopgain.v3 record (<gen>/gain/loopgain.json, or
+    <gen>/gain-resonance/loopgain.json), None when the scan has no value there (the reason is in <dir>/failure.json).
+    Runs in any thread (prefetch_gain); a spent budget raises BudgetExhausted."""
+    from ..measure import compat as MC, scan as MS
+    gen = Path(gen)
+    out = gen / (GAIN_ENTRY_DIR if f_hz is not None else GAIN_RESONANCE_DIR)
+    try:
+        cached = read_json(out / 'loopgain.json')
+        if cached.get('gm_Z21_ext') is not None:
+            return cached
+    except (OSError, ValueError):
+        pass
+    project = read_json(gen / 'project.json')
+    code = int(project['registers']['main']['value'])
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        res = MS.scan(gen, [code], f_eval=f_hz, out_dir=out / 'measure', lock=ex.lock_command or False,
+                      f_hint=f_hz if f_hz is not None else f_hint, timeout_s=GAIN_TIMEOUT_S, **hooks)
+    except MS.MeasureError as exc:
+        write_json(out / 'failure.json', {'error': str(exc)[:400]})
+        return None
+    entry = res['codes'][0]
+    lg = MC.gain_record(entry, gen)
+    if entry['status'] != 'measured' or lg.get('gm_Z21_ext') is None:
+        write_json(out / 'failure.json', {'status': entry['status'], 'failure_class': entry.get('failure_class'),
+                                          'run_dir': entry.get('run_dir'), 'warning': lg.get('warning')})
+        return None
+    write_json(out / 'loopgain.json', lg)
+    return lg
+
+
+def _gain_entry(ex, r, label, resonance=False, f_hint=None):
+    """_gain through the measure-layer entry (flow option measure_entry `gain`): the gain record of the design from
+    measure.scan at its HB frequency; resonance=True (a design point that does not oscillate, docs/RULES.md Startup
+    gain): at the tank resonance of the scan around `f_hint`. ex.lg_used counts the scans that ran."""
+    gen = Path(r['_generated'])
+    out = gen / (GAIN_RESONANCE_DIR if resonance else GAIN_ENTRY_DIR)
+    f_hz = None if resonance else float(r['metrics']['frequency_hz'])
+    lg = None
+    side = ex.take_side('lg', out) if (hasattr(ex, 'take_side') and not resonance) else None
+    if side is not None:
+        # started in parallel (prefetch_gain): it counts here, in the sequential order
+        ex.lg_used += 1
+        if side[0] == 'exc':
+            raise side[1]
+        lg = side[1]
+    else:
+        try:
+            lg = read_json(out / 'loopgain.json')
+        except (OSError, ValueError):
+            lg = None
+        if lg is None or lg.get('gm_Z21_ext') is None:
+            ex.lg_used += 1
+            lg = _gain_entry_run(ex, gen, f_hz, _entry_hooks(ex), f_hint=f_hint)
+    if lg is None:
+        ex.log('%s gain: the tank scan gave no loop gain (see %s)' % (label, out / 'failure.json'))
+        return {'error': 'loop gain through the measure entry failed', 'log': str(out / 'failure.json'),
+                'method': GAIN_METHODS['tsl_resonance' if resonance else 'tsl_f']}
+    if resonance:
+        # the record is of the resonance the scan found, not of the estimate that centred its window
+        r = dict(r, metrics=dict(r.get('metrics') or {}, frequency_hz=lg.get('f_hz') or f_hint))
+    g = _gain_record(ex, r, gen, lg, out, label, 'tsl_resonance' if resonance else 'tsl_f')
+    if resonance:
+        g.update(f_hz=lg.get('f_hz'), f_estimate_hz=f_hint, evaluated_at=lg.get('evaluated_at'))
+    return g
 
 
 def design_summary(generated_dir):
@@ -4709,7 +4894,7 @@ def cli_register(sub):
                    help='flow option of the cell design, all on by default (vco_studio/autodesign/flowopts.py): pvt_prior, checks_first, '
                         'recover_prune, redesign_warm, hb_dedupe, cmr_device_caps, variant_power_keep, variant_2f_quick; '
                         'e.g. --flow-opt checks_first=false. Also measure_entry=NAME[,NAME...] (default none): the '
-                        'measurements that go through the measure-layer entries (bank, bias, scan)')
+                        'measurements that go through the measure-layer entries (bank, bias, scan, cm, gain)')
     c.add_argument('--skip', metavar='STEP[,STEP...]',
                    help='cell steps to skip (flow table: skippable steps only, `launch step list`), e.g. --skip twof,multistart; '
                         'each is recorded (status skipped) and the flow continues as if it had produced nothing')

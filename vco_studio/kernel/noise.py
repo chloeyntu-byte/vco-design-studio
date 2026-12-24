@@ -89,9 +89,6 @@ def group_of(instance):
     return top
 
 
-_group = group_of           # the former name, until the measurement layer calls summarize()
-
-
 def summarize(rows, offset_hz=None, top=8):
     """Groups, coarse classes and the ``top`` largest instances of the per-instance noise at one offset: ``rows`` =
     [(instance, total, flicker)] in V^2/Hz, instances without noise left out. Every group is listed, largest first."""

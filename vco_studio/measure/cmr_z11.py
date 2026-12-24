@@ -246,13 +246,34 @@ def optimize(graph, mode_nodes, spec, band, fit, z_floors=None, seed=7, gens=100
     return {'base': base_st, 'pareto': results, 'chosen': pick}
 
 
-def design(generated_dir, output_dir, band_hz, lock=None, device_caps=True, two_f=None):
+def sweep_range(band_hz):
+    """(low, high) frequency of the passive CM curve the fit reads for the 2f band (2 f_low, 2 f_high)."""
+    return band_hz[0] / 2.5, band_hz[1] * 2
+
+
+def passive_curve(gen, dest, project, spec, lo, hi, lock=None, source=None):
+    """The passive common-mode impedance curve [(f, Z)] of the network's mode nodes between lo and hi: this module's
+    own CM scan, or, with ``source`` (cmtest.EntrySource, whose CM2F_AC request states the same range), the passive
+    curve of the design mode of the testbench. The source is used when that mode is the one the network is designed
+    in (the two mode nodes driven in common against ground); otherwise the scan."""
+    from . import cmtest
+    mode = ('cm', {spec['mode_nodes'][0]: .5, spec['mode_nodes'][1]: .5}, None)
+    if source is not None:
+        own = cmtest.modes_of(project)[0]
+        if own[1] == mode[1] and not own[2]:
+            return source.scan('passive', [own], None)[own[0]][None]
+    return cmtest.scan(gen, dest / 'cmt', lo, hi, 'passive', [mode], None, lock=lock)['cm'][None]
+
+
+def design(generated_dir, output_dir, band_hz, lock=None, device_caps=True, two_f=None, source=None):
     """Full CMR design for one generated design (the mid code): fit, optimize, save Z11 documents and a plot.
     band_hz: (2 f_low, 2 f_high) of the evaluated band. Returns {'overrides', 'fit', 'base', 'chosen', ...}.
     device_caps: a design variable that is a PDK fixed capacitor starts from the device's modelled value (var_value;
-    flow option cmr_device_caps). two_f: the design variables (cmr_spec); None reads the structure's design recipe."""
+    flow option cmr_device_caps). two_f: the design variables (cmr_spec); None reads the structure's design recipe.
+    source: who measures the passive CM curve and the HB Z2 (cmtest.EntrySource: the measure-layer entry; default
+    this package's own netlists, cmtest.scan / z2_return)."""
     import numpy as np
-    from .cmtest import scan, z2_return
+    from .cmtest import z2_return
     gen = Path(generated_dir).resolve()
     graph = read_json(gen / 'graph.json')
     project = read_json(gen / 'project.json')
@@ -261,13 +282,12 @@ def design(generated_dir, output_dir, band_hz, lock=None, device_caps=True, two_
         raise ValueError('no CMR design variables for family %s' % project['family'])
     dest = Path(output_dir).resolve()
     dest.mkdir(parents=True, exist_ok=True)
-    mode = ('cm', {spec['mode_nodes'][0]: .5, spec['mode_nodes'][1]: .5}, None)
-    lo, hi = band_hz[0] / 2.5, band_hz[1] * 2
-    meas = scan(gen, dest / 'cmt', lo, hi, 'passive', [mode], None, lock=lock)['cm'][None]
+    lo, hi = sweep_range(band_hz)
+    meas = passive_curve(gen, dest, project, spec, lo, hi, lock=lock, source=source)
     fit = fit_shunt(graph, spec['mode_nodes'], meas)
     out = {'band_hz': list(band_hz), 'fit': fit}
     try:
-        z2 = z2_return(gen, dest / 'z2', lock=lock)
+        z2 = source.z2() if source is not None else z2_return(gen, dest / 'z2', lock=lock)
         zm = solve(network(graph, spec['mode_nodes'], None, fit), [2 * z2['f0_hz']])[0]
         out['hb_check'] = {'z2_ohm': z2['z2_ohm'], 'z2_phase_deg': z2['z2_phase_deg'], 'model_ohm': float(abs(zm)),
                            'model_phase_deg': float(np.degrees(np.angle(zm))), 'f2_hz': 2 * z2['f0_hz']}

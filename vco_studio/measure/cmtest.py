@@ -241,10 +241,96 @@ def z2_return(generated_dir, output_dir, timeout_s=400, lock=None, before_run=No
             'z2_ohm': abs(z) if z else None, 'z2_phase_deg': _ph(z) if z else None, 'z2': [z.real, z.imag] if z else None}
 
 
-def code_table(generated_dir, output_dir, f0_hz, aux_values=None, hb=True, lock=None, lo=0.3, hi=4.0, cal=None, before_run=None, timeout_s=600, passive_only=False):
+class SpectreSource:
+    """The measurements of code_table by this module's own netlists (one Spectre AC run per mode and bias, one HB
+    for Z2): the path before the measure-layer entry."""
+
+    def __init__(self, gen, dest, f_lo, f_hi, lock=None, before_run=None, timeout_s=600):
+        self.gen, self.dest, self.f_lo, self.f_hi = gen, dest, f_lo, f_hi
+        self.lock, self.before_run, self.timeout_s = lock, before_run, timeout_s
+
+    def scan(self, bias, modes, auxv):
+        return scan(self.gen, self.dest, self.f_lo, self.f_hi, bias, modes, auxv, lock=self.lock, before_run=self.before_run,
+                    timeout_s=self.timeout_s)
+
+    def z2(self):
+        return z2_return(self.gen, self.dest / 'z2', lock=self.lock, before_run=self.before_run, timeout_s=self.timeout_s)
+
+    def z2_at(self, aux):
+        return _hb_at_aux(self.gen, self.dest, aux, self.lock, self.before_run, self.timeout_s)
+
+
+class EntrySource:
+    """The measurements of code_table through the measure-layer entry (measure.tb.run_tests on the design's own
+    testbench): one CM2F_AC point gives the passive curves of every mode, the differential tank mode and the active
+    curve of the design mode with the aux register swept inside the run (0.3 .. 4 x f0, 200 points per decade, the
+    sweep of the earlier scans); OSC_HB gives the large-signal Z2 of the design's own aux code, and of another aux
+    code as one more point of the same design.  ``hooks``: before_run / after_run of the calls (the cell ledger);
+    ``dm``: ask for the differential mode also without a swept register (TB Generator 1.5.6 ``analysis.cm2f_dm``);
+    ``analysis``: further fields of the CM2F_AC request (``cm2f_lo`` / ``cm2f_hi``: another sweep range)."""
+
+    DM_WITHOUT_SWEEP = '1.5.6'           # TB Generator version with analysis.cm2f_dm
+
+    def __init__(self, gen, dest, f0_hz, lock=None, hooks=None, timeout_s=600, log=None, dm=False, analysis=None):
+        import threading
+        self.gen, self.dest, self.f0 = Path(gen).resolve(), Path(dest).resolve(), float(f0_hz)
+        self.lock, self.hooks, self.timeout_s, self.log, self.dm = lock, dict(hooks or {}), timeout_s, log, dm
+        self.analysis = dict(analysis or {})         # further analysis fields of the CM2F_AC request (cm2f_lo, cm2f_hi)
+        self.main = int(read_json(self.gen / 'project.json')['registers']['main']['value'])
+        self._mutex = threading.Lock()
+        self._curves = None
+        self.entry = 'measure.tb CM2F_AC + OSC_HB'
+
+    def _run(self, test, point, **kw):
+        from . import tb as MT
+        out = MT.run_tests(self.gen, test, [point], out_dir=self.dest / 'measure', lock=self.lock or False,
+                           timeout_s=self.timeout_s, log=self.log, **dict(self.hooks, **kw))
+        return out
+
+    def curves(self, auxv):
+        from . import compat as MC
+        with self._mutex:                    # the passive and the active curves are one run
+            if self._curves is None:
+                state = {'main': self.main}
+                if auxv:
+                    state['aux'] = [int(a) for a in auxv]
+                analysis = dict(self.analysis, **({'cm2f_dm': True} if (self.dm and not auxv) else {}))
+                extra = {'analysis': analysis} if analysis else {}
+                self._curves = MC.cm_curves(self._run('CM2F_AC', {'state': state, 'f_hz': self.f0}, **extra))
+            return self._curves
+
+    def scan(self, bias, modes, auxv):
+        data = self.curves(auxv)[bias]
+        res = {}
+        for name, _vec, _ref in modes:
+            if name not in data:
+                raise RuntimeError('CM2F_AC has no %s curve of the mode %s (%s)' % (bias, name, self.gen))
+            res[name] = data[name]
+        return res
+
+    def z2(self):
+        from . import compat as MC
+        return MC.z2_record(self._run('OSC_HB', {'state': {'main': self.main}}))
+
+    def z2_at(self, aux):
+        from . import compat as MC
+        try:
+            r = MC.z2_record(self._run('OSC_HB', {'state': {'main': self.main, 'aux': int(aux)}}))
+        except RuntimeError as exc:
+            # as _hb_at_aux: the check at another aux code is optional; whatever keeps it from being measured (a failed
+            # HB, and also a refused process: the HB budget of the cell is spent) leaves the table without the check
+            return {'aux': aux, 'error': str(exc)[:200]}
+        r['aux'] = aux
+        return r
+
+
+def code_table(generated_dir, output_dir, f0_hz, aux_values=None, hb=True, lock=None, lo=0.3, hi=4.0, cal=None, before_run=None, timeout_s=600, passive_only=False,
+               source=None):
     """CM test of one generated design (one main code): passive and active AC (aux swept), DM resonance, and the HB
     Z2 of the design's own aux. Per aux: estimated f0, raw/calibrated phase and |Z| at 2 f0 for both biases.
-    Returns a dict with 'rows' (per aux), 'cal', 'hb' and the recommended aux codes."""
+    Returns a dict with 'rows' (per aux), 'cal', 'hb' and the recommended aux codes.
+    source: who measures (default SpectreSource: this module's own netlists; EntrySource: the measure-layer entry).
+    The table is formed from the curves the same way for both."""
     if passive_only and hb: raise ValueError('passive_only requires hb=False')
     gen = Path(generated_dir).resolve()
     project = read_json(gen / 'project.json')
@@ -264,11 +350,12 @@ def code_table(generated_dir, output_dir, f0_hz, aux_values=None, hb=True, lock=
     allm = modes_of(project)
     # the passive scan, the active scan and the HB Z2 are independent solver runs: in parallel when the process runs
     # solver children in parallel (runner.set_parallel); results and failures are taken in this order
-    jobs = [lambda: scan(gen, dest, f_lo, f_hi, 'passive', allm + ([DM_MODE] if has_aux else []), auxv, lock=lock, before_run=before_run, timeout_s=timeout_s)]
+    src = source or SpectreSource(gen, dest, f_lo, f_hi, lock, before_run, timeout_s)
+    jobs = [lambda: src.scan('passive', allm + ([DM_MODE] if has_aux else []), auxv)]
     if not passive_only:
-        jobs.append(lambda: scan(gen, dest, f_lo, f_hi, 'active', [mode], auxv, lock=lock, before_run=before_run, timeout_s=timeout_s))
+        jobs.append(lambda: src.scan('active', [mode], auxv))
     if hb:
-        jobs.append(lambda: z2_return(gen, dest / 'z2', lock=lock, before_run=before_run, timeout_s=timeout_s))
+        jobs.append(lambda: src.z2())
     done = _together(jobs)
     pas = done.pop(0)
     act = None if passive_only else done.pop(0)
@@ -312,7 +399,7 @@ def code_table(generated_dir, output_dir, f0_hz, aux_values=None, hb=True, lock=
         rec0 = recommend(rows, keys)
         others = [r['aux'] for v, r in rec0.items() if v.endswith('_cal') and r['aux'] != k0]
         av = others[0] if others else (min(keys) if abs(k0 - min(keys)) > abs(k0 - max(keys)) else max(keys))
-        out['hb_check'] = _hb_at_aux(gen, dest, av, lock, before_run, timeout_s)
+        out['hb_check'] = src.z2_at(av)
         zc = out['hb_check'].get('z2')
         if zc:
             zc = complex(*zc)
@@ -328,12 +415,20 @@ def code_table(generated_dir, output_dir, f0_hz, aux_values=None, hb=True, lock=
         out['recommend'] = recommend(rows, keys)
         if out.get('view') and out['view'] in out['recommend']:
             out['recommend']['selected'] = dict(out['recommend'][out['view']], view=out['view'])
+    if source is not None and getattr(source, 'entry', None):
+        out['entry'] = source.entry              # which measurement gave the curves (absent: this module's netlists)
     write_json(dest / 'cmtable.json', out)
     try:
         plot_code(pas, act, mode[0], keys, f0a, cal, dest / 'cmtest.png', k0)
     except Exception:          # plotting is a convenience
         pass
     return out
+
+
+def dm_resonance(curve, f0_hz):
+    """The differential tank resonance of a passive DM curve nearest to f0: the local |Z| peak nearest in log
+    frequency (the largest |Z| when the curve has no interior peak)."""
+    return min(peaks(curve) or [max(curve, key=lambda q: abs(q[1]))], key=lambda q: abs(math.log(q[0] / f0_hz)))[0]
 
 
 def _together(jobs):

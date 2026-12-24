@@ -168,5 +168,99 @@ class ScanRecord(unittest.TestCase):
         self.assertEqual({c: r['f_hz'] for c, r in recs.items()}, {0: 8.6e9, 15: 1.4e10})
 
 
+class GainRecord(unittest.TestCase):
+    """The loop gain record of the flow from a scan evaluated at a given frequency, and at the resonance."""
+    ROLES = {'port': ['OUTP', 'OUTN'], 'ties': [], 'source': {'reference_pair': ['MN1', 'MN2']}}
+
+    def test_at_a_given_frequency(self):
+        entry = entry_of(engine_point(f0=8.61e9, port2=True), port2=True)
+        entry['point'] = dict(entry['point'], f_hz=8.61e9)
+        rec = C.gain_record(entry, '/design', self.ROLES)
+        self.assertEqual((rec['schema'], rec['evaluated_at'], rec['f_hz'], rec['f_eval_hz']), ('vco.loopgain.v3', 'given f', 8.61e9, 8.61e9))
+        self.assertEqual(rec['measurement'], 'tank scan at a given frequency')
+        # what autosize._gain_record reads
+        self.assertEqual((rec['gm_Z21_ext'], rec['Z21_ohm'], rec['gate_drain_ratio'], rec['valid']), (4.4, 365.8, 1.31, True))
+        self.assertAlmostEqual(rec['gm_Rp_ext'], 0.01203 * 266.7)
+        self.assertEqual((rec['margin'], rec['Rp_diff_ohm'], rec['port'], rec['merged']), (1.6, 266.7, ['OUTP', 'OUTN'], []))
+        self.assertNotIn('gm_Rp_op', rec)                                  # the operating-point gm of the earlier loopgain
+
+    def test_at_the_resonance(self):
+        rec = C.gain_record(entry_of(engine_point()), '/design', self.ROLES)
+        self.assertEqual((rec['evaluated_at'], rec['measurement']), ('tank resonance (Im Z11 = 0, Tank Scan Lab)', 'tank scan at the tank resonance'))
+        self.assertNotIn('f_eval_hz', rec)
+        self.assertEqual((rec['gm_Z21_ext'], rec['gate_drain_ratio']), (3.2069, 1.0))
+
+
+class TwoF(unittest.TestCase):
+    """CM2F_AC and OSC_HB results as the CM table code reads its measurements."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix='measure-compat-2f-'))
+        self.n = 0
+
+    def curve(self, values):
+        self.n += 1
+        path = self.folder / ('VCO_CM2F_Z_OHM_%03d.json' % self.n)
+        path.write_text(json.dumps({'output': 'VCO_CM2F_Z_OHM', 'columns': ['x', 'real', 'imag'],
+                                    'samples': [[f, z.real, z.imag] for f, z in values]}))
+        return str(path)
+
+    def cm_out(self, aux_codes):
+        rows = []
+        state0 = {'main': 10, 'aux': list(aux_codes)} if aux_codes else {'main': 10}
+        for aux in (aux_codes or [None]):
+            state = {'main': 10, 'aux': aux} if aux is not None else {'main': 10}
+            base = (aux or 0) + 1.0
+            common = dict(design_id='a' * 64, test='CM2F_AC', state=state)
+            rows += [R.row(metric='zcurve_passive', qual={'mode': 'cm'}, attachment=self.curve([(1e9, base + 1j), (2e9, 2 * base)]), **common),
+                     R.row(metric='zcurve_passive', qual={'mode': 'out_cm'}, attachment=self.curve([(1e9, 7 * base), (2e9, 8 * base)]), **common),
+                     R.row(metric='zcurve_active', qual={'mode': 'cm'}, attachment=self.curve([(1e9, 3 * base), (2e9, 4 * base - 2j)]), **common),
+                     R.row(metric='z2f_passive', qual={'mode': 'cm', 'part': 'mag'}, value=12.0, **common)]
+            if aux_codes:
+                rows.append(R.row(metric='zcurve_dm', attachment=self.curve([(1e9, 5 * base), (2e9, 6 * base)]), **common))
+        return {'points': [{'status': 'measured', 'run_dir': str(self.folder), 'point': {'state': state0}}], 'rows': rows}
+
+    def test_the_curves_of_a_swept_register(self):
+        res = C.cm_curves(self.cm_out([0, 3]))
+        self.assertEqual(sorted(res), ['active', 'passive'])
+        self.assertEqual(sorted(res['passive']), ['cm', 'dm', 'out_cm'])              # the shape of cmtest.scan with the DM mode
+        self.assertEqual(sorted(res['active']), ['cm'])
+        self.assertEqual(sorted(res['passive']['cm']), [0, 3])
+        self.assertEqual(res['passive']['cm'][3], [(1e9, 4 + 1j), (2e9, 8 + 0j)])
+        self.assertEqual(res['active']['cm'][0], [(1e9, 3 + 0j), (2e9, 4 - 2j)])
+        self.assertEqual(res['passive']['dm'][3], [(1e9, 20 + 0j), (2e9, 24 + 0j)])
+
+    def test_the_curves_without_a_sweep(self):
+        res = C.cm_curves(self.cm_out(None))
+        self.assertEqual(sorted(res['passive']), ['cm', 'out_cm'])
+        self.assertEqual(list(res['passive']['cm']), [None])                           # cmtest.scan keys the curve by None
+        self.assertEqual(list(res['active']['cm']), [None])
+
+    def test_failures_are_errors(self):
+        with self.assertRaisesRegex(C.CompatError, 'CM2F_AC failed \\(solver_error\\)'):
+            C.cm_curves({'points': [{'status': 'failed', 'failure_class': 'solver_error', 'run_dir': '/r', 'point': {'state': {}}}], 'rows': []})
+        with self.assertRaisesRegex(C.CompatError, 'no impedance curve'):
+            C.cm_curves({'points': [{'status': 'measured', 'run_dir': '/r', 'point': {'state': {}}}], 'rows': []})
+        with self.assertRaisesRegex(C.CompatError, 'OSC_HB failed \\(no_oscillation\\)'):
+            C.z2_record({'points': [{'status': 'failed', 'failure_class': 'no_oscillation', 'run_dir': '/r'}], 'rows': []})
+
+    def test_the_large_signal_impedance(self):
+        common = dict(design_id='a' * 64, test='OSC_HB', state={'main': 10, 'aux': 8})
+        rows = [R.row(metric='f0', value=9.2e9, **common), R.row(metric='amp_diff_peak', value=0.95, **common),
+                R.row(metric='z2', qual={'part': 'mag', 'mode': 'cm'}, value=50.0, **common),
+                R.row(metric='z2', qual={'part': 'phase', 'mode': 'cm'}, value=-60.0, **common),
+                R.row(metric='supply_power', qual={'supply': 'VDD'}, value=2.5e-3, **common)]
+        out = {'points': [{'status': 'measured', 'run_dir': '/r', 'receipt_path': '/r/receipt.json'}], 'rows': rows}
+        z = C.z2_record(out)
+        self.assertEqual((z['mode'], z['f0_hz'], z['v1_dm_v'], z['z2_ohm'], z['z2_phase_deg']), ('cm', 9.2e9, 0.95, 50.0, -60.0))
+        self.assertAlmostEqual(z['z2'][0], 25.0)
+        self.assertAlmostEqual(z['z2'][1], -43.30127018922193)
+        for key in ('mode', 'f0_hz', 'v1_dm_v', 'v2_mode_v', 'i2_core_a', 'z2_ohm', 'z2_phase_deg', 'z2'):
+            self.assertIn(key, z)                                           # the keys of cmtest.z2_return
+        # a test without the impedance output (no core current saved): the record says so, as z2_return does
+        none = C.z2_record({'points': out['points'], 'rows': rows[:2]})
+        self.assertEqual((none['z2'], none['z2_ohm'], none['z2_phase_deg'], none['f0_hz']), (None, None, None, 9.2e9))
+
+
 if __name__ == '__main__':
     unittest.main()

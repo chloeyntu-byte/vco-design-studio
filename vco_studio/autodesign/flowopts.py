@@ -26,11 +26,16 @@ One more cell option is not a switch but a set of names, empty by default (T5b 2
 
   measure_entry  which measurements of the flow go through the two entries of the measure layer (measure.tb.run_tests,
                  measure.scan.scan) instead of the earlier measurement code. Names: bank (bank pre-tune -> BANK_AC),
-                 bias (the PVT bias replica -> BIAS_DC), scan (the tank scan -> measure.scan); cm, gain, osc, pvt and
-                 chain are reserved for the measurements switched next and change nothing yet. `all` = every name.
-                 Empty: every measurement as before, the record and the step fingerprints unchanged.
+                 bias (the PVT bias replica -> BIAS_DC), scan (the tank scan -> measure.scan), cm (the CM tables of
+                 the 2f step: the AC curves -> CM2F_AC, the large-signal Z2 -> OSC_HB; T5b-2a 2026-12-25), gain (the
+                 loop gain -> measure.scan evaluated at the HB frequency, at the tank resonance for a design point
+                 that does not oscillate; a structure whose coefficient `gain_measure` says `loopgain` keeps the
+                 earlier loopgain; the same-design HB / scan ratio is then the coefficient `scan_hb_tsl`); osc, pvt
+                 and chain are reserved for the measurements switched next and change nothing yet. `all` = every
+                 name. Empty: every measurement as before, the record and the step fingerprints unchanged.
 
-Set with `launch run --set cell.measure_entry=bank,bias,scan` or `launch autosize --flow-opt measure_entry=bank,bias,scan`.
+Set with `launch run --set cell.measure_entry=bank,bias,scan,cm,gain` or
+`launch autosize --flow-opt measure_entry=bank,bias,scan,cm,gain`.
 """
 from __future__ import annotations
 
@@ -40,7 +45,7 @@ NAMES = tuple(DEFAULTS)
 _OFF = ('0', 'false', 'no', 'off', '')
 MEASURE_ENTRY = 'measure_entry'
 MEASURE_NAMES = ('bank', 'bias', 'scan', 'cm', 'gain', 'osc', 'pvt', 'chain')
-MEASURE_WIRED = ('bank', 'bias', 'scan')          # the measurements that follow the option today
+MEASURE_WIRED = ('bank', 'bias', 'scan', 'cm', 'gain')          # the measurements that follow the option today
 
 
 def truth(v, default=True):

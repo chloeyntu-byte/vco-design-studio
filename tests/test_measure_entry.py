@@ -25,7 +25,7 @@ class Option(unittest.TestCase):
 
     def test_names(self):
         self.assertEqual(O.MEASURE_NAMES, ('bank', 'bias', 'scan', 'cm', 'gain', 'osc', 'pvt', 'chain'))
-        self.assertEqual(O.MEASURE_WIRED, ('bank', 'bias', 'scan'))
+        self.assertEqual(O.MEASURE_WIRED, ('bank', 'bias', 'scan', 'cm', 'gain'))
         for value in ('scan,bank', 'bank scan', 'bank+scan', ['scan', 'bank'], {'bank', 'scan'}, ('bank', 'scan'), ' Bank , SCAN '):
             self.assertEqual(O.measure_names(value), ('bank', 'scan'), value)
         self.assertEqual(O.measure_names('all'), O.MEASURE_NAMES)
@@ -62,7 +62,7 @@ class Option(unittest.TestCase):
                          {'measure_entry': ['scan'], 'pvt_prior': False})
         with self.assertRaisesRegex(steps.StepRefused, 'unknown measure_entry name'):
             steps.cell_settings(['cell.measure_entry=bank,tank'])
-        for step in ('bank', 'presize', 'pvt'):
+        for step in ('bank', 'presize', 'pvt', 'gain', 'twof'):
             self.assertIn('cell.measure_entry', steps.CONTRACTS[step]['options'])
 
     def test_the_executor_cell_decides(self):
@@ -72,6 +72,38 @@ class Option(unittest.TestCase):
         self.assertFalse(A._entry_on(ex, 'bank'))
         self.assertTrue(A._entry_on(ex, 'bank', {'measure_entry': 'bank'}))          # an explicit cell wins
         self.assertFalse(A._entry_on(types.SimpleNamespace(), 'scan'))
+        # an executor whose cell is not a set of options (a stand-in object) measures as before
+        from unittest import mock
+        self.assertFalse(A._entry_on(mock.Mock(), 'cm'))
+        self.assertFalse(A._entry_on(types.SimpleNamespace(cell=None), 'gain'))
+
+
+class ExecutorLedger(unittest.TestCase):
+    def test_outside_a_scope_the_ledger_of_the_executor_is_charged(self):
+        import types
+        root = Path(tempfile.mkdtemp(prefix='measure-entry-ledger-'))
+        ledger = SB.SolverBudget(root / 'cell.json', hb_limit=4, total_limit=8)
+        other = SB.SolverBudget(root / 'other.json', hb_limit=4, total_limit=8)
+        ex = types.SimpleNamespace(solver_budget=ledger)
+        self.assertIsNone(SB.current_path())
+        # a measurement started ahead (prefetch_gain) builds its hooks outside every scope: the cell ledger is charged
+        hooks = A._entry_hooks(ex)
+        (root / 'a').mkdir()
+        hooks['before_run']('dc_ac', str(root / 'a'))
+        self.assertEqual(ledger.snapshot()['counts']['dc_ac'], 1)
+        hooks['after_run']('dc_ac', str(root / 'a'), {'state': 'finished', 'exit_code': 0, 'stop_reason': None, 'start_epoch': 1.0,
+                                                      'elapsed_s': 2.0, 'pid': None})
+        self.assertEqual(ledger.snapshot()['reservations'][0]['state'], 'finished')
+        # the ledger in scope wins (a helper called for another cell)
+        with SB.scope(other):
+            scoped = A._entry_hooks(ex)
+        (root / 'b').mkdir()
+        scoped['before_run']('dc_ac', str(root / 'b'))
+        self.assertEqual((ledger.snapshot()['counts']['dc_ac'], other.snapshot()['counts']['dc_ac']), (1, 1))
+        # no scope and no executor ledger: nothing is charged, nothing is written
+        (root / 'c').mkdir()
+        A._entry_hooks(types.SimpleNamespace())['before_run']('dc_ac', str(root / 'c'))
+        self.assertFalse((root / 'c' / 'solver-process.json').exists())
 
 
 class Tools(unittest.TestCase):

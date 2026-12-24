@@ -393,6 +393,7 @@ def judgement(points, spec, gain_min=2.5, bases=None):
     band['pass'] = band.pop('pass_')
     h1rec = {'condition': _condition_name(h1), 'code': lo, 'gain': g, 'gain_min': gain_min, 'pass': g_ok,
              'oscillates': h1.get('status') == 'measured', 'gain_f_source': h1.get('gain_f_source'),
+             'gain_method': h1.get('gain_method'),
              'gain_record': h1.get('gain_record'), 'gain_codes': per_code,
              'gain_min_over_codes': min(vals) if vals else None}
     if not isinstance(g, (int, float)):
@@ -445,7 +446,7 @@ def code_summary(points):
 def _grid_csv(dest, points, summary, registers):
     regs = [k for k in registers]
     cols = ['corner', 'temp_c', 'vdd_pct', 'vdd', 'vdd_bank', 'vdc', 'tail', 'status', 'frequency_hz', 'power_mw',
-            'amplitude_diff_peak_v'] + list(PN_KEYS) + list(FOM_KEYS) + ['gain', 'gain_f_source', 'bias', 'result']
+            'amplitude_diff_peak_v'] + list(PN_KEYS) + list(FOM_KEYS) + ['gain', 'gain_f_source', 'gain_method', 'bias', 'result']
     with open(dest / 'pvt_grid.csv', 'w', newline='') as f:
         w = csv.writer(f)
         w.writerow(regs + cols)
@@ -631,7 +632,7 @@ def _pvt(root, state, freeze, candidate, project, codes, corners, temps, vdd_pct
             except BudgetExhausted as exc:
                 h.update(gain=None, gain_error='budget: %s' % exc)
             row.update({k: h.get(k) for k in ('gain', 'gain_record', 'gain_error', 'gain_f_hz', 'gain_f_source',
-                                              'gain_f_estimate_hz') if k in h})
+                                              'gain_f_estimate_hz', 'gain_method') if k in h})
             row.setdefault('gain', None)
             _status(root, 'pvt', 'running', str(dest / 'plan.json'), points)
     # Exact same-code nominal TT points take precedence over historic nominal samples.

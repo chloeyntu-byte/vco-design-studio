@@ -388,7 +388,15 @@ for _steps, _name, _text in (
 for _s, _text in (('bank', 'bank: the bank pre-tune measures with the BANK_AC test of the testbench (measure.tb.run_tests)'),
                   ('presize', 'scan: the tank scan runs through measure.scan.scan'),
                   ('pvt', 'bias: the bias replica of the PVT conditions is the BIAS_DC test (measure.tb.run_tests); '
-                          'scan: the tank scans of a redesign round')):
+                          'scan: the tank scans of a redesign round; gain: the H1 loop gain is measure.scan at the H1 HB '
+                          'frequency, at the tank resonance when the point does not oscillate'),
+                  ('gain', 'gain: the loop gain of every evaluated code is measure.scan.scan evaluated at the HB frequency '
+                           '(a structure whose coefficient gain_measure says loopgain keeps the earlier loopgain)'),
+                  ('twof', 'cm: the CM tables measure with the CM2F_AC test (the AC curves of every aux code in one run) and '
+                           'the OSC_HB test (large-signal Z2) of the testbench (measure.tb.run_tests); gain: the loop gain '
+                           'of the designs the step compares'),
+                  ('recover', 'gain: the loop gain of the recovery probes; scan: their tank scans'),
+                  ('explore', 'cm, gain, scan: the measurements of the variants')):
     CONTRACTS[_s]['options']['cell.measure_entry'] = (
         'names of the measurements that go through the measure-layer entries instead of the earlier measurement code, '
         'comma separated (default: none). Here: ' + _text)
@@ -1085,7 +1093,7 @@ def cli_register(sub):
                    help='cell setting of the design, e.g. a flow option: cell.pvt_prior=false, cell.checks_first=false, '
                         'cell.recover_prune=false, cell.redesign_warm=false, cell.hb_dedupe=false, cell.cmr_device_caps=false, '
                         'cell.variant_power_keep=false, cell.variant_2f_quick=false (all on by default); '
-                        'cell.measure_entry=bank,bias,scan sends these measurements through the measure-layer entries '
+                        'cell.measure_entry=bank,bias,scan,cm,gain sends these measurements through the measure-layer entries '
                         '(default: none)')
     c.add_argument('--skip', metavar='STEP[,STEP...]',
                    help='steps the flow skips from now on (kept in the design state; `none` clears the list): skippable '

@@ -40,11 +40,12 @@ DEVICES = CONTEXT + ['device', 'role', 'drain', 'gate', 'gm_s', 'gds_s', 'gmbs_s
 HB = CONTEXT + ['p_' + k for k in PARAMS] + ['status', 'failure_class', 'f_hz', 'power_mw', 'amp_diff_peak_v',
                                              'pn_10k', 'pn_100k', 'pn_1m', 'pn_10m', 'fom_1m', 'dc_power_mw', 'error', 'result']
 LOOPGAIN = CONTEXT + ['f_hz', 'gain_label', 'gm_loop', 'gm_rp', 'z21_ohm', 'n', 'margin', 'rp_ohm', 'valid', 'class',
-                      'port', 'merged', 'error', 'path']
+                      'port', 'merged', 'error', 'path', 'method']
 CM = CONTEXT + ['aux', 'f0_est_hz', 'passive_z_ohm', 'passive_phase_deg', 'row_json', 'table']
 PVT = CONTEXT + ['code_tail', 'point', 'corner', 'temp_c', 'vdd_pct', 'vdd', 'vdd_bank', 'vdc', 'bias_table', 'status', 'failure_class',
                  'f_hz', 'f_tt_hz', 'power_mw', 'amp_diff_peak_v', 'gain', 'gain_tt0', 'ratio', 'gain_min', 'gain_f_source',
-                 'tr_target', 'tt_tr_pct', 'band_tr_pct', 'band_ok', 'result', 'gain_record', 'aux_source', 'gain_f_hz', 'gain_f_estimate_hz']
+                 'tr_target', 'tt_tr_pct', 'band_tr_pct', 'band_ok', 'result', 'gain_record', 'aux_source', 'gain_f_hz', 'gain_f_estimate_hz',
+                 'gain_method']
 
 FILES = {'tank_scan.csv': TANK, 'tank_scan_modules.csv': MODULES, 'tank_scan_devices.csv': DEVICES, 'hb.csv': HB,
          'loopgain.csv': LOOPGAIN, 'cm.csv': CM, 'pvt_points.csv': PVT}
@@ -249,7 +250,8 @@ def add_loopgain(directory, project, gain, f_hz=None, label=None, step='loopgain
     row = dict(context(project, label, None, step, 'legacy'), f_hz=f_hz, gain_label=gain.get('gain_label'),
                gm_loop=gain.get('gm_loop'), gm_rp=gain.get('gm_rp'), z21_ohm=gain.get('z21_ohm'), n=gain.get('n'),
                margin=gain.get('margin'), rp_ohm=gain.get('rp_ohm'), valid=gain.get('valid'), **{'class': gain.get('class')},
-               port=gain.get('port'), merged=gain.get('merged'), error=gain.get('error'), path=gain.get('path'))
+               port=gain.get('port'), merged=gain.get('merged'), error=gain.get('error'), path=gain.get('path'),
+               method=gain.get('method'))
     append(directory, 'loopgain.csv', [row])
 
 

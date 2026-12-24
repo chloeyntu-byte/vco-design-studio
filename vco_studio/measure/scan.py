@@ -28,7 +28,7 @@ hold ``supply_power`` / ``supply_current`` per source and ``power_dc``, the sum 
 roles of the design (``points.supply_roles``).
 
 Solver processes: ``before_run(kind, cwd)`` before each one (kind ``dc_ac``, as the earlier tank scan charged them),
-``cancel_event`` and ``timeout_s`` as for ``run_tests``.  What no rule reads stays in the code record
+``after_run(kind, cwd, record)`` once each when it has ended, ``cancel_event`` and ``timeout_s`` as for ``run_tests``.  What no rule reads stays in the code record
 (``<out_dir>/TANK_SCAN/<key>/code.json``, also ``codes[i]['record']``): the full engine record ``point`` with
 ``modes``, ``margin_f0``, ``gm_f0_S``, ``bracket_rel`` and the single-port Q of the modules.
 """
@@ -330,6 +330,28 @@ def _prune(run_dir):
         shutil.rmtree(path, ignore_errors=True)
 
 
+def process_record(cwd, started, ended, seconds=None, result=None, last=False, interrupted=False):
+    """How one Spectre process of a Tank Scan Lab run ended, for ``after_run`` (the fields of ``tb.process_record``).
+    Tank Scan Lab keeps no exit status: a log that ends with zero errors is exit status 0, anything else None with
+    ``ok`` False; the last process of a run that timed out or was stopped says so in ``stop_reason``.  ``seconds``: the
+    time the tool measured for the process (its manifest), else the time between its admission and ``ended``."""
+    try:
+        clean = 'completes with 0 errors' in (Path(cwd) / 'spectre.log').read_text(errors='replace')
+    except OSError:
+        clean = False
+    stop = None
+    if not clean:
+        if last and (result or {}).get('timed_out'):
+            stop = 'timeout'
+        elif last and (result or {}).get('stopped'):
+            stop = 'cancelled'
+        elif interrupted:
+            stop = 'interrupted'
+    return {'state': 'failed' if stop == 'interrupted' else 'finished', 'exit_code': 0 if clean else None, 'ok': clean,
+            'stop_reason': stop, 'start_epoch': started, 'elapsed_s': float(seconds) if seconds is not None else max(0.0, ended - started),
+            'pid': None}
+
+
 def _lock_prefix(lock):
     """``lock`` as the lock prefix text of Tank Scan Lab: None = the site sim_lock_command (without one: the tool's
     own default), False or empty = none, a list = that prefix."""
@@ -339,6 +361,14 @@ def _lock_prefix(lock):
     if lock is False or not lock:
         return 'none'
     return shlex.join(str(x) for x in lock)
+
+
+def _manifest_runs(run_dir):
+    """[{'folder', 'seconds', ...}] of the Spectre processes a finished Tank Scan Lab run lists in its manifest."""
+    try:
+        return list(read_json(Path(run_dir) / 'manifest.json').get('runs') or [])
+    except (OSError, ValueError):
+        return []
 
 
 def _site_solver():
@@ -369,7 +399,7 @@ def _entry(folder, key):
 
 def scan(design_dir, codes, *, conditions=None, f_eval=None, out_dir, lock=None, pvt=None, fidelity='design',
          view='schematic', netlist=None, frequency=None, roles=None, cache=True, keep_raw=False, runner=None, log=None,
-         f_hint=None, before_run=None, cancel_event=None, timeout_s=None):
+         f_hint=None, before_run=None, cancel_event=None, timeout_s=None, after_run=None):
     """Tank scan of a generated design at several codes; see the module docstring.
 
     design_dir: generated directory of Design Studio.
@@ -389,6 +419,9 @@ def scan(design_dir, codes, *, conditions=None, f_eval=None, out_dir, lock=None,
     before_run: ``before_run(kind, cwd)`` is called before every Spectre process of the scan (kind ``dc_ac``; the
         scan and its refinement are one process each).  An exception it raises keeps the process from starting and
         leaves ``scan``; nothing is kept.
+    after_run: ``after_run(kind, cwd, record)`` is called once for every Spectre process that started, when it has
+        ended (``process_record``: state, exit_code, ok, stop_reason, start_epoch, elapsed_s, pid); what it raises is
+        logged only.
     cancel_event: a ``threading.Event``; once set the running Spectre process is ended and the codes that were being
         simulated come back with status ``cancelled``, without rows and without a result to reuse.
     timeout_s: time limit of one Spectre process in seconds (with a lock prefix another LOCK_WAIT_S for its queue).
@@ -410,7 +443,7 @@ def scan(design_dir, codes, *, conditions=None, f_eval=None, out_dir, lock=None,
     identity = tools.identity('caplab')
     tool = {k: identity.get(k) for k in ('tool', 'version', 'commit', 'entry_sha256') if identity.get(k)}
     modern = tools.at_least(identity.get('version'), TSL_CONTROL)
-    if (before_run is not None or timeout_s is not None) and not modern:
+    if (before_run is not None or timeout_s is not None or after_run is not None) and not modern:
         try:
             tools.require('caplab', TSL_CONTROL, 'the admission callback and the time limit of the scan', found=identity)
         except tools.ToolTooOld as exc:
@@ -488,13 +521,31 @@ def scan(design_dir, codes, *, conditions=None, f_eval=None, out_dir, lock=None,
             if timeout_s is not None:
                 # a lock prefix queues inside the limit of Tank Scan Lab, so its wait is allowed for
                 control['timeout'] = float(timeout_s) + (LOCK_WAIT_S if prefix != 'none' else 0)
-            if before_run is not None:
-                def admit(cwd):
+            running = []                                # [run directory, admitted at] of the process that runs now
+
+            def settle(ended=None, **how):
+                # the processes of a scan run one after the other: the one before ends when the next is admitted
+                runs = how.pop('runs', None) or []
+                while running:
+                    cwd, started = running.pop(0)
+                    if after_run is None:
+                        continue
+                    seconds = next((row.get('seconds') for row in runs if str(row.get('folder')) == cwd), None)
                     try:
-                        before_run(SOLVER_KIND, cwd)
-                    except BaseException as error:      # the caller refuses this process (a spent budget)
-                        refused.append(error)
-                        raise
+                        after_run(SOLVER_KIND, cwd, process_record(cwd, started, ended or time.time(), seconds, **how))
+                    except Exception as exc:            # noqa: BLE001 - accounting never fails a measurement
+                        if log:
+                            log('after_run failed for %s: %s' % (cwd, str(exc)[:160]))
+            if before_run is not None or after_run is not None:
+                def admit(cwd):
+                    settle()
+                    if before_run is not None:
+                        try:
+                            before_run(SOLVER_KIND, cwd)
+                        except BaseException as error:      # the caller refuses this process (a spent budget)
+                            refused.append(error)
+                            raise
+                    running.append([str(cwd), time.time()])
                 control['before_run'] = admit
             attempts, result = [], None
             halted = False
@@ -506,11 +557,16 @@ def scan(design_dir, codes, *, conditions=None, f_eval=None, out_dir, lock=None,
                     result = runner(str(netlist_path), hints=hints, out=str(attempt), lock_prefix=prefix,
                                     spectre=spectre, env_script=env_script, log=log, **control)
                 except (OSError, RuntimeError) as exc:
+                    settle()
                     if refused:
                         raise refused[0]                # not a result of the scan: nothing is kept
                     if type(exc).__name__ == 'ScanError':
                         raise MeasureError('Tank Scan Lab could not set up the scan: %s' % exc) from exc
                     result, error = None, '%s: %s' % (type(exc).__name__, exc)
+                except BaseException:
+                    settle(interrupted=True)            # the call was interrupted
+                    raise
+                settle(result=result, last=True, runs=_manifest_runs(attempt))
                 if refused:
                     raise refused[0]
                 crash = crashed(attempt)

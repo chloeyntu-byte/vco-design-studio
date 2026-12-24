@@ -48,6 +48,12 @@ DEFAULTS = {
     'pvt_vdd_max': 1.1,             # highest supply a short H1 gain may raise to (V)
 }
 HB_ALLOWANCE = 5                     # HB runs the measurement may use beyond the candidate budget (3 + lin-IC retries)
+# Where the loop gain of a design point that does not oscillate is taken (docs/RULES.md, Startup gain):
+#   'z21_peak'   the rule in force: the Re Z21 peak of the loopgain sweep around the frequency estimate
+#   'resonance'  the tank resonance of the tank scan (needs the cell's measure_entry to name `gain`); measured against
+#                the Z21 peak (docs/METHODS.md, measurements through the measure layer); a cell may ask for it with
+#                `h1_no_osc_gain: resonance` until the rule is decided
+NO_OSC_GAIN = 'z21_peak'
 # Priors per PDK x structure (flow option pvt_prior, vco_studio/autodesign/flowopts.py): the relative shrink of the tuning range
 # from the TT design to the guaranteed PVT band, k = 1 - PVT TR / TT TR, and the H1 / TT lowest-code loop-gain ratio.
 # Both are stable per structure (42-cell regression on one 65 nm process: k 0.26-0.37, standard deviation 0.04 over all cells; ratio
@@ -322,14 +328,14 @@ class Mirror:
     def _entry(self):
         """Flow option measure_entry (flowopts.py): is the replica curve the BIAS_DC test of the testbench?"""
         from . import flowopts
-        return flowopts.measure_on(getattr(self.ex, 'cell', None) or {}, 'bias')
+        cell = getattr(self.ex, 'cell', None)
+        return flowopts.measure_on(cell if isinstance(cell, dict) else {}, 'bias')
 
     def _measure(self, dest, corner, temp_c, vdd, tail=None):
         """The replica curve through the measure-layer entry: the BIAS_DC test of the generated design at the condition
         (model sections of the corner, temperature, supply; with the array its code and the bank logic level scaled with
         the supply, as the replica netlist above states them). One dc_ac process of the ledger, like the sweep it
         replaces. A design whose testbench has no BIAS_DC test falls back to that sweep."""
-        from ..kernel import solver_budget as SB
         from ..measure import compat as MC, points as MP, tb as MT
         facts = MP.design_facts(self.gen)
         state, supplies = {}, {}
@@ -343,15 +349,11 @@ class Mirror:
         if corner != 'tt':
             pvt = {'process': {corner: derive_corner(self.binding, corner, _INVENTORY)['model_includes']}}
         point = {'state': state, 'condition': {'process': corner, 'temp_c': float(temp_c), 'supplies': supplies}}
-        path = SB.current_path()
-
-        def admit(kind, cwd):
-            if path:
-                SB.SolverBudget(path).reserve(kind, cwd, ['measure-entry', kind])
+        from . import autosize as A
         lock = getattr(self.ex, 'lock_command', None)
         try:
             out = MT.run_tests(self.gen, 'BIAS_DC', [point], out_dir=dest / 'measure', pvt=pvt, lock=lock or False,
-                               timeout_s=self.timeout_s, before_run=admit)
+                               timeout_s=self.timeout_s, **A._entry_hooks(self.ex))
         except MT.MeasureError as exc:
             if 'is not part of the testbench' not in str(exc):
                 raise
@@ -360,9 +362,10 @@ class Mirror:
                 log('bias replica: no BIAS_DC test for this design (%s); replica sweep' % str(exc)[:120])
             return self._spectre(dest)
         try:
-            return MC.bias_curve(out)
+            pts = MC.bias_curve(out)
         except MC.CompatError as exc:
             raise RuntimeError('replica DC sweep failed in %s (%s)' % (dest, exc))
+        return clip_replica(pts, self.device['role'], vdd)
 
     def _spectre(self, dest):
         from ..kernel import site
@@ -394,6 +397,27 @@ class Mirror:
             row.update(tail=int(tail), replica_devices=self.array['devices'])
         self.log.append(row)
         return round(v, 6)
+
+
+def no_osc_gain(cell):
+    """Where the loop gain of a design point without oscillation is taken for this cell: its `h1_no_osc_gain`
+    ('z21_peak' | 'resonance'), else NO_OSC_GAIN."""
+    value = str((cell if isinstance(cell, dict) else {}).get('h1_no_osc_gain') or NO_OSC_GAIN)
+    if value not in ('z21_peak', 'resonance'):
+        raise ValueError("h1_no_osc_gain is 'z21_peak' or 'resonance', got %r" % value)
+    return value
+
+
+def clip_replica(points, role, vdd):
+    """The replica curve of the BIAS_DC test in the range of the replica sweep it replaces. The gate sweep of the test
+    ends at a fixed voltage of the testbench; for a PMOS bias device that is the design supply, while the sweep of
+    Mirror ends at the supply of the condition (the source of the replica sits on it). With a lowered supply the test
+    curve therefore continues past VDD, where the gate is above the source rail, |I| rises again and the reference
+    current can have a second crossing: those points are dropped. An NMOS curve is returned as it is."""
+    if role != 'pmos':
+        return points
+    top = float(vdd) + 0.5 * MIRROR_STEP_V
+    return [pt for pt in points if float(pt[0]) <= top]
 
 
 def _subckt_block(text, name):
@@ -758,7 +782,8 @@ def gain_at_z21_peak(ex, r, label):
     g = {'gm_loop': loop, 'gm_z21': loop, 'z21_ohm': lg.get('Z21_ohm'), 'n': lg.get('gate_drain_ratio'),
          'gm_rp': lg.get('gm_Rp_ext'), 'margin': lg.get('margin'), 'rp_ohm': lg.get('Rp_diff_ohm'),
          'valid': bool(lg.get('valid') and loop is not None), 'f_hz': lg.get('f_hz'), 'f_estimate_hz': f0,
-         'evaluated_at': lg.get('evaluated_at'), 'z21_scan': lg.get('z21_scan'), 'path': str(out / 'loopgain.json')}
+         'evaluated_at': lg.get('evaluated_at'), 'z21_scan': lg.get('z21_scan'), 'path': str(out / 'loopgain.json'),
+         'method': A.GAIN_METHODS['loopgain_peak']}
     ex.log('%s gain: gm*Z21 %.2f at the Z21 peak %.4g GHz (estimate %.4g GHz)'
            % (label, loop, (lg.get('f_hz') or 0) / 1e9, f0 / 1e9))
     return g
@@ -860,6 +885,8 @@ def measure(ex, project, cell, e, cds, label, tr_target=None, mirror_runner=None
     if not isinstance(g0, (int, float)):
         g0 = A._valid_loop(tg)
     out['gain_h1'] = out['points']['H1'].get('gain')
+    if out['points']['H1'].get('gain_method'):
+        out['gain_h1_method'] = out['points']['H1']['gain_method']      # how the judged H1 loop gain was measured
     if tail:
         # the acceptance is the lowest H1 gain over the evaluated codes (a missing one fails closed); the ratio stays the
         # lowest code's (the TT targets of the gain recovery)
@@ -904,7 +931,17 @@ def _h1_gain(ex, A, r1, h1, points, label):
             f0 = f0 * h2['f_hz'] / h2['f_tt_hz']
         elif f0 and (points.get('H1') or {}).get('f_hz') and (points.get('H1') or {}).get('f_tt_hz'):
             f0 = f0 * points['H1']['f_hz'] / points['H1']['f_tt_hz']
-        if f0:
+        if f0 and no_osc_gain(getattr(ex, 'cell', None)) == 'resonance' \
+                and A._gain_by_entry(ex, read_json(Path(r1['_generated']) / 'project.json')):
+            # through the measure-layer entry (flow option measure_entry `gain`) at the tank resonance: the estimate
+            # only centres the window of the tank scan; the loop gain is taken at the resonance the scan finds
+            # (NO_OSC_GAIN; the numbers against the Re Z21 peak of the loopgain sweep: docs/METHODS.md section 10)
+            shim = dict(r1, status='measured', metrics={'frequency_hz': f0})
+            g = A._gain_entry(ex, shim, label, resonance=True, f_hint=f0)
+            h1['gain_f_estimate_hz'] = f0
+            h1['gain_f_source'] = ('tank resonance of the scan (H1 condition does not oscillate): window around the TT '
+                                   'frequency of the code x the H2/TT highest-code shift')
+        elif f0:
             # the estimate only centres the sweep: the loop gain is taken at the Re Z21 peak around it (an estimate
             # a few percent off resonance reads a markedly lower gain)
             shim = dict(r1, status='measured', metrics={'frequency_hz': f0})
@@ -915,6 +952,8 @@ def _h1_gain(ex, A, r1, h1, points, label):
     gv = A._valid_loop(g)
     h1.update(gain=gv, gain_record=(g or {}).get('path'), gain_error=(g or {}).get('error'),
               gain_f_hz=(g or {}).get('f_hz') or (h1.get('f_hz') if A._ok(r1) else None))
+    if (g or {}).get('method'):
+        h1['gain_method'] = g['method']          # how this loop gain was measured (autosize.GAIN_METHODS)
     return gv
 
 
