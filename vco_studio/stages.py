@@ -19,12 +19,13 @@ from pathlib import Path
 from .common import read_json, write_json, sha256, electrical_hash
 from .identities import matches_physical
 from .receiptio import qualification
+from .metricrules import band_ok
+from .pvtcond import PASSIVE, derive_corner, model_sections, _section_options
 from .autosize import Executor, BudgetExhausted
 from . import flow
 
 OFFSETS = (10000, 100000, 1000000, 10000000)
 STAGES = ('pvt', 'mc', 'handoff', 'postsim')
-PASSIVE = re.compile(r'(?:res|mim|mom|rtmom|rfres|rfmim|rfrtmom|disres|var|rfmvar|rfind)', re.I)
 
 
 def _now():
@@ -157,47 +158,6 @@ def _with_code(project, code):
     return set_codes(copy.deepcopy(project), code)
 
 
-def model_sections(path):
-    # Ignore commented-out section declarations (including C-style block comments).
-    text = Path(path).read_text(errors='replace')
-    text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
-    return set(re.findall(r'^\s*section\s+([^\s/]+)', text, re.M | re.I))
-
-
-def _section_options(section, corner):
-    aliases = {'fs': ('fs', 'fnsp', 'nsp'), 'sf': ('sf', 'snfp')}.get(corner, (corner,))
-    if not re.search(r'(^|_)tt(?=_|$)', section):
-        return [section] if corner == 'tt' else []
-    return [re.sub(r'(^|_)tt(?=_|$)', lambda m: m[1] + a, section) for a in aliases]
-
-
-def derive_corner(binding, corner, inventory=None):
-    """Return an explicit include map; no missing active section is silently retained."""
-    if corner not in ('tt', 'ff', 'ss', 'fs', 'sf'):
-        raise ValueError('Unknown corner: ' + corner)
-    inventory = inventory if inventory is not None else {}
-    includes, fallback, missing = [], [], []
-    for item in binding.get('model_includes', []):
-        row = copy.deepcopy(item)
-        path, section = row['path'], row.get('section')
-        if not section:
-            includes.append(row)
-            continue
-        if path not in inventory:
-            inventory[path] = model_sections(path)
-        found = next((s for s in _section_options(section, corner) if s in inventory[path]), None)
-        if found is None and corner in ('fs', 'sf') and PASSIVE.search(section) and section in inventory[path]:
-            found = section
-            fallback.append({'path': path, 'section': section, 'reason': 'passive retained at TT'})
-        if found is None:
-            missing.append({'path': path, 'original': section, 'attempted': _section_options(section, corner)})
-        else:
-            row['section'] = found
-            includes.append(row)
-    return {'corner': corner, 'status': 'unsupported' if missing else 'supported',
-            'model_includes': includes, 'fallbacks': fallback, 'missing': missing}
-
-
 def _limit(count, maximum):
     if maximum < 1:
         raise ValueError('--max-runs must be positive')
@@ -273,19 +233,6 @@ def _mc_worker(args):
     outcome = run_bounded(command, Path.cwd(), timeout, Path('solver.stdout.log'), solver_kind='hb_pn')
     write_json('solver-outcome.json', outcome)
     raise SystemExit(0 if outcome['exit_code'] == 0 and outcome['stop_reason'] is None else 1)
-
-
-def band_ok(fs, spec):
-    """Same band qualification as flow-freeze: center+TR for center_tr specs, edge coverage otherwise."""
-    fs = sorted(fs)
-    if len(fs) < 2:
-        return False
-    if spec.get('band_mode') == 'center_tr':
-        center = (fs[0] + fs[-1]) / 2
-        return (abs(center / spec['center_hz'] - 1) <= spec.get('center_tolerance', 0.02)
-                and (fs[-1] - fs[0]) / center * 100 >= spec['tr_min_pct'])
-    low, high = spec['frequency_band_hz']
-    return fs[0] <= low and fs[-1] >= high
 
 
 def _aggregate(points, spec):

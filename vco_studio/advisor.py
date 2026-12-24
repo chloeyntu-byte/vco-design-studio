@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from .common import read_json
+from .common import optional, read_json, sha256
 
 OFFSETS = (10000, 100000, 1000000, 10000000)
 AMP_LOW_FRAC = 0.4         # differential peak below 0.4*VDD -> current/loss limited
@@ -60,7 +60,7 @@ def diagnose(result, spec, project=None, band=None, at_center=None):
         fc = spec['center_hz']
     rel = (f - fc) / fc
     # Fixed-band acceptance is edge coverage, not symmetry around its midpoint.
-    from .stages import band_ok
+    from .metricrules import band_ok
     frequency_bad = (abs(rel) > spec.get('center_tolerance', .02)) if spec.get('band_mode') == 'center_tr' else (
         not band_ok(band, spec) if band and len(band) >= 2 else not lo <= f <= hi)
     if frequency_bad and (spec.get('band_mode') == 'center_tr' or not band or len(band) < 2):
@@ -76,7 +76,7 @@ def diagnose(result, spec, project=None, band=None, at_center=None):
     pw = m['power_mw']
     pmax = spec['power_max_mw']
     # the power spec holds at the band-center point (docs/RULES.md Power): an end code may draw more (per-code bias
-    # table). at_center comes from the caller's measured set (flow.center_point); a lone result is judged by itself.
+    # table). at_center comes from the caller's measured set (metricrules.center_point); a lone result is judged by itself.
     if at_center is None:
         at_center = True
     if pw > pmax and (spec.get('power_scope') == 'every_code' or at_center):
@@ -161,11 +161,11 @@ def _latest_results(candidate):
 
 def next_action(workspace, state, launch='launch'):
     """Decide the next step. Returns a dict with action, commands, why, diagnosis, knowledge."""
-    from .flow import budget_usage
+    flow = optional('flow')     # the solver budget is read from the task of the delivery chain
     root = Path(workspace).resolve()
     spec = state['spec']
     W = str(root)
-    usage = budget_usage(state)
+    usage = flow.budget_usage(state) if flow else {}
     remaining = usage.get('solver_processes_remaining')
     lo, hi = spec['frequency_band_hz']
     ctx = {'pdk': spec.get('pdk'), 'frequency_ghz': (lo + hi) / 2e9, 'power_mw': spec.get('power_max_mw')}
@@ -216,11 +216,11 @@ def next_action(workspace, state, launch='launch'):
                      [lock + '%s flow-measure %s %s' % (launch, W, cand['id'])], [], dict(cctx, stage='characterization'), usage)
     file, last = rows[-1]
     band = sorted(r['metrics']['frequency_hz'] for _, r in rows if r.get('status') == 'measured')
-    from .flow import assess_metrics
+    from .metricrules import assess_metrics
     diag = []
     worst = {}
-    from . import flow as _flow
-    center_row = _flow.center_point([r for _, r in rows if r.get('status') == 'measured'], spec, lambda r: r['metrics'])
+    from .metricrules import center_point
+    center_row = center_point([r for _, r in rows if r.get('status') == 'measured'], spec, lambda r: r['metrics'])
     for file_path, row in rows:
         controls = {k: v.get('value') for k, v in (row.get('registers') or {}).items()}
         diag.extend(dict(d, controls=controls, result=file_path) for d in diagnose(row, spec, project, band=band, at_center=row is center_row))
@@ -250,7 +250,7 @@ def next_action(workspace, state, launch='launch'):
                       '%s project %s --variant %s --spec <spec> --set <param>=<value> --output <new.json>  then flow-add' % (launch, cand['family'], cand.get('variant'))],
                      diag, dict(cctx, stage='characterization', symptoms=codes), usage)
     fs = sorted(r['metrics']['frequency_hz'] for r in measured)
-    from .stages import band_ok
+    from .metricrules import band_ok
     covers = band_ok(fs, spec)
     # swing is diagnostic (no fixed swing acceptance, docs/RULES.md Swing) unless the spec states an amplitude minimum
     hard = [c for c in codes if c in ('F_HIGH', 'F_LOW', 'P_HIGH', 'PN_FLICKER', 'PN_THERMAL', 'METRIC_FAIL') or (c == 'AMP_LOW' and spec.get('amplitude_min_v'))]
@@ -307,27 +307,27 @@ def _controls(row):
 
 def _matched_convergence(candidate, rows, state, spec):
     """Use freeze's actual evidence/settings comparison, never event existence alone."""
-    from . import flow
+    from . import metricrules
     directory = Path(candidate['directory'])
     try:
         manifest = read_json(directory / 'manifest.json')
         physical = manifest['physical_identity']
-        circuit_hash = flow.sha256(directory / 'circuit.scs')
+        circuit_hash = sha256(directory / 'circuit.scs')
     except (OSError, ValueError, KeyError):
         return False
     adopted = {str(Path(f).resolve()): r for f, r in rows if r.get('status') == 'measured'}
-    center = flow.center_point(list(adopted.values()), spec, lambda r: r['metrics'])
-    tolerances = dict(flow.CONVERGENCE_DEFAULTS, **spec.get('convergence_tolerances', {}))
+    center = metricrules.center_point(list(adopted.values()), spec, lambda r: r['metrics'])
+    tolerances = dict(metricrules.CONVERGENCE_DEFAULTS, **spec.get('convergence_tolerances', {}))
     for e in reversed(state.get('events', [])):
         if e.get('action') != 'convergence_check' or e.get('id') != candidate['id']: continue
         original = str(Path(e.get('original', '')).resolve())
         if original not in adopted: continue
         try:
-            baseline = flow._verify_result(original, physical, circuit_hash)
-            check = flow._verify_result(e['result'], physical, circuit_hash)
-            if flow.assess_metrics(check['result']['metrics'], spec): continue
+            baseline = metricrules._verify_result(original, physical, circuit_hash)
+            check = metricrules._verify_result(e['result'], physical, circuit_hash)
+            if metricrules.assess_metrics(check['result']['metrics'], spec): continue
             if adopted[original] is center and check['result']['metrics']['power_mw'] > spec['power_max_mw']: continue
-            flow._compare_convergence(baseline, check, tolerances, spec)
+            metricrules._compare_convergence(baseline, check, tolerances, spec)
             return True
         except (OSError, ValueError, KeyError, TypeError):
             continue

@@ -308,9 +308,25 @@ def _model_refs(binding):
     return portable_view(binding).get('model_includes', []) if isinstance(binding, dict) else []
 
 
-def export(graph, binding, target, output_dir, execute=False, cancel_event=None, confirm=None):
+def _with_workspace(target, binding):
+    """``target`` with the workspace it is built in, as absolute paths: the receipt is read again from any folder."""
     from .pdkreg import workspace_of
-    target=dict(target,workspace=target.get('workspace') or workspace_of(binding))
+    target = dict(target, workspace=target.get('workspace') or workspace_of(binding))
+    return dict(target, **{k: os.path.abspath(str(target[k])) for k in ('workspace', 'cds_lib') if target.get(k)})
+
+
+def _recorded_workspace(receipt):
+    """The workspace of a receipt. Older ones may hold a path relative to the folder the export was started in; the
+    read-only entry written beside the views includes the same cds.lib by its full path."""
+    target = receipt['target']
+    source = target.get('cds_lib') or target['workspace']
+    if not os.path.isabs(str(source)):
+        source = (receipt.get('workspace_entry') or {}).get('cds_lib') or source
+    return source
+
+
+def export(graph, binding, target, output_dir, execute=False, cancel_event=None, confirm=None):
+    target=_with_workspace(target,binding)
     ind=binding.get('roles',{}).get('ind')
     if ind and (ind.get('library'),ind.get('cell'))!=('analogLib','ind'):
         raise ValueError('Selected PDK inductor needs a verified magnetic/mutual adapter; refusing silent ideal substitution')
@@ -595,7 +611,7 @@ def prepare_workspace(receipt, profile=None, output_dir=None, workspace=None, li
     if receipt.get('status')!='verified':
         raise ValueError('Only a verified native receipt can produce a GUI entry')
     profile=load_profile(profile, fallback=receipt.get('profile'))
-    source=workspace_mapping(workspace or target.get('cds_lib') or target['workspace'])
+    source=workspace_mapping(workspace or _recorded_workspace(receipt))
     libpath=Path(library_path or target['library_path']).resolve()
     if not source.is_file() or not (libpath/'cdsinfo.tag').is_file():
         raise ValueError('Destination workspace cds.lib or private OA library is unavailable')
@@ -1824,8 +1840,7 @@ def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
     if not prep['connectivity']['ok']:
         bad = {k: v['errors'][:3] for k, v in prep['connectivity']['cells'].items() if not v['ok']}
         raise ValueError('Layout connectivity check failed: ' + json.dumps(bad)[:600])
-    from .pdkreg import workspace_of
-    target = dict(target, workspace=target.get('workspace') or workspace_of(binding))
+    target = _with_workspace(target, binding)
     if binding.get('unresolved'):
         raise ValueError('PDK binding unresolved: ' + json.dumps(binding['unresolved']))
     if execute:
@@ -2167,6 +2182,7 @@ def netlist_post(receipt_file, interface_file, output, *, dry_run=False):
         return {'status': 'ready', 'view': selected, 'output': str(Path(output).resolve()),
                 'active': str(active), 'reduction': reduction, **cross}
     binding = {'model_includes': receipt.get('model_includes', [])}
+    target = dict(target, cds_lib=_recorded_workspace(receipt))
     listing, path = _netlist_layout(Path(output).resolve(), 'config_post', packaged, binding,
                                     target, libpath, receipt['profile'], None,
                                     receipt.get('config_model_overrides', {}).get('av_extracted', ()))

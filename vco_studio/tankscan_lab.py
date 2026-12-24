@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import copy
 import math
+import os
 import re
 import shutil
 import time
@@ -49,6 +50,22 @@ def caplab(name):
     """A Tank Scan Lab / Cap Array Lab module, imported read-only from the configured installation."""
     from .exttools import module as _module
     return _module('caplab', 'caplab.' + name)
+
+
+def scan_engine(ex=None):
+    """Tank-scan engine of the flow: 'tank-scan-lab' (default; Tank Scan Lab analysis of native
+    Spectre AC, tools.caplab) or 'legacy' (vco_studio.loopgain gm-cancelled AC). $VCO_SCAN_ENGINE or site
+    'scan_engine' overrides; a missing Tank Scan Lab installation falls back to legacy."""
+    choice = getattr(ex, 'scan_engine', None) or os.environ.get('VCO_SCAN_ENGINE')
+    if not choice:
+        from . import site
+        choice = site.load().get('scan_engine') or 'tank-scan-lab'
+    if choice == 'tank-scan-lab':
+        try:
+            caplab('tank_scan')
+        except Exception:
+            return 'legacy'
+    return choice
 
 
 def engine_identity():

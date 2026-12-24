@@ -53,11 +53,14 @@ class DescribeTests(unittest.TestCase):
             for key, where, who in (('consumes', 'arg', 'from'), ('produces', 'path', 'to')):
                 for x in row[key]:
                     self.assertNotEqual('schema' in x, 'format' in x, name)
-                    self.assertTrue(x[where] and x[who] and set(x[who]) <= tools, (name, x))
+                    self.assertTrue(x[who] and set(x[who]) <= tools, (name, x))
+                    self.assertNotEqual(bool(x[where]), 'via' in x, (name, x))       # run by the Studio: no argument
             words = row['usage'].split()[1:]
             argv = words[:2] if name in X.TWO_WORDS else words[:1]
             text = subprocess.run([str(cli.ROOT / 'launch'), *argv, '--help'], capture_output=True, text=True).stdout if row['consumes'] else ''
             for x in row['consumes']:                 # the argument exists
+                if x['arg'] is None:
+                    continue
                 if x['arg'].startswith('--') or ' ' not in x['arg']:
                     self.assertRegex(text, r'(?m)(^|[\s\[])%s\b' % re.escape(x['arg']), name)
             for label in (row.get('entry') or '').split(' > '):

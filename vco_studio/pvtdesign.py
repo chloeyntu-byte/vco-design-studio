@@ -15,7 +15,7 @@ target starts at spec + tr_design_margin and is raised from the measured PVT shr
 existing gain recovery; a design whose H1 gain stays short gets the PDK's higher supplies up to `pvt_vdd_max` (1.1 V).
 
 Condition transform (`condition`): the whole model section set of the binding is switched to the corner
-(stages.derive_corner: MOS and passives), temperature, VDD and the bank logic supply vdd_bank scale together by the VDD
+(pvtcond.derive_corner: MOS and passives), temperature, VDD and the bank logic supply vdd_bank scale together by the VDD
 percentage, and a vdc-biased structure is treated as the real current mirror: the reference current is the one the TT /
 27 C design VDC draws through a diode-connected replica of the bias device, the VDC of another corner/temperature/supply
 is the replica's gate voltage at that current (one DC sweep per condition, `Mirror`).
@@ -31,12 +31,8 @@ from pathlib import Path
 from .common import read_json, write_json, evaluate_expression
 from .solver_budget import BudgetExhausted, executor_scope
 from .packs import CoefficientTable
+from .pvtcond import POINTS, condition, derive_corner, tail_code, _INVENTORY, _resolved
 
-POINTS = (
-    ('H1', {'code': 'lowest', 'corner': 'ss', 'temp_c': 80, 'vdd_pct': -5, 'what': 'loop gain (acceptance)'}),
-    ('H2', {'code': 'highest', 'corner': 'ss', 'temp_c': 80, 'vdd_pct': -5, 'what': 'f_hi (high band edge)'}),
-    ('H3', {'code': 'lowest', 'corner': 'ff', 'temp_c': -40, 'vdd_pct': 5, 'what': 'f_lo (low band edge)'}),
-)
 GRID = {'corners': ('ss', 'tt', 'ff'), 'temps': (-40, 25, 80), 'vdd_pct': (-5, 0, 5)}     # final verification grid
 DEFAULTS = {
     'pvt': True,                    # PVT design points on (acceptance rule; cell option pvt=false turns them off
@@ -63,7 +59,6 @@ PRIOR_SHRINK = CoefficientTable('pvt_shrink')
 PRIOR_GAIN_RATIO = CoefficientTable('pvt_gain_ratio')
 PRIOR_KEYS = (('pvt_shrink', PRIOR_SHRINK), ('pvt_gain_ratio', PRIOR_GAIN_RATIO))
 MIRROR_STEP_V = 0.002
-_INVENTORY = {}
 
 
 def opt(cell, key):
@@ -169,60 +164,6 @@ def prior_relax(cell, e, pv):
 
 
 # ----------------------------------------------------------------------------------------------- condition transform
-def _resolved(project):
-    from .generator import resolve_project
-    return resolve_project(copy.deepcopy(project))
-
-
-def condition(project, corner, temp_c, vdd_pct, mirror=None):
-    """The project at one PVT condition: model sections of the corner (every include, MOS and passive), temperature,
-    VDD x (1 + pct) and the bank logic supply x (1 + pct), vdc (scalar and bias table) through the current mirror
-    when `mirror` is given (vdc structures). TT at the design temperature and 0 % returns an equal copy."""
-    from .generator import bank_logic_vdd
-    from .stages import derive_corner
-    p = copy.deepcopy(project)
-    res = _resolved(project)
-    par = p.setdefault('parameters', {})
-    if corner != 'tt':
-        cm = derive_corner(res['binding'], corner, _INVENTORY)
-        if cm['status'] != 'supported':
-            raise ValueError('corner %s unsupported by the binding: %s' % (corner, cm['missing'][:3]))
-        p['binding'] = copy.deepcopy(res['binding'])
-        p['binding']['model_includes'] = cm['model_includes']
-    par['temp_c'] = temp_c
-    k = 1 + float(vdd_pct) / 100.0
-    vdd0 = float(evaluate_expression(res['parameters']['vdd']))
-    vdd = round(vdd0 * k, 6)
-    if abs(k - 1) > 1e-12:
-        vb0 = bank_logic_vdd(res)
-        par['vdd'] = vdd
-        # the bank switch drivers and register bits move with the supply (a separate VDDB included)
-        par['vdd_bank'] = round(vb0 * k, 6)
-    if mirror is not None:
-        # with a tail-resistor array the replica carries the array at the code of the point (tail_code: the table at
-        # the bias-table code, else at the project's main code)
-        if p.get('bias_table') and p['bias_table'].get('param') == 'vdc':
-            p['bias_table'] = copy.deepcopy(p['bias_table'])
-            p['bias_table']['points'] = {c: mirror.map(float(v), corner, temp_c, vdd, tail=tail_code(p, c))
-                                         for c, v in p['bias_table']['points'].items()}
-        if par.get('vdc') is not None:
-            par['vdc'] = mirror.map(float(evaluate_expression(res['parameters']['vdc'])), corner, temp_c, vdd, tail=tail_code(p))
-    return p
-
-
-def tail_code(project, main=None):
-    """Tail-resistor code of a project at a main code (default: its main register value) from its table (tailres.code_at),
-    None without the array."""
-    from . import tailres
-    try:
-        cfg = tailres.config(project)
-    except ValueError:
-        return None
-    if cfg is None:
-        return None
-    if main is None:
-        main = ((project.get('registers') or {}).get('main') or {}).get('value', 0)
-    return tailres.code_at(cfg, int(main))
 
 
 # ----------------------------------------------------------------------------------------------- current mirror
@@ -320,7 +261,6 @@ class Mirror:
 
     # ---- replica netlist and run
     def _netlist(self, corner, temp_c, vdd, tail=None):
-        from .stages import derive_corner
         inc = self.binding['model_includes'] if corner == 'tt' else derive_corner(self.binding, corner, _INVENTORY)['model_includes']
         lines = ['simulator lang=spectre', 'global 0']
         for i in inc:

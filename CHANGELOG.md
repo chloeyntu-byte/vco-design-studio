@@ -15,6 +15,11 @@
   Generator 1.5.1; an older one is refused where it would leave out the 2f tests.
 - `describe --json` reports contract v1.6: `blocks`, `kinds`, `depends`, and for every command the files it reads and
   writes with the tool they come from or go to; the same table is in [Chaining the tools by hand](docs/MANUAL_FLOW.md).
+- The Design hand-off page has a form for each command that exchanges files with other tools: LVS source, post-layout
+  netlist, codes measured on a netlist, MCO variables. A form runs the `launch` command of the same name. The structure
+  pack window can export a pack.
+- A native export started with a relative `--workspace` records the full path: `launch native netlist-post` and
+  `launch native workspace` on its receipt work from any folder, also for receipts written before.
 - A Virtuoso job of the Studio (CDF check, discovery, schematic export) times out when it stops writing output, not after a
   fixed total time: a long CDF check on a busy host is no longer ended while it is still working.
 - Design Studio works without its automatic design and delivery parts: `describe` then lists only what can run, and a
@@ -28,6 +33,10 @@
   can be given in the site profile (`"optimizer": {"root": ..., "package": ...}`).
   `launch isf` reads the library definitions of the design's own PDK (work library, `pdk_workspaces`) before the
   `isf_native` fallback of the site profile, which could belong to another PDK.
+- The remaining imports against the layers are gone (code moved, no behaviour change): the tail-code selection of the
+  tail-resistor array is `tailsel.py`, the PVT condition definitions `pvtcond.py`, the judgement of results
+  `metricrules.py`; the old names still work. `tank-scan` and `loopgain` run without automatic design (no evidence CSV
+  then), and without the delivery chain its steps of a task block with `NO_DELIVERY_CHAIN`.
 - An advanced tool that is not configured says which site key to set, on its button and as exit code 2, before anything is
   written; bank admittance checks this before the solver runs. ISF finds the VCO TB Generator as its own button does.
 - vco-shared 0.2.2: colours of file dialogs, menu buttons and disabled entries.

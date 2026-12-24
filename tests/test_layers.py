@@ -16,7 +16,8 @@ ABSENT = '''
 import importlib.abc, json, sys
 sys.path.insert(0, %(root)r)
 layers = json.load(open(%(root)r + '/data/ownership.json'))['layers']
-gone = {'vco_studio.' + m for name in sys.argv[1].split(',') for m in layers[name]['modules']}
+rows = [layers[name] for name in sys.argv[1].split(',')]
+gone = {'vco_studio.' + m for row in rows for m in row['modules'] + [row['folder']] * ('folder' in row)}
 class Missing(importlib.abc.MetaPathFinder):
     def find_spec(self, name, path, target=None):
         if name in gone:
@@ -38,11 +39,36 @@ root.update()
 print('families', len(app.families))
 root.destroy()
 '''
+# the tank scan with the solver stubbed (legacy engine): everything around the AC runs as installed
+SCAN = ABSENT + '''
+from vco_studio import catalog, loopgain, pvtcond, tailres
+def run(gdir, out, **kw):
+    return {'f_hz': 5e9 + 1e8 * len(str(gdir)), 'margin': 1.0, 'gm_Rp_ext': 4.0, 'gm_Z21_ext': 4.0, 'valid': True}
+loopgain.run = run
+res = loopgain.tank_scan(catalog.default_project(%r, %r), sys.argv[2], engine='legacy')
+try:
+    tailres.choose
+except AttributeError as exc:
+    print(json.dumps({'codes': len(res['codes']), 'evidence': res['evidence'], 'tailres': str(exc)}))
+''' % (FAMILY, VARIANT)
+# automatic design present, delivery not installed: the delivery steps block, the binding check is skipped
+NO_CHAIN = ABSENT + '''
+from vco_studio import cellflow
+flow = object.__new__(cellflow.CellFlow)
+flow.st = {'task': {}}
+out = {'pdk': flow._s_pdk(), 'booked': flow.st['task']['chain_state']['pdk']['verdict'], 'blocked': []}
+for step in (flow._s_regress, flow._s_deliver, lambda: flow._skip_tb('x')):
+    try:
+        step()
+    except cellflow.StepBlocked as exc:
+        out['blocked'].append(exc.diagnosis)
+print(json.dumps(out))
+'''
 UPPER = 'autodesign,delivery'
 
 
-def child(code, *args):
-    return subprocess.run([sys.executable, '-c', code, UPPER, *map(str, args)], cwd=str(ROOT), stdout=subprocess.PIPE,
+def child(code, *args, gone=UPPER):
+    return subprocess.run([sys.executable, '-c', code, gone, *map(str, args)], cwd=str(ROOT), stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, universal_newlines=True, timeout=600, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
 
 
@@ -63,6 +89,49 @@ class Layers(unittest.TestCase):
         self.assertEqual({n for n, _ in cli_ext._modules()}, {n for n, _ in cli_ext.MODULES})
 
 
+class Folders(unittest.TestCase):
+    """A layer with a folder: its modules need no line in the table; old places forward."""
+    FILES = {'__init__.py': '', 'base.py': 'X = 1\n', 'auto/__init__.py': '', 'auto/run.py': 'from .. import base\nY = 2\n'}
+
+    def survey(self, **more):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('check_imports_under_test', str(ROOT / 'tools' / 'check_imports.py'))
+        check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(check)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        check.ROOT = Path(tmp.name)
+        files = dict(self.FILES, **{'run.py': check.FORWARD % {'path': 'vco_studio/auto/run.py', 'package': '.auto', 'module': 'run'}})
+        files.update(more)
+        for name, text in files.items():
+            path = check.ROOT / 'vco_studio' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        self.package = check.ROOT / 'vco_studio'
+        return check.survey({'layers': {'low': {'may_import': [], 'modules': ['base']},
+                                        'high': {'may_import': ['low'], 'folder': 'auto', 'modules': []}}})
+
+    def test_modules_of_the_folder_and_forwarding_files_need_no_line(self):
+        self.assertEqual(self.survey(), ([], {}))
+
+    def test_an_import_of_the_folder_counts_for_its_layer(self):
+        for text in ('from .auto import run\n', 'from .auto.run import Y\n', 'import vco_studio.auto.run\n'):
+            problems, edges = self.survey(**{'base.py': text})
+            self.assertEqual((problems, list(edges)), ([], ['base -> auto.run']), text)
+        self.assertEqual(self.survey(**{'base.py': "optional('auto.run')\n"}), ([], {}))
+
+    def test_the_package_uses_the_new_place(self):
+        for text in ('from . import run\n', 'from .run import Y\n', "optional('run')\n"):
+            problems, _ = self.survey(**{'base.py': text})
+            self.assertEqual(problems, ['base imports run by its old place, line 1'], text)
+
+    def test_both_places_are_the_same_module(self):
+        self.survey()
+        code = ('import sys; sys.path.insert(0, %r); import vco_studio.run as a; from vco_studio import run as b; '
+                'from vco_studio.auto import run as c; from vco_studio.run import Y; assert a is b is c and Y == 2') % str(self.package.parent)
+        subprocess.run([sys.executable, '-I', '-c', code], check=True)
+
+
 class WithoutOptionalParts(unittest.TestCase):
     """Automatic design and delivery not installed: the manual flow is unchanged."""
 
@@ -80,6 +149,25 @@ class WithoutOptionalParts(unittest.TestCase):
             out = child(CLI, 'schematic', 'packaged', tmp / 'g', '--out', tmp / 'again.json')
             self.assertEqual(out.returncode, 0, out.stderr[-2000:])
             self.assertEqual((tmp / 'again.json').read_text(), (tmp / 'g' / 'packaged.json').read_text())
+
+    def test_tank_scan_and_loopgain(self):
+        for command in ('tank-scan', 'loopgain'):
+            out = child(CLI, command, '--help')
+            self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = child(SCAN, tmp)
+            self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+            d = json.loads(out.stdout.strip().splitlines()[-1])
+            self.assertEqual((d['codes'], d['evidence']), (2, None))
+            self.assertIn('automatic design', d['tailres'])
+            self.assertTrue((Path(tmp) / 'tankscan.json').is_file())
+
+    def test_delivery_steps_block_without_the_chain(self):
+        out = child(NO_CHAIN, gone='delivery')
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        d = json.loads(out.stdout.strip().splitlines()[-1])
+        self.assertEqual((d['pdk'], d['booked']), ('skipped', 'skipped'))
+        self.assertEqual(d['blocked'], [['NO_DELIVERY_CHAIN']] * 3)
 
     def test_describe_lists_only_what_can_run(self):
         out = child(CLI, 'describe', '--json')

@@ -17,13 +17,14 @@ def write_json(path, data):
 
 
 def optional(name):
-    """The module ``vco_studio.<name>``, or None when that part of Design Studio is not installed."""
+    """The module ``vco_studio.<name>`` (``folder.module`` for a part with a folder), or None when that part of Design
+    Studio is not installed."""
     import importlib
     full = __package__ + '.' + name
     try:
         return importlib.import_module(full)
     except ModuleNotFoundError as exc:
-        if exc.name == full:
+        if exc.name and (full + '.').startswith(exc.name + '.'):
             return None
         raise
 

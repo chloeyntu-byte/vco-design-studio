@@ -938,8 +938,8 @@ def context(task, name=None, kb=True, full=None):
         # the supply: a requirement (spec) or a design variable (docs/RULES.md Supply)
         out['vdd'] = G.vdd_record(cell0, flow._current_project() or st.get('project'), st.get('vdd_plan'))
         # the tail-resistor code knob and the current design's table (docs/RULES.md Tail resistor array)
-        from . import tailres
-        out['tail_r'] = tailres.context_record(cell0, flow._current_project() or st.get('project'))
+        from . import tailsel
+        out['tail_r'] = tailsel.context_record(cell0, flow._current_project() or st.get('project'))
     diag = _diagnosis(flow)
     if diag:
         out['diagnosis'] = diag

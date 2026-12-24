@@ -25,8 +25,10 @@ def _what(name):
     return {'format': name} if name in FORMATS else {'schema': name}
 
 
-def _in(name, arg, *tools, required=False, note=None):
-    return dict(_what(name), arg=arg, required=required, **{'from': list(tools)}, **({'note': note} if note else {}))
+def _in(name, arg, *tools, required=False, note=None, via=None):
+    """``via``: the command of the other tool the Studio runs itself before it reads the file (``arg`` is then None)."""
+    return dict(_what(name), arg=arg, required=required, **{'from': list(tools)}, **({'note': note} if note else {}),
+                **({'via': via} if via else {}))
 
 
 def _out(name, path, *tools, note=None):
@@ -49,7 +51,7 @@ EXCHANGE = {
                   [_in(DESIGN, '--design', 'ds', required=True), _in('vco.interface.v1', '--interface', 'layout-gen', 'flux')],
                   [_out('vco.run.profile.v1', '--profile-out', 'lrcopt', 'ds'),
                    _out('ds.packaged.v1', 'packaged.json beside the profile', 'layout-gen')]),
-    'schematic_cdl': (None,
+    'schematic_cdl': ('Design hand-off > LVS source…',
                       [_in(DESIGN, 'family', 'ds', required=True),
                        _in('vco.interface.v1', '--decap-from', 'layout-gen', note='or its DECAP receipt')],
                       [_out('cdl', '--out', 'layout-gen', 'rc-annot'),
@@ -67,17 +69,17 @@ EXCHANGE = {
                       [_out('oa', '--library/--cell', 'rc-annot', 'user'),
                        _out('ds.active_cells.v1', '--output/active-cells.json', 'rc-annot', note='split export'),
                        _out('vco.native.v2', '--output/native-receipt.json', 'ds')]),
-    'native_netlist_post': (None,
+    'native_netlist_post': ('Design hand-off > Post-layout netlist…',
                             [_in('vco.native.v2', 'receipt', 'ds', required=True),
                              _in('vco.interface.v1', '--interface', 'layout-gen', 'flux', required=True),
                              _in('oa', 'cells named by the receipt', 'rc-annot', required=True, note='av_extracted views')],
                             [_out('spectre', '--output', 'rc-annot', 'ds', 'user')]),
-    'postcal': (None,
+    'postcal': ('Design hand-off > Measure codes on a netlist…',
                 [_in('spectre', '--netlist', 'ds', 'rc-annot', required=True),
                  _in('json', '--frequency-guesses', 'user', required=True), _in('vco.lut.v1', '--lut', 'ds'),
                  _in('vco.project.v2', '--project', 'ds')],
                 [_out('json', '--output/lut-delta.json', 'user'), _out('vco.tool.status.v1', '--output/status.json', 'user')]),
-    'mco_variables': (None, [_in('vco.native.v2', 'export_dir', 'ds', required=True), _in(DESIGN, '--design', 'ds'), _in('vco.lut.v1', '--lut', 'ds')],
+    'mco_variables': ('Design hand-off > MCO variables…', [_in('vco.native.v2', 'export_dir', 'ds', required=True), _in(DESIGN, '--design', 'ds'), _in('vco.lut.v1', '--lut', 'ds')],
                       [_out('ds.mco_variables.v1', '--output', 'mco')]),
     'tb': ('Advanced tools (optional) > Open VCO TB Generator', [_in('vco.project.v2', '--project', 'ds', required=True)],
            [_out('vco.tb-request.v1', '--output/handoff/tb-request.json', 'tb-gen')]),
@@ -106,9 +108,10 @@ EXCHANGE = {
                       [_in('vco.project.v2', 'project', 'ds', required=True), _in('flux.emx.candidate.v1', '--from', 'flux', note='this or the design'),
                        _in('tfgen.design.v2', '--from', 'flux', note='this or the candidate')],
                       [_out('vco.project.v2', 'project (updated)', 'ds')]),
-    'passive_fit': ('Passive structures… > Fit EM result', [_in('vco.project.v2', 'project', 'ds', required=True)], [_out('vco.project.v2', 'project (updated)', 'ds')]),
+    'passive_fit': ('Passive structures… > Fit EM result', [_in('vco.project.v2', 'project', 'ds', required=True), _in('fmp.segleg.model.v1', None, 'fmp', required=True, via='segleg-fit')],
+                    [_out('vco.project.v2', 'project (updated)', 'ds')]),
     'pack_install': ('Structure packs > Install zip…', [_in('vco.pack.v2', 'source', 'user', 'ds', required=True)], []),
-    'pack_export': (None, [], [_out('vco.pack.v2', '--out', 'ds', 'user')]),
+    'pack_export': ('Structure packs > Export zip…', [], [_out('vco.pack.v2', '--out', 'ds', 'user')]),
     'pdk_ids': (None, [], [_out('ic.pdk_ids.v1', '--out', 'user')]),
     'pdk_onboard': ('Library and PDK detection > Re-discover devices of the workspace (Virtuoso)', [_in('oa', '--workspace', 'pdk', 'user', note='Virtuoso workspace with the PDK library')],
                     [_out('vco.binding.v1', '--out', 'ds', 'user')]),
@@ -149,9 +152,16 @@ def markdown():
     from .handoff import COMMANDS
     lines = ['| Input: from, file, argument | Command and window entry | Output: to, file, path |', '|---|---|---|']
     for command, (entry, inputs, outputs) in EXCHANGE.items():
-        call = ' '.join(COMMANDS[command]['usage'].split()[:3 if command in TWO_WORDS else 2])
-        lines.append('| %s | `%s`%s | %s |' % (_cell(inputs, 'from', 'arg'), call, '<br>' + entry if entry else '', _cell(outputs, 'to', 'path')))
+        call = _call(COMMANDS, command)
+        lines.append('| %s | `%s`%s | %s |' % (_cell([x for x in inputs if not x.get('via')], 'from', 'arg'), call, '<br>' + entry if entry else '', _cell(outputs, 'to', 'path')))
+    lines += ['', 'Files the Studio reads after it ran the other tool itself; nothing to pass by hand:', '']
+    lines += ['- `%s` runs `%s %s` and reads `%s`' % (_call(COMMANDS, command), x['from'][0], x['via'], x.get('schema') or x['format'])
+              for command, (_, inputs, _) in EXCHANGE.items() for x in inputs if x.get('via')]
     return '\n'.join(lines)
+
+
+def _call(commands, command):
+    return ' '.join(commands[command]['usage'].split()[:3 if command in TWO_WORDS else 2])
 
 
 TWO_WORDS = ('schematic_cdl', 'schematic_packaged', 'native_export', 'native_netlist_post', 'passive_handoff', 'passive_import_snp',

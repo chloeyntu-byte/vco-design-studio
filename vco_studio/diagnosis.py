@@ -443,9 +443,9 @@ def _ladder_numbers(record):
 
 
 def _tail_numbers(record):
-    from . import tailres
+    from . import tailsel
     stage = (record.get('gain_recovery') or {}).get('tail_r')
-    out = {'design': record.get('tail_r'), 'stage': tailres.stage_brief(stage)}
+    out = {'design': record.get('tail_r'), 'stage': tailsel.stage_brief(stage)}
     return {k: v for k, v in out.items() if v} or None
 
 

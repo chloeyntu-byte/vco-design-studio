@@ -36,7 +36,7 @@ class PackDialog:
         self.top.title('VCO Design Studio — Structure packs')
         self.top.geometry('1040x520')
         from .ui_widgets import dialog_header
-        dialog_header(self.top, 'Structure packs', 'Installed structure families: install, verify, remove').pack(fill='x')
+        dialog_header(self.top, 'Structure packs', 'Installed structure families: install, verify, export, remove').pack(fill='x')
         frame = ttk.Frame(self.top, padding=16)
         frame.pack(fill='both', expand=True)
         self.target = tk.StringVar(value='Install target root: ' + str(packs._default_target_root()))
@@ -50,7 +50,8 @@ class PackDialog:
         bar.pack(fill='x')
         for label, cmd, style in (('Install zip…', self.install_zip, 'TButton'),
                                   ('Install folder…', self.install_dir, 'TButton'),
-                                  ('Verify', self.verify, 'TButton'), ('Refresh', self.refresh, 'Ghost.TButton'),
+                                  ('Verify', self.verify, 'TButton'), ('Export zip…', self.export, 'TButton'),
+                                  ('Refresh', self.refresh, 'Ghost.TButton'),
                                   ('Remove', self.remove, 'Danger.TButton')):
             ttk.Button(bar, text=label, command=cmd, style=style).pack(side='left', padx=(0, 4))
         ttk.Button(bar, text='Close', command=self.top.destroy).pack(side='right')
@@ -149,6 +150,24 @@ class PackDialog:
             return None
         self.refresh()
         self._show('Removed %s (%s).' % (id, out['path']))
+        return out
+
+    def export(self, id=None, path=None):
+        from . import packs
+        id = id or self.selected()
+        if not id:
+            self._show('Select a structure pack in the list first.')
+            return None
+        path = path or filedialog.asksaveasfilename(title='Export structure pack (zip)', defaultextension='.zip',
+                                                    initialfile=id + '.zip', parent=self.top)
+        if not path:
+            return None
+        try:
+            out = packs.export(id, path)
+        except Exception as error:  # noqa: BLE001 - shown in the dialog
+            self._show('Export failed: %s%s' % (error, ' already exists' if isinstance(error, FileExistsError) else ''))
+            return None
+        self._show(out.get('message') or 'Exported %s to %s' % (id, path))
         return out
 
     def verify(self, id=None):

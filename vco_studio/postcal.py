@@ -55,7 +55,7 @@ def split_ports(deck):
             raise ValueError('Missing split instance ' + instance)
         ports.update(match[1].split())
     if not re.search(r'\bnport\s+file\s*=', deck):
-        raise ValueError('Missing passive nport')
+        raise ValueError('The netlist has no S-parameter model (nport) of the Passive: export the design with the EM result (--snp), then write the post-layout netlist again')
     return ports
 
 

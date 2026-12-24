@@ -22,12 +22,12 @@ document schema, the others are file formats. `ds.generated` is a generated desi
 | ds: vco.run.profile.v1 `--profile`<br>ds / user: vco.project.v2 `--project` | `launch gui`<br>Design hand-off > Open profile… | - |
 | ds / user: vco.project.v2 `project` (required) | `launch generate`<br>Generate | layout-gen / lrcopt / ds / user: ds.generated `--output`<br>layout-gen: ds.packaged.v1 `--output/packaged.json`<br>rc-annot / user: spectre `--output/circuit.scs` |
 | ds: ds.generated `--design` (required)<br>layout-gen / flux: vco.interface.v1 `--interface` | `launch to-layout`<br>Design hand-off > Save layout profile… | lrcopt / ds: vco.run.profile.v1 `--profile-out`<br>layout-gen: ds.packaged.v1 `packaged.json beside the profile` |
-| ds: ds.generated `family` (required)<br>layout-gen: vco.interface.v1 `--decap-from`, or its DECAP receipt | `launch schematic cdl` | layout-gen / rc-annot: cdl `--out`<br>layout-gen: svrf `--out stem .lvsbox.svrf`<br>rc-annot: vco.layout.mos_models.v1 `--out stem .mos_models.json` |
+| ds: ds.generated `family` (required)<br>layout-gen: vco.interface.v1 `--decap-from`, or its DECAP receipt | `launch schematic cdl`<br>Design hand-off > LVS source… | layout-gen / rc-annot: cdl `--out`<br>layout-gen: svrf `--out stem .lvsbox.svrf`<br>rc-annot: vco.layout.mos_models.v1 `--out stem .mos_models.json` |
 | ds: ds.generated `family` (required)<br>layout-gen / flux: vco.interface.v1 `--interface` | `launch schematic packaged` | layout-gen: ds.packaged.v1 `--out` |
 | ds: ds.generated `generated` (required)<br>layout-gen / flux: vco.interface.v1 `--interface`<br>flux: vco.interface.v1 `--flux-interface`<br>flux / user: touchstone `--snp`, Passive_TOP<br>fmp: fmp.segleg.model.v1 `--segmented-fit`<br>layout-gen: vco.interface.v1 `--decap-from`, or its DECAP receipt | `launch native export`<br>Generate | rc-annot / user: oa `--library/--cell`<br>rc-annot: ds.active_cells.v1 `--output/active-cells.json`, split export<br>ds: vco.native.v2 `--output/native-receipt.json` |
-| ds: vco.native.v2 `receipt` (required)<br>layout-gen / flux: vco.interface.v1 `--interface` (required)<br>rc-annot: oa `cells named by the receipt` (required), av_extracted views | `launch native netlist-post` | rc-annot / ds / user: spectre `--output` |
-| ds / rc-annot: spectre `--netlist` (required)<br>user: json `--frequency-guesses` (required)<br>ds: vco.lut.v1 `--lut`<br>ds: vco.project.v2 `--project` | `launch postcal` | user: json `--output/lut-delta.json`<br>user: vco.tool.status.v1 `--output/status.json` |
-| ds: vco.native.v2 `export_dir` (required)<br>ds: ds.generated `--design`<br>ds: vco.lut.v1 `--lut` | `launch mco-variables` | mco: ds.mco_variables.v1 `--output` |
+| ds: vco.native.v2 `receipt` (required)<br>layout-gen / flux: vco.interface.v1 `--interface` (required)<br>rc-annot: oa `cells named by the receipt` (required), av_extracted views | `launch native netlist-post`<br>Design hand-off > Post-layout netlist… | rc-annot / ds / user: spectre `--output` |
+| ds / rc-annot: spectre `--netlist` (required)<br>user: json `--frequency-guesses` (required)<br>ds: vco.lut.v1 `--lut`<br>ds: vco.project.v2 `--project` | `launch postcal`<br>Design hand-off > Measure codes on a netlist… | user: json `--output/lut-delta.json`<br>user: vco.tool.status.v1 `--output/status.json` |
+| ds: vco.native.v2 `export_dir` (required)<br>ds: ds.generated `--design`<br>ds: vco.lut.v1 `--lut` | `launch mco-variables`<br>Design hand-off > MCO variables… | mco: ds.mco_variables.v1 `--output` |
 | ds: vco.project.v2 `--project` (required) | `launch tb`<br>Advanced tools (optional) > Open VCO TB Generator | tb-gen: vco.tb-request.v1 `--output/handoff/tb-request.json` |
 | ds: ds.generated `generated` (required) | `launch bank-ac`<br>Advanced tools (optional) > Measure bank admittance | ds: vco.tool-action.v1 `--output/caplab/action.json`<br>ds: vco.tool-result.v1 `--output/caplab/result.json`<br>tank-scan: caplab-workbook `--output/caplab/caplab-workbook.json` |
 | ds: ds.generated `generated` (required) | `launch caplab-export`<br>Advanced tools (optional) > Export bank workbook | ds: vco.tool-action.v1 `--output/action.json`<br>ds: vco.tool-result.v1 `--output/result.json`<br>tank-scan: caplab-workbook `--output/caplab-workbook.json` |
@@ -41,7 +41,11 @@ document schema, the others are file formats. `ds.generated` is a generated desi
 | ds: vco.project.v2 `project` (required)<br>flux: flux.emx.candidate.v1 `--from`, this or the design<br>flux: tfgen.design.v2 `--from`, this or the candidate | `launch passive adopt`<br>Passive structures… > Adopt Flux structure… | ds: vco.project.v2 `project (updated)` |
 | ds: vco.project.v2 `project` (required) | `launch passive fit`<br>Passive structures… > Fit EM result | ds: vco.project.v2 `project (updated)` |
 | user / ds: vco.pack.v2 `source` (required) | `launch pack install`<br>Structure packs > Install zip… | - |
-| - | `launch pack export` | ds / user: vco.pack.v2 `--out` |
+| - | `launch pack export`<br>Structure packs > Export zip… | ds / user: vco.pack.v2 `--out` |
 | - | `launch pdk ids` | user: ic.pdk_ids.v1 `--out` |
 | pdk / user: oa `--workspace`, Virtuoso workspace with the PDK library | `launch pdk onboard`<br>Library and PDK detection > Re-discover devices of the workspace (Virtuoso) | ds / user: vco.binding.v1 `--out` |
+
+Files the Studio reads after it ran the other tool itself; nothing to pass by hand:
+
+- `launch passive fit` runs `fmp segleg-fit` and reads `fmp.segleg.model.v1`
 <!-- exchange:end -->

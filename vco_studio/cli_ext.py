@@ -72,4 +72,5 @@ def part(module):
         layers = read_json(ROOT / 'data' / 'ownership.json')['layers']
     except (OSError, ValueError, KeyError):
         return None
-    return next((name for name, row in layers.items() if module in row['modules']), None)
+    return next((name for name, row in layers.items()
+                 if module in row['modules'] or module.split('.')[0] == row.get('folder', '')), None)

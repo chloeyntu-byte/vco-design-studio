@@ -36,7 +36,7 @@ from pathlib import Path
 from . import autosize as A
 from . import flowtable as T
 from . import strategies as X
-from .common import read_json, write_json
+from .common import optional, read_json, write_json
 from .solver_budget import BudgetExhausted, DEFAULT_TOTAL
 
 # The steps, their order and their transitions are the flow table's (vco_studio/flowtable.py); the names below are views
@@ -186,6 +186,18 @@ def _dumps(obj):
 
 
 # ------------------------------------------------------------------------------------------ the cell flow
+NO_CHAIN = 'the delivery chain (vco_studio/chain.py) is not installed'
+
+
+def _delivery_chain():
+    """The chain module of the delivery steps; without it they block (a task with chain=design has none of them)."""
+    chain = optional('chain')
+    if chain is None:
+        raise StepBlocked('%s: this step needs it (chain=design ends with the cell design)' % NO_CHAIN, verdict='blocked',
+                          diagnosis=['NO_DELIVERY_CHAIN'])
+    return chain
+
+
 class CellFlow:
     """The cell design flow on a state graph `st` (a dict of plain data) and an Executor rebuilt from it."""
 
@@ -2147,47 +2159,50 @@ class CellFlow:
     # ---------------------------------------------------------------- A-G chain steps (vco_studio/chain.py)
     def _s_pdk(self):
         """PDK binding of the chosen structure: model files with hashes, roles, limits, bank switch, supplies, native."""
-        from . import chain
+        chain = optional('chain')
+        if chain is None:
+            return self._no_pdk_check()
         return chain.pdk(self)
 
+    def _no_pdk_check(self):
+        """Without the delivery chain there is no binding check (the step is skippable: a missing model or native mapping
+        shows up in the step that needs it)."""
+        self.st['task'].setdefault('chain_state', {})['pdk'] = {
+            'verdict': 'skipped', 'output': {'note': NO_CHAIN}, 'diagnosis': ['SKIPPED']}
+        return 'skipped'
+
     def _skip_pdk(self, why):
-        from . import chain
+        chain = optional('chain')
+        if chain is None:
+            return self._no_pdk_check()
         chain._set(self, 'pdk', 'skipped', {'note': why}, ['SKIPPED'])
         return 'skipped'
 
     def _s_regress(self, codes=None, evidence=None, timeout_s=300):
-        from . import chain
-        return chain.regress(self, codes=codes, evidence=evidence, timeout_s=timeout_s)
+        return _delivery_chain().regress(self, codes=codes, evidence=evidence, timeout_s=timeout_s)
 
     def _s_calibrate(self, timeout_s=300, max_joint_states=200000):
-        from . import chain
-        return chain.calibrate(self, timeout_s=timeout_s, max_joint_states=max_joint_states)
+        return _delivery_chain().calibrate(self, timeout_s=timeout_s, max_joint_states=max_joint_states)
 
     def _s_converge(self, harmonics=None, tstab_ns=120, timeout_s=300, picks=None):
-        from . import chain
-        return chain.converge(self, harmonics=harmonics, tstab_ns=tstab_ns, timeout_s=timeout_s, picks=picks)
+        return _delivery_chain().converge(self, harmonics=harmonics, tstab_ns=tstab_ns, timeout_s=timeout_s, picks=picks)
 
     def _s_freeze(self, partial=None):
-        from . import chain
-        return chain.freeze(self, partial=partial)
+        return _delivery_chain().freeze(self, partial=partial)
 
     def _s_schematic(self, timeout_s=1800):
-        from . import chain
-        return chain.schematic(self, timeout_s=timeout_s)
+        return _delivery_chain().schematic(self, timeout_s=timeout_s)
 
     def _s_tb(self, tb_level='auto', codes='ends', offsets=None):
-        from . import chain
-        return chain.tb(self, tb_level=tb_level, codes=codes, offsets=offsets)
+        return _delivery_chain().tb(self, tb_level=tb_level, codes=codes, offsets=offsets)
 
     def _s_maestro(self, tol_f_rel=0.005, tol_p_rel=0.05, tol_pn_db=1.0, model_check_codes='ends'):
-        from . import chain
-        return chain.maestro(self, tol_f_rel=tol_f_rel, tol_p_rel=tol_p_rel, tol_pn_db=tol_pn_db,
+        return _delivery_chain().maestro(self, tol_f_rel=tol_f_rel, tol_p_rel=tol_p_rel, tol_pn_db=tol_pn_db,
                              model_check_codes=model_check_codes)
 
     def _skip_chain(self, name):
         """A delivery step skipped: its chain function books the skip (the delivery lists the item as missing)."""
-        from . import chain
-        getattr(chain, name)(self, skip=True)
+        getattr(_delivery_chain(), name)(self, skip=True)
         return 'skipped'
 
     def _skip_schematic(self, why):
@@ -2207,16 +2222,13 @@ class CellFlow:
         return 'skipped'
 
     def _s_deliver(self, isf=False, ui=False):
-        from . import chain
-        return chain.deliver(self, isf=isf, ui=ui)
+        return _delivery_chain().deliver(self, isf=isf, ui=ui)
 
     def _s_verify(self, stage='pvt', codes='representative', gain='h1', timeout_s=300, max_runs=1000):
-        from . import chain
-        return chain.verify(self, stage=stage, codes=codes, gain=gain, timeout_s=timeout_s, max_runs=max_runs)
+        return _delivery_chain().verify(self, stage=stage, codes=codes, gain=gain, timeout_s=timeout_s, max_runs=max_runs)
 
     def _s_tool(self, tool=None, argv=None, timeout_s=7200):
-        from . import chain
-        return chain.tool(self, tool=tool, argv=argv, timeout_s=timeout_s)
+        return _delivery_chain().tool(self, tool=tool, argv=argv, timeout_s=timeout_s)
 
     def _pvt_record(self):
         """autosize.json 'pvt': the rounds (TT TR target, PVT band, H1 gain, actions) and the final targets."""

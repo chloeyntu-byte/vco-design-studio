@@ -1137,7 +1137,7 @@ DESCRIPTOR_KINDS = {'per_main_code': 'bias', 'bias': 'bias', 'width': 'width', '
 
 
 def from_descriptor(desc, apply=None, values=None, applicable=None, mode='screen'):
-    """A registry Knob from an external knob descriptor (e.g. tailres.knob(): {'name', 'kind': 'per_main_code',
+    """A registry Knob from an external knob descriptor (e.g. tailsel.knob(): {'name', 'kind': 'per_main_code',
     'range': [0, 7], 'requires': 'project.tail_r', 'fit', 'predict', 'select', 'apply', ...}). A per-main-code control is a
     bias knob (it sets the core current); its values default to the descriptor range; it applies only to a project that
     carries the required key unless `applicable(ctx)` is given. `apply(trial, pcell, value, ctx)` is the setup
@@ -1169,7 +1169,7 @@ def from_descriptor(desc, apply=None, values=None, applicable=None, mode='screen
 
 # ------------------------------------------------------------------------------------------------ tail-resistor code
 # The tail-code knob (docs/RULES.md "Tail resistor array", docs/METHODS.md): registered from
-# tailres.knob(); it applies to a structure whose topology declares an attachment (electrical.tail_r, not refused)
+# tailsel.knob(); it applies to a structure whose topology declares an attachment (electrical.tail_r, not refused)
 # when the cell lets it (cell option tail_r, default on) and the PVT design points are on (the table is chosen from the
 # H1 loop gain per main code). Applying it writes the project's opt-in key tail_r (absent = the old circuit). It is a
 # 'stage' knob: autosize._tail_stage measures and selects it after the screened probes, on the best verified design
@@ -1178,16 +1178,16 @@ TAIL_KNOB = 'tail_r.table'
 
 
 def _tail_applicable(ctx):
-    from . import tailres, pvtdesign
+    from . import tailres, tailsel, pvtdesign
     p = ctx.get('project') or {}
     if ctx.get('legacy'):
         return 'gain model off (cell gain_unified=false)'
     sides_, why = tailres.attachment(p.get('family'), p.get('variant'))
     if sides_ is None:
         return 'no tail-resistor attachment (%s)' % why
-    if not tailres.enabled(ctx.get('cell')):
+    if not tailsel.enabled(ctx.get('cell')):
         return 'cell option tail_r off'
-    if not tailres.auto_stage(p.get('family'), p.get('variant')):
+    if not tailsel.auto_stage(p.get('family'), p.get('variant')):
         return 'the structure offers the tail array as a designer option only (design_recipe.tail_r.auto_stage false)'
     if not pvtdesign.enabled(ctx.get('cell')):
         return 'the table is chosen from the H1 loop gain per main code: needs the PVT design points'
@@ -1197,14 +1197,14 @@ def _tail_applicable(ctx):
 def _tail_apply(trial, pcell, value, ctx):
     """Write the array into the trial project (the opt-in key tail_r): value = a table {main: tail} or one tail code
     for every main code; ctx['tail_cfg'] carries the LSB (and style)."""
-    from . import tailres
+    from . import tailres, tailsel
     cfg = dict(ctx.get('tail_cfg') or {})
     if not cfg.get('r_lsb_ohm'):
         return 'no tail LSB chosen'
     tr = {k: v for k, v in cfg.items() if k in ('r_lsb_ohm', 'r_lsb_ohm_p', 'style', 'ron_frac', 'link_c_f', 'switch_w_um', 'resistor')}
     trial['tail_r'] = tr
     if isinstance(value, dict):
-        tailres.apply_table(trial, value)
+        tailsel.apply_table(trial, value)
     else:
         trial['tail_r'] = dict(tr, code=int(value))
         tailres.config(trial)
@@ -1212,6 +1212,6 @@ def _tail_apply(trial, pcell, value, ctx):
 
 
 def tail_knob():
-    from . import tailres
-    return from_descriptor(tailres.knob(), apply=_tail_apply, values=list(tailres.MEASURE_TAILS),
+    from . import tailsel
+    return from_descriptor(tailsel.knob(), apply=_tail_apply, values=list(tailsel.MEASURE_TAILS),
                            applicable=_tail_applicable, mode='stage')

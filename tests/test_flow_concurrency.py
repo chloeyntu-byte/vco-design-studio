@@ -6,7 +6,6 @@ shared generator, simulator.run receipts, flow state writes and OS flock.
 """
 import fixture_env  # noqa: F401 - test bindings, no user site
 import datetime
-import importlib.util
 import json
 import multiprocessing
 import os
@@ -22,11 +21,8 @@ from vco_studio.common import read_json,write_json
 
 
 def load_flow():
-    staged=Path(__file__).with_name('flow.py')
-    path=Path(os.environ.get('VCO_FLOW_UNDER_TEST',str(staged if staged.is_file() else INSTALL/'vco_studio/flow.py')))
-    spec=importlib.util.spec_from_file_location('vco_studio._flow_concurrency_target',path)
-    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-    return module
+    from vco_studio import flow
+    return flow
 
 
 def worker(operation,workspace,project,ready,reply,gate=None):

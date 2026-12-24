@@ -64,7 +64,7 @@ def audit_convergence(row,hash_cache=None):
     """Normalize a verified claim without discarding a valid observed sample."""
     claim=row.get('convergence') or {'status':'unknown'}
     if claim.get('status')!='verified':return claim
-    from .flow import _verify_result,_compare_convergence,CONVERGENCE_DEFAULTS
+    from .metricrules import _verify_result,_compare_convergence,CONVERGENCE_DEFAULTS
     try:
         file=row.get('result_path')
         comparison=claim.get('result_path') or claim.get('comparison_result')
@@ -109,7 +109,7 @@ def audit_point(row,hash_cache=None):
         if not path.is_file() or sha256(path)!=digest:raise ValueError('Source hash mismatch: '+str(path))
     file=row.get('result_path')
     if file:
-        from .flow import _verify_result
+        from .metricrules import _verify_result
         file=resolve(file);raw=read_json(file);receipt=raw['receipt'];manifest=read_json(resolve(receipt['generated_dir'])/'manifest.json')
         _verify_result(file,row['physical_id'],manifest['files']['circuit.scs'],hash_cache=hash_cache)
         metrics=raw['metrics'];conditions=raw['conditions']
@@ -137,7 +137,7 @@ def audit_point(row,hash_cache=None):
 def from_result(result_path,pdk,architecture=None,real_bank=None,q_at_f0=None,convergence=None):
     path=Path(result_path).resolve();r=read_json(path);receipt=r.get('receipt',{})
     if r.get('status')=='measured':
-        from .flow import _verify_result
+        from .metricrules import _verify_result
         manifest=read_json(Path(receipt['generated_dir'])/'manifest.json')
         _verify_result(path,r['physical_identity'],manifest['files']['circuit.scs'])
     generated=Path(receipt.get('generated_dir',path.parent));p=read_json(generated/'project.json');m=r.get('metrics',{})

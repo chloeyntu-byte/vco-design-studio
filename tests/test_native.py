@@ -2,6 +2,7 @@
 import fixture_env  # noqa: F401 - test bindings, no user site
 import copy
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -61,6 +62,14 @@ class NativeTests(unittest.TestCase):
             receipt['status']='failed'
             with self.assertRaisesRegex(ValueError,'verified'):
                 prepare_workspace(receipt,profile,root/'another')
+
+    def test_the_receipt_keeps_a_workspace_that_is_found_from_any_folder(self):
+        from vco_studio import native
+        target=native._with_workspace({'workspace':'ws','library':'L'},{})
+        self.assertEqual(target['workspace'],os.path.abspath('ws'))
+        old={'target':{'workspace':'5-ds/ws'},'workspace_entry':{'cds_lib':'/run/export/workspace/cds.lib'}}
+        self.assertEqual(native._recorded_workspace(old),'/run/export/workspace/cds.lib')
+        self.assertEqual(native._recorded_workspace({'target':{'workspace':'/a/ws'},'workspace_entry':old['workspace_entry']}),'/a/ws')
 
     def test_existing_target_never_overwritten(self):
         with tempfile.TemporaryDirectory() as d:

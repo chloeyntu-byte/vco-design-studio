@@ -35,6 +35,8 @@ class HandoffPanel:
         self.launch_button.pack(side='left')
         ttk.Label(parent, textvariable=self.status, wraplength=660, justify='left').grid(
             row=5, column=1, sticky='w', padx=8, pady=8)
+        from . import ui_commands
+        ui_commands.build(app, parent).grid(row=6, column=0, columnspan=2, sticky='ew', pady=(12, 0))
         self.refresh()
 
     def refresh(self):

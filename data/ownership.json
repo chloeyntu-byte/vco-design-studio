@@ -17,28 +17,32 @@
       ]
     },
     "measurement": {
+      "folder": "measure",
       "may_import": ["kernel"],
       "modules": [
-        "bankpre", "caplab_export", "characterize", "cmr_z11", "cmtest", "loopgain", "tankscan_lab"
+        "bankpre", "caplab_export", "characterize", "cmr_z11", "cmtest", "loopgain", "metricrules", "pvtcond",
+        "tankscan_lab"
       ]
     },
     "studio": {
       "may_import": ["kernel", "measurement"],
       "modules": [
         "graphview", "handoff", "integrations", "isf", "optimizer_session", "tb_launch", "tool_exchange",
-        "tools_cli", "ui", "ui_advanced", "ui_array", "ui_device_settings", "ui_devices", "ui_fonts", "ui_guide",
+        "tools_cli", "ui", "ui_advanced", "ui_array", "ui_commands", "ui_device_settings", "ui_devices", "ui_fonts", "ui_guide",
         "ui_handoff", "ui_packs", "ui_passive", "ui_passive_model", "ui_widgets", "ui_worklib"
       ]
     },
     "autodesign": {
+      "folder": "autodesign",
       "may_import": ["kernel", "measurement"],
       "modules": [
         "advisor", "autosize", "cellflow", "diagnosis", "evidence", "evidence_pack", "flowopts", "flowstatus",
         "flowtable", "gainmodel", "guidance", "knowledge", "multistart", "oscpower", "pvtdesign", "select",
-        "sizing", "step_knowledge", "steps", "strategies"
+        "sizing", "step_knowledge", "steps", "strategies", "tailsel"
       ]
     },
     "delivery": {
+      "folder": "delivery",
       "may_import": ["kernel", "measurement", "autodesign"],
       "modules": [
         "calibration", "chain", "delivery", "flow", "flows", "postcal", "representative", "stages"
@@ -51,13 +55,5 @@
       ]
     }
   },
-  "known": [
-    "advisor -> flow",
-    "advisor -> stages",
-    "cellflow -> chain",
-    "evidence -> flow",
-    "loopgain -> autosize",
-    "loopgain -> evidence_pack",
-    "pvtdesign -> stages"
-  ]
+  "known": []
 }

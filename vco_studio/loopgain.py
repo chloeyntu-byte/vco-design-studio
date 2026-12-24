@@ -20,7 +20,7 @@ import re
 import shutil
 from pathlib import Path
 
-from .common import read_json, write_json
+from .common import optional, read_json, write_json
 from .simulator import psf_values
 
 
@@ -449,10 +449,12 @@ def tank_scan(project, output_dir, codes=None, f_hint=None, timeout_s=300, engin
 
     engine 'tank-scan-lab' (default): Tank Scan Lab analysis of native Spectre AC, all codes in one process, with the
     per-module loss/Q/C split; 'legacy': this module's gm-cancelled AC per code. Both write tankscan.json (schema
-    vco.tankscan.v1) and the evidence pack <output>/evidence/tank_scan*.csv."""
+    vco.tankscan.v1) and, when the automatic design system is installed, the evidence pack
+    <output>/evidence/tank_scan*.csv."""
     import copy
     from .generator import generate
-    from . import evidence_pack
+    # the evidence CSV is an extra of automatic design; without it the scan writes tankscan.json only
+    evidence_pack = optional('evidence_pack')
     dest = Path(output_dir).resolve()
     dest.mkdir(parents=True, exist_ok=True)
     bits = project['registers']['main']['bits']
@@ -460,7 +462,7 @@ def tank_scan(project, output_dir, codes=None, f_hint=None, timeout_s=300, engin
     codes = list(range(top + 1)) if codes == 'all' else (codes or [0, top])
     f_hint = f_hint or float(project['parameters']['frequency_guess_ghz']) * 1e9
     if engine is None:
-        from .autosize import scan_engine
+        from .tankscan_lab import scan_engine
         engine = scan_engine()
     out = {}
     fallback = None
@@ -492,7 +494,8 @@ def tank_scan(project, output_dir, codes=None, f_hint=None, timeout_s=300, engin
             tg = tg or r.get('terminal_gm')
             out[int(code)] = dict(r, engine='legacy', _path=str(gdir / 'scan' / 'loopgain.json'))
         meta = {'engine': 'legacy', **({'fallback_reason': fallback} if fallback else {})}
-    evidence_pack.add_tank(dest / 'evidence', project, out, label='tank-scan', step='tank-scan', f_hint=f_hint)
+    if evidence_pack:
+        evidence_pack.add_tank(dest / 'evidence', project, out, label='tank-scan', step='tank-scan', f_hint=f_hint)
     ok = {c: v for c, v in out.items() if v and v.get('f_hz')}
     fs = [v['f_hz'] for v in ok.values()]
     lo, hi = (min(fs), max(fs)) if fs else (None, None)
@@ -505,7 +508,7 @@ def tank_scan(project, output_dir, codes=None, f_hint=None, timeout_s=300, engin
            'margin_lowest_code': ok[low_code]['margin'] if ok else None,
            'gm_rp_lowest_code': ok[low_code]['gm_Rp_ext'] if ok else None,
            'gm_z21_min': min((v['gm_Z21_ext'] for v in ok.values() if v.get('gm_Z21_ext') is not None), default=None),
-           'evidence': str(dest / 'evidence'), **meta,
+           'evidence': str(dest / 'evidence') if evidence_pack else None, **meta,
            'note': 'small-signal at the DC point: resonance within a few % of HB for tail-biased cores, further off on self-biased '
                    'CMOS cores; accepted as the frequency estimate (band-center tolerance 15 %). The DC power '
                    'is the DC-point power, not the oscillating power.'}

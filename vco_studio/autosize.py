@@ -53,6 +53,7 @@ def uses_vdc_knob(family, variant):
 
 
 from .solver_budget import BudgetExhausted, SolverBudget, DEFAULT_TOTAL, executor_scope
+from .tankscan_lab import scan_engine
 
 
 class InfrastructureError(RuntimeError):
@@ -1051,23 +1052,6 @@ def _realize(ex, project, cell, knob, split=0.5, max_iter=5, label='mid', p_frac
             return fallback(last, last_project)
         return last, last_project
     return fallback(r, project)
-
-
-def scan_engine(ex=None):
-    """Tank-scan engine of the flow: 'tank-scan-lab' (default; Tank Scan Lab analysis of native
-    Spectre AC, tools.caplab) or 'legacy' (vco_studio.loopgain gm-cancelled AC). $VCO_SCAN_ENGINE or site
-    'scan_engine' overrides; a missing Tank Scan Lab installation falls back to legacy."""
-    choice = getattr(ex, 'scan_engine', None) or os.environ.get('VCO_SCAN_ENGINE')
-    if not choice:
-        from . import site
-        choice = site.load().get('scan_engine') or 'tank-scan-lab'
-    if choice == 'tank-scan-lab':
-        try:
-            from .tankscan_lab import caplab
-            caplab('tank_scan')
-        except Exception:
-            return 'legacy'
-    return choice
 
 
 def _scan_key(project):
@@ -3978,12 +3962,12 @@ def _runner_up(runner, best, best_project, best_codes, info, cell):
 #   plan     a wider realization (power target x) when the gain at the worst code is short and the center code has
 #            excess gain the array can trade back for power (a-priori exponents below; x = 1: no re-shape)
 #   measure  per evaluated main code the H1 loop gain (HB + loop gain at the H1 frequency) at the tail codes
-#            tailres.MEASURE_TAILS, the TT band-center power at the same two (with PN when a PN limit applies)
-#   select   tailres.fit / choose (every code H1 >= need_at x (1 + RESERVE 5 %), band-center TT
+#            tailsel.MEASURE_TAILS, the TT band-center power at the same two (with PN when a PN limit applies)
+#   select   tailsel.fit / choose (every code H1 >= need_at x (1 + RESERVE 5 %), band-center TT
 #            power <= spec x tail_r_p_frac; per code the best predicted FoM, else the largest feasible tail code; LSB:
 #            worst-code FoM, then lower band-center power), apply_table (the project's opt-in key tail_r)
 #   verify   the three codes TT HB + PN, loop gains, PVT design points (H1 at every evaluated code with its tail code);
-#            one correction (tailres.correct) when a code's H1 stays short
+#            one correction (tailsel.correct) when a code's H1 stays short
 # The verified result is ranked with the verified probes by _probe_key (status, H1, TT shortfall, loop gain).
 TAIL_X_STEP = 0.05       # grid of the power-target factors x of a wider realization the plan considers (1, 1.05, ...
                          # up to the calibrated x_max; without calibration only x = 1: no re-shape)
@@ -4079,7 +4063,7 @@ def _tail_plan(view, p_spec, need, target, xs=(1.0,), exp_width=0.0, exp_array=T
 
 def _tail_points(ex, proj, e, cds, cell, codes, tails, power_code, label, mirror, pn):
     """Measure the tail-stage points of one design: H1 at every (code, tail) and TT at the power code for every tail.
-    Returns the rows (tailres.fit input plus status, frequency, label)."""
+    Returns the rows (tailsel.fit input plus status, frequency, label)."""
     from . import pvtdesign as P
     h1c = dict(P.POINTS)['H1']
     reqs = []
@@ -4134,7 +4118,7 @@ def _tail_stage(ex, project, cell, ev, codes, rec, info, ctx, src, broken, recov
     """The tail-code stage of the gain recovery (block comment above). src = (e, project, codes, origin) of the best
     verified design, broken = a verified probe rejected only for its band-center power (or None). Returns the
     verified (e, project, codes, label, attempt) or None; the record goes to info['tail_r']."""
-    from . import gainmodel as G, tailres, pvtdesign as P
+    from . import gainmodel as G, tailres, tailsel, pvtdesign as P
     from .sizing import GAIN_TARGET, GAIN_ACCEPT
     knob = next((k for k in G.REGISTRY if k.name == G.TAIL_KNOB), None)
     out = info['tail_r'] = {'knob': G.TAIL_KNOB}
@@ -4149,7 +4133,7 @@ def _tail_stage(ex, project, cell, ev, codes, rec, info, ctx, src, broken, recov
         out['skipped'] = 'gain recovery budget'
         return None
     gmin = float(P.opt(cell, 'pvt_gain_min'))
-    margin = float(cell.get('tail_r_gain_margin', tailres.GAIN_MARGIN))
+    margin = float(cell.get('tail_r_gain_margin', tailsel.GAIN_MARGIN))
     need = gmin * (1 + margin)
     target = max(need, gmin * GAIN_TARGET / GAIN_ACCEPT)
     tcal = _tail_calibration(project)
@@ -4203,7 +4187,7 @@ def _tail_stage(ex, project, cell, ev, codes, rec, info, ctx, src, broken, recov
     x = plan['x']
     p_meas = view['p_center_mw'] * x
     need_cut = max(1.0, p_meas / p_spec)
-    r0 = tailres.r_lsb_prior(vdd, p_meas, len(sides))
+    r0 = tailsel.r_lsb_prior(vdd, p_meas, len(sides))
     # the LSB the cut needs: the a-priori top-code drop gives ~24 % less power; a larger cut is placed near code 5 of 7
     if math.log(need_cut) > 0.75 * 0.27:
         r0 = round(r0 * math.log(need_cut) / (0.75 * 0.27) / 0.05) * 0.05
@@ -4212,8 +4196,8 @@ def _tail_stage(ex, project, cell, ev, codes, rec, info, ctx, src, broken, recov
     # code 7, when larger (a small drop-based LSB can leave every code at 7 with its excess untraded)
     g_rich = max(view['h1'].values()) * (x ** plan.get('exp_width', 0.0) if x > 1.0 else 1.0)
     # (the richest code at need x (1 + RESERVE): the selection's gain constraint)
-    r_bal = tailres.r_lsb_balance(vdd, p_meas, len(sides), g_rich,
-                                  need * (1 + float(cell.get('tail_r_reserve', tailres.RESERVE))),
+    r_bal = tailsel.r_lsb_balance(vdd, p_meas, len(sides), g_rich,
+                                  need * (1 + float(cell.get('tail_r_reserve', tailsel.RESERVE))),
                                   exp_array=plan.get('exp_balance', TAIL_EXP_GENERIC))
     out['r_lsb_balance_ohm'] = r_bal
     if r_bal is not None and r_bal > r0:
@@ -4261,11 +4245,11 @@ def _tail_stage(ex, project, cell, ev, codes, rec, info, ctx, src, broken, recov
                 out['mirror'] = 'fixed VDC (mirror unavailable: %s)' % str(exc)[:120]
         pn = cell.get('tail_r_pn_max')
         # 2. measure: H1 at two tail codes per evaluated main code, TT at the power code
-        rows = _tail_points(ex, src_p, src_e, src_c, cell, meas_codes, tailres.MEASURE_TAILS, power_code, label, mirror, pn)
+        rows = _tail_points(ex, src_p, src_e, src_c, cell, meas_codes, tailsel.MEASURE_TAILS, power_code, label, mirror, pn)
         out['measured'] = rows
         cfg = dict(tailres.config(src_p), sides=sides, pdk=src_p.get('pdk'))
         good = [r for r in rows if (r['cond'] == 'H1' and r.get('gain') is not None) or (r['cond'] == 'TT' and r.get('p_mw') is not None)]
-        model = tailres.fit(good, cfg)
+        model = tailsel.fit(good, cfg)
         h1m = (model['cond'].get('H1') or {})
         ttm = (model['cond'].get('TT') or {})
         out['model'] = {'shape': model.get('shape'), 'kG_h1': h1m.get('kG'), 'kP_tt': ttm.get('kP'), 'kPN_tt': ttm.get('kPN'),
@@ -4276,16 +4260,16 @@ def _tail_stage(ex, project, cell, ev, codes, rec, info, ctx, src, broken, recov
             attempt.update(status='skipped', reason='tail model not identified (an H1 gain or the TT power missing)')
             return None
         # 3. select: LSB and table
-        # objective (tailres.choose / select_fom): every code H1 >= need_at x (1 + RESERVE), the
+        # objective (tailsel.choose / select_fom): every code H1 >= need_at x (1 + RESERVE), the
         # band-center TT power within spec; per code the best predicted FoM, else the largest feasible tail code
-        sel = tailres.choose(model, meas_codes, cfg, gain_min=gmin, gain_margin=margin, p_spec_mw=p_spec,
+        sel = tailsel.choose(model, meas_codes, cfg, gain_min=gmin, gain_margin=margin, p_spec_mw=p_spec,
                              power_code=power_code, pn_max=pn,
-                             reserve=float(cell.get('tail_r_reserve', tailres.RESERVE)))
+                             reserve=float(cell.get('tail_r_reserve', tailsel.RESERVE)))
         out['selection'] = {k: sel.get(k) for k in ('table', 'conflicts', 'r_lsb_ohm', 'r_lsb_ohm_p', 'factor', 'p_center_pred_mw',
                                                      'extrapolated', 'clipped', 'gain_min', 'gain_margin', 'p_spec_mw', 'power_code',
                                                      'margins', 'need', 'reserve', 'fom_pred', 'fom_worst',
                                                      'objective', 'candidates', 'candidates_evaluated')}
-        out['selection']['h1_pred'] = {str(c): round(tailres.predict(model, c, int(sel['table'][str(c)]), 'H1',
+        out['selection']['h1_pred'] = {str(c): round(tailsel.predict(model, c, int(sel['table'][str(c)]), 'H1',
                                                                      {'r_lsb_ohm': sel['r_lsb_ohm'], 'r_lsb_ohm_p': sel['r_lsb_ohm_p']})['gain'] or 0, 4)
                                        for c in meas_codes}
         ex.log('%s tail: LSB %.2f ohm, table %s, H1 predicted %s (margins %s, reserve %s), band-center TT power %.3g mW '
@@ -4314,7 +4298,7 @@ def _tail_stage(ex, project, cell, ev, codes, rec, info, ctx, src, broken, recov
             short = {c: g for c, g in h1.items() if isinstance(g, (int, float)) and g < gmin - 1e-9}
             if not short or round_ or ex.budget - ex.used < 6:
                 break
-            table, changes = tailres.correct(table, h1, model, dict(cfg, **ctx['tail_cfg']), gmin * (1 + margin),
+            table, changes = tailsel.correct(table, h1, model, dict(cfg, **ctx['tail_cfg']), gmin * (1 + margin),
                                              power_code=power_code, p_spec_mw=p_spec, p_meas_mw=e2.get('p_center_mw'))
             vrec['correction'] = changes
             if not any('from' in ch for ch in changes):
