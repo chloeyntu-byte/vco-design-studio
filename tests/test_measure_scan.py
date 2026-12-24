@@ -90,14 +90,15 @@ class Rows(unittest.TestCase):
         self.assertEqual((row['backend'], row['tool'], row['tool_version'], row['state_label'], row['run_dir'], row['status']),
                          ('tsl', 'tank-scan-lab', '1.2', 'min', '/runs/x', 'measured'))
 
-    def test_a_scan_at_a_given_frequency_carries_it_as_the_qualifier(self):
+    def test_a_scan_at_a_given_frequency_carries_it_as_a_parameter(self):
         point = P.normalize({'state': {'main': 0}, 'f_hz': 9.1e9}, self.facts, F.defaults)
         rows, _ = S.rows_of(dict(F.scan_code(0, {'MAIN_CODE': 0}), f_eval_Hz=9.1e9), self.facts, point)
-        self.assertEqual({(r['qual_name'], r['qual_value']) for r in rows}, {('freq_hz', 9.1e9)})
+        self.assertEqual({r['params']['f_eval_hz'] for r in rows}, {9.1e9})
         self.assertFalse([r for r in rows if r['metric'].startswith('dev_') or r['metric'] == 'f_eval'])
         both = rows + S.rows_of(F.scan_code(0, {'MAIN_CODE': 0}), self.facts, self.point)[0]
-        got = R.metrics(both, design_id='a' * 64, test='TANK_SCAN', state=self.point['state'])
-        self.assertEqual((got['rp'], got[('rp', 9.1e9)], got[('gm_z21', 9.1e9)]), (320.0, 320.0, 3.84))
+        q = dict(design_id='a' * 64, test='TANK_SCAN', state=self.point['state'])
+        at = R.metrics(both, params={'f_eval_hz': 9.1e9}, **q)
+        self.assertEqual((R.metrics(both, params={}, **q)['rp'], at['rp'], at['gm_z21']), (320.0, 320.0, 3.84))
 
     def test_a_code_without_resonance_is_one_failed_row(self):
         rows, _ = S.rows_of(F.scan_code(0, {}, available=False), self.facts, self.point)

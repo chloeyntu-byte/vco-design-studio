@@ -55,7 +55,9 @@
         "tail_r": {"type": ["object", "null"]},
         "bias": {"type": "object", "required": ["form", "net", "devices"],
                  "properties": {"form": {"enum": ["current_source", "gate_voltage", "self_biased"]}, "net": {"type": ["string", "null"]},
-                                "devices": {"type": "array", "items": {"type": "string"}}}}
+                                "devices": {"type": "array", "items": {"type": "string"}}}},
+        "supplies": {"type": "object", "description": "role of every supply, bias source and register bit source (REG_<register>)",
+                     "additionalProperties": {"enum": ["core", "array_logic", "bias", "register_bit"]}}
       }
     },
     "slots": {

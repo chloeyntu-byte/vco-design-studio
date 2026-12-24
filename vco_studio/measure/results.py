@@ -1,20 +1,27 @@
-"""Result long table ``ic.results.v1``: one row per measured quantity, a CSV file with a manifest beside it.
+"""Result long table ``ic.results.v1`` (second draft, r2): one row per measured quantity, a CSV file with a manifest
+beside it.
 
-    rows = [results.row(design_id=..., test='OSC_PN', metric='pn', qual_name='offset_hz', qual_value=1e6,
-                        value=-114.9, state={'main': 10}, ...)]
-    results.write('run/results.csv', rows)            # run/results.csv + run/results.manifest.json
+    rows = [results.row(design_id=..., test='OSC_PN', metric='pn', qual={'offset_hz': 1e6}, value=-114.9,
+                        state={'main': 10}, ...)]
+    results.write('run/results.csv', rows, supply_roles={'VDD': 'core'})     # + run/results.manifest.json
     results.append('run/results.csv', more_rows)
     table = results.read('run/results.csv')
     got = results.metrics(table, design_id=..., test='OSC_PN', state={'main': 10}, corner='', fidelity='design')
     got['f0'], got[('pn', 1e6)]
+    results.export_flat('run/results_flat.csv', table)       # view with state.<register>, qual.<name>, params.<name>
 
 Conventions of the table:
 
 * units are SI base units without multiples (W, not mW; a share is a fraction, not a percentage); logarithmic and
-  angular quantities keep dB, dBc/Hz and deg;
-* the figure of merit is positive (larger is better);
-* a qualifier (frequency offset, supply name, mode, device) has its own columns ``qual_name`` / ``qual_value`` and is
-  never part of the metric name;
+  angular quantities keep dB, dBc/Hz and deg; a dimensionless quantity has the unit 1;
+* ``value`` is one real number: a complex quantity is two rows, ``qual.part`` = ``mag`` / ``phase``;
+* ``state``, ``params``, ``qual`` (and ``supplies``) are JSON objects with sorted keys: the control state of the DUT,
+  the settings of the run that are not DUT state (reference frequency of 2f, frequency of the bank test or of a scan),
+  and what tells several rows of one run apart (offset, supply, mode, part, device);
+* the key of a row (``row_key``) is identity + source + state + params + condition + metric + qual + module;
+* ``power`` is the power of the design rule (the sources whose role in the manifest is in ``POWER_ROLES``) and
+  ``fom`` uses it; ``power_supply`` is all supply sources of the fixture and ``fom_supply`` the figure of merit with
+  it; the figures of merit are positive (larger is better);
 * ``run_dir`` and ``attachment`` are relative to the directory of the table;
 * code tables, verdict structures, noise contribution tables and curves are attachments.
 
@@ -31,24 +38,34 @@ import re
 import time
 from pathlib import Path
 
+from ..kernel import vendored  # noqa: F401  (puts the vendored vco-shared on sys.path)
+from vco_shared import roles as _shared_roles
+
 SCHEMA = 'ic.results.v1'
 MANIFEST_SCHEMA = 'ic.results.manifest.v1'
-VOCABULARY = {'id': 'vco.metrics', 'version': 1}
+VOCABULARY = {'id': 'vco.metrics', 'version': 2}
 IDENTITY = ('design_id', 'layout_id', 'block', 'structure', 'pdk')
 SOURCE = ('test', 'backend', 'view', 'fidelity')
-STATE = ('state', 'state_label')
+STATE = ('state', 'state_label', 'params')
 CONDITION = ('process', 'temp_c', 'supplies', 'corner', 'sample')
-QUANTITY = ('metric', 'qual_name', 'qual_value', 'module', 'value', 'unit')
-QUALITY = ('status', 'failure_class', 'qualified')
+QUANTITY = ('metric', 'qual', 'module', 'kind', 'value', 'unit')
+QUALITY = ('status', 'failure_class', 'qualified', 'flags')
 TRACE = ('run_dir', 'attachment', 'receipt_sha256', 'tool', 'tool_version', 'time')
-# ``flags`` is not part of the ic.results.v1 draft: space-separated marks of a row (retried, cached, ...)
-EXTENSION = ('flags',)
-COLUMNS = IDENTITY + SOURCE + STATE + CONDITION + QUANTITY + QUALITY + TRACE + EXTENSION
-STATE_PREFIX = 'state.'
+COLUMNS = IDENTITY + SOURCE + STATE + CONDITION + QUANTITY + QUALITY + TRACE
+OBJECTS = ('state', 'params', 'qual', 'supplies')           # the JSON columns
+KEY_COLUMNS = IDENTITY + SOURCE + ('state', 'params') + CONDITION + ('metric', 'qual', 'module')
 STATUSES = ('measured', 'failed', 'skipped')
+KINDS = ('scalar', 'verdict', 'attachment')
+FLAGS = ('retried', 'cached', 'degraded', 'warned')
+FAILURE_CLASSES = ('solver_crash', 'timeout', 'infrastructure', 'no_oscillation', 'steady_state', 'solver_error',
+                   'extract_error', 'no_resonance')
 BACKENDS = ('spectre', 'maestro', 'tsl')
 VIEWS = ('schematic', 'extracted')
 FIDELITIES = ('design', 'delivery', 'converge')
+# role of a supply or source (manifest ``supply_roles``); the roles that make up ``power``
+SUPPLY_ROLES = {'core': 'supply of the oscillator', 'array_logic': 'separate supply of the array drivers',
+                'bias': 'bias or control source', 'register_bit': 'ideal bit outputs of a register'}
+POWER_ROLES = ('core', 'bias', 'register_bit')
 UNITS = ('SI base units without multiples (Hz, V, A, W, Ohm, S, F, H, s); dB, dBc/Hz and deg for logarithmic and '
          'angular quantities; 1 for ratios, fractions and counts')
 
@@ -56,7 +73,8 @@ UNITS = ('SI base units without multiples (Hz, V, A, W, Ohm, S, F, H, s); dB, dB
 METRICS = {
     # oscillator, periodic steady state
     'f0': ('Hz', None, 'oscillation frequency (fundamental of the periodic steady state)'),
-    'power': ('W', None, 'DC power by the design rule: core supply, bias and control sources; without the bank logic supply'),
+    'power': ('W', None, 'DC power by the design rule: core supply, bias and control sources, register bit sources; '
+              'without the array logic supply'),
     'power_supply': ('W', None, 'sum of the DC power of all supply sources of the fixture'),
     'power_bank_logic': ('W', None, 'DC power of the separate bank logic supply'),
     'power_dc': ('W', None, 'supply power of the DC operating point (no oscillation)'),
@@ -72,29 +90,24 @@ METRICS = {
     'h3_ratio': ('1', None, 'differential third harmonic over the fundamental'),
     'se_h2_ratio': ('1', None, 'single-ended second harmonic over the fundamental'),
     'cm_h2': ('V', None, 'common-mode second-harmonic amplitude'),
-    'z2_mag': ('Ohm', 'mode', 'large-signal second-harmonic return impedance, magnitude at 2 f0'),
-    'z2_phase': ('deg', 'mode', 'large-signal second-harmonic return impedance, phase at 2 f0'),
+    'z2': ('Ohm', 'mode', 'large-signal second-harmonic return impedance at 2 f0 (part: mag | phase)'),
     'pn': ('dBc/Hz', 'offset_hz', 'single-sideband phase noise'),
-    'fom': ('dB', 'offset_hz', 'figure of merit 20 log10(f0/offset) - PN - 10 log10(P/1 mW), positive'),
+    'fom': ('dB', 'offset_hz', 'figure of merit 20 log10(f0/offset) - PN - 10 log10(power/1 mW), positive'),
+    'fom_supply': ('dB', 'offset_hz', 'the same figure of merit with power_supply instead of power'),
     # start-up transient
     'start_osc': ('1', None, 'start-up verdict of the transient: 1 oscillates, 0 does not'),
     'start_f0': ('Hz', None, 'frequency in the late window of the start-up transient'),
     'start_amp': ('V', None, 'differential peak amplitude in the late window of the start-up transient'),
     # small-signal second-harmonic (common-mode) return path
-    'z2f_passive_mag': ('Ohm', 'mode', 'mode impedance at twice the reference frequency, core unbiased, magnitude'),
-    'z2f_passive_phase': ('deg', 'mode', 'mode impedance at twice the reference frequency, core unbiased, phase'),
-    'z2f_active_mag': ('Ohm', 'mode', 'mode impedance at twice the reference frequency, DC operating point, magnitude'),
-    'z2f_active_phase': ('deg', 'mode', 'mode impedance at twice the reference frequency, DC operating point, phase'),
-    'z2f_passive_cal_mag': ('Ohm', 'mode', 'unbiased mode impedance calibrated to the large-signal one, magnitude'),
-    'z2f_passive_cal_phase': ('deg', 'mode', 'unbiased mode impedance calibrated to the large-signal one, phase'),
-    'z2f_active_cal_mag': ('Ohm', 'mode', 'operating-point mode impedance calibrated to the large-signal one, magnitude'),
-    'z2f_active_cal_phase': ('deg', 'mode', 'operating-point mode impedance calibrated to the large-signal one, phase'),
+    'z2f_passive': ('Ohm', 'mode', 'mode impedance at twice the reference frequency, core unbiased (part: mag | phase)'),
+    'z2f_active': ('Ohm', 'mode', 'mode impedance at twice the reference frequency, DC operating point (part)'),
+    'z2f_passive_cal': ('Ohm', 'mode', 'unbiased mode impedance calibrated to the large-signal one (part)'),
+    'z2f_active_cal': ('Ohm', 'mode', 'operating-point mode impedance calibrated to the large-signal one (part)'),
     'fres_passive': ('Hz', 'mode', 'frequency of the largest mode impedance, core unbiased'),
     'zres_passive': ('Ohm', 'mode', 'largest mode impedance, core unbiased'),
     'fres_active': ('Hz', 'mode', 'frequency of the largest mode impedance, DC operating point'),
     'zres_active': ('Ohm', 'mode', 'largest mode impedance, DC operating point'),
-    'dm_z2f_mag': ('Ohm', None, 'differential-mode impedance at twice the reference frequency, magnitude'),
-    'dm_z2f_phase': ('deg', None, 'differential-mode impedance at twice the reference frequency, phase'),
+    'dm_z2f': ('Ohm', None, 'differential-mode impedance at twice the reference frequency (part: mag | phase)'),
     'dm_fres': ('Hz', None, 'frequency of the largest differential-mode impedance'),
     'dm_zres': ('Ohm', None, 'largest differential-mode impedance'),
     'f0_est': ('Hz', None, 'oscillation frequency estimated from the differential-mode resonance'),
@@ -106,13 +119,13 @@ METRICS = {
     'zcurve_dm': ('Ohm', None, 'differential-mode impedance versus frequency (curve, attachment)'),
     'noise_contrib': ('1', 'offset_hz', 'noise contribution table at one offset (attachment)'),
     # capacitor bank alone
-    'bank_c': ('F', 'freq_hz', 'capacitance of the bank alone at one code'),
-    'bank_g': ('S', 'freq_hz', 'conductance of the bank alone at one code'),
-    'bank_q': ('1', 'freq_hz', 'quality factor of the bank alone at one code'),
-    'bank_c_ratio': ('1', 'freq_hz', 'capacitance at code 0 over the capacitance at the highest code'),
-    'bank_dc_lsb': ('F', 'freq_hz', 'capacitance step per LSB'),
-    'bank_q_min': ('1', 'freq_hz', 'lowest quality factor over the codes'),
-    'bank_q_max': ('1', 'freq_hz', 'highest quality factor over the codes'),
+    'bank_c': ('F', None, 'capacitance of the bank alone at one code'),
+    'bank_g': ('S', None, 'conductance of the bank alone at one code'),
+    'bank_q': ('1', None, 'quality factor of the bank alone at one code'),
+    'bank_c_ratio': ('1', None, 'capacitance at code 0 over the capacitance at the highest code'),
+    'bank_dc_lsb': ('F', None, 'capacitance step per LSB'),
+    'bank_q_min': ('1', None, 'lowest quality factor over the codes'),
+    'bank_q_max': ('1', None, 'highest quality factor over the codes'),
     # small-signal tank scan
     'f_res': ('Hz', None, 'small-signal tank resonance (Im Z11 = 0 of the complete circuit)'),
     'f_res_lc': ('Hz', None, 'resonance of the inductor and the banks alone'),
@@ -153,13 +166,20 @@ METRICS = {
     'tr': ('1', None, 'tuning range as a fraction of the centre frequency'),
 }
 
-# module names: the slot roles of packaged.json (bank, aux_bank, tail_r, ft_array, tank_inductor, tail_inductor) and,
-# for the parts no slot describes, core, bias, fixed_cap, other and tie.  The nine fixed categories of the tank scan
-# and the categories of Tank Scan Lab are kept as aliases.
-MODULES = ('bank', 'aux_bank', 'tail_r', 'ft_array', 'tank_inductor', 'tail_inductor', 'core', 'bias', 'fixed_cap',
-           'other', 'tie')
+# complex quantities: two rows, qual.part; the unit is that of the part
+COMPLEX = ('z2', 'z2f_passive', 'z2f_active', 'z2f_passive_cal', 'z2f_active_cal', 'dm_z2f')
+PARTS = {'mag': 'Ohm', 'phase': 'deg'}
+VERDICTS = ('start_osc',)
+CURVES = ('bias_iv', 'zcurve_passive', 'zcurve_active', 'zcurve_dm', 'noise_contrib')
+
+# module names: the role words of vco-shared (the slot roles of packaged.json and the module kinds gm, bias,
+# fixed_cap) and, for what no role describes, other and tie.  The nine fixed categories of the tank scan and the
+# categories of Tank Scan Lab are aliases.
+_ROLES = _shared_roles.load()
+MODULES = tuple(_ROLES['slot_role']) + tuple(k for k in ('gm', 'bias', 'fixed_cap') if k in _ROLES['module_kind']) \
+    + ('other', 'tie')
 MODULE_ALIASES = {'array_main': 'bank', 'array_aux': 'aux_bank', 'inductor': 'tank_inductor', 'cm_inductor': 'tail_inductor',
-                  'merge': 'tie', 'gm': 'core', 'main': 'bank', 'aux': 'aux_bank', 'resistor_array': 'tail_r'}
+                  'merge': 'tie', 'core': 'gm', 'main': 'bank', 'aux': 'aux_bank', 'resistor_array': 'tail_r'}
 
 _MW, _PCT = 1e-3, 1e-2
 _OFFSET_WORDS = {'10k': 1e4, '100k': 1e5, '1m': 1e6, '10m': 1e7}
@@ -204,17 +224,21 @@ ALIASES = {
               'vco_hb_p_peak_v': 'amp_p_peak', 'vco_hb_n_peak_v': 'amp_n_peak', 'vco_hb_p_dc_v': 'out_p_dc',
               'vco_hb_n_dc_v': 'out_n_dc', 'vco_hb_h2_ratio': 'h2_ratio', 'vco_hb_h3_ratio': 'h3_ratio',
               'vco_hb_se_h2_ratio': 'se_h2_ratio', 'vco_hb_cm_h2_v': 'cm_h2', 'vco_hb_pdc_total_w': 'power_supply',
-              'vco_hb_z2_mag_ohm': 'z2_mag', 'vco_hb_z2_phase_deg': 'z2_phase', 'vco_start_amp_v': 'start_amp',
+              'vco_hb_z2_mag_ohm': ('z2', 1.0, {'part': 'mag'}), 'vco_hb_z2_phase_deg': ('z2', 1.0, {'part': 'phase'}),
+              'vco_start_amp_v': 'start_amp',
               'vco_start_f0_hz': 'start_f0', 'vco_start_osc': 'start_osc', 'vco_bias_iref_a': 'bias_iref',
               'vco_bias_iv_a': 'bias_iv', 'vco_bank_c_f': 'bank_c', 'vco_bank_g_s': 'bank_g', 'vco_bank_q': 'bank_q',
               'vco_bank_c_ratio': 'bank_c_ratio', 'vco_bank_dc_lsb_f': 'bank_dc_lsb', 'vco_bank_q_min': 'bank_q_min',
               'vco_bank_q_max': 'bank_q_max'},
     # cmtest.json rows (flattened: passive.z_ohm -> passive_z_ohm) and evidence/cm.csv
-    'cm': {'passive_z_ohm': 'z2f_passive_mag', 'passive_phase_deg': 'z2f_passive_phase', 'active_z_ohm': 'z2f_active_mag',
-           'active_phase_deg': 'z2f_active_phase', 'passive_cal_z_ohm': 'z2f_passive_cal_mag',
-           'passive_cal_phase_deg': 'z2f_passive_cal_phase', 'active_cal_z_ohm': 'z2f_active_cal_mag',
-           'active_cal_phase_deg': 'z2f_active_cal_phase', 'f0_est_hz': 'f0_est', 'z2_ohm': 'z2_mag',
-           'z2_phase_deg': 'z2_phase', 'f0_hz': 'f0'},
+    'cm': {'passive_z_ohm': ('z2f_passive', 1.0, {'part': 'mag'}), 'passive_phase_deg': ('z2f_passive', 1.0, {'part': 'phase'}),
+           'active_z_ohm': ('z2f_active', 1.0, {'part': 'mag'}), 'active_phase_deg': ('z2f_active', 1.0, {'part': 'phase'}),
+           'passive_cal_z_ohm': ('z2f_passive_cal', 1.0, {'part': 'mag'}),
+           'passive_cal_phase_deg': ('z2f_passive_cal', 1.0, {'part': 'phase'}),
+           'active_cal_z_ohm': ('z2f_active_cal', 1.0, {'part': 'mag'}),
+           'active_cal_phase_deg': ('z2f_active_cal', 1.0, {'part': 'phase'}),
+           'f0_est_hz': 'f0_est', 'z2_ohm': ('z2', 1.0, {'part': 'mag'}), 'z2_phase_deg': ('z2', 1.0, {'part': 'phase'}),
+           'f0_hz': 'f0'},
     # rows of launch bank-ac (result.json "rows")
     'bank': {'c_f': 'bank_c', 'g_s': 'bank_g', 'q': 'bank_q'},
 }
@@ -225,18 +249,25 @@ def _token(text):
     return float(text.replace('p', '.'))
 
 
-# (sources, pattern on the lower-case name, metric, factor, qualifier name, group -> qualifier value)
+# (sources, pattern (any case), metric, factor, qualifier name, group -> qualifier value)
+def _pattern(text):
+    return re.compile(text, re.I)
+
+
 _PATTERNS = (
-    (('result', 'pvt_grid'), re.compile(r'pn_(\d+)_dbc_hz'), 'pn', 1.0, 'offset_hz', float),
-    (('result', 'pvt_grid'), re.compile(r'fom_(\d+)_db'), 'fom', 1.0, 'offset_hz', float),
-    (('codes_csv',), re.compile(r'pn_(\d+)'), 'pn', 1.0, 'offset_hz', float),
-    (('codes_csv',), re.compile(r'fom_(\d+)'), 'fom', 1.0, 'offset_hz', float),
-    (('hb_csv',), re.compile(r'pn_(10k|100k|1m|10m)'), 'pn', 1.0, 'offset_hz', _OFFSET_WORDS.get),
-    (('hb_csv',), re.compile(r'fom_(10k|100k|1m|10m)'), 'fom', 1.0, 'offset_hz', _OFFSET_WORDS.get),
-    (('tbgen',), re.compile(r'vco_hbnoise_pn_([0-9pe]+)hz_dbc_hz'), 'pn', 1.0, 'offset_hz', _token),
-    (('tbgen',), re.compile(r'vco_hbnoise_fom_([0-9pe]+)hz_db'), 'fom', 1.0, 'offset_hz', _token),
-    (('tbgen',), re.compile(r'vco_hb_(\w+)_src_idc_a'), 'supply_current', 1.0, 'supply', str.upper),
-    (('tbgen',), re.compile(r'vco_hb_(\w+)_src_pdc_w'), 'supply_power', 1.0, 'supply', str.upper),
+    (('result', 'pvt_grid'), _pattern(r'pn_(\d+)_dbc_hz'), 'pn', 1.0, 'offset_hz', float),
+    (('result', 'pvt_grid'), _pattern(r'fom_(\d+)_db'), 'fom', 1.0, 'offset_hz', float),
+    (('codes_csv',), _pattern(r'pn_(\d+)'), 'pn', 1.0, 'offset_hz', float),
+    (('codes_csv',), _pattern(r'fom_(\d+)'), 'fom', 1.0, 'offset_hz', float),
+    (('hb_csv',), _pattern(r'pn_(10k|100k|1m|10m)'), 'pn', 1.0, 'offset_hz', lambda t: _OFFSET_WORDS[t.lower()]),
+    (('hb_csv',), _pattern(r'fom_(10k|100k|1m|10m)'), 'fom', 1.0, 'offset_hz', lambda t: _OFFSET_WORDS[t.lower()]),
+    (('tbgen',), _pattern(r'vco_hbnoise_pn_([0-9pe]+)hz_dbc_hz'), 'pn', 1.0, 'offset_hz', _token),
+    # the figure of merit of the TB Generator uses the supplies only
+    (('tbgen',), _pattern(r'vco_hbnoise_fom_([0-9pe]+)hz_db'), 'fom_supply', 1.0, 'offset_hz', _token),
+    (('tbgen',), _pattern(r'vco_hb_(reg_\w+)_idc_a'), 'supply_current', 1.0, 'supply', str),
+    (('tbgen',), _pattern(r'vco_hb_(reg_\w+)_pdc_w'), 'supply_power', 1.0, 'supply', str),
+    (('tbgen',), _pattern(r'vco_hb_(\w+)_src_idc_a'), 'supply_current', 1.0, 'supply', str),
+    (('tbgen',), _pattern(r'vco_hb_(\w+)_src_pdc_w'), 'supply_power', 1.0, 'supply', str),
 )
 
 
@@ -247,22 +278,19 @@ class ResultsError(ValueError):
 # ------------------------------------------------------------------------------------------------- vocabulary
 
 def canonical(name, source):
-    """A field name of an existing output as (metric, factor, qual_name, qual_value), or None when ``source`` has no
-    such field.  ``value * factor`` is the value in the canonical unit."""
+    """A field name of an existing output as (metric, factor, qual or None), or None when ``source`` has no such
+    field.  ``value * factor`` is the value in the canonical unit."""
     if source not in ALIASES:
         raise ResultsError('unknown alias source %r (known: %s)' % (source, ', '.join(sorted(ALIASES))))
-    key = str(name).lower()
-    entry = ALIASES[source].get(key)
+    entry = ALIASES[source].get(str(name).lower())
     if entry is not None:
         entry = (entry,) if isinstance(entry, str) else tuple(entry)
-        metric = entry[0]
-        factor = entry[1] if len(entry) > 1 else 1.0
-        return (metric, factor) + (tuple(entry[2:4]) if len(entry) > 3 else (None, None))
+        return (entry[0], entry[1] if len(entry) > 1 else 1.0, dict(entry[2]) if len(entry) > 2 else None)
     for sources, pattern, metric, factor, qual, convert in _PATTERNS:
         if source in sources:
-            match = pattern.fullmatch(key)
+            match = pattern.fullmatch(str(name))
             if match:
-                return metric, factor, qual, convert(match.group(1))
+                return metric, factor, {qual: convert(match.group(1))}
     return None
 
 
@@ -285,15 +313,34 @@ def alias_table():
     """Every alias as rows (source, field, metric, unit, factor, qualifier), for documentation and reports."""
     rows = []
     for source in sorted(ALIASES):
-        for field, entry in sorted(ALIASES[source].items()):
-            metric, factor, qual, value = canonical(field, source)
-            rows.append(dict(source=source, field=field, metric=metric, unit=unit_of(metric), factor=factor,
-                             qualifier=('%s=%s' % (qual, value)) if qual else ''))
+        for field in sorted(ALIASES[source]):
+            metric, factor, qual = canonical(field, source)
+            rows.append(dict(source=source, field=field, metric=metric,
+                             unit=PARTS[qual['part']] if qual and 'part' in qual else unit_of(metric), factor=factor,
+                             qualifier=' '.join('%s=%s' % kv for kv in sorted((qual or {}).items()))))
     for sources, pattern, metric, factor, qual, _convert in _PATTERNS:
         for source in sources:
             rows.append(dict(source=source, field=pattern.pattern, metric=metric, unit=unit_of(metric), factor=factor,
                              qualifier=qual + '=<group 1>'))
     return rows
+
+
+# ------------------------------------------------------------------------------------------------- power
+
+def design_power(source_power, supply_roles):
+    """``power`` of the design rule in W from {supply or source: W} and {supply or source: role}: the sum over the
+    roles of ``POWER_ROLES``; None when one of those sources has no power."""
+    names = [name for name, role in (supply_roles or {}).items() if role in POWER_ROLES]
+    if not names or any(source_power.get(name) is None for name in names):
+        return None
+    return float(sum(source_power[name] for name in sorted(names)))
+
+
+def figure_of_merit(f0, offset, pn, power):
+    """20 log10(f0 / offset) - PN - 10 log10(power / 1 mW), positive; None without a positive power."""
+    if f0 is None or pn is None or not power or power <= 0 or f0 <= 0:
+        return None
+    return 20 * math.log10(f0 / offset) - pn - 10 * math.log10(power * 1e3)
 
 
 # ------------------------------------------------------------------------------------------------- rows
@@ -302,20 +349,31 @@ def _json(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False)
 
 
+def _object(value, what):
+    """A JSON column as a dictionary ({} for none); JSON text is accepted."""
+    if value in (None, '', {}):
+        return {}
+    if isinstance(value, str):
+        value = json.loads(value)
+    if not isinstance(value, dict):
+        raise ResultsError('%s must be an object' % what)
+    return json.loads(_json(value))
+
+
+def object_text(value, what='value'):
+    """Canonical JSON text (sorted keys) of a JSON column; '' for none."""
+    value = _object(value, what)
+    return _json(value) if value else ''
+
+
 def state_text(state):
     """Canonical JSON text of a state (register codes and per-code bias); '' for no state."""
-    if state in (None, '', {}):
-        return ''
-    if isinstance(state, str):
-        state = json.loads(state)
-    if not isinstance(state, dict):
-        raise ResultsError('state must be an object')
-    return _json(state)
+    return object_text(state, 'state')
 
 
 def row(**fields):
-    """One row with every column: checks the metric against the vocabulary and fills its unit; ``state`` and
-    ``supplies`` may be dictionaries; ``module`` is normalized to its canonical name."""
+    """One row with every column: checks the metric against the vocabulary and fills its unit and kind; ``state``,
+    ``params``, ``qual`` and ``supplies`` are dictionaries (or JSON text); ``module`` is normalized to its role word."""
     unknown = sorted(k for k in fields if k not in COLUMNS)
     if unknown:
         raise ResultsError('unknown column(s) ' + ', '.join(unknown))
@@ -325,25 +383,36 @@ def row(**fields):
     unit, qualifier, _meaning = METRICS.get(metric) or (None, None, None)
     if unit is None:
         raise ResultsError('metric %r is not in the vocabulary' % (metric,))
+    for column in OBJECTS:
+        out[column] = _object(out[column], column)
+    part = out['qual'].get('part')
+    if metric in COMPLEX:
+        if part not in PARTS:
+            raise ResultsError('metric %s is complex: qual.part is mag or phase' % metric)
+        unit = PARTS[part]
+    elif part is not None:
+        raise ResultsError('metric %s has no parts' % metric)
+    others = set(out['qual']) - {'part'}
+    if others and qualifier is not None and qualifier not in others:
+        raise ResultsError('metric %s takes the qualifier %s, not %s' % (metric, qualifier, ', '.join(sorted(others))))
     if out['unit'] in (None, ''):
         out['unit'] = unit
     elif out['unit'] != unit:
         raise ResultsError('metric %s is in %s, not %s' % (metric, unit, out['unit']))
-    if out['qual_name'] in (None, ''):
-        out['qual_name'] = out['qual_value'] = None
-    elif qualifier is not None and out['qual_name'] != qualifier:
-        raise ResultsError('metric %s takes the qualifier %s, not %s' % (metric, qualifier, out['qual_name']))
-    out['state'] = json.loads(state_text(out['state'])) if state_text(out['state']) else {}
-    if isinstance(out['supplies'], str) and out['supplies']:
-        out['supplies'] = json.loads(out['supplies'])
-    out['supplies'] = dict(out['supplies'] or {})
     out['module'] = module_name(out['module'])
     out['status'] = out['status'] or 'measured'
     if out['status'] not in STATUSES:
         raise ResultsError('status must be one of ' + ', '.join(STATUSES))
-    for key, known in (('backend', BACKENDS), ('view', VIEWS), ('fidelity', FIDELITIES)):
+    out['kind'] = out['kind'] or ('attachment' if out['attachment'] or metric in CURVES
+                                  else 'verdict' if metric in VERDICTS else 'scalar')
+    for key, known in (('backend', BACKENDS), ('view', VIEWS), ('fidelity', FIDELITIES), ('kind', KINDS),
+                       ('failure_class', FAILURE_CLASSES)):
         if out[key] not in (None, '') and out[key] not in known:
             raise ResultsError('%s must be one of %s' % (key, ', '.join(known)))
+    flags = str(out['flags'] or '').split()
+    if set(flags) - set(FLAGS):
+        raise ResultsError('flags are ' + ', '.join(FLAGS))
+    out['flags'] = ' '.join(flags) or None
     value = out['value']
     if isinstance(value, bool):
         out['value'] = float(value)
@@ -352,18 +421,32 @@ def row(**fields):
     return out
 
 
+def row_key(item):
+    """The key of a row: identity, source, state, params, condition, metric, qual and module."""
+    out = []
+    for column in KEY_COLUMNS:
+        value = item.get(column)
+        if column in OBJECTS:
+            value = object_text(value, column)
+        elif value is None:
+            value = ''
+        out.append(value)
+    return tuple(out)
+
+
 def rows_from(values, source, **common):
     """Rows of a mapping {field name of an existing output: value}: every field ``source`` knows becomes a row in the
-    canonical name and unit; the other fields are returned as the second value."""
+    canonical name and unit; the other fields are returned as the second value.  ``qual`` of ``common`` (the mode of
+    a 2f output) is merged with that of the field."""
     rows, rest = [], {}
+    shared = _object(common.pop('qual', None), 'qual')
     for name, value in values.items():
         found = canonical(name, source)
         if found is None or isinstance(value, bool) or not isinstance(value, (int, float)):
             rest[name] = value
             continue
-        metric, factor, qual, qual_value = found
-        extra = dict(qual_name=qual, qual_value=qual_value) if qual else {}
-        rows.append(row(metric=metric, value=float(value) * factor, **dict(common, **extra)))
+        metric, factor, qual = found
+        rows.append(row(metric=metric, value=float(value) * factor, qual=dict(shared, **(qual or {})), **common))
     return rows, rest
 
 
@@ -393,49 +476,63 @@ def _relative(value, base):
     return os.path.relpath(value, base) if os.path.isabs(value) else value
 
 
-def _registers(rows):
-    names = []
-    for item in rows:
-        for key, value in (item.get('state') or {}).items():
-            if not isinstance(value, (dict, list)) and key not in names:
-                names.append(key)
-    return sorted(names)
-
-
-def _header(registers):
-    cut = COLUMNS.index('state_label') + 1
-    return list(COLUMNS[:cut]) + [STATE_PREFIX + name for name in registers] + list(COLUMNS[cut:])
-
-
-def _lines(rows, registers, base):
+def _lines(rows, base):
     out = []
     for item in rows:
-        item = row(**{k: v for k, v in item.items() if k in COLUMNS})
-        flat = dict(item, run_dir=_relative(item['run_dir'], base), attachment=_relative(item['attachment'], base))
-        for name in registers:
-            flat[STATE_PREFIX + name] = (item['state'] or {}).get(name)
-        out.append([_cell(flat.get(column)) for column in _header(registers)])
+        item = row(**item)
+        cells = dict(item, run_dir=_relative(item['run_dir'], base), attachment=_relative(item['attachment'], base))
+        out.append([_cell(cells.get(column)) for column in COLUMNS])
     return out
 
 
-def _write(path, lines, registers, producer):
+def _fixtures(rows):
+    """Fixture type of every test of the rows: a capacitor bank alone is a component (its slot is the module of its
+    register), every other test simulates the whole DUT."""
+    out = {}
+    for item in rows:
+        test = item.get('test')
+        if not test:
+            continue
+        if str(test).startswith('BANK_AC'):
+            slot = 'bank' if test == 'BANK_AC' else module_name(str(test)[len('BANK_AC_'):])
+            out[test] = {'type': 'component', 'slots': [slot]}
+        else:
+            out[test] = {'type': 'dut'}
+    return out
+
+
+def _merge(old, new, what):
+    out = dict(old or {})
+    for key, value in (new or {}).items():
+        if out.get(key, value) != value:
+            raise ResultsError('%s %s: %r in the table, %r in the new rows' % (what, key, out[key], value))
+        out[key] = value
+    return out
+
+
+def _write(path, lines, producer, supply_roles, fixtures):
     path = Path(path)
+    unknown = sorted(set(supply_roles.values()) - set(SUPPLY_ROLES))
+    if unknown:
+        raise ResultsError('unknown supply role(s) ' + ', '.join(unknown))
     tmp = path.with_name(path.name + '.%d.tmp' % os.getpid())
     with open(tmp, 'w', newline='', encoding='utf-8') as stream:
         writer = csv.writer(stream)
-        writer.writerow(_header(registers))
+        writer.writerow(COLUMNS)
         writer.writerows(lines)
     os.replace(tmp, path)
     manifest = dict(schema=MANIFEST_SCHEMA, table=dict(schema=SCHEMA, file=path.name, rows=len(lines)),
-                    producer=producer or default_producer(), columns=_header(registers),
-                    draft_columns=list(COLUMNS[:-len(EXTENSION)]), extension_columns=list(EXTENSION),
-                    state_columns=[STATE_PREFIX + name for name in registers], vocabulary=dict(VOCABULARY),
+                    producer=producer or default_producer(), columns=list(COLUMNS), extension_columns=[],
+                    vocabulary=dict(VOCABULARY),
                     metrics={name: dict(unit=value[0], qualifier=value[1], meaning=value[2])
                              for name, value in sorted(METRICS.items())},
-                    modules=list(MODULES), module_aliases=dict(MODULE_ALIASES), units=UNITS,
-                    conventions=dict(fom='positive, larger is better', paths='run_dir and attachment are relative to '
-                                     'the directory of the table', qualifier='qual_name / qual_value, never part of the metric name',
-                                     state='JSON of register codes and per-code bias; one derived column per register'),
+                    complex_metrics=list(COMPLEX), modules=list(MODULES), module_aliases=dict(MODULE_ALIASES),
+                    supply_roles=dict(sorted(supply_roles.items())), supply_role_words=dict(SUPPLY_ROLES),
+                    power_roles=list(POWER_ROLES), fixtures=dict(sorted(fixtures.items())), units=UNITS,
+                    conventions=dict(fom='positive, larger is better; with power (fom_supply: with power_supply)',
+                                     paths='run_dir and attachment are relative to the directory of the table',
+                                     json='state, params, qual, supplies: JSON objects with sorted keys',
+                                     key=list(KEY_COLUMNS)),
                     updated=time.strftime('%Y-%m-%dT%H:%M:%S%z'))
     mpath = manifest_path(path)
     mtmp = mpath.with_name(mpath.name + '.%d.tmp' % os.getpid())
@@ -466,35 +563,36 @@ class _Locked:
         self.stream.close()
 
 
-def write(path, rows, *, producer=None):
-    """Write the table and its manifest (replacing an existing table). Returns the manifest."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    rows = list(rows)
-    registers = _registers(rows)
-    with _Locked(path):
-        return _write(path, _lines(rows, registers, path.parent), registers, producer)
+def write(path, rows, *, producer=None, supply_roles=None, fixtures=None):
+    """Write the table and its manifest (replacing an existing table). Returns the manifest.
 
-
-def append(path, rows, *, producer=None):
-    """Append rows (creating the table when it does not exist). A register the table has no derived column for adds
-    the column; the rows already there get an empty cell. Returns the manifest."""
+    supply_roles: {supply or source name: role of ``SUPPLY_ROLES``} (``run_tests`` returns it); fixtures: {test:
+    {'type': 'dut' | 'component', 'slots': [...]}}, by default derived from the tests of the rows."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = list(rows)
     with _Locked(path):
-        old_registers, old_lines = [], []
+        return _write(path, _lines(rows, path.parent), producer, dict(supply_roles or {}),
+                      dict(_fixtures(rows), **(fixtures or {})))
+
+
+def append(path, rows, *, producer=None, supply_roles=None, fixtures=None):
+    """Append rows (creating the table when it does not exist); the columns are fixed, so the rows already there stay
+    as they are.  A supply role or fixture type that contradicts the manifest is an error. Returns the manifest."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = list(rows)
+    with _Locked(path):
+        old_lines, old = [], {}
         if path.is_file():
             header, old_lines = _raw(path)
-            old_registers = [name[len(STATE_PREFIX):] for name in header if name.startswith(STATE_PREFIX)]
-            registers = sorted(set(old_registers) | set(_registers(rows)))
-            if registers != old_registers or header != _header(old_registers):
-                index = {name: k for k, name in enumerate(header)}
-                old_lines = [[line[index[column]] if column in index and index[column] < len(line) else ''
-                              for column in _header(registers)] for line in old_lines]
-        else:
-            registers = _registers(rows)
-        return _write(path, old_lines + _lines(rows, registers, path.parent), registers, producer)
+            if header != list(COLUMNS):
+                raise ResultsError('%s does not have the columns of this %s table' % (path, SCHEMA))
+            if manifest_path(path).is_file():
+                old = json.loads(manifest_path(path).read_text(encoding='utf-8'))
+        roles = _merge(old.get('supply_roles'), supply_roles, 'supply')
+        kinds = _merge(old.get('fixtures'), dict(_fixtures(rows), **(fixtures or {})), 'test')
+        return _write(path, old_lines + _lines(rows, path.parent), producer, roles, kinds)
 
 
 def _raw(path):
@@ -514,10 +612,9 @@ def _number(text):
 
 
 def read(path, *, check=True):
-    """Rows of a table as dictionaries: ``value`` and ``temp_c`` as numbers, ``state`` and ``supplies`` as
-    dictionaries, a numeric ``qual_value`` as a number, ``qualified`` as a boolean, empty cells as None.  The derived
-    ``state.<register>`` columns are not returned (they repeat ``state``).  ``check``: the manifest beside the table
-    must name this schema."""
+    """Rows of a table as dictionaries: ``value`` and ``temp_c`` as numbers, the JSON columns as dictionaries,
+    ``qualified`` as a boolean, other empty cells as None.  ``check``: the manifest beside the table must name this
+    schema."""
     path = Path(path)
     if check:
         mpath = manifest_path(path)
@@ -527,21 +624,16 @@ def read(path, *, check=True):
         if (manifest.get('table') or {}).get('schema') != SCHEMA:
             raise ResultsError('%s is not an %s manifest' % (mpath, SCHEMA))
     header, lines = _raw(path)
-    missing = [c for c in COLUMNS[:-len(EXTENSION)] if c not in header]
+    missing = [c for c in COLUMNS if c not in header]
     if missing:
         raise ResultsError('columns missing in %s: %s' % (path, ', '.join(missing)))
     rows = []
     for line in lines:
-        item = {column: (line[k] if k < len(line) and line[k] != '' else None) for k, column in enumerate(header)
-                if not column.startswith(STATE_PREFIX)}
-        for column in EXTENSION:
-            item.setdefault(column, None)
-        item['state'] = json.loads(item['state']) if item['state'] else {}
-        item['supplies'] = json.loads(item['supplies']) if item['supplies'] else {}
+        item = {column: (line[k] if k < len(line) and line[k] != '' else None) for k, column in enumerate(header)}
+        for column in OBJECTS:
+            item[column] = json.loads(item[column]) if item[column] else {}
         for key in ('value', 'temp_c'):
             item[key] = float(item[key]) if item[key] is not None else None
-        if item['qual_value'] is not None:
-            item['qual_value'] = _number(item['qual_value'])
         if item['sample'] is not None:
             item['sample'] = int(float(item['sample']))
         if item['qualified'] is not None:
@@ -549,6 +641,41 @@ def read(path, *, check=True):
         item['module'] = item['module'] or ''
         rows.append(item)
     return rows
+
+
+def flat(rows):
+    """The export view of rows: (columns, rows) where every JSON column is followed by one column per name,
+    ``state.<register>`` (``state.bias.<variable>``), ``params.<name>``, ``supplies.<name>``, ``qual.<name>``."""
+    def leaves(value, prefix):
+        for key, item in value.items():
+            if isinstance(item, dict):
+                yield from leaves(item, prefix + key + '.')
+            else:
+                yield prefix + key, item
+
+    out, names = [], {column: [] for column in OBJECTS}
+    for item in rows:
+        item = dict(item)
+        for column in OBJECTS:
+            for name, value in list(leaves(_object(item.get(column), column), column + '.')):
+                item[name] = value
+                if name not in names[column]:
+                    names[column].append(name)
+        out.append(item)
+    columns = []
+    for column in COLUMNS:
+        columns.append(column)
+        columns += sorted(names.get(column, []))
+    return columns, out
+
+
+def export_flat(path, rows):
+    """Write the export view (``flat``) of rows as a CSV file.  It is a view: it has no manifest and is not read back."""
+    columns, rows = flat(rows)
+    with open(path, 'w', newline='', encoding='utf-8') as stream:
+        writer = csv.writer(stream)
+        writer.writerow(columns)
+        writer.writerows([[_cell(item.get(column)) for column in columns] for item in rows])
 
 
 def resolve(path, relative):
@@ -565,24 +692,21 @@ def _same(a, b):
 
 
 def select(rows, **where):
-    """Rows whose columns equal the given values.  ``state`` (a dictionary or JSON text) compares as canonical JSON;
-    ``corner=''`` (or None) selects rows without a named corner; numbers compare numerically."""
+    """Rows whose columns equal the given values.  The JSON columns (dictionaries or JSON text) compare as canonical
+    JSON; ``corner=''`` (or None) selects rows without a named corner; numbers compare numerically."""
     unknown = sorted(k for k in where if k not in COLUMNS)
     if unknown:
         raise ResultsError('unknown column(s) ' + ', '.join(unknown))
     want = dict(where)
-    if 'state' in want:
-        want['state'] = state_text(want['state'])
-    if 'supplies' in want:
-        want['supplies'] = _json(want['supplies'] or {})
+    for key in OBJECTS:
+        if key in want:
+            want[key] = object_text(want[key], key)
     out = []
     for item in rows:
         for key, value in want.items():
             have = item.get(key)
-            if key == 'state':
-                have = state_text(have)
-            elif key == 'supplies':
-                have = _json(have or {})
+            if key in OBJECTS:
+                have = object_text(have, key)
             elif key == 'module':
                 have, value = have or '', module_name(value)
             if value in (None, '') and have in (None, ''):
@@ -596,15 +720,17 @@ def select(rows, **where):
 
 def metrics(rows, *, design_id, test, state, corner=None, fidelity='design', module='', status='measured', **where):
     """One group of metrics from a table: the rows of (design_id, test, state, corner, fidelity) and of ``module``
-    ('' = the rows of the whole circuit) as {metric: value}; a qualified metric has the key (metric, qual_value).
-    ``status=None`` also returns failed rows (value None).  Two rows for the same key are an error unless they hold the
-    same value."""
+    ('' = the rows of the whole circuit) as {metric: value}; a qualified metric has the key (metric, value of each
+    qualifier in the order of the qualifier names): ('pn', 1e6), ('z2', 'cm', 'mag').  ``status=None`` also returns
+    failed rows (value None).  Two rows for the same key with different values are an error: narrow the query
+    (params=, process=, ...)."""
     found = select(rows, design_id=design_id, test=test, state=state, corner=corner, fidelity=fidelity, module=module, **where)
     out = {}
     for item in found:
         if status is not None and item.get('status') != status:
             continue
-        key = item['metric'] if item.get('qual_name') in (None, '') else (item['metric'], item['qual_value'])
+        qual = _object(item.get('qual'), 'qual')
+        key = (item['metric'],) + tuple(qual[name] for name in sorted(qual)) if qual else item['metric']
         if key in out and not _same(out[key], item['value']):
             raise ResultsError('several rows for %s in the selected group; narrow the query' % (key,))
         out[key] = item['value']

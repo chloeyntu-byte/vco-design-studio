@@ -165,26 +165,26 @@ def rows_of(code, facts, point, *, fidelity='design', view='schematic', run_dir=
     fields the vocabulary does not know)."""
     condition = point['condition']
     ok = bool(code.get('available')) and failure is None
-    marks = list(flags) + (['warning'] if code.get('warning') else [])
+    marks = list(flags) + (['warned'] if code.get('warning') else [])
     common = dict(design_id=facts['design_id'], block=facts.get('block'), structure=facts.get('structure'), pdk=facts.get('pdk'),
                   test=TEST, backend='tsl', view=view, fidelity=fidelity, state=point['state'], state_label=point['label'],
                   process=condition['process'], temp_c=condition['temp_c'], supplies=condition['supplies'],
                   corner=condition['corner'] or None, sample=condition.get('sample'), run_dir=str(run_dir) if run_dir else None,
                   tool=(tool or {}).get('tool'), tool_version=(tool or {}).get('version'), time=stamp,
-                  flags=' '.join(marks) or None, qualified=ok)
+                  flags=' '.join(marks) or None, qualified=ok,
+                  # the frequency of a scan evaluated at a given frequency is a setting of the run, not of the DUT
+                  params=dict(point['params'], **({'f_eval_hz': float(point['f_hz'])} if point.get('f_hz') is not None else {})))
     if not ok:
         return [R.row(metric='f_res', value=None, status='failed', failure_class=failure or 'no_resonance', **common)], []
     rows, unknown = [], []
-    # a scan evaluated at a given frequency is another quantity than the one at the resonance: its rows carry the
-    # frequency as their qualifier (the device operating points do not depend on it and are left to the other scan)
+    # a scan evaluated at a given frequency is told apart by params.f_eval_hz (the device operating points do not
+    # depend on it and are left to the other scan)
     at = point.get('f_hz')
-    if at is not None:
-        common = dict(common, qual_name='freq_hz', qual_value=float(at))
     for name in SCALARS:
         value = code.get(name)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or (at is not None and name == 'f_eval_Hz'):
             continue
-        metric, factor, _qn, _qv = R.canonical(name, 'tankscan')
+        metric, factor, _qual = R.canonical(name, 'tankscan')
         rows.append(R.row(metric=metric, value=value * factor, **common))
     for name, record in sorted((code.get('modules') or {}).items()):
         module = R.module_name(name)
@@ -192,7 +192,7 @@ def rows_of(code, facts, point, *, fidelity='design', view='schematic', run_dir=
             value = record.get(key)
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 continue
-            metric, factor, _qn, _qv = R.canonical(key, 'tankscan_module')
+            metric, factor, _qual = R.canonical(key, 'tankscan_module')
             rows.append(R.row(metric=metric, value=value * factor, module=module, **common))
         if record.get('role') == 'gm':
             for key, metric in (('G_neg_S', 'g_neg'), ('gm_S', 'gm')):
@@ -203,8 +203,8 @@ def rows_of(code, facts, point, *, fidelity='design', view='schematic', run_dir=
             value = record.get(key)
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 continue
-            metric, factor, _qn, _qv = R.canonical(key, 'tankscan_device')
-            rows.append(R.row(metric=metric, value=value * factor, module='core', qual_name='device', qual_value=path, **common))
+            metric, factor, _qual = R.canonical(key, 'tankscan_device')
+            rows.append(R.row(metric=metric, value=value * factor, module='gm', qual={'device': path}, **common))
     known = set(SCALARS) | {'index', 'bracket_rel', 'gm_f0_S', 'f_ref_Hz', 'G_other_S'}
     unknown = sorted(k for k, v in code.items() if k not in known and isinstance(v, (int, float)) and not isinstance(v, bool))
     return rows, unknown
@@ -434,5 +434,5 @@ def scan(design_dir, codes, *, conditions=None, f_eval=None, out_dir, lock=None,
                           'receipt_path': str(folder / 'receipt.json'), 'receipt_sha256': digest, 'status': receipt['status'],
                           'failure_class': receipt['failure_class'], 'cached': key in cached, 'retried': bool(receipt.get('retried')),
                           'unmapped_fields': unknown, 'record': record})
-    return {'rows': rows, 'codes': out_codes, 'tool': identity, 'hints': str(hints_path) if hints_path else None,
+    return {'rows': rows, 'codes': out_codes, 'tool': identity, 'fixtures': R._fixtures(rows), 'hints': str(hints_path) if hints_path else None,
             'run_dir': str(run_dir) if run_dir else None}

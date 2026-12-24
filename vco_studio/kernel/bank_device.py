@@ -65,7 +65,12 @@ def resolve(project, binding):
             raise ValueError('switch_device=rf_lvt_constructed requires a historical RF-LVT binding')
         return binding
     if device == MODEL and not supports_logic_lvt(binding):
-        raise ValueError('switch_device=%s requires a binding that declares bank_switch_role' % MODEL)
+        lacks = ' and '.join(k for k in ('bank_switch_role', 'fabrication') if not binding.get(k))
+        raise ValueError(
+            'switch_device=%s needs a PDK binding with %s; the binding of this project has none, it may be an older copy '
+            'stored in the project. Load the PDK again: in the window, Device binding > Registered PDK > Load, then save '
+            'the project; in the project JSON, set "binding" to the registered PDK id (launch pdk list). With '
+            'switch_device=%s the bank switch is the regular NMOS, which changes the circuit' % (MODEL, lacks, RF))
     out = copy.deepcopy(binding)
     legacy = out.pop('bank_switch', None) or {}
     legacy_name = Path(legacy.get('include', '')).name

@@ -10,6 +10,7 @@ import uuid
 
 from ..kernel import site, worklib
 from ..kernel.common import evaluate_expression, optional, read_json, write_json
+from ..kernel.design_facts import RAILS
 from ..kernel.runner import site_lock, site_locked
 from ..kernel.schematic_bus import interface_ports, member_name
 
@@ -155,7 +156,7 @@ def build_request(generated, output, classified, work, *, runtime=None, lock=Non
             variables[name] = _voltage(parameters, key)
             entry = dict(name=name + '_SRC', positive=name, negative='0', value=name)
             if role == 'supply':
-                supplies.append(dict(entry, domain='bank' if name == 'VDDB' else name.lower()))
+                supplies.append(dict(entry, domain='bank' if RAILS.get(name) == 'array_logic' else name.lower()))
             else:
                 controls.append(dict(entry, kind='voltage'))
     supplies.sort(key=lambda source: source['positive'] != 'VDD')

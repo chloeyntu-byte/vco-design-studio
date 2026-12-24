@@ -88,6 +88,7 @@ that interface.
 | `power_knob` | the parameter that sets the current, and the sign of its effect |
 | `tail_r` | attach point of the switched tail-resistor array, `refused` with the reason, or null |
 | `bias` | `form` (`current_source`, `gate_voltage`, `self_biased`), the bias `net` and the modules it drives; derived from the graph |
+| `supplies` | role of each source that drives the design: `VDD` `core`, `VDDB` `array_logic` (separate supply of the array drivers), `VDC` `bias`, `REG_<register>` `register_bit`. The testbench request names the same sources |
 
 The rows of `modules` also carry `dc_ports` (ports through which the operating current flows; the balanced legs of a
 pair count only when they carry it), `use` (the connection-point use in `<net>__<use>`; the bits of an array have their

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Measure layer: the result table is `ic.results.v1` second draft (JSON columns `state`, `params`, `qual` with a fixed
+  header and an export view, `kind` and `flags` columns, vco-shared role words, supply roles and fixture types in the
+  manifest). `power` follows the design rule and `fom` uses it (needs VCO TB Generator 1.5.2 for the control-source and
+  register outputs); what the TB Generator reports as FoM is `fom_supply`. A table of the first draft is not read.
 - Circuit facts have their own section: `electrical` in each topology file (`output_dc`, `ic_rule`, `cm_modes`,
   `winding_scales`, `power_knob`, `tail_r`), read through `catalog.electrical()`; `design_recipe` keeps what the design flow
   decides. A pack with these fields in `design_recipe` still reads the same. The bundled packs need DS 1.3.8 or later.
@@ -10,6 +14,7 @@
   with their implementation, options, registers and nets), and a complete `modules` table: arrays, current sources, fixed
   capacitors and DECAP have rows, and rows carry the magnet role, the register, the connection-point use and the ports
   through which the operating current flows ([field list](docs/INTERFACE_V1.md#electrical-facts-and-slots)).
+- `packaged.json` `electrical.supplies` gives the role of every supply, bias source and register bit source.
 - The testbench request takes its `structure` section from these facts. `two_f.scheme` is gone: `cm_modes` lists the
   common-mode modes a network is tuned in and `two_f.sweep_register` the register swept with them. This needs VCO TB
   Generator 1.5.1; an older one is refused where it would leave out the 2f tests.
@@ -22,6 +27,7 @@
   `launch native workspace` on its receipt work from any folder, also for receipts written before.
 - The modules of `vco_studio` are in folders by layer (`kernel`, `measure`, `studio`, `autodesign`, `delivery`). The old
   import paths and `python -m vco_studio.<module>` still work: a forwarding file at each old place is the same module.
+- A project with an older stored binding that lacks the low-Vt bank switch says how to load the PDK again.
 - A Virtuoso job of the Studio (CDF check, discovery, schematic export) times out when it stops writing output, not after a
   fixed total time: a long CDF check on a busy host is no longer ended while it is still working.
 - Design Studio works without its automatic design and delivery parts: `describe` then lists only what can run, and a

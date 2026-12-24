@@ -31,6 +31,9 @@ def request():
             'variables': {'VDD': 1.0, 'VDC': 0.54, 'VDDB': 1.0, 'MAIN_CODE': 10, 'AUX_CODE': 8}, 'temperature_c': 27.0,
             'models': [{'path': '/fixture/devices.inc', 'section': 'tt'}],
             'analysis': {'frequency_hz': 9e9, 'harmonics': 15, 'offsets_hz': [10000.0]},
+            'supplies': [{'name': 'VDD_SRC', 'positive': 'VDD', 'negative': '0', 'value': 'VDD', 'domain': 'vdd'},
+                         {'name': 'VDDB_SRC', 'positive': 'VDDB', 'negative': '0', 'value': 'VDDB', 'domain': 'bank'}],
+            'controls': [{'name': 'VDC_SRC', 'positive': 'VDC', 'negative': '0', 'value': 'VDC', 'kind': 'voltage'}],
             'registers': [{'name': 'REG_main', 'width': 4, 'code_variable': 'MAIN_CODE'},
                           {'name': 'REG_aux', 'width': 4, 'code_variable': 'AUX_CODE'}]}
 
@@ -43,6 +46,7 @@ def to_spec(request, completeness='suite'):
                          {'index': 2, 'excitation': 'active', 'mode': 'cm'}]},
              {'name': 'BANK_AC', 'fixture': 'bank'}, {'name': 'BANK_AC_AUX', 'fixture': 'bank'}]
     return {'schema': 'vco-tbgen.spec.v1', 'completeness': completeness, 'request': request, 'registers': request['registers'],
+            'supplies': request['supplies'], 'controls': request['controls'],
             'variables': dict(request['variables']),
             'suite': {'tests': tests, 'excluded': [{'test': 'BIAS_DC', 'reason': 'the core is self-biased (no bias mirror)'}],
                       'structure': {'cm_modes': [{'name': 'cm'}]}}}
@@ -54,7 +58,8 @@ def output(value):
 
 def osc_point(variables, f0=9.2e9, corner='nominal', point_id=0, state='completed', issues=()):
     outputs = {'VCO_HB_F0_Hz': output(f0), 'VCO_HB_DIFF_PEAK_V': output(0.95), 'VCO_HB_VDD_SRC_PDC_W': output(2.5e-3),
-               'VCO_HB_VDD_SRC_IDC_A': output(2.5e-3), 'VCO_HB_PDC_TOTAL_W': output(2.6e-3),
+               'VCO_HB_VDD_SRC_IDC_A': output(2.5e-3), 'VCO_HB_VDDB_SRC_PDC_W': output(1e-4), 'VCO_HB_PDC_TOTAL_W': output(2.6e-3),
+               'VCO_HB_VDC_SRC_PDC_W': output(3e-8), 'VCO_HB_REG_main_PDC_W': output(1e-6), 'VCO_HB_REG_aux_PDC_W': output(8e-6),
                'VCO_HBNOISE_PN_1000000Hz_dBc_Hz': output(-115.0), 'VCO_HBNOISE_FOM_1000000Hz_dB': output(190.5),
                'VCO_HB_Z2_MAG_OHM': output(47.0), 'VCO_CODE_MAIN_CODE': output(variables.get('MAIN_CODE')),
                'VCO_FUTURE_OUTPUT': output(1.0)}

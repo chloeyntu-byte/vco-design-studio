@@ -8,6 +8,7 @@ from unittest.mock import patch
 from synthetic_topology import use_two_banks
 from vco_studio import catalog, generator, schematic_bus, tb_launch
 from vco_studio.common import read_json
+from vco_studio.measure.tb import supply_roles
 from vco_studio.schematic_bus import BIT, BUS, interface_ports
 
 
@@ -62,6 +63,8 @@ class HandoffTests(unittest.TestCase):
                 work = dict(library='Work', library_path=str(root/'Work'), cds_lib=str(root/'cds.lib'))
                 result = tb_launch.build_request(generated, root, ports, work, hierarchy=hierarchy)
                 self.assertEqual(result['netlist'], dict(generated_dir=str(generated.resolve()), file='circuit.scs', subckt=graph['name']))
+                # the request names the sources of the design as packaged.json does, with the same roles
+                self.assertEqual(supply_roles(result), read_json(generated/'packaged.json')['electrical']['supplies'])
                 return result, graph
 
         # current-source bias with a per-code 2f bank: replica of the bias device, the swept register, the mode
@@ -132,6 +135,11 @@ class HandoffTests(unittest.TestCase):
                          {'family': 'class_b', 'variant': 'nmos', 'hierarchy': 'flat', 'bias': {'scheme': 'self_biased'},
                           'two_f': {'sweep_register': None}, 'cm_modes': [], 'tail_r': False})
         self.assertEqual([row['register'] for row in structure['banks']], ['main'])
+        # a separate array supply and a tail-resistor array are sources of their own
+        result, _ = request('class_b', 'nmos', tail_r={'r_lsb_ohm': 12}, vdd_bank=1.2)
+        self.assertEqual(supply_roles(result), {'VDD': 'core', 'VDDB': 'array_logic', 'REG_main': 'register_bit', 'REG_tail': 'register_bit'})
+        for family, variant in (('murphy', 'cmos'), ('guo', 'wideband'), ('lim', 'inverse_f'), ('class_b', 'cmos')):
+            request(family, variant)
 
     def test_bias_replica_carries_the_tail_resistor_array(self):
         """A vdc-biased core on a tail-resistor array (Guo): the replica of pvtdesign.Mirror with the array."""

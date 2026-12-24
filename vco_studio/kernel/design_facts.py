@@ -12,6 +12,7 @@ import re
 MOS = ('nmos', 'pmos')
 SLOT_VERSION = 1
 TAIL_BANK = 'tail_resistor_bank'
+RAILS = {'VDD': 'core', 'VDDB': 'array_logic', 'VDC': 'bias'}      # role of a driven pin; register bits have their own
 R_MOS, R_WIRE, R_LEAK = 1e3, 1e-3, 1e12       # dc_ports: one value per channel / winding, so a balanced pair cancels
 DC_SHARE = 1e-3                               # ... a port with more than this share of the supply current carries DC
 
@@ -36,11 +37,21 @@ def bias_form(packaged):
     return {'form': 'self_biased', 'net': None, 'devices': []}
 
 
+def supplies(packaged):
+    """{source of the design: role}: the supply and bias pins it has, and ``REG_<register>`` for the bit sources of each
+    register (the instance names of the testbench request). Roles: core, array_logic, bias, register_bit."""
+    ports = {p['name'] for p in packaged['ports']}
+    out = {pin: role for pin, role in RAILS.items() if pin in ports}
+    out.update(('REG_' + r['name'], 'register_bit') for r in packaged.get('registers') or [])
+    return out
+
+
 def electrical(project, graph, packaged):
     """The ``electrical`` section of the document, nets in the design's naming."""
     from . import catalog, naming
     out = catalog.electrical(project['family'], project['variant'], naming.version(graph))
     out['bias'] = bias_form(packaged)
+    out['supplies'] = supplies(packaged)
     return out
 
 

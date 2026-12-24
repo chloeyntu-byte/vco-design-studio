@@ -15,6 +15,12 @@ A result is reused when the same point of the same design is requested again at 
 design identity + test + normalized point + fidelity + the TB Generator version + the fixture the request describes
 (measure.points.cache_key, request_identity), the result lives in ``<out_dir>/<TEST>/<key>/``.  A point whose solver crashed (segmentation fault, internal error) is
 run once more in a fresh directory and its rows are marked ``retried``.
+
+Power: every source of the request has its role (``supply_roles``: core | array_logic | bias | register_bit).  The
+rows hold ``supply_power`` per source, ``power_supply`` (all supplies, as the TB Generator sums them), ``power`` (the
+sources of the design rule, ``results.POWER_ROLES``), ``fom`` with ``power`` and ``fom_supply`` as the TB Generator
+reports it.  ``power`` and ``fom`` need the outputs of the control sources and registers (TB Generator 1.5.2); when
+one is missing they are left out and the point record says ``power_missing``.
 """
 import concurrent.futures
 import copy
@@ -34,10 +40,10 @@ from . import results as R
 from . import tools
 
 RECEIPT = 'vco.measure.receipt.v1'
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 LEVEL = 'suite'
 OFFSETS = (1e4, 1e5, 1e6, 1e7)
-PRIMARY = {'OSC_HB': 'f0', 'OSC_PN': 'f0', 'OSC_START': 'start_osc', 'CM2F_AC': 'z2f_passive_mag', 'BIAS_DC': 'bias_iref'}
+PRIMARY = {'OSC_HB': 'f0', 'OSC_PN': 'f0', 'OSC_START': 'start_osc', 'CM2F_AC': 'z2f_passive', 'BIAS_DC': 'bias_iref'}
 BANK_TEST = 'BANK_AC'
 # outputs that repeat a variable of the point or another output (the bank admittance is its C and G rows)
 ECHOES = ('VCO_CM2F_EXC', 'VCO_BANK_F_Hz', 'VCO_BANK_Y_S')
@@ -140,6 +146,25 @@ def point_request(base, point, facts, *, pvt=None, offsets_hz=OFFSETS, analysis=
     return request, overrides
 
 
+def source_keys(spec):
+    """{source instance: (name in the table, role)} of a request or spec: a supply or control source without its
+    ``_SRC`` suffix (the supply name of the design: VDD, VDDB, VDC), a register under its instance name.  A supply of
+    the domain ``bank`` is the separate array driver supply."""
+    out = {}
+    for row in spec.get('supplies') or []:
+        out[row['name']] = (re.sub(r'_SRC$', '', row['name']), 'array_logic' if row.get('domain') == 'bank' else 'core')
+    for row in spec.get('controls') or []:
+        out[row['name']] = (re.sub(r'_SRC$', '', row['name']), 'bias')
+    for row in spec.get('registers') or []:
+        out[row['name']] = (row['name'], 'register_bit')
+    return out
+
+
+def supply_roles(spec):
+    """{supply or source name: role} of a request or spec (the ``supply_roles`` of the table manifest)."""
+    return {key: role for key, role in source_keys(spec).values()}
+
+
 def test_meta(spec, test):
     """What the row conversion needs to know about a test of a suite spec (kept in the receipt)."""
     suite = spec['suite']
@@ -149,6 +174,8 @@ def test_meta(spec, test):
         raise MeasureError('test %s is not part of the testbench of this design: %s' % (test, reason))
     modes = (suite.get('structure') or {}).get('cm_modes') or []
     meta = {'test': test, 'design_mode': modes[0]['name'] if modes else None,
+            'sources': {name: key for name, (key, _role) in source_keys(spec).items()},
+            'supply_roles': supply_roles(spec),
             'registers': {r['code_variable']: r['name'].replace('REG_', '', 1) for r in spec.get('registers', [])}}
     if 'points' in row:
         meta['excitations'] = [{'index': p['index'], 'excitation': p['excitation'], 'mode': p['mode']} for p in row['points']]
@@ -196,6 +223,48 @@ def _attach(folder, name, index, data):
     return str(path)
 
 
+def _settings(item, meta, point):
+    """``params`` of the rows of one result point: the parameter overrides of the point and the settings of the run
+    that are not DUT state (the 2f reference frequency, the frequency of the bank test)."""
+    out = dict(point['params'])
+    variables = (item or {}).get('variables') or {}
+    for kind, variable, name in (('excitations', 'VCO_F0_REF', 'f_ref_hz'), ('bank_register', 'VCO_BANK_F', 'freq_hz')):
+        if kind in meta:
+            value = variables.get(variable, point['f_hz'])
+            if value is not None:
+                out[name] = float(value)
+    return out
+
+
+def _primary_qual(metric):
+    return {'qual': {'part': 'mag'}} if metric in R.COMPLEX else {}
+
+
+def _source_output(name, meta):
+    """(metric, supply name) of the DC current or power output of a source of the request, else None."""
+    for source, key in (meta.get('sources') or {}).items():
+        for suffix, metric in (('_IDC_A', 'supply_current'), ('_PDC_W', 'supply_power')):
+            if name == 'VCO_HB_' + source + suffix:
+                return metric, key
+    return None
+
+
+def _power_rows(rows, meta, base):
+    """``power`` of the design rule and ``fom`` with it, from the rows of one completed point."""
+    have = {r['qual']['supply']: r['value'] for r in rows if r['metric'] == 'supply_power'}
+    power = R.design_power(have, meta.get('supply_roles'))
+    if power is None:
+        return []
+    out = [R.row(metric='power', value=power, **base)]
+    f0 = next((r['value'] for r in rows if r['metric'] == 'f0'), None)
+    for r in rows:
+        if r['metric'] == 'pn':
+            fom = R.figure_of_merit(f0, r['qual']['offset_hz'], r['value'], power)
+            if fom is not None:
+                out.append(R.row(metric='fom', value=fom, qual=r['qual'], **base))
+    return out
+
+
 def rows_of(result, facts, point, meta, *, fidelity, backend='spectre', view='schematic', run_dir=None, tool=None,
             flags=(), failure=None, stamp=None, attach=True):
     """Rows of one run result of the TB Generator (``vco-tbgen.run.v1``) for one normalized point.
@@ -223,7 +292,8 @@ def rows_of(result, facts, point, meta, *, fidelity, backend='spectre', view='sc
         failed = (item.get('completion') or {}).get('state') != 'completed'
         fclass = (failure or classify_failure(item)) if failed else None
         label = point['label'] if not swept else P.state_label(state, facts['registers'])
-        base = dict(common, state=state, state_label=label, qualified=not failed, failure_class=fclass)
+        base = dict(common, state=state, state_label=label, qualified=not failed, failure_class=fclass,
+                    params=_settings(item, meta, point))
         produced = len(rows)
         qual = {}
         prefix = None
@@ -234,41 +304,43 @@ def rows_of(result, facts, point, meta, *, fidelity, backend='spectre', view='sc
                 unmapped.append('CM2F_EXC=%r' % (index,))
                 continue
             prefix = exc['excitation']
-            qual = {} if prefix == 'dm' else dict(qual_name='mode', qual_value=exc['mode'])
+            qual = {} if prefix == 'dm' else {'mode': exc['mode']}
         for name in sorted(item.get('outputs') or {}):
             value = _value(item, name)
             if name.startswith('VCO_CODE_') or name in ECHOES:
                 continue
             if prefix is not None:
-                metric = {'VCO_CM2F_Z2F_MAG_OHM': 'z2f_%s_mag', 'VCO_CM2F_Z2F_PHASE_DEG': 'z2f_%s_phase',
-                          'VCO_CM2F_FRES_Hz': 'fres_%s', 'VCO_CM2F_ZRES_OHM': 'zres_%s', 'VCO_CM2F_Z_OHM': 'zcurve_%s'}.get(name)
-                if metric is None:
+                found = {'VCO_CM2F_Z2F_MAG_OHM': ('z2f_%s', 'mag'), 'VCO_CM2F_Z2F_PHASE_DEG': ('z2f_%s', 'phase'),
+                         'VCO_CM2F_FRES_Hz': ('fres_%s', None), 'VCO_CM2F_ZRES_OHM': ('zres_%s', None),
+                         'VCO_CM2F_Z_OHM': ('zcurve_%s', None)}.get(name)
+                if found is None:
                     unmapped.append(name)
                     continue
-                metric = metric % prefix
-                if prefix == 'dm':
-                    metric = {'z2f_dm_mag': 'dm_z2f_mag', 'z2f_dm_phase': 'dm_z2f_phase', 'fres_dm': 'dm_fres', 'zres_dm': 'dm_zres'}.get(metric, metric)
-                found = (metric, 1.0) + ((qual['qual_name'], qual['qual_value']) if qual else (None, None))
+                metric, part = found[0] % prefix, found[1]
+                metric = {'z2f_dm': 'dm_z2f', 'fres_dm': 'dm_fres', 'zres_dm': 'dm_zres'}.get(metric, metric)
+                factor, extra = 1.0, dict(qual, **({'part': part} if part else {}))
+            elif _source_output(name, meta):
+                metric, supply = _source_output(name, meta)
+                factor, extra = 1.0, {'supply': supply}
             else:
                 found = R.canonical(name, 'tbgen')
-            if found is None:
-                unmapped.append(name)
-                continue
-            metric, factor, qname, qvalue = found
-            extra = dict(qual_name=qname, qual_value=qvalue) if qname else {}
-            if metric in ('z2_mag', 'z2_phase') and meta.get('design_mode'):
-                extra = dict(qual_name='mode', qual_value=meta['design_mode'])
+                if found is None:
+                    unmapped.append(name)
+                    continue
+                metric, factor, extra = found[0], found[1], dict(found[2] or {})
+                if metric == 'z2' and meta.get('design_mode'):
+                    extra['mode'] = meta['design_mode']
+            extra = {'qual': extra} if extra else {}
             samples = _samples(item, name)
             if samples is not None:
                 if 'bank_register' in meta and metric in ('bank_c', 'bank_g', 'bank_q'):
-                    f = (item.get('variables') or {}).get('VCO_BANK_F')
                     register = meta['bank_register']
                     for sample in samples:
                         code = int(round(sample[0]))
                         st = {register: code}
                         rows.append(R.row(metric=metric, value=sample[1], **dict(
                             base, state=st, state_label=P.state_label({'main': code}, {'main': facts['registers'][register]})
-                            if register in facts['registers'] else None, module=register, qual_name='freq_hz', qual_value=f)))
+                            if register in facts['registers'] else None, module=register)))
                     continue
                 if metric not in ('bias_iv', 'zcurve_passive', 'zcurve_active', 'zcurve_dm'):
                     continue                 # a curve the scalar outputs already summarize (the bank admittance)
@@ -281,8 +353,7 @@ def rows_of(result, facts, point, meta, *, fidelity, backend='spectre', view='sc
             if value is None:
                 continue
             if 'bank_register' in meta:
-                f = (item.get('variables') or {}).get('VCO_BANK_F')
-                extra = dict(qual_name='freq_hz', qual_value=f, module=meta['bank_register'])
+                extra = dict(extra, module=meta['bank_register'])
                 base_bank = dict(base, state={}, state_label='all')
                 rows.append(R.row(metric=metric, value=value * factor, **dict(base_bank, **extra)))
                 continue
@@ -294,18 +365,22 @@ def rows_of(result, facts, point, meta, *, fidelity, backend='spectre', view='sc
             attachment = None
             if attach and run_dir:
                 attachment = _attach(run_dir, name, item.get('point_id', 0), table)
-            rows.append(R.row(metric='noise_contrib', value=None, attachment=attachment, qual_name='offset_hz',
-                              qual_value=float(match.group(1)) * 1e6, **base))
+            rows.append(R.row(metric='noise_contrib', value=None, attachment=attachment,
+                              qual={'offset_hz': float(match.group(1)) * 1e6}, **base))
+        if not failed:
+            rows += _power_rows(rows[produced:], meta, base)
         if failed:
             primary = 'bank_c' if 'bank_register' in meta else PRIMARY.get(test, 'f0')
             have = {r['metric'] for r in rows[produced:] if r['value'] is not None}
             if primary not in have:
-                rows.append(R.row(metric=primary, value=None, status='failed', **dict(base, **(
-                    dict(module=meta['bank_register']) if 'bank_register' in meta else {}))))
+                rows.append(R.row(metric=primary, value=None, status='failed', **dict(base, **dict(
+                    _primary_qual(primary), **({'module': meta['bank_register']} if 'bank_register' in meta else {})))))
     if not run_points:
         primary = 'bank_c' if 'bank_register' in meta else PRIMARY.get(test, 'f0')
         rows.append(R.row(metric=primary, value=None, status='failed', failure_class=failure or 'solver_error', qualified=False,
-                          state=point['state'] if not swept else {}, state_label=point['label'], **common))
+                          **_primary_qual(primary),
+                          state=point['state'] if not swept else {}, state_label=point['label'],
+                          params=_settings(None, meta, point), **common))
     return rows, sorted(set(unmapped))
 
 
@@ -483,7 +558,8 @@ def _run_point(job, ctx):
             write_json(folder / 'receipt.json', receipt)
         else:
             result = read_json(folder / receipt['run'])
-        flags = (['retried'] if receipt.get('retried') else []) + (['cached'] if cached else [])
+        flags = (['retried'] if receipt.get('retried') else []) + (['cached'] if cached else []) \
+            + (['warned'] if receipt.get('warnings') else [])
         # a failure of the run as a whole (crash, no solver, timeout) is the class of every failed row of the point
         failure = receipt['failure_class'] if receipt['failure_class'] in NOT_CACHED else None
         rows, unmapped = rows_of(result, facts, point, receipt['meta'], fidelity=fidelity, backend=ctx['backend'], view=ctx['view'],
@@ -492,7 +568,11 @@ def _run_point(job, ctx):
         digest = _sha256(folder / 'receipt.json')
         for row in rows:
             row['receipt_sha256'] = digest
-    return {'key': key, 'point': point, 'run_dir': str(folder), 'receipt': receipt, 'receipt_path': str(folder / 'receipt.json'),
+    meta = receipt['meta']
+    missing = bool(meta.get('supply_roles')) and any(r['metric'] == 'f0' and r['value'] is not None for r in rows) \
+        and not any(r['metric'] == 'power' for r in rows) and test in ('OSC_HB', 'OSC_PN')
+    return {'supply_roles': meta.get('supply_roles') or {}, 'power_missing': missing,
+            'key': key, 'point': point, 'run_dir': str(folder), 'receipt': receipt, 'receipt_path': str(folder / 'receipt.json'),
             'receipt_sha256': digest, 'status': receipt['status'], 'failure_class': receipt['failure_class'], 'cached': cached,
             'retried': bool(receipt.get('retried')), 'unmapped_outputs': unmapped, 'rows': rows}
 
@@ -520,8 +600,10 @@ def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design',
     cache: reuse existing results of ``out_dir``; keep_raw: keep the raw solver data of the runs.
     runner: replaces ``vco_tbgen.spectre.run`` (tests).
 
-    Returns {'rows': [...], 'points': [...], 'tool': {...}}; ``points`` is in the order of the request, each with
-    key, point (normalized), run_dir, receipt, receipt_path, status, failure_class, cached, retried."""
+    Returns {'rows': [...], 'points': [...], 'tool': {...}, 'supply_roles': {...}, 'fixtures': {...}}; ``points`` is
+    in the order of the request, each with key, point (normalized), run_dir, receipt, receipt_path, status,
+    failure_class, cached, retried, power_missing.  ``supply_roles`` and ``fixtures`` go to ``results.write`` /
+    ``append`` with the rows."""
     if backend != 'spectre':
         raise NotImplementedError('measure.run_tests drives the command-line Spectre back end; run the Maestro back end '
                                   'of a materialized testbench with the TB Generator (run --backend maestro)')
@@ -572,4 +654,7 @@ def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design',
         seen.add(key)
         rows += own
         records.append(record)
-    return {'rows': rows, 'points': records, 'tool': identity}
+    roles = {}
+    for record in records:
+        roles.update(record['supply_roles'])
+    return {'rows': rows, 'points': records, 'tool': identity, 'supply_roles': roles, 'fixtures': R._fixtures(rows)}

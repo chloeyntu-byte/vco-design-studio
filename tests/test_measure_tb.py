@@ -74,8 +74,12 @@ class Request(unittest.TestCase):
 
     def test_meta_of_a_test(self):
         spec = F.to_spec(F.request())
-        self.assertEqual(tb.test_meta(spec, 'OSC_PN'), {'test': 'OSC_PN', 'design_mode': 'cm',
-                                                        'registers': {'MAIN_CODE': 'main', 'AUX_CODE': 'aux'}})
+        meta = tb.test_meta(spec, 'OSC_PN')
+        self.assertEqual(meta, {'test': 'OSC_PN', 'design_mode': 'cm', 'registers': {'MAIN_CODE': 'main', 'AUX_CODE': 'aux'},
+                                'sources': {'VDD_SRC': 'VDD', 'VDDB_SRC': 'VDDB', 'VDC_SRC': 'VDC', 'REG_main': 'REG_main',
+                                            'REG_aux': 'REG_aux'},
+                                'supply_roles': {'VDD': 'core', 'VDDB': 'array_logic', 'VDC': 'bias', 'REG_main': 'register_bit',
+                                                 'REG_aux': 'register_bit'}})
         self.assertEqual(tb.test_meta(spec, 'CM2F_AC')['sweep_register'], 'aux')
         self.assertEqual(tb.test_meta(spec, 'BANK_AC')['bank_register'], 'main')
         self.assertEqual(tb.test_meta(spec, 'BANK_AC_AUX')['bank_register'], 'aux')
@@ -93,20 +97,28 @@ class Rows(unittest.TestCase):
         result = {'points': [F.osc_point({'MAIN_CODE': 10, 'AUX_CODE': 8})]}
         rows, unmapped = tb.rows_of(result, self.facts, self.point, self.meta, fidelity='design', tool=IDENTITY, attach=False)
         self.assertEqual(unmapped, ['VCO_FUTURE_OUTPUT'])
-        by = {(r['metric'], r['qual_value']): r for r in rows}
-        self.assertEqual(by[('f0', None)]['value'], 9.2e9)
+        by = {(r['metric'],) + tuple(r['qual'][k] for k in sorted(r['qual'])): r for r in rows}
+        self.assertEqual(by[('f0',)]['value'], 9.2e9)
         self.assertEqual(by[('pn', 1e6)]['value'], -115.0)
-        self.assertEqual(by[('fom', 1e6)]['value'], 190.5)
+        self.assertEqual(by[('fom_supply', 1e6)]['value'], 190.5)
+        power = 2.5e-3 + 3e-8 + 1e-6 + 8e-6                        # without the array logic supply
+        self.assertEqual(by[('power',)]['value'], power)
+        self.assertEqual(by[('fom', 1e6)]['value'], R.figure_of_merit(9.2e9, 1e6, -115.0, power))
         self.assertEqual(by[('supply_power', 'VDD')]['value'], 2.5e-3)
-        self.assertEqual(by[('power_supply', None)]['unit'], 'W')
-        self.assertEqual(by[('z2_mag', 'cm')]['qual_name'], 'mode')
+        self.assertEqual(by[('power_supply',)]['unit'], 'W')
+        self.assertEqual(by[('z2', 'cm', 'mag')]['value'], 47.0)
         self.assertIn(('noise_contrib', 1e6), by)
-        row = by[('f0', None)]
+        row = by[('f0',)]
         self.assertEqual((row['design_id'], row['test'], row['backend'], row['fidelity'], row['corner'], row['state_label']),
                          ('a' * 64, 'OSC_PN', 'spectre', 'design', 'NOM', None))
         self.assertEqual(row['state'], {'main': 10, 'aux': 8, 'bias': {'VDC': 0.54}})
         self.assertEqual((row['status'], row['qualified'], row['tool'], row['tool_version']), ('measured', True, 'vco-tb-generator', '9.9.0'))
         self.assertNotIn('VCO_CODE', ' '.join(r['metric'] for r in rows))
+        # an older TB Generator without the source outputs: no power of the design rule, no fom with it
+        old = {k: v for k, v in result['points'][0]['outputs'].items() if 'REG_' not in k}
+        rows, _ = tb.rows_of({'points': [dict(result['points'][0], outputs=old)]}, self.facts, self.point, self.meta,
+                             fidelity='design', attach=False)
+        self.assertFalse({'power', 'fom'} & {r['metric'] for r in rows})
 
     def test_a_failed_point_keeps_one_failed_row(self):
         issue = 'HB oscillator has no usable carrier (missing, non-finite, DC or numerical solution)'
@@ -131,7 +143,7 @@ class Rows(unittest.TestCase):
         pts = []
         for aux in (4, 5):
             for exc in (0, 1, 2):
-                pts.append({'point_id': len(pts), 'variables': {'MAIN_CODE': 10, 'AUX_CODE': aux, 'CM2F_EXC': exc},
+                pts.append({'point_id': len(pts), 'variables': {'MAIN_CODE': 10, 'AUX_CODE': aux, 'CM2F_EXC': exc, 'VCO_F0_REF': 9e9},
                             'outputs': {'VCO_CM2F_Z2F_MAG_OHM': F.output(50.0 + aux + exc), 'VCO_CM2F_Z2F_PHASE_DEG': F.output(-60.0),
                                         'VCO_CM2F_FRES_Hz': F.output(1.8e10), 'VCO_CM2F_ZRES_OHM': F.output(130.0),
                                         'VCO_CM2F_EXC': F.output(exc), 'VCO_CM2F_Z_OHM': {'type': 'expr', 'value': 'wave'}},
@@ -141,9 +153,11 @@ class Rows(unittest.TestCase):
         rows, unmapped = tb.rows_of({'points': pts}, self.facts, point, meta, fidelity='design', run_dir=run)
         self.assertEqual(unmapped, [])
         got = R.metrics(rows, design_id='a' * 64, test='CM2F_AC', state={'main': 10, 'aux': 5, 'bias': {'VDC': 0.54}})
-        self.assertEqual(got[('z2f_passive_mag', 'cm')], 55.0)
-        self.assertEqual(got[('z2f_active_mag', 'cm')], 57.0)
-        self.assertEqual(got['dm_z2f_mag'], 56.0)
+        self.assertEqual(got[('z2f_passive', 'cm', 'mag')], 55.0)
+        self.assertEqual(got[('z2f_active', 'cm', 'mag')], 57.0)
+        self.assertEqual(got[('z2f_active', 'cm', 'phase')], -60.0)
+        self.assertEqual(got[('dm_z2f', 'mag')], 56.0)
+        self.assertEqual({r['params']['f_ref_hz'] for r in rows}, {9e9})
         self.assertEqual(got['dm_fres'], 1.8e10)
         self.assertEqual(got[('fres_passive', 'cm')], 1.8e10)
         curves = [r for r in rows if r['metric'] == 'zcurve_passive']
@@ -166,11 +180,11 @@ class Rows(unittest.TestCase):
         rows, unmapped = tb.rows_of({'points': [item]}, self.facts, self.point, meta, fidelity='design', attach=False)
         self.assertEqual(unmapped, [])
         self.assertEqual({r['module'] for r in rows}, {'aux_bank'})
-        self.assertEqual({r['qual_value'] for r in rows}, {9e9})
+        self.assertEqual([(r['qual'], r['params']) for r in rows], [({}, {'freq_hz': 9e9})] * len(rows))
         got = R.metrics(rows, design_id='a' * 64, test='BANK_AC_AUX', state={'aux': 15}, module='aux_bank', corner='NOM')
-        self.assertEqual(got, {('bank_c', 9e9): 2.3e-13, ('bank_q', 9e9): 30.0, ('bank_g', 9e9): 4e-4})
+        self.assertEqual(got, {'bank_c': 2.3e-13, 'bank_q': 30.0, 'bank_g': 4e-4})
         whole = R.metrics(rows, design_id='a' * 64, test='BANK_AC_AUX', state={}, module='aux_bank', corner='NOM')
-        self.assertEqual(whole, {('bank_c_ratio', 9e9): 3.2, ('bank_q_min', 9e9): 40.0})
+        self.assertEqual(whole, {'bank_c_ratio': 3.2, 'bank_q_min': 40.0})
         self.assertEqual({r['state_label'] for r in rows if not r['state']}, {'all'})
 
 
@@ -351,7 +365,7 @@ class CrashRetry(Harness):
 
 class Boundary(unittest.TestCase):
     """The measure layer imports the kernel, the measurement modules and the standard library only."""
-    ALLOWED = {'common', 'site', 'generator', 'schematic_bus', 'tankscan_lab'}
+    ALLOWED = {'common', 'site', 'generator', 'schematic_bus', 'tankscan_lab', 'vendored'}
     FORBIDDEN = {'autosize', 'cellflow', 'steps', 'gainmodel', 'pvtdesign', 'chain', 'integrations', 'flow', 'stages', 'strategies',
                  'postcal', 'multistart', 'tailres', 'ui', 'cli', 'tb_launch'}
 

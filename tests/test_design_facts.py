@@ -116,6 +116,15 @@ class PackagedFacts(unittest.TestCase):
         doc = document('guo', 'wideband')
         self.assertEqual((doc['electrical']['bias']['form'], rows(doc)['L_XFMR']['dc_ports']), ('gate_voltage', ['P1', 'P2', 'PCT']))
 
+    def test_supplies(self):
+        self.assertEqual(document('class_b', 'nmos')['electrical']['supplies'], {'VDD': 'core', 'REG_main': 'register_bit'})
+        self.assertEqual(document('hegazi', 'tail')['electrical']['supplies'],
+                         {'VDD': 'core', 'VDC': 'bias', 'REG_main': 'register_bit', 'REG_aux': 'register_bit'})
+        parameters = dict(catalog.default_project('class_b', 'nmos')['parameters'], vdd_bank=1.2)
+        doc = document('class_b', 'nmos', tail_r={'r_lsb_ohm': 12}, parameters=parameters)
+        self.assertEqual(doc['electrical']['supplies'], {'VDD': 'core', 'VDDB': 'array_logic', 'REG_main': 'register_bit',
+                                                         'REG_tail': 'register_bit'})
+
     def test_tail_slot_is_listed_while_off(self):
         slot = rows(document('class_b', 'nmos'), 'slot', 'slots')['tail_r']
         self.assertEqual((slot['impl'], slot['registers'], slot['modules'], slot['nets']), (None, [], [], ['SN']))
