@@ -418,7 +418,7 @@ def _spec_from(args):
 
 
 def cli_dispatch(args):
-    from .cli import EXIT_OK
+    from .cliutil import EXIT_OK
     if args.command == 'select':
         spec = _spec_from(args)
         if spec:

@@ -10,16 +10,10 @@ SCHEMA_INDEX = 'vco.evidence-index.v1'
 class EvidenceUnavailable(OSError):
     """Raw evidence is not reachable here (moved/archived); distinct from a failed audit."""
 
-# fixed PDK name aliases (none shipped: the registry's ids and pdk.aliases are the only names, docs/NEW_PDK.md)
-PDK_ALIASES = {}
-
 
 def canonical_pdk(value):
-    """Registry id of a PDK name: the fixed aliases above (none shipped), then the installed bindings' ids / pdk.aliases
-    (vco_studio/pdkreg.py); None for anything else."""
-    if value is None:return None
-    hit=PDK_ALIASES.get(' '.join(str(value).strip().lower().split()))
-    if hit:return hit
+    """Registry id of a PDK name: the installed bindings' ids and pdk.aliases (vco_studio/pdkreg.py); None for anything
+    else."""
     from . import pdkreg
     return pdkreg.canonical(value)
 

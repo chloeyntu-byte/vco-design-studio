@@ -132,14 +132,6 @@ def catalog_rows():
     return rows
 
 
-def _legacy_aliases():
-    from .evidence import PDK_ALIASES
-    out = {}
-    for alias, pid in PDK_ALIASES.items():
-        out.setdefault(pid, []).append(alias)
-    return out
-
-
 def binding_pdk_id(data, path=None, catalog=None):
     """(id, how): the registry id a binding declares (pdk.id), else fabrication.pdk, else the shipped catalog entry,
     else the file name. ``how`` is 'declared' | 'fabrication' | 'catalog' | 'file_name'."""
@@ -172,7 +164,6 @@ def _entry(path, data, source, catalog):
 @functools.lru_cache(maxsize=4)
 def _registry(key):
     catalog = _core_catalog()
-    legacy = _legacy_aliases()
     pdks, shadowed, errors, dirs = {}, [], [], []
     for d, source in binding_dirs():
         dirs.append({'path': str(d), 'source': source, 'exists': d.is_dir()})
@@ -195,7 +186,7 @@ def _registry(key):
             if e['id'] in pdks:
                 shadowed.append({'id': e['id'], 'file': str(f), 'source': source, 'by': pdks[e['id']]['file']})
                 continue
-            e['aliases'] = sorted(set(e['aliases']) | set(legacy.get(e['id'], [])))
+            e['aliases'] = sorted(set(e['aliases']))
             pdks[e['id']] = e
     warnings = []
     from . import site

@@ -1109,12 +1109,12 @@ def _init_kw(args):
 
 
 def _code(rec):
-    from .cli import EXIT_OK, EXIT_MEASURE_FAILED
+    from .cliutil import EXIT_OK, EXIT_MEASURE_FAILED
     return EXIT_MEASURE_FAILED if (rec or {}).get('status') in ('failed', 'blocked') else EXIT_OK
 
 
 def cli_dispatch(args):
-    from .cli import EXIT_OK, EXIT_INVALID
+    from .cliutil import EXIT_OK, EXIT_INVALID
     if args.command not in ('step', 'run'):
         return None
     try:
@@ -1132,7 +1132,7 @@ def cli_dispatch(args):
                           skip=skip, use=use, status_dir=args.task or args.design)
             failed = (bool(out.get('last_failure')) and not out['done'] or bool(out.get('blocked'))
                       or any(s and s.get('status') in ('failed', 'blocked') for s in out['steps']))
-            from .cli import EXIT_MEASURE_FAILED
+            from .cliutil import EXIT_MEASURE_FAILED
             return out, (EXIT_MEASURE_FAILED if failed else EXIT_OK)
         cmd = args.step_cmd
         if cmd == 'list':
@@ -1183,6 +1183,6 @@ def cli_dispatch(args):
             out = run(args.task, args.name, rerun=args.rerun, managed=args.managed, status_dir=args.task, **params)
             return out, _code(out['record'])
     except StepRefused as exc:
-        from .cli import InvalidRequest
+        from .cliutil import InvalidRequest
         raise InvalidRequest(str(exc))
     return None

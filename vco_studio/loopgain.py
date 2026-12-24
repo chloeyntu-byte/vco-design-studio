@@ -534,7 +534,7 @@ def cli_register(sub):
 
 
 def cli_dispatch(args):
-    from .cli import EXIT_OK
+    from .cliutil import EXIT_OK
     if args.command == 'tank-scan':
         codes = 'all' if args.codes == 'all' else ([int(c) for c in args.codes.split(',')] if args.codes else None)
         return tank_scan(read_json(args.project), args.output, codes=codes, f_hint=args.f_ghz * 1e9 if args.f_ghz else None,

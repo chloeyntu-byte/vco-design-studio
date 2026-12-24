@@ -198,7 +198,7 @@ def cli_register(sub):
 
 
 def cli_dispatch(args):
-    from .cli import EXIT_OK
+    from .cliutil import EXIT_OK
     from .common import read_json, write_json
     from .spec import validate
     if args.command != 'plan':

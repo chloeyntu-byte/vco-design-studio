@@ -119,3 +119,17 @@ def netlist_member(name):
     """Normalize the bracket spellings emitted by native netlisters."""
     match = re.fullmatch(r'(MAIN|AUX|TAIL)\\?[<\[](\d+)\\?[>\]]', name)
     return f'{match[1]}<{match[2]}>' if match else name
+
+
+def apply_native_control_ports(spec, receipt):
+    """Adapt the delivery fixture to the port names of the DUT in its native receipt."""
+    aliases = receipt.get('control_bit_aliases', {})
+    if not aliases:
+        return
+    for port in spec['ports']:
+        for key in ('name', 'net'):
+            port[key] = aliases.get(port[key], port[key])
+    for register in spec.get('registers', []):
+        register['members_lsb_first'] = [aliases.get(net, net) for net in register['members_lsb_first']]
+    buses = {port: bits for port, bits in receipt['control_ports'].items() if len(bits) > 1}
+    spec['source'].setdefault('port_buses', {}).update(buses)

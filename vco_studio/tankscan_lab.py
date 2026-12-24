@@ -47,12 +47,12 @@ class ScanError(RuntimeError):
 
 def caplab(name):
     """A Tank Scan Lab / Cap Array Lab module, imported read-only from the configured installation."""
-    from .integrations import _module
+    from .exttools import module as _module
     return _module('caplab', 'caplab.' + name)
 
 
 def engine_identity():
-    from .integrations import _source
+    from .exttools import source as _source
     return [_source(caplab(n)) for n in ('tank_scan', 'loss_native', 'resonance', 'twoport')]
 
 

@@ -1,3 +1,25 @@
 # Contributing
 
 Use Python 3.11+ and run `tools/check.sh`. GUI tests require an X display. Keep calculation/data contracts stable when changing presentation. Add only synthetic examples or openly redistributable material with provenance. Do not commit user model files, machine profiles, measured private data, credentials, caches or run outputs.
+
+## Layers
+
+`data/ownership.json` puts every module of `vco_studio` in one layer and says which layers it may import:
+
+| Layer | Content | May import |
+|---|---|---|
+| kernel | catalog, graph, PDK bindings, schematics, passives, runners, records | - |
+| measurement | loop gain, tank scan, common-mode test, bank AC | kernel |
+| studio | the window, tool hand-off, testbench request | kernel, measurement |
+| autodesign | automatic design flow, strategies, knowledge | kernel, measurement |
+| delivery | stages, calibration, delivery package | kernel, measurement, autodesign |
+| entry | `launch` | all |
+
+`python tools/check_imports.py` checks it (also part of the tests). `known` lists the imports against the rule that still
+exist; it may only get shorter. A new module needs a line in the table.
+
+Design Studio runs without the autodesign and delivery layers: the manual flow (topology, devices, schematic export,
+passives, testbench hand-off, `packaged.json`) does not change, `describe` lists only the commands that can run, and a
+command of a missing part ends with exit code 2 and the name of the part. Code of a lower layer that can use an upper one
+calls `common.optional('name')`, which returns None when the module is not there. Commands of a module are registered in
+`vco_studio/cli_ext.py`.

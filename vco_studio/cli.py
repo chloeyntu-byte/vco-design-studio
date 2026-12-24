@@ -15,50 +15,14 @@ the site sim_lock_command; an empty PREFIX runs them without a wrapper.
 import argparse
 import json
 import re
-import math
 import signal
 import sys
 from pathlib import Path
 
+from .cliutil import (COMMAND_WRAPPER_ENV, EXIT_CANCELLED, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_INVALID, EXIT_MEASURE_FAILED,  # noqa: F401
+                      EXIT_OK, EXIT_TIMEOUT, InvalidRequest, _finite_float, _fraction, _positive_float)
 from .common import read_json, write_json, ROOT
 from .runner import SolverInterrupted
-
-EXIT_OK, EXIT_ERROR, EXIT_INVALID, EXIT_CANCELLED = 0, 1, 2, 3
-EXIT_TIMEOUT = EXIT_ERROR           # contract v1.5: a solver timeout is a failure
-EXIT_INTERRUPTED = EXIT_CANCELLED   # contract v1.5: Ctrl-C cancels like SIGTERM
-EXIT_MEASURE_FAILED = EXIT_ERROR      # contract v1.5: a failed measurement is a failure; 3 means cancelled
-COMMAND_WRAPPER_ENV = 'VCO_COMMAND_WRAPPER'
-
-
-class InvalidRequest(ValueError):
-    pass
-
-
-def _positive_float(text):
-    try:
-        value = float(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError('not a number: %r' % text)
-    if not math.isfinite(value) or value <= 0:
-        raise argparse.ArgumentTypeError('must be a finite positive number: %r' % text)
-    return value
-
-
-def _finite_float(text):
-    try:
-        value = float(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError('not a number: %r' % text)
-    if not math.isfinite(value):
-        raise argparse.ArgumentTypeError('must be finite: %r' % text)
-    return value
-
-
-def _fraction(text):
-    value = _positive_float(text)
-    if value >= 1:
-        raise argparse.ArgumentTypeError('relative tolerance must be in (0, 1): %r' % text)
-    return value
 
 
 def build_parser():
@@ -561,6 +525,13 @@ def _measure_code(result):
     return EXIT_MEASURE_FAILED
 
 
+def _missing(command, module):
+    from .cli_ext import part
+    return _error('missing_dependency', ModuleNotFoundError(
+        'launch %s needs the %s part of VCO Design Studio (vco_studio/%s.py), which is not installed'
+        % (command, part(module) or 'optional', module)), EXIT_INVALID)
+
+
 def _sigterm(signum, frame):
     raise KeyboardInterrupt('SIGTERM')
 
@@ -621,6 +592,10 @@ def main(argv=None):
     except InvalidRequest as exc:
         return _error('invalid_request', exc, EXIT_INVALID)
     tail = None
+    from . import cli_ext
+    absent = cli_ext.missing(argv[0]) if argv else None
+    if absent:
+        return _missing(argv[0], absent)
     if argv[:1] == ['postcal']:
         from . import postcal
         try:
@@ -652,6 +627,10 @@ def main(argv=None):
         sigterm = isinstance(exc, KeyboardInterrupt) and exc.args[:1] == ('SIGTERM',)
         return _error('cancelled' if sigterm or not isinstance(exc, KeyboardInterrupt) else 'interrupted', exc,
                       interrupt_code(exc))
+    except ModuleNotFoundError as exc:
+        if str(exc.name or '').startswith(__package__ + '.'):
+            return _missing(args.command, exc.name.rsplit('.', 1)[1])
+        return _error('operational', exc, EXIT_ERROR)
     except StopIteration as exc:
         return _error('invalid_request', ValueError('referenced item not found (check candidate/task ids)'), EXIT_INVALID)
     except (InvalidRequest, ValueError, FileExistsError, FileNotFoundError, KeyError, IsADirectoryError,

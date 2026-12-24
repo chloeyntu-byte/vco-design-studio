@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from synthetic_topology import use_two_banks
-from vco_studio import catalog, generator, tb_launch
+from vco_studio import catalog, generator, schematic_bus, tb_launch
 from vco_studio.common import read_json
 from vco_studio.schematic_bus import BIT, BUS, interface_ports
 
@@ -176,9 +176,9 @@ class HandoffTests(unittest.TestCase):
     def test_delivery_adapter_uses_native_receipt_aliases(self):
         spec = {'ports': [{'name': 'MAIN_B0', 'net': 'MAIN_B0'}, {'name': 'VSS', 'net': '0'}],
                 'registers': [{'members_lsb_first': ['MAIN_B0', 'MAIN_B1']}], 'source': {}}
-        tb_launch.apply_native_control_ports(spec, {})
+        schematic_bus.apply_native_control_ports(spec, {})
         self.assertEqual(spec['ports'][0]['name'], 'MAIN_B0')
-        tb_launch.apply_native_control_ports(spec, {'control_bit_aliases': {'MAIN_B0': 'MAIN<0>', 'MAIN_B1': 'MAIN<1>'},
+        schematic_bus.apply_native_control_ports(spec, {'control_bit_aliases': {'MAIN_B0': 'MAIN<0>', 'MAIN_B1': 'MAIN<1>'},
                                                      'control_ports': {'MAIN<1:0>': ['MAIN<1>', 'MAIN<0>']}})
         self.assertEqual(spec['ports'], [{'name': 'MAIN<0>', 'net': 'MAIN<0>'}, {'name': 'VSS', 'net': '0'}])
         self.assertEqual(spec['registers'][0]['members_lsb_first'], ['MAIN<0>', 'MAIN<1>'])

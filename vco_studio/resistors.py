@@ -220,3 +220,14 @@ def require_faithful_export(graph, binding):
         if not row['ideal'] and row['errors']:
             raise ValueError('%s: %s. Regenerate the design before native or CDL export.'
                              % (row['path'], '; '.join(row['errors'])))
+
+
+def r_ohm(inst, binding):
+    """Bias resistance in ohm: ideal resistor r, else the binding's resistor model (sheet, end resistance, dW)."""
+    p = inst.get('parameters', {})
+    if 'r' in p:
+        return float(p['r'])
+    rm = ((binding or {}).get('roles', {}).get('res', {}) or {}).get('resistance_model') or {}
+    if 'l' in p and 'w' in p and rm.get('sheet_ohm'):
+        return sheet_resistance(float(p['l']), float(p['w']), rm)
+    return None

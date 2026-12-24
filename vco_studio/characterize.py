@@ -72,6 +72,6 @@ def bank_ac(generated_dir,output_dir,bank='main',codes=None,frequencies_hz=None,
     from .bankpre import unit_summary
     provenance['bank_unit'] = unit_summary(g, p['binding'], bank)
     write_json(dest/'provenance.json',provenance)
-    from .integrations import caplab_analyze
+    from .caplab_export import caplab_analyze
     result=caplab_analyze(source,samples,dest/'caplab',port=['OUTP','OUTN'],sample_provenance=provenance)
     write_json(dest/'result.json',result);return result

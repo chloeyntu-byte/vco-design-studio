@@ -36,6 +36,7 @@ workbench, a script) decides whether they block:
   differences and each is a warning.
 - **CDF preflight.** When the PDK CDF probe itself cannot run (Virtuoso batch failure, incomplete readback),
   `--no-cdf-preflight` exports without it; the receipt carries a warning. PDK callback results are warnings as before.
+  A check that times out (no new output for 180 s, usually a busy host) is run again later instead.
 
 ## Symbol and schematic consistency
 

@@ -428,6 +428,22 @@ class SiteLockTests(unittest.TestCase):
             self.assertNotIn('lock', r)
             self.assertFalse((root / 'job2' / 'started').exists())
 
+    def test_the_timeout_counts_from_the_last_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            prof, _ = self._fake(root)
+            virt = Path(prof['virtuoso'])
+            head = '#!/bin/bash\nwhile [ $# -gt 0 ]; do [ "$1" = -restore ] && d=$(dirname "$2"); shift; done\n'
+            # writes for 3 s in steps shorter than the 1.5 s timeout: a slow job, not a stuck one
+            virt.write_text(head + 'for i in 1 2 3 4 5 6; do echo $i >> "$d/values.tsv"; sleep .5; done\necho OK > "$d/job.ok"\n')
+            self.assertEqual(pdk.run_skill(root / 'ws', 't', root / 'slow', prof, timeout=1.5)['returncode'], 0)
+            virt.write_text(head + 'echo 1 > "$d/values.tsv"\nsleep 30\n')
+            with self.assertRaisesRegex(TimeoutError, 'no new output'):
+                pdk.run_skill(root / 'ws', 't', root / 'stuck', prof, timeout=1)
+            virt.write_text(head + 'while true; do echo 1 >> "$d/values.tsv"; sleep .1; done\n')
+            with mock.patch.object(pdk, 'TIMEOUT_CAP', 2), self.assertRaisesRegex(TimeoutError, 'not finished'):
+                pdk.run_skill(root / 'ws', 't', root / 'endless', prof, timeout=1)
+
     def test_site_locked_holds_once(self):
         from vco_studio import runner
         with tempfile.TemporaryDirectory() as d:

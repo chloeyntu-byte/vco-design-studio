@@ -1,6 +1,6 @@
 from copy import deepcopy
 from pathlib import Path
-from .common import ROOT,read_json
+from .common import ROOT, optional, read_json
 from . import bank_device
 
 def _listing(pack, baseline=False):
@@ -275,8 +275,9 @@ def recipe(family, variant=None, naming='v1'):
     # the strategy slots (vco_studio/strategies.py: bias, harmonic_2f, gain_knobs, candidates): the pack's
     # `strategies` line, else the fields of before (power_knob, two_f, gain_knobs, base_candidates); both forms are
     # returned, consistent; a run's `--use` overrides apply here
-    from . import strategies
-    strategies.normalize(r, family, v.get('id', variant))
+    strategies = optional('strategies')     # part of the automatic design; without it the pack's own fields are returned
+    if strategies is not None:
+        strategies.normalize(r, family, v.get('id', variant))
     r.setdefault('power_knob', {'param': 'core_width_scale', 'sign': 1})
     r.setdefault('cm_modes', [{'name': 'cm', 'nodes': {'OUTP': .5, 'OUTN': .5}, 'ref': None}])
     if naming == 'v2':

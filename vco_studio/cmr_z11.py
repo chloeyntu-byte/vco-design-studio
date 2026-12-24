@@ -320,7 +320,7 @@ def cli_register(sub):
 
 
 def cli_dispatch(args):
-    from .cli import EXIT_OK
+    from .cliutil import EXIT_OK
     if args.command != 'cmr-design':
         return None
     from . import site

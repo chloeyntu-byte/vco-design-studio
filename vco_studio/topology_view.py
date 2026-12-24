@@ -924,7 +924,7 @@ def cli_register(sub):
 def cli_dispatch(args):
     if args.command != 'topology':
         return None
-    from .cli import EXIT_OK, EXIT_INVALID
+    from .cliutil import EXIT_OK, EXIT_INVALID
     spec = read_json(args.spec) if args.spec else load_ui(args.family, args.variant)
     if spec is None:
         raise ValueError('no topology drawing for %s/%s' % (args.family, args.variant))

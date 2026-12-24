@@ -2490,7 +2490,7 @@ def cli_register(sub):
 def cli_dispatch(args):
     if args.command != 'schematic':
         return None
-    from .cli import EXIT_OK, EXIT_INVALID
+    from .cliutil import EXIT_OK, EXIT_INVALID
     if args.action == 'cdl':
         if not args.out:
             raise ValueError('cdl needs --out F')

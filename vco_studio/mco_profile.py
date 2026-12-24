@@ -1038,7 +1038,7 @@ def cli_register(sub):
 def cli_dispatch(args):
     if args.command != 'mco-variables':
         return None
-    from .cli import EXIT_ERROR, EXIT_OK
+    from .cliutil import EXIT_ERROR, EXIT_OK
     path, doc, entry = write(args.export_dir, args.design, output=args.output, spec=args.spec, lut=args.lut,
                              update_receipt=not args.no_receipt)
     groups = {v['link_group'] for v in doc['variables'] if v.get('link_group')}

@@ -527,9 +527,8 @@ class StudioApp:
     def reload_families(self):
         """Re-read the installed packs and rebuild the family buttons and variant list (after pack install/remove).
         A removed current family switches to the first remaining one; with no pack left the picker is empty."""
-        from . import catalog, knowledge, packs
-        packs.reload()
-        knowledge.reset_cache()
+        from . import catalog, packs
+        packs.reload()          # drops everything derived from the packs as well (cards, coefficient tables)
         old_variants = [v['id'] for v in getattr(self, 'variants', [])]
         self.families = catalog.list_studio_families()
         self._build_family_buttons()
@@ -1535,7 +1534,7 @@ class StudioApp:
         def act(cancel, log):
             from . import integrations
             if tool == 'isf':
-                return integrations.prepare_isf(generated, output, **options)
+                return integrations.prepare_isf(generated, output, cancel_event=cancel, **options)
             if tool == 'simulate':
                 from .simulator import run
                 return run(generated, output_dir=output, cancel_event=cancel, log=log)

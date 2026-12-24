@@ -15,6 +15,19 @@
   Generator 1.5.1; an older one is refused where it would leave out the 2f tests.
 - `describe --json` reports contract v1.6: `blocks`, `kinds`, `depends`, and for every command the files it reads and
   writes with the tool they come from or go to; the same table is in [Chaining the tools by hand](docs/MANUAL_FLOW.md).
+- A Virtuoso job of the Studio (CDF check, discovery, schematic export) times out when it stops writing output, not after a
+  fixed total time: a long CDF check on a busy host is no longer ended while it is still working.
+- Design Studio works without its automatic design and delivery parts: `describe` then lists only what can run, and a
+  command of a missing part ends with exit code 2 (`missing_dependency`) and the name of the part. The layers of the
+  package and the imports allowed between them are a table (`data/ownership.json`, `tools/check_imports.py`,
+  [Layers](CONTRIBUTING.md#layers)). `launch diagnose-result` and all other commands are unchanged.
+- The advanced tools no longer run inside the Studio process. Cap Array Lab, the circuit optimizer and the ISF Explorer
+  hand-off run in processes of their own; a tool action is a file (`action.json`) that also runs by hand
+  (`python -m vco_studio.toolrun`), Cancel ends the process, and what the tool prints is in `tool.log`. The static port
+  impedance (`launch z11`) is computed by the Studio and needs no external tool; same results. The optimizer's package name
+  can be given in the site profile (`"optimizer": {"root": ..., "package": ...}`).
+  `launch isf` reads the library definitions of the design's own PDK (work library, `pdk_workspaces`) before the
+  `isf_native` fallback of the site profile, which could belong to another PDK.
 - vco-shared 0.2.2: colours of file dialogs, menu buttons and disabled entries.
 - Three flow options, on by default (`launch run --set cell.<name>=false` gives the behaviour before):
   `cmr_device_caps`: the CMR network design of the `cmr_z11` 2f strategy reads a design variable that is a PDK fixed

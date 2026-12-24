@@ -9,7 +9,7 @@ import sys
 import uuid
 
 from . import site, worklib
-from .common import evaluate_expression, read_json, write_json
+from .common import evaluate_expression, optional, read_json, write_json
 from .runner import site_lock, site_locked
 from .schematic_bus import interface_ports, member_name
 
@@ -419,7 +419,9 @@ def bias_replica(project, graph, generated, variables=None):
     generated circuit (its subcircuits prefixed VCO_BIAS_), its bits at the bank logic level and at the tail code of
     the point (the testbench variable of the tail register).  (None, reason) when the design has no such device or
     the array cannot be described (thermometer coding, no tail register variable)."""
-    from . import pvtdesign
+    pvtdesign = optional('pvtdesign')
+    if pvtdesign is None:
+        return None, 'the PVT part (vco_studio/pvtdesign.py) is not installed'
     from .generator import resolve_project
     import copy
     if generated is None or not (Path(generated) / 'circuit.scs').is_file():
@@ -496,20 +498,6 @@ def _model_rows(binding):
             row['section'] = item['section']
         rows.append(row)
     return rows
-
-
-def apply_native_control_ports(spec, receipt):
-    """Adapt the delivery fixture to the port names of the DUT in its native receipt."""
-    aliases = receipt.get('control_bit_aliases', {})
-    if not aliases:
-        return
-    for port in spec['ports']:
-        for key in ('name', 'net'):
-            port[key] = aliases.get(port[key], port[key])
-    for register in spec.get('registers', []):
-        register['members_lsb_first'] = [aliases.get(net, net) for net in register['members_lsb_first']]
-    buses = {port: bits for port, bits in receipt['control_ports'].items() if len(bits) > 1}
-    spec['source'].setdefault('port_buses', {}).update(buses)
 
 
 def _work_library(project):

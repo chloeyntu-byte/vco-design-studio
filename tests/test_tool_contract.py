@@ -40,7 +40,8 @@ class DescribeTests(unittest.TestCase):
     def test_describe_says_what_each_command_exchanges(self):
         from vco_studio import catalog, cli, packs, tool_exchange as X
         d = handoff.describe()
-        tools = {'ds', 'autodesign', 'layout-gen', 'flux', 'fmp', 'rc-annot', 'lrcopt', 'user', 'pdk', 'console'}
+        tools = {'ds', 'autodesign', 'layout-gen', 'flux', 'fmp', 'rc-annot', 'lrcopt', 'user', 'pdk', 'console',
+                 'tb-gen', 'tank-scan', 'isf', 'crescendo', 'mco', 'signoff'}
         self.assertEqual((d['kinds'], [b['block'] for b in d['blocks']]), ([packs.OWN], ['vco']))
         self.assertEqual(len(d['blocks'][0]['structures']), sum(len(f['variants']) for f in catalog.list_studio_families()))
         self.assertIn('demo_a', d['blocks'][0]['pdks'])

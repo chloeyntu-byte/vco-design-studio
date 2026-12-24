@@ -257,12 +257,13 @@ Read [the entry skill](skills/eda-vco-design/SKILL.md) before running a design f
 
 ## Integrations
 
-Flux Studio, the magnetic fitting tool, Tank Scan Lab, Z11 and an **external circuit optimizer** are optional external tools, supplied and configured by the user; none is bundled or required for offline browsing/generation. Set their compatible source roots under `tools.flux`, `tools.fmp`, `tools.caplab`, `tools.z11` and `tools.optimizer` in the site JSON selected by `VCO_SITE`.
+Flux Studio, the magnetic fitting tool, Tank Scan Lab, Cap Array Lab and an **external circuit optimizer** are optional external tools, supplied and configured by the user; none is bundled or required for offline browsing/generation. Set their compatible source roots under `tools.flux`, `tools.fmp`, `tools.caplab` and `tools.optimizer` in the site JSON selected by `VCO_SITE`.
 
 - **Flux Studio v1.3.0 or later** (it ships `flux_api.py`, the interface the Studio calls) supplies the magnetic structure library and its offline checks for the passive-structure dialog, and the EM hand-off packages for the per-magnet models. With a work library the hand-off also passes the library (`TFGEN_LIBRARY`), which **Flux Studio v1.3.1 or later** loads by itself; v1.3.0 ignores it and you choose the library in Flux. Earlier Flux versions have no `flux_api.py` and are not found. Without Flux the Studio runs degraded: `launch passive status` reports Flux as not found, `launch passive show` and the dialog keep the structure pack's default magnets (no other structures can be chosen), `launch passive check` exits 1 and `launch passive handoff` exits 2 (Flux not found), and the ideal and imported EM (Touchstone) magnet models still work. The passive-structures screenshot above uses a stand-in structure library, not a Flux release.
-- Tank Scan Lab postprocesses measured two-port Y matrices and exports workbooks. Studio's `bank-ac` performs the solver-based AC measurement; a passive export alone is not measured data.
-- Z11 analyzes a static passive RLC/mutual-inductance projection, not the full active oscillator or its phase noise.
+- Cap Array Lab postprocesses measured two-port Y matrices and exports workbooks. Studio's `bank-ac` performs the solver-based AC measurement; a passive export alone is not measured data.
+- The port impedance (`launch z11`) is a static estimate of the passive RLC/mutual-inductance network computed by the Studio itself, not of the full active oscillator or its phase noise. It also writes the network as a Z11 Studio file; `tools.z11` is only needed by the 2f network design (`launch cmr-design`).
 - The external circuit optimizer requires compatible `circuit_optimizer` modules and an explicit evaluator with status, feasibility, violations and evidence. A search result is electrically qualified only by its evaluator measurements.
+- Cap Array Lab, the optimizer and ISF Explorer run in processes of their own: a tool action is a file, `<output>/action.json`, and `python -m vco_studio.toolrun <output>/action.json` runs the same action by hand and writes `result.json`.
 
 Use `./launch site` to inspect configured tool roots. Missing tools make their optional functions unavailable; they do not affect the offline quick start.
 

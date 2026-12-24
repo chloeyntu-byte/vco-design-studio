@@ -110,3 +110,10 @@ def load(path):
     if isinstance(doc, dict) and 'relative_paths' in doc:
         restore(doc, path.parent)['relative_paths'] = []           # absolute now
     return doc
+
+
+def qualification(freeze):
+    """Explicit qualification propagates everywhere; legacy unknown completeness is provisional."""
+    provisional = (not freeze or freeze.get('main_codes_complete') is not True
+                   or freeze.get('provisional') is True or freeze.get('qualification') == 'provisional')
+    return {'provisional': provisional, 'qualification': 'provisional' if provisional else 'qualified_tt_nominal'}

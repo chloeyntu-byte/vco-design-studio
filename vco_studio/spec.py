@@ -57,10 +57,6 @@ def canonical_pdk(value):
     text = str(value).strip()
     if Path(text).is_file():
         return text
-    from .evidence import canonical_pdk as from_aliases
-    hit = from_aliases(text)
-    if hit:
-        return hit
     from . import pdkreg
     hit = pdkreg.canonical(text)
     if hit:

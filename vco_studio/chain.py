@@ -979,9 +979,9 @@ def schematic(flow, skip=False, timeout_s=1800):
 
 def _tbgen():
     from .cellflow import StepBlocked
-    from . import integrations
+    from . import exttools
     try:
-        return integrations._module('tbgen', 'vco_tbgen')
+        return exttools.module('tbgen', 'vco_tbgen')
     except Exception as exc:  # noqa: BLE001
         raise StepBlocked('VCO TB Generator (site tool tbgen) not available: %s' % str(exc)[:300], verdict='blocked',
                           diagnosis=['TBGEN_UNAVAILABLE'])
@@ -1183,7 +1183,7 @@ def tb(flow, skip=False, tb_level='auto', codes='ends', offsets=None):
                 kw['delivery'] = delivery_options(pts, offsets, few=[p['registers']['main']['value'] for p in _tb_codes(pts, spec, 'ends')],
                                                   tail_map=tail_map, frequency_guess_hz=float(guess_ghz) * 1e9)
             spec_tb = tbgen.from_design_lab(str(cdir), completeness=tb_level, **kw)
-        from .tb_launch import apply_native_control_ports
+        from .schematic_bus import apply_native_control_ports
         apply_native_control_ports(spec_tb, sr)
         if measurement:
             spec_tb['source']['measurement_points'] = measurement

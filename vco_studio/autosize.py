@@ -4674,7 +4674,7 @@ def argparse_suppress():
 
 
 def cli_dispatch(args):
-    from .cli import EXIT_OK, EXIT_MEASURE_FAILED
+    from .cliutil import EXIT_OK, EXIT_MEASURE_FAILED
     if args.command == 'ratio-design':
         from . import site
         Path(args.output).mkdir(parents=True, exist_ok=True)

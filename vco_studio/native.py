@@ -2313,11 +2313,12 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
                                                               cancel_event=cancel_event, warnings=preflight_notes,
                                                               notes=preflight_info)
             except (ValueError, OSError, RuntimeError) as error:
+                slow = isinstance(error, TimeoutError)        # run it again; leaving the check out is no answer to a busy host
                 receiptio.dump(out / 'native-receipt.json', {'status': 'failed', 'stage': 'array CDF preflight',
-                                                        'error': str(error), 'escape': '--no-cdf-preflight',
+                                                        'error': str(error), **({} if slow else {'escape': '--no-cdf-preflight'}),
                                                         'design_graph_hash': design_hash,
                                                         'preflight_changes': {'layout': [], 'other': []}})
-                if error.args and isinstance(error.args[0], str):
+                if error.args and isinstance(error.args[0], str) and not slow:
                     error.args = (error.args[0] + ' (the CDF preflight could not run; --no-cdf-preflight exports '
                                   'without it, with a warning)',) + error.args[1:]
                 raise

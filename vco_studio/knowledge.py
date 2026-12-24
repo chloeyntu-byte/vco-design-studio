@@ -284,12 +284,40 @@ def cli_register(sub):
     k.add_argument('--limit', type=int, default=5)
     k.add_argument('--task')
     k = ks.add_parser('check', help='validate all curated cards')
+    c = sub.add_parser('diagnose-result', help='diagnosis codes + knowledge cards for one result.json (for runs made outside a flow task)',
+                       description='diagnosis codes + knowledge cards for one result.json (for runs made outside a flow task)')
+    c.add_argument('result')
+    c.add_argument('--spec', required=True, help='spec JSON (pdk, band or center_hz+tr_min_pct, power_max_mw, pn targets)')
+
+
+def _diagnose_result(args):
+    """Diagnosis codes and cards for one result.json (a run made outside a flow task)."""
+    from .cliutil import EXIT_OK
+    from .common import read_json
+    from .spec import validate
+    from .advisor import diagnose
+    result = read_json(args.result)
+    spec, _ = validate(read_json(args.spec))
+    project = None
+    gen = (result.get('receipt') or {}).get('generated_dir')
+    if gen and (Path(gen) / 'project.json').is_file():
+        project = read_json(Path(gen) / 'project.json')
+    diag = diagnose(result, spec, project)
+    codes = [d['code'] for d in diag]
+    lo, hi = spec['frequency_band_hz']
+    ctx = {'stage': 'tuning', 'symptoms': codes or None, 'pdk': spec.get('pdk'), 'family': (project or {}).get('family'),
+           'frequency_ghz': (lo + hi) / 2e9, 'power_mw': spec.get('power_max_mw')}
+    cards = find_cards(**{k: v for k, v in ctx.items() if v})
+    return {'diagnosis': diag, 'knowledge': cards,
+            'hint': 'inside a design task prefer `launch flow-measure` + `launch flow-next` (budget, receipts, next action)'}, EXIT_OK
 
 
 def cli_dispatch(args):
+    if args.command == 'diagnose-result':
+        return _diagnose_result(args)
     if args.command != 'kb':
         return None
-    from .cli import EXIT_OK, EXIT_INVALID
+    from .cliutil import EXIT_OK, EXIT_INVALID
     from .spec import canonical_pdk
     if args.kb_command == 'cards':
         ctx = {k: v for k, v in {'stage': args.stage, 'symptoms': args.symptoms, 'family': args.family,

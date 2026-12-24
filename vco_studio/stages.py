@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .common import read_json, write_json, sha256, electrical_hash
 from .identities import matches_physical
+from .receiptio import qualification
 from .autosize import Executor, BudgetExhausted
 from . import flow
 
@@ -272,13 +273,6 @@ def _mc_worker(args):
     outcome = run_bounded(command, Path.cwd(), timeout, Path('solver.stdout.log'), solver_kind='hb_pn')
     write_json('solver-outcome.json', outcome)
     raise SystemExit(0 if outcome['exit_code'] == 0 and outcome['stop_reason'] is None else 1)
-
-
-def qualification(freeze):
-    """Explicit qualification propagates everywhere; legacy unknown completeness is provisional."""
-    provisional = (not freeze or freeze.get('main_codes_complete') is not True
-                   or freeze.get('provisional') is True or freeze.get('qualification') == 'provisional')
-    return {'provisional': provisional, 'qualification': 'provisional' if provisional else 'qualified_tt_nominal'}
 
 
 def band_ok(fs, spec):
@@ -1308,7 +1302,7 @@ def cli_register(sub):
 
 
 def cli_dispatch(args):
-    from .cli import EXIT_OK, EXIT_MEASURE_FAILED
+    from .cliutil import EXIT_OK, EXIT_MEASURE_FAILED
     if args.command == 'verify':
         kwargs = vars(args).copy(); kwargs.pop('command')
         kwargs['corners'] = tuple(args.corners.split(','))

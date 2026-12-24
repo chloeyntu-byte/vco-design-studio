@@ -16,6 +16,18 @@ def write_json(path, data):
     os.replace(tmp, path)
 
 
+def optional(name):
+    """The module ``vco_studio.<name>``, or None when that part of Design Studio is not installed."""
+    import importlib
+    full = __package__ + '.' + name
+    try:
+        return importlib.import_module(full)
+    except ModuleNotFoundError as exc:
+        if exc.name == full:
+            return None
+        raise
+
+
 def _umask():
     mask = os.umask(0)
     os.umask(mask)

@@ -463,7 +463,7 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
 
 
 def cli_register(sub):
-    from .cli import _positive_float
+    from .cliutil import _positive_float
     h = 'CM-test and measure aux candidates at every main code, then jointly select a spec-feasible LUT'
     c = sub.add_parser('flow-calibrate', help=h, description=h)
     c.add_argument('workspace')
@@ -478,7 +478,7 @@ def cli_register(sub):
 def cli_dispatch(args):
     if args.command != 'flow-calibrate':
         return None
-    from .cli import EXIT_OK, EXIT_MEASURE_FAILED
+    from .cliutil import EXIT_OK, EXIT_MEASURE_FAILED
     codes = 'all' if args.codes == 'all' else read_json(args.codes)
     out = calibrate(args.workspace, args.candidate, codes, args.timeout, args.max_joint_states,
                     read_json(args.design_ref) if args.design_ref else None)

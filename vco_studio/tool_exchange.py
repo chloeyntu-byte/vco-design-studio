@@ -78,20 +78,21 @@ EXCHANGE = {
                  _in('vco.project.v2', '--project', 'ds')],
                 [_out('json', '--output/lut-delta.json', 'user'), _out('vco.tool.status.v1', '--output/status.json', 'user')]),
     'mco_variables': (None, [_in('vco.native.v2', 'export_dir', 'ds', required=True), _in(DESIGN, '--design', 'ds'), _in('vco.lut.v1', '--lut', 'ds')],
-                      [_out('ds.mco_variables.v1', '--output', 'user', note='Maestro Circuit Optimizer')]),
+                      [_out('ds.mco_variables.v1', '--output', 'mco')]),
     'tb': ('Advanced tools (optional) > Open VCO TB Generator', [_in('vco.project.v2', '--project', 'ds', required=True)],
-           [_out('vco.tb-request.v1', '--output/handoff/tb-request.json', 'user', note='VCO TB Generator')]),
+           [_out('vco.tb-request.v1', '--output/handoff/tb-request.json', 'tb-gen')]),
     'deliver': (None, [_in('vco.task.v2', 'task', 'ds', required=True)],
-                [_out('vco.delivery.v1', '--output/delivery.json', 'user'), _out('vco.lut.v1', '--output/lut.json', 'lrcopt', 'ds')]),
+                [_out('vco.delivery.v1', '--output/delivery.json', 'signoff', 'user'), _out('vco.lut.v1', '--output/lut.json', 'lrcopt', 'ds')]),
     'passive_handoff': ('Passive structures… > Hand off to Flux for EM…',
                         [_in('vco.project.v2', 'project', 'ds', required=True), _in('vco.interface.v1', '--interface', 'layout-gen')],
                         [_out('ds.flux_handoff.v1', 'package folder in the run root', 'flux')]),
     'passive_import_snp': ('Passive structures… > Import EM result…',
                            [_in('vco.project.v2', 'project', 'ds', required=True), _in('touchstone', 'snp', 'flux', 'user', required=True),
-                            _in('json', '--flux-meta', 'flux', note='candidate JSON'), _in('vco.interface.v1', '--interface', 'layout-gen', 'flux')],
+                            _in('flux.emx.candidate.v1', '--flux-meta', 'flux'), _in('vco.interface.v1', '--interface', 'layout-gen', 'flux')],
                            [_out('vco.project.v2', 'project (updated)', 'ds')]),
     'passive_adopt': ('Passive structures… > Adopt Flux structure…',
-                      [_in('vco.project.v2', 'project', 'ds', required=True), _in('json', '--from', 'flux', required=True, note='candidate or design JSON')],
+                      [_in('vco.project.v2', 'project', 'ds', required=True), _in('flux.emx.candidate.v1', '--from', 'flux', note='this or the design'),
+                       _in('tfgen.design.v2', '--from', 'flux', note='this or the candidate')],
                       [_out('vco.project.v2', 'project (updated)', 'ds')]),
     'passive_fit': ('Passive structures… > Fit EM result', [_in('vco.project.v2', 'project', 'ds', required=True)], [_out('vco.project.v2', 'project (updated)', 'ds')]),
     'pack_install': ('Structure packs > Install zip…', [_in('vco.pack.v2', 'source', 'user', 'ds', required=True)], []),
@@ -116,7 +117,11 @@ def depends():
         return {'tool': tool, 'version': version, 'commit': None, 'use': use, 'optional': optional}
     return [row('vco-shared', 'vendored: interface format, cds.lib, Touchstone, pack rules, words, desktop theme', VCO_SHARED_VERSION, False),
             row('flux', 'library: passive structure catalog and geometry checks (passive list / select / quick / adopt / handoff)'),
-            row('fmp', 'started for the segmented models: passive fit, native export with schematic_fit / schematic_quick views')]
+            row('fmp', 'started for the segmented models: passive fit, native export with schematic_fit / schematic_quick views'),
+            row('tb-gen', 'started for the testbench of a design (tb, isf)'),
+            row('tank-scan', 'started for the tank scan, the bank admittance and its workbook (tank-scan, bank-ac, caplab-export)'),
+            row('isf', 'started for the ISF Explorer hand-off (isf)'),
+            row('crescendo', 'started for the parameter search of optimize; any engine with the same interface works')]
 
 
 def _cell(rows, key, place):

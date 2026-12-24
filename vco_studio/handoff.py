@@ -19,7 +19,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from .common import ROOT
+from .common import ROOT, optional
 
 PROFILE_SCHEMA = 'vco.run.profile.v1'
 STATUS_SCHEMA = 'vco.tool.status.v1'
@@ -282,7 +282,7 @@ def freeze_state(generated_dir):
     if freeze is None:
         out['warnings'].append('The generated design has no recorded freeze evidence.')
     else:
-        from .stages import qualification
+        from .receiptio import qualification
         q = qualification(freeze)
         out.update(q, file=str(task_dir / 'freeze.json'), candidate=freeze.get('candidate'),
                    main_codes_complete=freeze.get('main_codes_complete'))
@@ -761,8 +761,8 @@ for _entry in COMMANDS.values():
 def _flow_stages():
     """The stages of the design flow (flow table, vco_studio/flowtable.py) as status.json of `launch run` / `step run` /
     `autosize` reports them; their steps are in each stage's `steps`."""
-    from . import flowtable as T
-    return [{'id': s['id'], 'label': s['zh'], 'label_en': s['en'], 'kind': 'sim', 'command': 'run', 'steps': list(s['steps'])}
+    T = optional('flowtable')
+    return [] if T is None else [{'id': s['id'], 'label': s['zh'], 'label_en': s['en'], 'kind': 'sim', 'command': 'run', 'steps': list(s['steps'])}
             for s in T.stages('full')]
 
 
@@ -770,12 +770,12 @@ def describe():
     """``launch describe --json``: the tool self-description of the contract v1.6 (``consumes`` / ``produces`` of the
     commands: tool_exchange)."""
     from . import site
-    from .cli import COMMAND_WRAPPER_ENV
+    from .cliutil import COMMAND_WRAPPER_ENV
     from .site import version
-    from . import catalog, pdkreg, tool_exchange
+    from . import catalog, cli_ext, pdkreg, tool_exchange
     tools = optional_tools()
     commands = {k: dict(v, usage=v['usage'] % '|'.join(GUI_PAGES) if k == 'gui' else v['usage'], **tool_exchange.of(k))
-                for k, v in COMMANDS.items()}
+                for k, v in COMMANDS.items() if cli_ext.missing(v['usage'].split()[1]) is None}
     wrapper = os.environ.get(COMMAND_WRAPPER_ENV)
     commit = _git(ROOT, 'rev-parse', 'HEAD')
     return {
@@ -790,19 +790,19 @@ def describe():
         'commands': commands,
         'pages': list(GUI_PAGES),
         # kind sim: started by the console or the user only; schematic: a native Virtuoso export, not a simulation
-        'stages': [{'id': 'native_export', 'label': 'Native schematic export', 'kind': 'schematic',
+        'stages': [s for s in [{'id': 'native_export', 'label': 'Native schematic export', 'kind': 'schematic',
                     'command': 'native_export'},
                    {'id': 'netlist_post', 'label': 'Post-layout netlist (config_post)', 'kind': 'sim',
                     'command': 'native_netlist_post'},
                    {'id': 'postcal', 'label': 'Post-layout code calibration', 'kind': 'sim', 'command': 'postcal'}]
-                  + _flow_stages(),
+                  + _flow_stages() if s['command'] in commands],
         'requires': {'profile_fields': ['schema', 'design.generated_dir'], 'optional_tools': tools},
         'capabilities': {'packaged_graph': 'ds.packaged.v1', 'cdl_hierarchy': ['flat', 'split'],
                          'flux_handoff': 'ds.flux_handoff.v1', 'active_cells': 'ds.active_cells.v1',
-                         'status_file': [k for k, v in COMMANDS.items() if v.get('status')]},
+                         'status_file': [k for k, v in commands.items() if v.get('status')]},
         'exit_codes': {'0': 'done', '1': 'failed (including a failed measurement and a solver timeout)',
                        '2': 'invalid input or missing dependency', '3': 'cancelled (SIGTERM, control/cancel, Ctrl-C)'},
-        'resources': sorted({r for v in COMMANDS.values() for r in v['resources']}),
+        'resources': sorted({r for v in commands.values() for r in v['resources']}),
         'status': {'schema': STATUS_SCHEMA, 'file': '<output>/status.json', 'heartbeat_s': 5,
                    'cancel': ['SIGTERM to pgid', '<output>/control/cancel']},
         'command_wrapper': {'option': '--command-wrapper', 'env': COMMAND_WRAPPER_ENV,

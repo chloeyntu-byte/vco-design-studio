@@ -22,6 +22,8 @@ import math
 import os
 from pathlib import Path
 
+from .resistors import r_ohm
+
 Q_RATIO_MAX = 2.0
 C_RATIO_MAX = 3.0          # bank C(code 0)/C(code max) window upper end (C x2-x3)
 # The window's upper end follows the ratio a higher TR target needs (docs/RULES.md "Tuning range"): it is
@@ -92,18 +94,6 @@ def ratio_target(tr_min):
     t = float(tr_min or 0.3)
     k = (1 + t / 2) / (1 - t / 2)
     return max(2.0, 1.25 * k * k)
-
-
-def r_ohm(inst, binding):
-    """Bias resistance in ohm: ideal resistor r, else the binding's resistor model (sheet, end resistance, dW)."""
-    p = inst.get('parameters', {})
-    if 'r' in p:
-        return float(p['r'])
-    rm = ((binding or {}).get('roles', {}).get('res', {}) or {}).get('resistance_model') or {}
-    if 'l' in p and 'w' in p and rm.get('sheet_ohm'):
-        from .resistors import sheet_resistance
-        return sheet_resistance(float(p['l']), float(p['w']), rm)
-    return None
 
 
 def unit_summary(graph, binding, bank='main'):

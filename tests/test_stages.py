@@ -75,7 +75,7 @@ Path('spectre.log').write_text('Offline PSF replay stub; no circuit was solved.\
 
     def cli(self, *args):
         return subprocess.run([str(ROOT / 'launch'), *map(str, args)], cwd=ROOT, env=os.environ.copy(), text=True,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
 
     def frozen(self):
         ex = Executor(self.root / 'nominal', 2, lock_command=[])

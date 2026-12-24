@@ -217,12 +217,29 @@ def workspace_mapping(workspace):
     return path / 'cds.lib' if path.is_dir() else path
 
 
+TIMEOUT_CAP = 10          # a native worker that keeps writing may run this many times its timeout
+
+
+def _written(folder):
+    """What the worker has written so far: (name, size, time) of the files in its folder."""
+    out = []
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            try:
+                info = entry.stat()
+            except OSError:
+                continue
+            out.append((entry.name, info.st_size, info.st_mtime_ns))
+    return sorted(out)
+
+
 def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=None, ocean=False, lock=None,
               lock_timeout=None):
     """Run a SKILL body in a batch Virtuoso of the native runtime profile. ``lock``: an argv prefix (the site
     ``sim_lock_command``) the Virtuoso child runs under; the timeout then counts from the moment the lock is held (the
     child writes ``started`` first), not while it waits in the queue; ``lock_timeout`` (seconds, None: no limit) bounds
-    that wait (LockTimeout). Inside a ``runner.site_locked`` block that already holds the lock the child runs directly.
+    that wait (LockTimeout). ``timeout`` (seconds) is the time without any new output in ``folder``: a slow worker on a
+    busy host goes on while it writes, up to TIMEOUT_CAP times that value in total. Inside a ``runner.site_locked`` block that already holds the lock the child runs directly.
     The child runs in its own process group, which is killed on cancel, timeout, error or interpreter exit."""
     from .runner import held_lock
     if lock and held_lock():
@@ -266,7 +283,8 @@ def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=N
     lines.append('exec ' + shlex.join(cmd))
     wrapper = folder / 'child.sh'
     wrapper.write_text('\n'.join(lines) + '\n')
-    started = queued = time.time()
+    started = queued = progress = checked = time.time()
+    seen = None
     with (folder / 'stdout.log').open('w') as log:
         proc = subprocess.Popen((list(lock) if lock else []) + ['/bin/bash', str(wrapper)], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         with _CHILDREN_LOCK:
@@ -276,12 +294,20 @@ def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=N
                 if cancel_event is not None and cancel_event.is_set():
                     raise RuntimeError('Native worker cancelled')
                 if lock and not marker.exists():
-                    started = time.time()          # still waiting for the lock: the timeout has not started
+                    started = progress = time.time()          # still waiting for the lock: the timeout has not started
                     if lock_timeout is not None and started - queued > lock_timeout:
                         raise LockTimeout('Timed out after %d s waiting for the site sim_lock_command (%s)'
                                           % (lock_timeout, ' '.join(lock)))
-                elif time.time() - started > timeout:
-                    raise TimeoutError('Native worker timeout')
+                elif time.time() - checked > min(1.0, timeout / 4):
+                    checked = time.time()
+                    now = _written(folder)
+                    if now != seen:
+                        seen, progress = now, checked
+                    if checked - progress > timeout or checked - started > TIMEOUT_CAP * timeout:
+                        raise TimeoutError('Native worker timeout: %s after %d s (load average %.0f on %d CPUs); its files are in %s. '
+                                           'On a busy host, run it again when the load is lower'
+                                           % ('no new output for %d s' % timeout if checked - progress > timeout else 'not finished',
+                                              checked - started, os.getloadavg()[0], os.cpu_count() or 1, folder))
                 time.sleep(.15)
         except BaseException:
             stop_tree(proc, 5.0)            # the whole tree, also a Virtuoso that left the group; SIGKILL after 5 s
