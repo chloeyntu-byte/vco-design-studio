@@ -255,6 +255,8 @@ Needs Flux Studio v1.3.0 or later (see Integrations); without it the command exi
 
 Read [the entry skill](skills/eda-vco-design/SKILL.md) before running a design flow. `./launch quickstart` describes the flow commands. Use your own measured evidence; the release includes no measured lookup table or ranking. Empty evidence remains unknown. Solver-dependent commands are documented separately from the offline quick start.
 
+The automatic design has an entry of its own, `./autodesign` (`./autodesign describe --json`, its own version and [changelog](vco_studio/autodesign/CHANGELOG.md), [files in and out](docs/AUTODESIGN_FILES.md)); `./launch <same command>` keeps working.
+
 ## Integrations
 
 Flux Studio, the magnetic fitting tool, Tank Scan Lab, Cap Array Lab and an **external circuit optimizer** are optional external tools, supplied and configured by the user; none is bundled or required for offline browsing/generation. Set their compatible source roots under `tools.flux`, `tools.fmp`, `tools.caplab` and `tools.optimizer` in the site JSON selected by `VCO_SITE`.

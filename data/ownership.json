@@ -30,7 +30,7 @@
     "entry": {
       "may_import": ["kernel", "measurement", "studio", "autodesign", "delivery"],
       "modules": [
-        "cli"
+        "autodesign_cli", "cli"
       ]
     }
   },

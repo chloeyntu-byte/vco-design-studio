@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The automatic design has its own entry `./autodesign`, `describe`, version and changelog; its changes are recorded in
+  `vco_studio/autodesign/CHANGELOG.md` from now on. `./launch <same command>` is unchanged, and `launch describe --json`
+  marks those commands `provided_by: autodesign`.
 - Measure layer: the result table is `ic.results.v1` second draft (JSON columns `state`, `params`, `qual` with a fixed
   header and an export view, `kind` and `flags` columns, vco-shared role words, supply roles and fixture types in the
   manifest). `power` follows the design rule and `fom` uses it (needs VCO TB Generator 1.5.2 for the control-source and
@@ -28,6 +31,7 @@
 - The modules of `vco_studio` are in folders by layer (`kernel`, `measure`, `studio`, `autodesign`, `delivery`). The old
   import paths and `python -m vco_studio.<module>` still work: a forwarding file at each old place is the same module.
 - A project with an older stored binding that lacks the low-Vt bank switch says how to load the PDK again.
+- With only the automatic design left out, the commands of the delivery parts built on it say so; everything else runs.
 - A Virtuoso job of the Studio (CDF check, discovery, schematic export) times out when it stops writing output, not after a
   fixed total time: a long CDF check on a busy host is no longer ended while it is still working.
 - Design Studio works without its automatic design and delivery parts: `describe` then lists only what can run, and a

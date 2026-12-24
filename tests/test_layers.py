@@ -191,6 +191,20 @@ class WithoutOptionalParts(unittest.TestCase):
             self.assertEqual(error['kind'], 'missing_dependency')
             self.assertIn(part, error['message'])
 
+    def test_without_the_automatic_design_only(self):
+        """The delivery chain is built on the automatic design: what it cannot do then says so, the rest works."""
+        out = child(CLI, 'describe', '--json', gone='autodesign')
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        commands = set(json.loads(out.stdout)['commands'])
+        self.assertLess({'generate', 'native_export', 'postcal'}, commands)
+        self.assertFalse({'run', 'autosize', 'deliver'} & commands)
+        for command in ('run', 'deliver'):
+            out = child(CLI, command, gone='autodesign')
+            self.assertEqual(out.returncode, 2, out.stderr[-2000:])
+            error = json.loads(out.stderr.strip().splitlines()[-1])
+            self.assertEqual(error['kind'], 'missing_dependency')
+            self.assertIn('needs the autodesign part', error['message'])
+
     @unittest.skipUnless(os.environ.get('DISPLAY'), 'needs an X display')
     def test_the_window_opens(self):
         with tempfile.TemporaryDirectory() as tmp:

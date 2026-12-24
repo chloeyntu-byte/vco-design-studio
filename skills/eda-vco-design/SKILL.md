@@ -12,6 +12,7 @@ Run commands from the repository root with `S=./launch`; use a separate writable
 ## Start a task
 
 `$S quickstart` prints the command chain; `$S <command> --help` defines current arguments.
+Automatic-design commands (`select`, `seed`, `run`, `step`, `autosize`, `kb`) also answer under `./autodesign` beside `launch`; `$S` keeps working.
 
 ```sh
 S=./launch

@@ -24,7 +24,7 @@ from pathlib import Path
 
 from . import flowtable as T
 from .cellflow import ALL_STEPS, CHAINS, EXTRA_STEPS, CellFlow, StepRefused, read_state
-from ..kernel.common import ROOT, read_json, write_json
+from ..kernel.common import ROOT, optional, read_json, write_json
 
 MODES = ('unmanaged', 'managed')
 
@@ -1053,7 +1053,8 @@ def cli_register(sub):
     _init_args(x)
     x = ss.add_parser('tool', help='managed: run a local script between steps as one step record (launch step tool '
                                    '<name> --task T -- <arguments>; {gen} {project} {f0_ghz} {task} {design} expand)')
-    x.add_argument('tool', choices=sorted(__import__('vco_studio.chain', fromlist=['TOOLS']).TOOLS))
+    chain = optional('delivery.chain')     # the tools are listed by the delivery chain; without it, no list
+    x.add_argument('tool', choices=None if chain is None else sorted(chain.TOOLS))
     x.add_argument('--task', required=True)
     x.add_argument('--timeout', type=int, default=7200)
     x.add_argument('--why', help='reason of a mode switch (with --managed)')

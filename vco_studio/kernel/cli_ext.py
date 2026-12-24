@@ -59,10 +59,16 @@ def _modules():
 
 
 def missing(command):
-    """The module ``command`` needs when it is not installed, else None."""
-    from .common import optional
+    """What ``command`` needs and is not installed (its module, or the layer that module is built on), else None."""
+    from .common import find
     name = next((name for name, commands in MODULES + CORE if command in commands), None)
-    return name if name and optional(name) is None else None
+    return find(name)[1] if name else None
+
+
+def owned(layer):
+    """The commands whose work is done by a module of ``layer`` (a layer with a folder, e.g. autodesign), in the order of
+    the tables above. Read from the tables only: it works when the layer is not installed."""
+    return tuple(command for name, commands in MODULES + CORE if name.startswith(layer + '.') for command in commands)
 
 
 def part(module):

@@ -685,6 +685,7 @@ COMMANDS = {
                        'outputs': ['O/representative-evaluation.json']},
     'optimize': {'usage': 'launch optimize GENERATED --output O --variables V [--budget N]',
                  'inputs': ['generated design directory', 'variables JSON'], 'outputs': ['O/receipt.json']},
+    'flow_init': {'usage': 'launch flow-init --spec S --workspace TASK', 'inputs': ['spec JSON'], 'outputs': ['TASK/task.json (vco.task.v2)']},
     'flow_measure': {'usage': 'launch flow-measure TASK CANDIDATE [--timeout S]', 'inputs': ['design task'],
                      'outputs': ['TASK/task.json (paths of the result.json files)']},
     'flow_sweep': {'usage': 'launch flow-sweep TASK CANDIDATE --codes C [--timeout S]',
@@ -785,6 +786,10 @@ def describe():
     tools = optional_tools()
     commands = {k: dict(v, usage=v['usage'] % '|'.join(GUI_PAGES) if k == 'gui' else v['usage'], **tool_exchange.of(k))
                 for k, v in COMMANDS.items() if cli_ext.missing(v['usage'].split()[1]) is None}
+    # these also answer under the automatic design's own entry (./autodesign describe --json)
+    for row in commands.values():
+        if row['usage'].split()[1] in cli_ext.owned('autodesign'):
+            row['provided_by'] = 'autodesign'
     wrapper = os.environ.get(COMMAND_WRAPPER_ENV)
     commit = _git(ROOT, 'rev-parse', 'HEAD')
     return {

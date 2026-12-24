@@ -16,17 +16,28 @@ def write_json(path, data):
     os.replace(tmp, path)
 
 
-def optional(name):
-    """The module ``vco_studio.<name>`` (``folder.module`` for a part with a folder), or None when that part of Design
-    Studio is not installed."""
+LAYERS = ('measure', 'studio', 'autodesign', 'delivery')      # folders a host may lack (data/ownership.json)
+
+
+def find(name):
+    """(the module ``vco_studio.<name>``, None), or (None, the part that is not installed): ``name`` itself, or the layer
+    it is built on, for example ``autodesign`` for a module of the delivery chain."""
     import importlib
     full = 'vco_studio.' + name
     try:
-        return importlib.import_module(full)
+        return importlib.import_module(full), None
     except ModuleNotFoundError as exc:
         if exc.name and (full + '.').startswith(exc.name + '.'):
-            return None
+            return None, name
+        if exc.name in ['vco_studio.' + layer for layer in LAYERS]:
+            return None, exc.name[len('vco_studio.'):]
         raise
+
+
+def optional(name):
+    """The module ``vco_studio.<name>`` (``folder.module`` for a part with a folder), or None when that part of Design
+    Studio, or a layer it needs, is not installed."""
+    return find(name)[0]
 
 
 def _umask():
