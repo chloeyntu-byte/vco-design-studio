@@ -17,9 +17,24 @@ temperature, supplies) is the caller's; a process corner needs its model section
 
 Results are reused per code (key: design identity + normalized point + evaluation frequency + Tank Scan Lab version);
 only the codes without a result are simulated, together in one run.  A run whose solver crashed is repeated once.
+
+Sweep window: ``f_hint`` (default: the frequency guess of the design's testbench) gives the window
+``f_hint / 6 .. f_hint x 6`` (the earlier tank scan: f_hint / 1.5 .. x 1.5, widened four times at each end) with 60
+points per decade; ``frequency=`` overrides single items.
+
+DC power: with Tank Scan Lab 1.3 every code carries the DC current and power of the testbench sources.  The rows
+hold ``supply_power`` / ``supply_current`` per source and ``power_dc``, the sum over the sources of the design rule
+(``results.POWER_ROLES``: core supply, bias source, register bit sources; not the array logic supply), with the
+roles of the design (``points.supply_roles``).
+
+Solver processes: ``before_run(kind, cwd)`` before each one (kind ``dc_ac``, as the earlier tank scan charged them),
+``cancel_event`` and ``timeout_s`` as for ``run_tests``.  What no rule reads stays in the code record
+(``<out_dir>/TANK_SCAN/<key>/code.json``, also ``codes[i]['record']``): the full engine record ``point`` with
+``modes``, ``margin_f0``, ``gm_f0_S``, ``bracket_rel`` and the single-port Q of the modules.
 """
 import hashlib
 import json
+import math
 import shlex
 import shutil
 import time
@@ -29,12 +44,16 @@ from ..kernel.common import read_json, write_json
 from . import points as P
 from . import results as R
 from . import tools
-from .tb import CRASH_SIGNS, MeasureError, NOT_CACHED, _PointLock, process_models, site_lock
+from .tb import CRASH_SIGNS, LOCK_WAIT_S, MeasureError, NOT_CACHED, _PointLock, process_models, site_lock
 
 TEST = 'TANK_SCAN'
 RECEIPT = 'vco.measure.receipt.v1'
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 HINTS = 'tsl.hints.v1'
+SOLVER_KIND = 'dc_ac'                 # class of the scan's Spectre processes in the cell ledger (as the earlier tank scan)
+TSL_CONTROL = '1.3'                   # DC of the testbench sources, time limit, admission callback
+WINDOW_SPAN = 6.0                     # the sweep runs from f_hint / 6 to f_hint x 6 ...
+WINDOW_POINTS_PER_DECADE = 60         # ... with this many points per decade (the grid of the earlier tank scan)
 # categories of tankscan_lab.design_model -> categories of the hints
 CATEGORY = {'tank_inductor': 'inductor', 'array_main': 'array_main', 'array_aux': 'array_aux', 'core': 'core',
             'bias': 'bias', 'fixed_cap': 'fixed_cap', 'other': 'other', 'cm_inductor': 'cm_inductor'}
@@ -116,6 +135,70 @@ def point_parameters(point, facts, own):
     return params
 
 
+def window(f_hint):
+    """Sweep options of a scan around a frequency hint: {'start', 'stop', 'points'}."""
+    f_hint = float(f_hint)
+    if not f_hint > 0 or not math.isfinite(f_hint):
+        raise MeasureError('f_hint must be a positive frequency')
+    start, stop = f_hint / WINDOW_SPAN, f_hint * WINDOW_SPAN
+    return {'start': start, 'stop': stop, 'points': max(8, int(math.ceil(WINDOW_POINTS_PER_DECADE * math.log10(stop / start))))}
+
+
+def sweep_options(facts, f_hint=None, frequency=None):
+    """The ``frequency`` section of the hints: the window of ``f_hint`` (default: the frequency guess of the design's
+    testbench; without either the tool's own default) with the caller's ``frequency`` items over it."""
+    hint = f_hint if f_hint is not None else facts.get('f_guess_hz')
+    out = window(hint) if hint else {}
+    out.update(frequency or {})
+    return out or None
+
+
+def source_supplies(sources, facts):
+    """{source instance of the testbench: supply name of the table} for the sources Tank Scan Lab reports
+    ([{'name', 'nodes': [plus, minus]}]): a source on a supply or bias pin carries the name of that pin (VDD, VDDB,
+    VDC), the bit sources of a register ``REG_<register>``; a source on any other net is left out."""
+    pins = {}
+    for name in list(facts.get('supplies') or {}) + list(facts.get('bias') or {}):
+        pins[name] = name
+    for name, row in (facts.get('registers') or {}).items():
+        for pin in row.get('pins') or []:
+            pins[pin] = 'REG_' + name
+    out = {}
+    for src in sources or []:
+        nodes = src.get('nodes') or []
+        if nodes and nodes[0] in pins:
+            out[src['name']] = pins[nodes[0]]
+    return out
+
+
+def dc_rows(code, facts, common, sources):
+    """Rows of the DC operating point of one code record: ``supply_power`` and ``supply_current`` per source (a
+    register: the sum of its bit sources; the current counted positive into the design) and ``power_dc``, the power of
+    the design rule.  Returns (rows, {'sources', 'roles_source', 'missing'}) - no rows without the DC values."""
+    values = code.get('dc_sources')
+    if not isinstance(values, dict) or not values:
+        return [], None
+    names = source_supplies(sources, facts)
+    power, current = {}, {}
+    for instance, item in sorted(values.items()):
+        name = names.get(instance)
+        if name is None or not isinstance(item.get('p_W'), (int, float)):
+            continue
+        power[name] = power.get(name, 0.0) + float(item['p_W'])
+        current[name] = current.get(name, 0.0) - float(item.get('i_A') or 0.0)
+    roles, origin = P.supply_roles(facts)
+    rows = []
+    for name in sorted(power):
+        rows.append(R.row(metric='supply_power', value=power[name], qual={'supply': name}, **common))
+        rows.append(R.row(metric='supply_current', value=current[name], qual={'supply': name}, **common))
+    total = R.design_power(power, roles)
+    if total is not None:
+        rows.append(R.row(metric='power_dc', value=total, **common))
+    missing = sorted(name for name, role in roles.items() if role in R.POWER_ROLES and name not in power)
+    return rows, {'sources': names, 'roles': roles, 'roles_source': origin, 'missing': missing,
+                  'unmapped': sorted(set(values) - set(names))}
+
+
 def build_hints(roles, facts, code_points, per_code_params, *, f_eval=None, sections=None, frequency=None):
     """The ``tsl.hints.v1`` dictionary of a scan: the roles, the parameters of every code point (those that change
     with the code, and the main code), the parameters that are constant but differ from the design's testbench, the
@@ -160,9 +243,10 @@ def build_hints(roles, facts, code_points, per_code_params, *, f_eval=None, sect
 # ------------------------------------------------------------------------------------------------- rows
 
 def rows_of(code, facts, point, *, fidelity='design', view='schematic', run_dir=None, tool=None, flags=(), stamp=None,
-            failure=None):
+            failure=None, sources=None):
     """Rows of one code record of a ``tsl.scan.v1`` result for one normalized point.  Returns (rows, names of numeric
-    fields the vocabulary does not know)."""
+    fields the vocabulary does not know).  ``sources``: the source table of the scan ([{'name', 'nodes'}]) for the
+    rows of the DC operating point."""
     condition = point['condition']
     ok = bool(code.get('available')) and failure is None
     marks = list(flags) + (['warned'] if code.get('warning') else [])
@@ -205,6 +289,9 @@ def rows_of(code, facts, point, *, fidelity='design', view='schematic', run_dir=
                 continue
             metric, factor, _qual = R.canonical(key, 'tankscan_device')
             rows.append(R.row(metric=metric, value=value * factor, module='gm', qual={'device': path}, **common))
+    if at is None:
+        # the DC operating point does not depend on the evaluation frequency either
+        rows += dc_rows(code, facts, common, sources)[0]
     known = set(SCALARS) | {'index', 'bracket_rel', 'gm_f0_S', 'f_ref_Hz', 'G_other_S'}
     unknown = sorted(k for k, v in code.items() if k not in known and isinstance(v, (int, float)) and not isinstance(v, bool))
     return rows, unknown
@@ -227,12 +314,18 @@ def crashed(run_dir):
     return False
 
 
+RAW_FILES = ('tsl.raw', 'tank_scan_samples.json.gz')     # solver raw data and the samples Tank Scan Lab keeps for re-analysis
+
+
 def _prune(run_dir):
-    for path in list(Path(run_dir).rglob('tsl.raw')):
-        try:
-            path.unlink()
-        except OSError:
-            pass
+    """Drop the raw data of a finished run (megabytes per scan): the results are in tsl_scan.json and the code
+    records; netlists, logs and the plan stay."""
+    for name in RAW_FILES:
+        for path in list(Path(run_dir).rglob(name)):
+            try:
+                path.unlink()
+            except OSError:
+                pass
     for path in list(Path(run_dir).rglob('*.ahdlSimDB')):
         shutil.rmtree(path, ignore_errors=True)
 
@@ -275,7 +368,8 @@ def _entry(folder, key):
 
 
 def scan(design_dir, codes, *, conditions=None, f_eval=None, out_dir, lock=None, pvt=None, fidelity='design',
-         view='schematic', netlist=None, frequency=None, roles=None, cache=True, keep_raw=False, runner=None, log=None):
+         view='schematic', netlist=None, frequency=None, roles=None, cache=True, keep_raw=False, runner=None, log=None,
+         f_hint=None, before_run=None, cancel_event=None, timeout_s=None):
     """Tank scan of a generated design at several codes; see the module docstring.
 
     design_dir: generated directory of Design Studio.
@@ -287,15 +381,26 @@ def scan(design_dir, codes, *, conditions=None, f_eval=None, out_dir, lock=None,
         Lab takes the lock itself: do not wrap the call in the same lock.
     pvt: {'process': {corner: [{path, section}]}, 'nominal': {'corner': 'tt'}} for a process corner (as run_tests).
     netlist: another testbench netlist of the same design (default ``<design_dir>/tb.scs``).
-    frequency: sweep options of the hints ({'start', 'stop', 'points', 'f_ref', ...}).
+    f_hint: the frequency the resonances are expected around (Hz); the sweep is its window (``window``).  Default: the
+        frequency guess of the design's testbench.
+    frequency: sweep options of the hints ({'start', 'stop', 'points', 'f_ref', ...}); they override the window.
     roles: the electrical roles (default ``design_roles(design_dir)``).
     runner: replaces ``caplab.api.scan`` (tests).
+    before_run: ``before_run(kind, cwd)`` is called before every Spectre process of the scan (kind ``dc_ac``; the
+        scan and its refinement are one process each).  An exception it raises keeps the process from starting and
+        leaves ``scan``; nothing is kept.
+    cancel_event: a ``threading.Event``; once set the running Spectre process is ended and the codes that were being
+        simulated come back with status ``cancelled``, without rows and without a result to reuse.
+    timeout_s: time limit of one Spectre process in seconds (with a lock prefix another LOCK_WAIT_S for its queue).
 
-    Returns {'rows': [...], 'codes': [...], 'tool': {...}, 'hints': path or None, 'run_dir': path or None}; ``codes``
-    is in the order of the request, each with key, point, run_dir, receipt, receipt_path, status, failure_class,
-    cached, retried."""
+    Returns {'rows': [...], 'codes': [...], 'tool': {...}, 'hints': path or None, 'run_dir': path or None,
+    'supply_roles': {...}, 'cancelled': bool, 'processes': n}; ``codes`` is in the order of the request, each with key,
+    point, run_dir, receipt, receipt_path, status (measured | failed | cancelled), failure_class, cached, retried,
+    record (the code record with the full engine record ``point``), dc (how the DC rows were formed)."""
     if view not in R.VIEWS or fidelity not in R.FIDELITIES:
         raise MeasureError('unknown view or fidelity: %s / %s' % (view, fidelity))
+    if timeout_s is not None and (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or not timeout_s > 0):
+        raise MeasureError('timeout_s must be a positive number of seconds')
     out_dir = Path(out_dir).resolve()
     root = out_dir / TEST
     root.mkdir(parents=True, exist_ok=True)
@@ -304,6 +409,13 @@ def scan(design_dir, codes, *, conditions=None, f_eval=None, out_dir, lock=None,
     facts = dict(facts, process=nominal)
     identity = tools.identity('caplab')
     tool = {k: identity.get(k) for k in ('tool', 'version', 'commit', 'entry_sha256') if identity.get(k)}
+    modern = tools.at_least(identity.get('version'), TSL_CONTROL)
+    if (before_run is not None or timeout_s is not None) and not modern:
+        try:
+            tools.require('caplab', TSL_CONTROL, 'the admission callback and the time limit of the scan', found=identity)
+        except tools.ToolTooOld as exc:
+            raise MeasureError(str(exc)) from exc
+    frequency = sweep_options(facts, f_hint, frequency)
     codes = list(codes)
     if not codes:
         raise MeasureError('no code to scan')
@@ -329,16 +441,20 @@ def scan(design_dir, codes, *, conditions=None, f_eval=None, out_dir, lock=None,
         sections = sections_map(binding.get('model_includes') or [], models)
     netlist_path = Path(netlist).resolve() if netlist else Path(facts['design_dir']) / 'tb.scs'
     extra = {'sections': P.digest(sections) if sections else None, 'frequency': frequency or None,
-             'netlist': _sha256(netlist_path) if netlist else None, 'roles': P.digest(roles) if roles else None}
+             'netlist': _sha256(netlist_path) if netlist else None, 'roles': P.digest(roles) if roles else None,
+             'dc_sources': 'auto' if modern else None}
     key_tool = dict(tool, measure=CACHE_VERSION)
     keys = [P.cache_key(facts, TEST, point, fidelity, key_tool, backend='tsl', view=view, extra=extra) for point in code_points]
     folders = {key: root / key[:24] for key in keys}
     run_key = P.digest(sorted(set(keys)))[:16]
     run_dir = hints_path = None
+    processes, stopped = 0, set()
     with _PointLock(root / ('_run_' + run_key)):
         receipts = {key: (_entry(folders[key], key) if cache else None) for key in set(keys)}
         cached = {key for key, receipt in receipts.items() if receipt is not None}
         missing = [k for k in dict.fromkeys(keys) if k not in cached]
+        if missing and cancel_event is not None and cancel_event.is_set():
+            stopped, missing = set(missing), []
         if missing:
             todo = [code_points[keys.index(key)] for key in missing]
             mains = [p['state']['main'] for p in todo if 'main' in p['state']]
@@ -347,6 +463,8 @@ def scan(design_dir, codes, *, conditions=None, f_eval=None, out_dir, lock=None,
             roles = roles or design_roles(facts['design_dir'])
             f_list = [p['f_hz'] for p in todo] if f_eval is not None else None
             hints = build_hints(roles, facts, todo, per_code, f_eval=f_list, sections=sections, frequency=frequency)
+            if modern:
+                hints['dc_sources'] = 'auto'           # DC current and power of every source of the testbench
             stamp = time.strftime('%Y%m%d-%H%M%S')
             (root / '_runs').mkdir(exist_ok=True)
             for serial in range(1000):
@@ -363,23 +481,45 @@ def scan(design_dir, codes, *, conditions=None, f_eval=None, out_dir, lock=None,
             if runner is None:
                 runner = tools.module('caplab', 'caplab.api').scan
             spectre, env_script = _site_solver()
+            prefix = _lock_prefix(lock)
+            refused, control = [], {}
+            if cancel_event is not None:
+                control['stop_event'] = cancel_event
+            if timeout_s is not None:
+                # a lock prefix queues inside the limit of Tank Scan Lab, so its wait is allowed for
+                control['timeout'] = float(timeout_s) + (LOCK_WAIT_S if prefix != 'none' else 0)
+            if before_run is not None:
+                def admit(cwd):
+                    try:
+                        before_run(SOLVER_KIND, cwd)
+                    except BaseException as error:      # the caller refuses this process (a spent budget)
+                        refused.append(error)
+                        raise
+                control['before_run'] = admit
             attempts, result = [], None
+            halted = False
             for number in (1, 2):
                 attempt = base / ('attempt%d' % number)
                 t0 = time.time()
                 error = None
                 try:
-                    result = runner(str(netlist_path), hints=hints, out=str(attempt), lock_prefix=_lock_prefix(lock),
-                                    spectre=spectre, env_script=env_script, log=log)
+                    result = runner(str(netlist_path), hints=hints, out=str(attempt), lock_prefix=prefix,
+                                    spectre=spectre, env_script=env_script, log=log, **control)
                 except (OSError, RuntimeError) as exc:
+                    if refused:
+                        raise refused[0]                # not a result of the scan: nothing is kept
                     if type(exc).__name__ == 'ScanError':
                         raise MeasureError('Tank Scan Lab could not set up the scan: %s' % exc) from exc
                     result, error = None, '%s: %s' % (type(exc).__name__, exc)
+                if refused:
+                    raise refused[0]
                 crash = crashed(attempt)
                 ok = bool(result and result.get('ok'))
+                processes += int((result or {}).get('processes') or 0)
+                halted = bool((result or {}).get('stopped')) or (cancel_event is not None and cancel_event.is_set() and not ok)
                 attempts.append({'dir': attempt.name, 'status': 'completed' if ok else 'failed', 'crashed': crash,
                                  'error': error or (result or {}).get('error'), 'elapsed_s': round(time.time() - t0, 3)})
-                if ok or not crash:
+                if ok or not crash or halted:
                     break
                 if log:
                     log('TANK_SCAN %s: solver crash in %s, retrying once' % (run_key, attempt))
@@ -388,25 +528,32 @@ def scan(design_dir, codes, *, conditions=None, f_eval=None, out_dir, lock=None,
             if not keep_raw:
                 for row in attempts:
                     _prune(base / row['dir'])
+            if halted:
+                # cancelled: no receipt, nothing to reuse; the run directory stays for inspection
+                stopped, missing = set(missing), []
+                if log:
+                    log('TANK_SCAN %s: cancelled' % run_key)
             failure = None
             if not (result and result.get('ok')):
-                failure = 'solver_crash' if last['crashed'] else ('infrastructure' if result is None else None)
+                failure = 'solver_crash' if last['crashed'] else ('infrastructure' if result is None else
+                                                                  'timeout' if result.get('timed_out') else None)
             records = (result or {}).get('codes') or []
             shared = {k: (result or {}).get(k) for k in ('schema', 'api_version', 'mode', 'recognition', 'ports', 'modules',
-                                                         'conditions', 'frequency', 'warnings', 'notes', 'error')}
+                                                         'conditions', 'frequency', 'warnings', 'notes', 'error',
+                                                         'dc_sources', 'processes', 'runtime_s')}
             now = time.strftime('%Y-%m-%dT%H:%M:%S%z')
             for index, key in enumerate(missing):
                 folder = folders[key]
                 if folder.exists():
                     shutil.rmtree(folder, ignore_errors=True)
                 record = dict(records[index]) if index < len(records) else {'available': False, 'reason': (result or {}).get('error') or last['error']}
-                record.pop('point', None)          # the full engine record stays in the run directory
                 write_json(folder / 'code.json', {'code': record, 'scan': shared})
                 available = bool(record.get('available'))
                 fclass = None if available else (failure or 'no_resonance')
                 receipt = {'schema': RECEIPT, 'key': key, 'cache_version': CACHE_VERSION, 'test': TEST, 'backend': 'tsl', 'view': view,
                            'fidelity': fidelity, 'design': {k: facts[k] for k in ('design_id', 'graph_hash', 'design_dir', 'structure', 'pdk')},
                            'point': todo[index], 'tool': tool, 'attempts': attempts, 'retried': len(attempts) > 1,
+                           'timeout_s': timeout_s, 'solver_kind': SOLVER_KIND,
                            'status': 'measured' if available else 'failed', 'failure_class': fclass,
                            'issues': [x for x in [record.get('reason')] if x], 'warnings': [x for x in [record.get('warning')] if x],
                            'degraded': bool(((result or {}).get('recognition') or {}).get('degraded')),
@@ -416,14 +563,21 @@ def scan(design_dir, codes, *, conditions=None, f_eval=None, out_dir, lock=None,
                 receipts[key] = receipt
     rows, out_codes, seen = [], [], set()
     for key, point in zip(keys, code_points):
+        if key in stopped:
+            out_codes.append({'key': key, 'point': point, 'run_dir': str(run_dir) if run_dir else None, 'receipt': None,
+                              'receipt_path': None, 'receipt_sha256': None, 'status': 'cancelled', 'failure_class': 'cancelled',
+                              'cached': False, 'retried': False, 'unmapped_fields': [], 'record': None, 'scan': None, 'dc': None})
+            continue
         receipt = receipts[key]
         folder = folders[key]
-        record = read_json(folder / 'code.json')['code']
+        stored = read_json(folder / 'code.json')
+        record, shared = stored['code'], stored.get('scan') or {}
         flags = (['retried'] if receipt.get('retried') else []) + (['cached'] if key in cached else []) \
             + (['degraded'] if receipt.get('degraded') else [])
         failure = receipt['failure_class'] if receipt['status'] != 'measured' else None
         own, unknown = rows_of(record, facts, point, fidelity=fidelity, view=view, run_dir=receipt.get('scan_run'),
-                               tool=receipt.get('tool'), flags=flags, stamp=receipt.get('time'), failure=failure)
+                               tool=receipt.get('tool'), flags=flags, stamp=receipt.get('time'), failure=failure,
+                               sources=shared.get('dc_sources'))
         digest = _sha256(folder / 'receipt.json')
         for row in own:
             row['receipt_sha256'] = digest
@@ -433,6 +587,8 @@ def scan(design_dir, codes, *, conditions=None, f_eval=None, out_dir, lock=None,
         out_codes.append({'key': key, 'point': point, 'run_dir': receipt.get('scan_run'), 'receipt': receipt,
                           'receipt_path': str(folder / 'receipt.json'), 'receipt_sha256': digest, 'status': receipt['status'],
                           'failure_class': receipt['failure_class'], 'cached': key in cached, 'retried': bool(receipt.get('retried')),
-                          'unmapped_fields': unknown, 'record': record})
+                          'unmapped_fields': unknown, 'record': record, 'scan': shared,
+                          'dc': dc_rows(record, facts, {}, shared.get('dc_sources'))[1] if record.get('available') else None})
     return {'rows': rows, 'codes': out_codes, 'tool': identity, 'fixtures': R._fixtures(rows), 'hints': str(hints_path) if hints_path else None,
-            'run_dir': str(run_dir) if run_dir else None}
+            'run_dir': str(run_dir) if run_dir else None, 'supply_roles': P.supply_roles(facts)[0],
+            'cancelled': bool(stopped), 'processes': processes}

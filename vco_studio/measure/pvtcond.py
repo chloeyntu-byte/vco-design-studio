@@ -1,5 +1,5 @@
 """PVT condition definitions (measurement layer): which model section each model include takes at a process corner,
-the design points, and the project at one condition (corner, temperature, supply in percent). Nothing here measures or
+the design points, the verification grid, and the project at one condition (corner, temperature, supply in percent). Nothing here measures or
 judges; pvtdesign.py (design points) and stages.py (verification grid) keep their names for these.
 """
 from __future__ import annotations
@@ -16,6 +16,7 @@ POINTS = (
     ('H2', {'code': 'highest', 'corner': 'ss', 'temp_c': 80, 'vdd_pct': -5, 'what': 'f_hi (high band edge)'}),
     ('H3', {'code': 'lowest', 'corner': 'ff', 'temp_c': -40, 'vdd_pct': 5, 'what': 'f_lo (low band edge)'}),
 )
+GRID = {'corners': ('ss', 'tt', 'ff'), 'temps': (-40, 25, 80), 'vdd_pct': (-5, 0, 5)}     # final verification grid
 _INVENTORY = {}
 
 

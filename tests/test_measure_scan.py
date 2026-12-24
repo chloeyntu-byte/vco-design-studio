@@ -160,10 +160,14 @@ class Scan(unittest.TestCase):
                          ('measured', 'TANK_SCAN', 'tsl', 2))
         self.assertEqual(receipt['tool'], {'tool': 'tank-scan-lab', 'version': '1.2', 'entry_sha256': 'e' * 64})
         record = json.loads((folder / 'code.json').read_text())
-        self.assertNotIn('point', record['code'])
+        self.assertEqual(record['code']['point'], {'raw': 'the full engine record'})     # diagnostics stay with the code
         run = Path(out['run_dir'])
         self.assertTrue((run / 'run1' / 'spectre.log').is_file())
         self.assertFalse((run / 'run1' / 'tsl.raw').exists())
+        self.assertFalse((run / 'tank_scan_samples.json.gz').exists())            # megabytes per scan: not kept either
+        kept = self.scan(F.Scanner(), [{'main': 9}], keep_raw=True)
+        self.assertTrue((Path(kept['run_dir']) / 'run1' / 'tsl.raw').is_file())
+        self.assertTrue((Path(kept['run_dir']) / 'tank_scan_samples.json.gz').is_file())
         self.assertEqual(json.loads(Path(out['hints']).read_text())['per_code'], [{'MAIN_CODE': 8}])
         self.assertEqual(json.loads(Path(out['hints']).read_text())['conditions']['params'], {'AUX_CODE': 2, 'VDC': 0.532})
         self.assertEqual(out['rows'][0]['run_dir'], str(run))

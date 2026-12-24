@@ -283,6 +283,17 @@ class NoiseAndSpecModeTests(unittest.TestCase):
         self.assertAlmostEqual(c['classes']['tail']['share'], 0.75, delta=0.01)
         self.assertGreater(c['classes']['tail']['flicker_share'], 0.79)
 
+    def test_noise_summary_of_plain_rows(self):
+        from vco_studio.kernel import noise
+        rows = [('DUT.MN1', 4.0, 1.0), ('DUT.MB.m0', 3.0, 0.0), ('L1.r', 2.0, 0.0), ('DUT.ICT.x', 1.0, 0.5), ('RREJ', 0.0, 0.0)]
+        out = noise.summarize(rows, 1e6, top=2)
+        self.assertEqual([g['group'] for g in out['groups']], ['core(MN1)', 'tail(MB)', 'tank_loss(L1)', 'bank(ICT)'])
+        self.assertEqual((out['offset_hz'], out['classes']['core']), (1e6, {'share': 0.4, 'flicker_share': 0.25}))
+        self.assertEqual([r['instance'] for r in out['top_instances']], ['DUT.MN1', 'DUT.MB.m0'])
+        self.assertEqual(noise.group_of('DUT.RSL1'), 'tank_loss(RSL1)')
+        with self.assertRaisesRegex(ValueError, 'zero total noise'):
+            noise.summarize([('RREJ', 0.0, 0.0)], 1e6)
+
     def test_center_tr_spec(self):
         from vco_studio.spec import validate
         s, w = validate({'pdk': 'demo_b', 'center_hz': 20e9, 'tr_min_pct': 10, 'power_max_mw': 10})

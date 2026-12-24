@@ -31,9 +31,8 @@ from pathlib import Path
 from ..kernel.common import read_json, write_json, evaluate_expression
 from ..kernel.solver_budget import BudgetExhausted, executor_scope
 from .coefficients import CoefficientTable
-from ..measure.pvtcond import POINTS, condition, derive_corner, tail_code, _INVENTORY, _resolved
+from ..measure.pvtcond import GRID, POINTS, condition, derive_corner, tail_code, _INVENTORY, _resolved
 
-GRID = {'corners': ('ss', 'tt', 'ff'), 'temps': (-40, 25, 80), 'vdd_pct': (-5, 0, 5)}     # final verification grid
 DEFAULTS = {
     'pvt': True,                    # PVT design points on (acceptance rule; cell option pvt=false turns them off
     'pvt_gain_min': 2.5,            # H1 loop gain acceptance
@@ -238,7 +237,9 @@ class Mirror:
         self.vdd0 = float(evaluate_expression(res['parameters']['vdd']))
         self.temp0 = float(res['parameters'].get('temp_c', 27))
         gen = Path(generated_dir)
+        self.gen = gen
         graph = read_json(gen / 'graph.json')
+        self.tail_register = next((r['name'] for r in graph.get('registers', []) if r.get('role') == 'tail_resistor'), None)
         self.device = bias_device(graph, self.binding)
         if self.device is None:
             raise ValueError('no MOS biased from VDC in %s' % graph.get('name'))
@@ -308,10 +309,60 @@ class Mirror:
                 shutil.rmtree(dest, ignore_errors=True)
             dest.mkdir(parents=True)
             (dest / 'rep.scs').write_text(text)
-            pts = self.runner(text, dest) if self.runner else self._spectre(dest)
+            if self.runner:
+                pts = self.runner(text, dest)
+            elif self._entry():
+                pts = self._measure(dest, corner, temp_c, vdd, tail if arr else None)
+            else:
+                pts = self._spectre(dest)
             write_json(cache, {'corner': corner, 'temp_c': temp_c, 'vdd': vdd, 'device': self.device, 'curve': pts})
         self.curves[key] = pts
         return pts
+
+    def _entry(self):
+        """Flow option measure_entry (flowopts.py): is the replica curve the BIAS_DC test of the testbench?"""
+        from . import flowopts
+        return flowopts.measure_on(getattr(self.ex, 'cell', None) or {}, 'bias')
+
+    def _measure(self, dest, corner, temp_c, vdd, tail=None):
+        """The replica curve through the measure-layer entry: the BIAS_DC test of the generated design at the condition
+        (model sections of the corner, temperature, supply; with the array its code and the bank logic level scaled with
+        the supply, as the replica netlist above states them). One dc_ac process of the ledger, like the sweep it
+        replaces. A design whose testbench has no BIAS_DC test falls back to that sweep."""
+        from ..kernel import solver_budget as SB
+        from ..measure import compat as MC, points as MP, tb as MT
+        facts = MP.design_facts(self.gen)
+        state, supplies = {}, {}
+        if tail is not None and self.tail_register:
+            state[self.tail_register] = int(tail)
+        if 'VDD' in facts['supplies']:
+            supplies['VDD'] = float(vdd)
+        if tail is not None and self.array and 'VDDB' in facts['supplies']:
+            supplies['VDDB'] = self.array['vdd_bank'] * float(vdd) / self.vdd0
+        pvt = None
+        if corner != 'tt':
+            pvt = {'process': {corner: derive_corner(self.binding, corner, _INVENTORY)['model_includes']}}
+        point = {'state': state, 'condition': {'process': corner, 'temp_c': float(temp_c), 'supplies': supplies}}
+        path = SB.current_path()
+
+        def admit(kind, cwd):
+            if path:
+                SB.SolverBudget(path).reserve(kind, cwd, ['measure-entry', kind])
+        lock = getattr(self.ex, 'lock_command', None)
+        try:
+            out = MT.run_tests(self.gen, 'BIAS_DC', [point], out_dir=dest / 'measure', pvt=pvt, lock=lock or False,
+                               timeout_s=self.timeout_s, before_run=admit)
+        except MT.MeasureError as exc:
+            if 'is not part of the testbench' not in str(exc):
+                raise
+            log = getattr(self.ex, 'log', None)
+            if log:
+                log('bias replica: no BIAS_DC test for this design (%s); replica sweep' % str(exc)[:120])
+            return self._spectre(dest)
+        try:
+            return MC.bias_curve(out)
+        except MC.CompatError as exc:
+            raise RuntimeError('replica DC sweep failed in %s (%s)' % (dest, exc))
 
     def _spectre(self, dest):
         from ..kernel import site

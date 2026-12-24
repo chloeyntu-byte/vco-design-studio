@@ -19,8 +19,20 @@ run once more in a fresh directory and its rows are marked ``retried``.
 Power: every source of the request has its role (``supply_roles``: core | array_logic | bias | register_bit).  The
 rows hold ``supply_power`` per source, ``power_supply`` (all supplies, as the TB Generator sums them), ``power`` (the
 sources of the design rule, ``results.POWER_ROLES``), ``fom`` with ``power`` and ``fom_supply`` as the TB Generator
-reports it.  ``power`` and ``fom`` need the outputs of the control sources and registers (TB Generator 1.5.2); when
-one is missing they are left out and the point record says ``power_missing``.
+reports it.  ``power`` and ``fom`` need the outputs of the control sources and registers (TB Generator 1.5.2: an
+older one is refused for OSC_HB / OSC_PN); when one is missing they are left out and the point record says
+``power_missing``.  The role of a source comes from the design (``electrical.supplies`` of its packaged.json); a
+directory generated before that section existed falls back to what the request declares.
+
+Solver processes: ``before_run(kind, cwd)`` is called before each one starts (kind: ``hb_pn`` for OSC_HB / OSC_PN,
+``probe`` for OSC_START, ``dc_ac`` for the others) and refuses it by raising; ``cancel_event`` ends the running ones
+and returns the points as ``cancelled``; ``timeout_s`` is the time limit of one process.  Neither a refused nor a
+cancelled point leaves a result behind.
+
+Diagnostics that no rule reads are not rows: the point record lists per result point the warnings of the solver log
+(model warnings, steady state not confirmed), the message codes and the balance of the fundamental
+(``diagnostics``); the noise attachment holds the per-instance table with its groups and classes
+(``noise_summary``).
 """
 import concurrent.futures
 import copy
@@ -28,9 +40,11 @@ import fcntl
 import hashlib
 import inspect
 import json
+import math
 import os
 import re
 import shutil
+import threading
 import time
 from pathlib import Path
 
@@ -52,6 +66,14 @@ CRASH_SIGNS = ('SIGSEGV', 'SPECTRE-18', 'Segmentation fault', 'Internal error fo
 CRASH_CODES = (-11, 139)
 NOT_CACHED = ('solver_crash', 'timeout', 'infrastructure')
 PLACEHOLDER_LIBRARY = 'VCO_MEASURE'
+# class of a solver process in the cell ledger (kernel.solver_budget.KINDS) by test; every other test is dc_ac
+SOLVER_KINDS = {'OSC_HB': 'hb_pn', 'OSC_PN': 'hb_pn', 'OSC_START': 'probe'}
+LOCK_WAIT_S = 3600                 # a lock prefix may queue this long on top of the time limit of the solver
+TBGEN_POWER = '1.5.2'              # outputs of the bias sources and registers (power, fom)
+TBGEN_CONTROL = '1.5.4'            # cancellable runs, the admission callback, log codes and all noise rows
+NOISE_TOP = 20
+MODEL_WARNING = 'Model warning: inspect iterative recovery and final device stress'
+STEADY_WARNING = 'Transient steady state not detected; HB alone does not prove startup'
 
 
 class MeasureError(RuntimeError):
@@ -165,7 +187,23 @@ def supply_roles(spec):
     return {key: role for key, role in source_keys(spec).values()}
 
 
-def test_meta(spec, test):
+def design_supply_roles(spec, facts=None):
+    """({source of the fixture: role}, where the roles come from): the roles the design states for its sources
+    (``facts['supply_roles']``, the ``electrical.supplies`` of packaged.json) for the sources of the request; without
+    that section, or for a source it does not list, what the request declares (``supply_roles``)."""
+    own = supply_roles(spec)
+    stated = (facts or {}).get('supply_roles')
+    if not stated:
+        return own, 'request'
+    return {name: stated.get(name, role) for name, role in own.items()}, 'packaged'
+
+
+def solver_kind(test):
+    """Class of the solver processes of a test in the cell ledger: hb_pn, probe or dc_ac."""
+    return SOLVER_KINDS.get(str(test), 'dc_ac')
+
+
+def test_meta(spec, test, facts=None):
     """What the row conversion needs to know about a test of a suite spec (kept in the receipt)."""
     suite = spec['suite']
     row = next((t for t in suite['tests'] if t['name'] == test), None)
@@ -173,9 +211,10 @@ def test_meta(spec, test):
         reason = next((x['reason'] for x in suite.get('excluded', []) if x['test'] == test), 'unknown test')
         raise MeasureError('test %s is not part of the testbench of this design: %s' % (test, reason))
     modes = (suite.get('structure') or {}).get('cm_modes') or []
+    roles, source = design_supply_roles(spec, facts)
     meta = {'test': test, 'design_mode': modes[0]['name'] if modes else None,
             'sources': {name: key for name, (key, _role) in source_keys(spec).items()},
-            'supply_roles': supply_roles(spec),
+            'supply_roles': roles, 'supply_roles_source': source,
             'registers': {r['code_variable']: r['name'].replace('REG_', '', 1) for r in spec.get('registers', [])}}
     if 'points' in row:
         meta['excitations'] = [{'index': p['index'], 'excitation': p['excitation'], 'mode': p['mode']} for p in row['points']]
@@ -262,6 +301,64 @@ def _power_rows(rows, meta, base):
             fom = R.figure_of_merit(f0, r['qual']['offset_hz'], r['value'], power)
             if fom is not None:
                 out.append(R.row(metric='fom', value=fom, qual=r['qual'], **base))
+    return out
+
+
+def noise_summary(table, top=NOISE_TOP):
+    """Groups and classes of a per-instance noise table of the TB Generator (1.5.4: ``rows`` = [instance, total,
+    flicker] in V^2/Hz for every noisy instance), by the grouping rule of ``kernel.noise`` (tail, core, bank,
+    tank_loss, resistor ...): {'offset_hz', 'groups', 'classes', 'top_instances'} as ``noise.contributors`` gives
+    them (every group, the ``top`` largest instances); None for a table without the rows (an older TB Generator)."""
+    from ..kernel.noise import _group
+    try:
+        rows = [(str(r[0]), float(r[1]), float(r[2])) for r in (table or {}).get('rows') or [] if float(r[1]) > 0]
+    except (TypeError, ValueError, IndexError):
+        return None                          # not the table of TB Generator 1.5.4: a diagnostic never fails a point
+    grand = sum(total for _name, total, _f in rows)
+    if not rows or grand <= 0:
+        return None
+    groups = {}
+    for name, total, flicker in rows:
+        acc = groups.setdefault(_group(name), [0.0, 0.0])
+        acc[0] += total
+        acc[1] += flicker
+    out_groups = sorted(({'group': g, 'share': round(v[0] / grand, 4), 'flicker_share': round(v[1] / v[0], 4) if v[0] else 0.0}
+                         for g, v in groups.items()), key=lambda x: -x['share'])
+    classes = {}
+    for g in out_groups:
+        c = classes.setdefault(g['group'].split('(')[0], {'share': 0.0, 'flicker': 0.0})
+        c['share'] += g['share']
+        c['flicker'] += g['share'] * g['flicker_share']
+    classes = {k: {'share': round(v['share'], 4), 'flicker_share': round(v['flicker'] / v['share'], 4) if v['share'] else 0.0}
+               for k, v in classes.items()}
+    largest = sorted(rows, key=lambda r: -r[1])[:top]
+    return {'offset_hz': (table or {}).get('offset_hz'), 'groups': out_groups, 'classes': classes,
+            'top_instances': [{'instance': name, 'share': round(total / grand, 4),
+                               'flicker_share': round(flicker / total, 4) if total else 0.0} for name, total, flicker in largest]}
+
+
+def diagnostics(item):
+    """What a result point of the TB Generator says beyond its outputs, for diagnosis (no rule reads it): the
+    warnings of the solver log in the words of the earlier result file (a model warning for a CMI message, steady
+    state not confirmed for SPCRTRF-15310) followed by the warnings of the TB Generator, the message codes of the log
+    with their counts (TB Generator 1.5.4) and the balance of the fundamental at the two outputs."""
+    out = {'point_id': item.get('point_id'), 'warnings': []}
+    codes = item.get('log_codes')
+    if isinstance(codes, dict):
+        out['log_codes'] = dict(codes)
+        if any(str(code).startswith('CMI-') for code in codes):
+            out['warnings'].append(MODEL_WARNING)
+        if 'SPCRTRF-15310' in codes:
+            out['warnings'].append(STEADY_WARNING)
+    out['warnings'] += [str(w) for w in item.get('warnings') or []]
+    carrier = [r for r in item.get('raw_samples') or [] if r.get('analysis') == 'hb_fd']
+    if len(carrier) >= 2:
+        try:
+            vp, vn = (complex(r['real'], r['imag']) for r in carrier[:2])
+            out['balance_1f'] = {'v1_pos': abs(vp), 'v1_neg': abs(vn), 'imbalance_pct': 200 * (abs(vp) - abs(vn)) / (abs(vp) + abs(vn)),
+                                 'cm1_v': abs(vp + vn) / 2}
+        except (KeyError, TypeError, ZeroDivisionError):
+            pass
     return out
 
 
@@ -364,7 +461,8 @@ def rows_of(result, facts, point, meta, *, fidelity, backend='spectre', view='sc
                 continue
             attachment = None
             if attach and run_dir:
-                attachment = _attach(run_dir, name, item.get('point_id', 0), table)
+                # the table of the TB Generator with the groups and classes of the design system
+                attachment = _attach(run_dir, name, item.get('point_id', 0), dict(table, **(noise_summary(table) or {})))
             rows.append(R.row(metric='noise_contrib', value=None, attachment=attachment,
                               qual={'offset_hz': float(match.group(1)) * 1e6}, **base))
         if not failed:
@@ -490,13 +588,23 @@ def _load_cached(folder, key):
     return receipt
 
 
+def _cancelled(job, attempts=()):
+    """The record of a point that was cancelled: no rows, no receipt, nothing to reuse."""
+    return {'supply_roles': {}, 'power_missing': False, 'key': job['key'], 'point': job['point'], 'run_dir': str(job['folder']),
+            'receipt': None, 'receipt_path': None, 'receipt_sha256': None, 'status': 'cancelled', 'failure_class': 'cancelled',
+            'cached': False, 'retried': len(attempts) > 1, 'unmapped_outputs': [], 'diagnostics': [], 'rows': []}
+
+
 def _run_point(job, ctx):
     """Run (or reuse) one point; returns its record with rows."""
     facts, test, fidelity = ctx['facts'], ctx['test'], ctx['fidelity']
     folder, key, point = job['folder'], job['key'], job['point']
+    cancel = ctx.get('cancel_event')
     with _PointLock(folder):
         receipt = _load_cached(folder, key) if ctx['cache'] else None
         cached = receipt is not None
+        if receipt is None and cancel is not None and cancel.is_set():
+            return _cancelled(job)
         if receipt is None:
             for name in ('receipt.json', 'request.json', 'curves'):
                 stale = folder / name
@@ -508,10 +616,28 @@ def _run_point(job, ctx):
                 shutil.rmtree(stale, ignore_errors=True)
             request, overrides = point_request(ctx['base'], point, facts, pvt=ctx['pvt'], offsets_hz=ctx['offsets_hz'],
                                                analysis=ctx['analysis'], workspace=folder)
+            if ctx.get('timeout_s') is not None:
+                # the time limit of one solver process; a lock prefix queues inside it, so its wait is allowed for
+                limit = float(ctx['timeout_s']) + (LOCK_WAIT_S if ctx['wrapper'] != [] else 0)
+                request['runtime'] = dict(request.get('runtime') or {}, timeout_seconds=int(math.ceil(limit)))
             spec = ctx['to_spec'](request, completeness=LEVEL)
-            meta = test_meta(spec, test)
+            meta = test_meta(spec, test, facts)
             write_json(folder / 'request.json', request)
             attempts, result, failure = [], None, None
+            refused, control = [], {}
+            if cancel is not None:
+                control['cancel_event'] = cancel
+            if ctx.get('before_run') is not None:
+                kind = solver_kind(test)
+
+                def admit(cwd, _ask=ctx['before_run'], _kind=kind):
+                    try:
+                        _ask(_kind, cwd)
+                    except BaseException as error:      # the caller refuses this process (a spent budget)
+                        refused.append(error)
+                        raise
+                control['before_run'] = admit
+            stopped = False
             for number in (1, 2):
                 attempt = folder / ('attempt%d' % number)
                 t0 = time.time()
@@ -519,17 +645,31 @@ def _run_point(job, ctx):
                 try:
                     result = ctx['runner'](spec, test, corners=None, overrides=dict(overrides), profile=fidelity,
                                            output=str(attempt), parallel=ctx['inner_parallel'], wrapper=ctx['wrapper'],
-                                           keep_raw=ctx['keep_raw'])
+                                           keep_raw=ctx['keep_raw'], **control)
                 except (OSError, RuntimeError) as exc:
+                    if refused:
+                        raise refused[0]                # not a result of the point: nothing is written, nothing kept
                     result, error = None, '%s: %s' % (type(exc).__name__, exc)
+                if refused:
+                    raise refused[0]
+                stopped = bool((result or {}).get('cancelled')) or (
+                    cancel is not None and cancel.is_set() and (result or {}).get('status') != 'completed')
                 crash = crashed(attempt, result)
                 status = (result or {}).get('status', 'failed')
                 attempts.append({'dir': attempt.name, 'status': status, 'crashed': crash, 'error': error,
                                  'elapsed_s': round(time.time() - t0, 3), 'issues': list((result or {}).get('issues') or [])[:20]})
-                if status == 'completed' or not crash:
+                if status == 'completed' or not crash or stopped:
                     break
                 if ctx['log']:
                     ctx['log']('%s %s: solver crash in %s, retrying once' % (test, key[:12], attempt))
+            if stopped:
+                # cancelled: the attempt directories stay for inspection (the next request of the point clears them)
+                if not ctx['keep_raw']:
+                    for row in attempts:
+                        _prune(folder / row['dir'])
+                if ctx['log']:
+                    ctx['log']('%s %s: cancelled' % (test, key[:12]))
+                return _cancelled(job, attempts)
             last = attempts[-1]
             if result is None:
                 failure = 'solver_crash' if last['crashed'] else 'infrastructure'
@@ -553,6 +693,7 @@ def _run_point(job, ctx):
                        'status': 'measured' if result.get('status') == 'completed' else 'failed',
                        'failure_class': None if result.get('status') == 'completed' else (failure or (classes[0] if classes else 'solver_error')),
                        'issues': list(result.get('issues') or [])[:50], 'warnings': list(result.get('warnings') or [])[:50],
+                       'timeout_s': ctx.get('timeout_s'), 'solver_kind': solver_kind(test),
                        'run': '%s/run.json' % last['dir'], 'run_sha256': _sha256(run_file),
                        'time': time.strftime('%Y-%m-%dT%H:%M:%S%z')}
             write_json(folder / 'receipt.json', receipt)
@@ -574,12 +715,13 @@ def _run_point(job, ctx):
     return {'supply_roles': meta.get('supply_roles') or {}, 'power_missing': missing,
             'key': key, 'point': point, 'run_dir': str(folder), 'receipt': receipt, 'receipt_path': str(folder / 'receipt.json'),
             'receipt_sha256': digest, 'status': receipt['status'], 'failure_class': receipt['failure_class'], 'cached': cached,
-            'retried': bool(receipt.get('retried')), 'unmapped_outputs': unmapped, 'rows': rows}
+            'retried': bool(receipt.get('retried')), 'unmapped_outputs': unmapped,
+            'diagnostics': [diagnostics(item) for item in result.get('points') or []], 'rows': rows}
 
 
 def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design', lock=None, parallel=None, out_dir,
               pvt=None, work=None, hierarchy=None, request=None, offsets_hz=OFFSETS, analysis=None, view='schematic',
-              cache=True, keep_raw=False, runner=None, log=None):
+              cache=True, keep_raw=False, runner=None, log=None, before_run=None, cancel_event=None, timeout_s=None):
     """Run one named test of the suite testbench at several points; see the module docstring.
 
     design_dir: generated directory of Design Studio.
@@ -599,27 +741,50 @@ def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design',
     offsets_hz: phase-noise offsets; analysis: further fields of the request's ``analysis`` section.
     cache: reuse existing results of ``out_dir``; keep_raw: keep the raw solver data of the runs.
     runner: replaces ``vco_tbgen.spectre.run`` (tests).
+    before_run: ``before_run(kind, cwd)`` is called before every solver process starts (kind: ``solver_kind(test)``,
+        the classes of the cell ledger; cwd: the run directory of the process).  An exception it raises (a spent
+        budget) keeps the process from starting and leaves ``run_tests``; the point gets no receipt and no result.
+    cancel_event: a ``threading.Event``; once set, the running solver processes are ended, points that have not
+        started do not start, and those points come back with status ``cancelled``, without rows and without a result
+        to reuse.  Results that were already complete are returned as usual.
+    timeout_s: time limit of one solver process in seconds (the request's ``runtime.timeout_seconds``; with a lock
+        prefix another LOCK_WAIT_S for its queue); default: the limit of the TB Generator's site file, else 1800 s.
 
-    Returns {'rows': [...], 'points': [...], 'tool': {...}, 'supply_roles': {...}, 'fixtures': {...}}; ``points`` is
-    in the order of the request, each with key, point (normalized), run_dir, receipt, receipt_path, status,
-    failure_class, cached, retried, power_missing.  ``supply_roles`` and ``fixtures`` go to ``results.write`` /
-    ``append`` with the rows."""
+    Returns {'rows': [...], 'points': [...], 'tool': {...}, 'supply_roles': {...}, 'fixtures': {...}, 'cancelled'};
+    ``points`` is in the order of the request, each with key, point (normalized), run_dir, receipt, receipt_path,
+    status (measured | failed | cancelled), failure_class, cached, retried, power_missing, diagnostics.
+    ``supply_roles`` and ``fixtures`` go to ``results.write`` / ``append`` with the rows."""
     if backend != 'spectre':
         raise NotImplementedError('measure.run_tests drives the command-line Spectre back end; run the Maestro back end '
                                   'of a materialized testbench with the TB Generator (run --backend maestro)')
     if view not in R.VIEWS or fidelity not in R.FIDELITIES:
         raise MeasureError('unknown view or fidelity: %s / %s' % (view, fidelity))
+    if timeout_s is not None and (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or not timeout_s > 0):
+        raise MeasureError('timeout_s must be a positive number of seconds')
     out_dir = Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     facts = P.design_facts(design_dir)
     identity = tools.identity('tbgen')
+    try:
+        if str(test) in ('OSC_HB', 'OSC_PN'):
+            tools.require('tbgen', TBGEN_POWER, 'power and fom of %s (DC outputs of the bias sources and registers)' % test,
+                          found=identity)
+        if before_run is not None or cancel_event is not None:
+            tools.require('tbgen', TBGEN_CONTROL, 'the admission callback and the cancellation of solver runs', found=identity)
+    except tools.ToolTooOld as exc:
+        raise MeasureError(str(exc)) from exc
     tool = {k: identity.get(k) for k in ('tool', 'version', 'commit', 'entry_sha256') if identity.get(k)}
     key_tool = dict(tool, measure=CACHE_VERSION)
     base = copy.deepcopy(request) if request is not None else base_request(design_dir, out_dir / '_request', work=work, hierarchy=hierarchy)
     nominal = str(((pvt or {}).get('nominal') or {}).get('corner', P.NOMINAL)).lower()
     request_module = tools.module('tbgen', 'vco_tbgen.request')
+    stopper = cancel_event
     if runner is None:
         runner = tools.module('tbgen', 'vco_tbgen.spectre').run
+        if stopper is None and tools.at_least(identity.get('version'), TBGEN_CONTROL):
+            # the points run in worker threads: when the caller is interrupted (Ctrl-C, SIGTERM, a cancel file) this
+            # event ends their solver processes, so none outlives the interrupted call
+            stopper = threading.Event()
     fixture = request_identity(base)
     jobs, order = {}, []
     for raw in points:
@@ -635,10 +800,17 @@ def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design',
     ctx = {'facts': facts, 'test': test, 'fidelity': fidelity, 'backend': backend, 'view': view, 'base': base, 'pvt': pvt,
            'offsets_hz': offsets_hz, 'analysis': analysis, 'to_spec': request_module.to_spec, 'runner': runner,
            'wrapper': _wrapper(lock), 'keep_raw': keep_raw, 'cache': cache, 'tool': tool, 'log': log,
-           'inner_parallel': workers}
+           'inner_parallel': workers, 'before_run': before_run, 'cancel_event': stopper, 'timeout_s': timeout_s}
     todo = list(jobs.values())
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(todo) or 1)) as pool:
-        done = dict(zip([job['key'] for job in todo], pool.map(lambda job: _run_point(job, ctx), todo)))
+        try:
+            done = dict(zip([job['key'] for job in todo], pool.map(lambda job: _run_point(job, ctx), todo)))
+        except Exception:
+            raise
+        except BaseException:
+            if stopper is not None:
+                stopper.set()              # interrupted: the pool waits for its threads, which now stop their solvers
+            raise
     rows, records, seen = [], [], set()
     for key, point in order:
         record = dict(done[key])
@@ -657,4 +829,5 @@ def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design',
     roles = {}
     for record in records:
         roles.update(record['supply_roles'])
-    return {'rows': rows, 'points': records, 'tool': identity, 'supply_roles': roles, 'fixtures': R._fixtures(rows)}
+    return {'rows': rows, 'points': records, 'tool': identity, 'supply_roles': roles, 'fixtures': R._fixtures(rows),
+            'cancelled': any(record['status'] == 'cancelled' for record in records)}

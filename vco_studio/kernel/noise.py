@@ -71,7 +71,9 @@ def _parse(path):
     return types, trace, values
 
 
-def _group(instance):
+def group_of(instance):
+    """The group of a noisy instance by its top-level role: tank_loss(..), tail(..), core(..), bank(..), resistor(..),
+    else the name itself."""
     name = instance[4:] if instance.startswith('DUT.') else instance
     top = name.split('.')[0]
     if top.startswith(('RSL', 'RPL')) or top.startswith('L'):
@@ -85,6 +87,38 @@ def _group(instance):
     if top.startswith('R'):
         return 'resistor(' + top + ')'
     return top
+
+
+_group = group_of           # the former name, until the measurement layer calls summarize()
+
+
+def summarize(rows, offset_hz=None, top=8):
+    """Groups, coarse classes and the ``top`` largest instances of the per-instance noise at one offset: ``rows`` =
+    [(instance, total, flicker)] in V^2/Hz, instances without noise left out. Every group is listed, largest first."""
+    rows = [row for row in rows if row[1] > 0]
+    grand = sum(t for _, t, _ in rows)
+    if grand <= 0:
+        raise ValueError('zero total noise at offset')
+    groups = {}
+    for inst, t, fn in rows:
+        g = group_of(inst)
+        acc = groups.setdefault(g, [0.0, 0.0])
+        acc[0] += t
+        acc[1] += fn
+    out_groups = sorted(({'group': g, 'share': round(v[0] / grand, 4), 'flicker_share': round(v[1] / v[0], 4) if v[0] else 0.0}
+                         for g, v in groups.items()), key=lambda x: -x['share'])
+    # coarse classes for diagnosis
+    classes = {}
+    for g in out_groups:
+        cls = g['group'].split('(')[0]
+        c = classes.setdefault(cls, {'share': 0.0, 'flicker': 0.0})
+        c['share'] += g['share']
+        c['flicker'] += g['share'] * g['flicker_share']
+    classes = {k: {'share': round(v['share'], 4), 'flicker_share': round(v['flicker'] / v['share'], 4) if v['share'] else 0.0}
+               for k, v in classes.items()}
+    top_inst = sorted(rows, key=lambda r: -r[1])[:top]
+    return {'offset_hz': offset_hz, 'groups': out_groups, 'classes': classes,
+            'top_instances': [{'instance': i, 'share': round(t / grand, 4), 'flicker_share': round(f / t, 4) if t else 0.0} for i, t, f in top_inst]}
 
 
 def contributors(psf_path, offset_hz=1e6, top=8):
@@ -103,28 +137,6 @@ def contributors(psf_path, offset_hz=1e6, top=8):
             fn = d.get('fn', 0.0)
         else:
             total, fn = float(vals), 0.0
-        if total > 0:
-            rows.append((inst, total, fn))
-    grand = sum(t for _, t, _ in rows)
-    if grand <= 0:
-        raise ValueError('zero total noise at offset')
-    groups = {}
-    for inst, t, fn in rows:
-        g = _group(inst)
-        acc = groups.setdefault(g, [0.0, 0.0])
-        acc[0] += t
-        acc[1] += fn
-    out_groups = sorted(({'group': g, 'share': round(v[0] / grand, 4), 'flicker_share': round(v[1] / v[0], 4) if v[0] else 0.0}
-                         for g, v in groups.items()), key=lambda x: -x['share'])
-    # coarse classes for diagnosis
-    classes = {}
-    for g in out_groups:
-        cls = g['group'].split('(')[0]
-        c = classes.setdefault(cls, {'share': 0.0, 'flicker': 0.0})
-        c['share'] += g['share']
-        c['flicker'] += g['share'] * g['flicker_share']
-    classes = {k: {'share': round(v['share'], 4), 'flicker_share': round(v['flicker'] / v['share'], 4) if v['share'] else 0.0}
-               for k, v in classes.items()}
-    top_inst = sorted(rows, key=lambda r: -r[1])[:top]
-    return {'offset_hz': off, 'groups': out_groups[:top], 'classes': classes,
-            'top_instances': [{'instance': i, 'share': round(t / grand, 4), 'flicker_share': round(f / t, 4) if t else 0.0} for i, t, f in top_inst]}
+        rows.append((inst, total, fn))
+    out = summarize(rows, off, top)
+    return dict(out, groups=out['groups'][:top])

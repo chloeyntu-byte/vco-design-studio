@@ -26,6 +26,22 @@
   header and an export view, `kind` and `flags` columns, vco-shared role words, supply roles and fixture types in the
   manifest). `power` follows the design rule and `fom` uses it (needs VCO TB Generator 1.5.2 for the control-source and
   register outputs); what the TB Generator reports as FoM is `fom_supply`. A table of the first draft is not read.
+- Measure layer, the two entries (`measure.tb.run_tests`, `measure.scan.scan`):
+  - `before_run(kind, cwd)` is called before every solver process (kinds of the cell ledger: `hb_pn`, `probe`, `dc_ac`)
+    and refuses it by raising; `cancel_event` ends the running processes and returns the points as `cancelled`;
+    `timeout_s` is the time limit of one process. A refused or cancelled point leaves no result to reuse. These need
+    VCO TB Generator 1.5.4 and Tank Scan Lab API 1.3; an older tool is refused with a message.
+  - `scan`: `f_hint` gives the sweep window (f / 6 … f × 6, 60 points per decade; default: the frequency guess of the
+    testbench); with Tank Scan Lab 1.3 the rows hold the DC operating point: `supply_power`, `supply_current` per source
+    and `power_dc` by the design rule. The code record keeps the full engine record.
+  - The role of a supply comes from `electrical.supplies` of the design's packaged.json; a directory generated before
+    that section falls back to the testbench request (`measure.tb.supply_roles(spec)` is unchanged).
+  - Fixture types of the table manifest: `dut`, `component`, `aux` (`BIAS_DC`: the bias replica).
+  - A result point carries `diagnostics` (warnings of the solver log, message codes, balance of the fundamental); the
+    noise attachment holds the groups and classes of `kernel/noise.py`.
+  - `measure/compat.py`: the earlier records (bank rows, replica curve, `vco.loopgain.v3`) from entry results, for the
+    flow code that switches one measurement at a time (cell option `measure_entry`, automatic design changelog).
+  - `measure/pvtcond.py` holds the verification grid `GRID` beside the design points.
 - Circuit facts have their own section: `electrical` in each topology file (`output_dc`, `ic_rule`, `cm_modes`,
   `winding_scales`, `power_knob`, `tail_r`), read through `catalog.electrical()`; `design_recipe` keeps what the design flow
   decides. A pack with these fields in `design_recipe` still reads the same. The bundled packs need DS 1.3.8 or later.

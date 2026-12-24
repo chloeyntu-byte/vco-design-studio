@@ -1054,6 +1054,74 @@ def _realize(ex, project, cell, knob, split=0.5, max_iter=5, label='mid', p_frac
     return fallback(r, project)
 
 
+def _entry_on(ex, name, cell=None):
+    """Does the measurement `name` of this cell go through the measure-layer entries (flow option measure_entry,
+    flowopts.py; default: no)?"""
+    from . import flowopts
+    return flowopts.measure_on(cell if cell is not None else (getattr(ex, 'cell', None) or {}), name)
+
+
+def _entry_tools(name):
+    """Refuse a measurement through the measure-layer entries when an executing tool is too old for it (the ledger
+    callback and the time limit need VCO TB Generator 1.5.4 / Tank Scan Lab API 1.3): a clear error before the step
+    measures anything, instead of a measurement that fails inside the step and is taken for a failed solver run."""
+    from ..measure import scan as MS, tb as MT, tools
+    what = 'the cell option measure_entry (%s)' % name
+    if name == 'scan':
+        tools.require('caplab', MS.TSL_CONTROL, what)
+    else:
+        tools.require('tbgen', MT.TBGEN_CONTROL, what)
+
+
+def _entry_admit(ex=None):
+    """The `before_run(kind, cwd)` of a measure-layer entry call: every solver process the entry starts is admitted
+    by and charged to the cell ledger in effect (kernel.solver_budget, as run_bounded does for the earlier measurement
+    code); a spent budget raises BudgetExhausted and the process does not start. Without a ledger nothing is charged."""
+    from ..kernel import solver_budget as SB
+    path = SB.current_path()
+
+    def admit(kind, cwd):
+        if path:
+            SB.SolverBudget(path).reserve(kind, cwd, ['measure-entry', kind])
+    return admit
+
+
+def _scan_entry(ex, project, dest, codes, f_hint):
+    """The tank scan of the given main codes through the measure-layer entry (measure.scan.scan on the design's own
+    testbench), returned as tankscan_lab.scan returns it: {'codes': {code: vco.loopgain.v3 record}, 'processes',
+    'runtime_s'}; the records also go to <dest>/code<c>/loopgain.json and a summary to <dest>/tankscan_lab.json. A scan
+    that failed as a whole (solver crash, time limit, no solver) raises tankscan_lab.ScanError like the earlier scan."""
+    from ..kernel.generator import generate
+    from ..measure import compat as MC, scan as MS, tankscan_lab
+    t0 = time.time()
+    dest = Path(dest).resolve()
+    if dest.exists() and any(dest.iterdir()):
+        raise FileExistsError('output exists and is not empty: %s' % dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    codes = [int(c) for c in codes]
+    p0 = copy.deepcopy(project)
+    p0['registers']['main']['value'] = codes[0]
+    generate(p0, dest / 'design')
+    try:
+        out = MS.scan(dest / 'design', codes, out_dir=dest / 'measure', lock=ex.lock_command or False, f_hint=f_hint,
+                      timeout_s=300, before_run=_entry_admit(ex))
+    except MS.MeasureError as exc:
+        raise tankscan_lab.ScanError(str(exc))
+    broken = [c for c in out['codes'] if c['status'] != 'measured' and c['failure_class'] in MS.NOT_CACHED + ('cancelled',)]
+    if broken:
+        raise tankscan_lab.ScanError('tank scan failed (%s) in %s' % (broken[0]['failure_class'], broken[0].get('run_dir') or dest))
+    records = MC.scan_records(out, dest / 'design')
+    for c, rec in records.items():
+        write_json(dest / ('code%d' % c) / 'loopgain.json', rec)
+    runtime = time.time() - t0
+    write_json(dest / 'tankscan_lab.json', {
+        'schema': tankscan_lab.SCHEMA, 'entry': 'measure.scan', 'engine': out['tool'],
+        'codes': {str(c): {k: v for k, v in rec.items() if k != 'devices'} for c, rec in records.items()},
+        'grid': MS.sweep_options({}, f_hint), 'hints': out.get('hints'), 'run_dir': out.get('run_dir'),
+        'measure': str(dest / 'measure'), 'processes': out['processes'], 'runtime_s': runtime})
+    return {'codes': records, 'processes': out['processes'], 'runtime_s': runtime, 'path': str(dest / 'tankscan_lab.json')}
+
+
 def _scan_key(project):
     p = copy.deepcopy(project)
     p['registers']['main'].pop('value', None)
@@ -1179,6 +1247,8 @@ def _scan(ex, project, code, f_hint, label, gm_given=None, off_only=False):
 def _scan_tsl(ex, project, code, f_hint, label):
     """Tank Scan Lab engine for _scan; False = not applicable (fall back to legacy), None = scan failed."""
     from ..measure import tankscan_lab
+    if _entry_on(ex, 'scan'):
+        _entry_tools('scan')
     cache = _tsl_cache(ex)
     key = _tsl_key(project)
     hit = cache.get(key)
@@ -1201,7 +1271,11 @@ def _scan_tsl(ex, project, code, f_hint, label):
     ex.lg_used += 1
     lo, hi = f_hint / 1.5, f_hint * 1.5
     try:
-        out = tankscan_lab.scan(_set_code(project, main=code, guess_hz=f_hint), dest / 'scan', codes, lo, hi, timeout_s=300)
+        if _entry_on(ex, 'scan'):
+            # flow option measure_entry: the same scan through the measure-layer entry (same window: f_hint / 6 .. x 6)
+            out = _scan_entry(ex, _set_code(project, main=code, guess_hz=f_hint), dest / 'scan', codes, f_hint)
+        else:
+            out = tankscan_lab.scan(_set_code(project, main=code, guess_hz=f_hint), dest / 'scan', codes, lo, hi, timeout_s=300)
     except (KeyboardInterrupt, SystemExit, BudgetExhausted):
         raise
     except tankscan_lab.ScanError as exc:
@@ -1234,8 +1308,9 @@ def _scan_tsl(ex, project, code, f_hint, label):
     _tsl_store(ex, dest / 'scan', key, cache[key])
     it, step = _label_parts(label)
     _evidence(ex, 'add_tank', project, out['codes'], label=label, iteration=it, step=step, f_hint=f_hint)
-    ex.log('%s scan (Tank Scan Lab, codes %s, %d process(es), %.0f s)' % (label, ','.join(map(str, codes)),
-                                                                        out['processes'], out['runtime_s']))
+    ex.log('%s scan (Tank Scan Lab%s, codes %s, %d process(es), %.0f s)' % (
+        label, ' through the measure entry' if _entry_on(ex, 'scan') else '', ','.join(map(str, codes)), out['processes'],
+        out['runtime_s']))
     return recs.get(int(code))
 
 
@@ -1303,6 +1378,8 @@ def _bank_pretune(ex, project, cell, tag):
     from ..measure.characterize import bank_ac
     if not bankpre.enabled(cell) or 'main' not in project['registers']:
         return None
+    if _entry_on(ex, 'bank', cell):
+        _entry_tools('bank')
     par = project['parameters']
     s0, r0 = float(par.get('bank_switch_scale', 1.0)), float(par.get('bank_bias_r_scale', 1.0))
     a0 = float(par.get('aux_switch_scale', 1.0))
@@ -1359,8 +1436,15 @@ def _bank_pretune(ex, project, cell, tag):
             graph = read_json(d / 'gen' / 'graph.json')
             row.update(bankpre.unit_summary(graph, read_json(d / 'gen' / 'binding.json')))
             ex.lg_used += 1
-            res = bank_ac(d / 'gen', d / 'bankac', bank='main', codes=list(codes), frequencies_hz=[0.9 * f0, f0, 1.1 * f0],
-                          timeout_s=180, lock_command=ex.lock_command)
+            if _entry_on(ex, 'bank', cell):
+                # flow option measure_entry: the BANK_AC test of the testbench, every code in one AC run per frequency
+                from ..measure import compat as MC, tb as MT
+                out = MT.run_tests(d / 'gen', 'BANK_AC', [{'f_hz': f} for f in (0.9 * f0, f0, 1.1 * f0)], out_dir=d / 'measure',
+                                   lock=ex.lock_command or False, timeout_s=180, before_run=_entry_admit(ex))
+                res = {'rows': MC.bank_rows(out, 'main', codes)}
+            else:
+                res = bank_ac(d / 'gen', d / 'bankac', bank='main', codes=list(codes), frequencies_hz=[0.9 * f0, f0, 1.1 * f0],
+                              timeout_s=180, lock_command=ex.lock_command)
             summ = bankpre.summarize(res.get('rows') or [], 'main', bits, f0)
         except (KeyboardInterrupt, SystemExit, BudgetExhausted):
             raise
@@ -4624,7 +4708,8 @@ def cli_register(sub):
     c.add_argument('--flow-opt', action='append', default=[], metavar='NAME=VALUE',
                    help='flow option of the cell design, all on by default (vco_studio/autodesign/flowopts.py): pvt_prior, checks_first, '
                         'recover_prune, redesign_warm, hb_dedupe, cmr_device_caps, variant_power_keep, variant_2f_quick; '
-                        'e.g. --flow-opt checks_first=false')
+                        'e.g. --flow-opt checks_first=false. Also measure_entry=NAME[,NAME...] (default none): the '
+                        'measurements that go through the measure-layer entries (bank, bias, scan)')
     c.add_argument('--skip', metavar='STEP[,STEP...]',
                    help='cell steps to skip (flow table: skippable steps only, `launch step list`), e.g. --skip twof,multistart; '
                         'each is recorded (status skipped) and the flow continues as if it had produced nothing')

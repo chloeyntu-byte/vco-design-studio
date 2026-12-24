@@ -384,6 +384,14 @@ for _steps, _name, _text in (
                                            'factors while its own detune stays within the bound (ratio: no grid search; default on)')):
     for _s in _steps:
         CONTRACTS[_s]['options']['cell.' + _name] = _text
+# which measurements go through the entries of the measure layer (flowopts.measure_entry; empty by default)
+for _s, _text in (('bank', 'bank: the bank pre-tune measures with the BANK_AC test of the testbench (measure.tb.run_tests)'),
+                  ('presize', 'scan: the tank scan runs through measure.scan.scan'),
+                  ('pvt', 'bias: the bias replica of the PVT conditions is the BIAS_DC test (measure.tb.run_tests); '
+                          'scan: the tank scans of a redesign round')):
+    CONTRACTS[_s]['options']['cell.measure_entry'] = (
+        'names of the measurements that go through the measure-layer entries instead of the earlier measurement code, '
+        'comma separated (default: none). Here: ' + _text)
 DELIVERY = ['launch flow-add <task> --project <task>/design/chosen_project.json --reason "design flow (launch run)" --evidence <id>',
             '<site sim_lock_command> launch flow-sweep / flow-calibrate <task> <cand> --codes all ... (regress)',
             'launch flow-converge / flow-freeze / verify / deliver (see the flow table)']
@@ -760,6 +768,12 @@ def cell_settings(items):
     for k, v in _parse_set(items).items():
         if not k.startswith('cell.') or not k[5:]:
             raise StepRefused('launch run --set takes cell settings only (cell.<key>=<value>), got %r' % k)
+        if k[5:] == 'measure_entry':
+            from . import flowopts
+            try:
+                v = list(flowopts.measure_names(v))
+            except ValueError as exc:
+                raise StepRefused(str(exc))
         out[k[5:]] = v
     return out
 
@@ -1070,7 +1084,9 @@ def cli_register(sub):
     c.add_argument('--set', action='append', default=[], metavar='cell.KEY=VALUE',
                    help='cell setting of the design, e.g. a flow option: cell.pvt_prior=false, cell.checks_first=false, '
                         'cell.recover_prune=false, cell.redesign_warm=false, cell.hb_dedupe=false, cell.cmr_device_caps=false, '
-                        'cell.variant_power_keep=false, cell.variant_2f_quick=false (all on by default)')
+                        'cell.variant_power_keep=false, cell.variant_2f_quick=false (all on by default); '
+                        'cell.measure_entry=bank,bias,scan sends these measurements through the measure-layer entries '
+                        '(default: none)')
     c.add_argument('--skip', metavar='STEP[,STEP...]',
                    help='steps the flow skips from now on (kept in the design state; `none` clears the list): skippable '
                         'steps only (launch step list), e.g. --skip twof,multistart. A skipped step is recorded (status '

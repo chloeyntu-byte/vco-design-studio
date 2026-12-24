@@ -79,7 +79,7 @@ class Request(unittest.TestCase):
                                 'sources': {'VDD_SRC': 'VDD', 'VDDB_SRC': 'VDDB', 'VDC_SRC': 'VDC', 'REG_main': 'REG_main',
                                             'REG_aux': 'REG_aux'},
                                 'supply_roles': {'VDD': 'core', 'VDDB': 'array_logic', 'VDC': 'bias', 'REG_main': 'register_bit',
-                                                 'REG_aux': 'register_bit'}})
+                                                 'REG_aux': 'register_bit'}, 'supply_roles_source': 'request'})
         self.assertEqual(tb.test_meta(spec, 'CM2F_AC')['sweep_register'], 'aux')
         self.assertEqual(tb.test_meta(spec, 'BANK_AC')['bank_register'], 'main')
         self.assertEqual(tb.test_meta(spec, 'BANK_AC_AUX')['bank_register'], 'aux')
@@ -365,7 +365,7 @@ class CrashRetry(Harness):
 
 class Boundary(unittest.TestCase):
     """The measure layer imports the kernel, the measurement modules and the standard library only."""
-    ALLOWED = {'common', 'site', 'generator', 'schematic_bus', 'tankscan_lab', 'vendored'}
+    ALLOWED = {'common', 'site', 'generator', 'schematic_bus', 'tankscan_lab', 'vendored', 'noise'}
     FORBIDDEN = {'autosize', 'cellflow', 'steps', 'gainmodel', 'pvtdesign', 'chain', 'integrations', 'flow', 'stages', 'strategies',
                  'postcal', 'multistart', 'tailres', 'ui', 'cli', 'tb_launch'}
 

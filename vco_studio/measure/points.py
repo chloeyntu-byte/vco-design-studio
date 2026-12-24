@@ -68,6 +68,55 @@ def tb_temperature(text):
     return float(match.group(1)) if match else None
 
 
+def tb_frequency_guess(text):
+    """The oscillation frequency guess of a generated testbench (``fundfreqs=[9G]`` of its hb analysis) in Hz, or None."""
+    match = re.search(r'\bfundfreqs=\[\s*([^\]\s]+)', text)
+    if not match:
+        return None
+    word = match.group(1)
+    scale = {'T': 1e12, 'G': 1e9, 'M': 1e6, 'K': 1e3, 'k': 1e3, 'm': 1e-3, 'u': 1e-6, 'n': 1e-9}
+    try:
+        return float(word[:-1]) * scale[word[-1]] if word[-1] in scale else float(word)
+    except ValueError:
+        return None
+
+
+def packaged_supply_roles(design_dir):
+    """{supply, bias source or ``REG_<register>``: role} from the ``electrical.supplies`` section of the design's
+    packaged.json; None when the directory was generated before that section existed (or has no packaged.json)."""
+    path = Path(design_dir) / 'packaged.json'
+    if not path.is_file():
+        return None
+    try:
+        roles = (read_json(path).get('electrical') or {}).get('supplies')
+    except (OSError, ValueError):
+        return None
+    if not isinstance(roles, dict) or not roles:
+        return None
+    return {str(name): str(role) for name, role in roles.items()}
+
+
+def fixture_supply_roles(facts):
+    """{supply, bias source or ``REG_<register>``: role} by the rule of the testbench request: the supply ``VDDB`` is
+    the separate array logic supply, every other supply the core supply, a bias variable a bias source, a register
+    its bit sources."""
+    out = {name: ('array_logic' if name == 'VDDB' else 'core') for name in facts.get('supplies') or {}}
+    out.update((name, 'bias') for name in facts.get('bias') or {})
+    out.update(('REG_' + name, 'register_bit') for name in facts.get('registers') or {})
+    return out
+
+
+def supply_roles(facts):
+    """({source: role}, 'packaged' | 'request rule'): the roles the design states (``electrical.supplies`` of its
+    packaged.json) for the sources of its fixture; a source it does not list, or a design generated before the
+    section existed, takes the rule of the testbench request (``fixture_supply_roles``)."""
+    own = fixture_supply_roles(facts)
+    stated = facts.get('supply_roles')
+    if not stated:
+        return own, 'request rule'
+    return {name: stated.get(name, role) for name, role in own.items()}, 'packaged'
+
+
 def code_variable(register):
     """Testbench variable of a register code (the rule of the generated testbench and of the TB request)."""
     return str(register).upper() + '_CODE'
@@ -87,7 +136,7 @@ def design_facts(design_dir):
     for row in read_json(gen / 'registers.json'):
         name = row['name']
         registers[name] = {'bits': int(row['bits']), 'default': int(row['default']), 'variable': code_variable(name),
-                           'role': row.get('role')}
+                           'role': row.get('role'), 'pins': [str(pin) for pin in row.get('pins_msb_first') or []]}
     ports = {port['name'] for port in graph['ports']}
     codes = {row['variable'] for row in registers.values()}
     # the fixture drives a supply or bias port from the parameter of the same name
@@ -102,6 +151,7 @@ def design_facts(design_dir):
             'block': project.get('block', 'vco'), 'structure': '%s/%s' % (project['family'], project.get('variant') or ''),
             'family': project['family'], 'variant': project.get('variant'), 'pdk': pdk, 'registers': registers,
             'supplies': supplies, 'bias': bias, 'parameters': params,
+            'supply_roles': packaged_supply_roles(gen), 'f_guess_hz': tb_frequency_guess(text),
             'temp_c': float(temp if temp is not None else project['parameters'].get('temp_c', 27)),
             'process': NOMINAL, 'project': project}
 

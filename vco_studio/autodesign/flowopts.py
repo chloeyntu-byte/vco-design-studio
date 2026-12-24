@@ -21,6 +21,16 @@ that repair two defects of the 2f step and the explore variants.
 
 Set with `launch run --set cell.<name>=false`, `launch step run --set cell.<name>=false` (managed) or
 `launch autosize --flow-opt <name>=false`.
+
+One more cell option is not a switch but a set of names, empty by default (T5b 2026-12-25):
+
+  measure_entry  which measurements of the flow go through the two entries of the measure layer (measure.tb.run_tests,
+                 measure.scan.scan) instead of the earlier measurement code. Names: bank (bank pre-tune -> BANK_AC),
+                 bias (the PVT bias replica -> BIAS_DC), scan (the tank scan -> measure.scan); cm, gain, osc, pvt and
+                 chain are reserved for the measurements switched next and change nothing yet. `all` = every name.
+                 Empty: every measurement as before, the record and the step fingerprints unchanged.
+
+Set with `launch run --set cell.measure_entry=bank,bias,scan` or `launch autosize --flow-opt measure_entry=bank,bias,scan`.
 """
 from __future__ import annotations
 
@@ -28,6 +38,9 @@ DEFAULTS = {'pvt_prior': True, 'checks_first': True, 'recover_prune': True, 'red
             'cmr_device_caps': True, 'variant_power_keep': True, 'variant_2f_quick': True}
 NAMES = tuple(DEFAULTS)
 _OFF = ('0', 'false', 'no', 'off', '')
+MEASURE_ENTRY = 'measure_entry'
+MEASURE_NAMES = ('bank', 'bias', 'scan', 'cm', 'gain', 'osc', 'pvt', 'chain')
+MEASURE_WIRED = ('bank', 'bias', 'scan')          # the measurements that follow the option today
 
 
 def truth(v, default=True):
@@ -43,18 +56,68 @@ def on(cell, name):
     return truth((cell or {}).get(name), DEFAULTS[name])
 
 
+def measure_names(value):
+    """The names of a measure_entry value in the order of MEASURE_NAMES: a comma / space / plus separated string, a list
+    or a set; `all` is every name; nothing, false or `none` is the empty set. An unknown name is refused."""
+    if value is None or value is False:
+        return ()
+    if value is True:
+        value = 'all'
+    if isinstance(value, str):
+        words = [w for w in value.replace(',', ' ').replace('+', ' ').split() if w]
+    else:
+        try:
+            words = [str(w).strip() for w in value]
+        except TypeError:
+            raise ValueError('measure_entry takes names (%s), got %r' % (', '.join(MEASURE_NAMES), value))
+    words = [w.lower() for w in words]
+    if any(w in ('none', 'false', 'off', '0', 'no') for w in words):
+        if len(words) > 1:
+            raise ValueError('measure_entry: none stands alone')
+        return ()
+    if 'all' in words:
+        words = list(MEASURE_NAMES)
+    unknown = sorted(set(words) - set(MEASURE_NAMES))
+    if unknown:
+        raise ValueError('unknown measure_entry name(s) %s (names: %s)' % (', '.join(unknown), ', '.join(MEASURE_NAMES)))
+    return tuple(n for n in MEASURE_NAMES if n in words)
+
+
+def measure_entry(cell):
+    """The measurements of this cell that go through the measure-layer entries (default: none)."""
+    return measure_names((cell or {}).get(MEASURE_ENTRY))
+
+
+def measure_on(cell, name):
+    """Does the measurement `name` (one of MEASURE_WIRED) of this cell go through the measure-layer entry?"""
+    if name not in MEASURE_NAMES:
+        raise KeyError(name)
+    return name in MEASURE_WIRED and name in measure_entry(cell)
+
+
 def record(cell):
-    """{option: bool} as the cell runs them (autosize.json `flow_options`)."""
-    return {k: on(cell, k) for k in NAMES}
+    """{option: bool} as the cell runs them (autosize.json `flow_options`); with a non-empty measure_entry also
+    `measure_entry`: the names in effect (and `measure_entry_reserved`: names given that change nothing yet)."""
+    out = {k: on(cell, k) for k in NAMES}
+    names = measure_entry(cell)
+    if names:
+        out[MEASURE_ENTRY] = [n for n in names if n in MEASURE_WIRED]
+        reserved = [n for n in names if n not in MEASURE_WIRED]
+        if reserved:
+            out['measure_entry_reserved'] = reserved
+    return out
 
 
 def parse(items):
-    """['name=value', ...] -> {name: bool}; unknown names are refused."""
+    """['name=value', ...] -> {name: bool} (measure_entry: the list of its names); unknown names are refused."""
     out = {}
     for item in items or []:
         k, sep, v = str(item).partition('=')
         k = k.strip()
+        if k == MEASURE_ENTRY:
+            out[k] = list(measure_names(v if sep else 'all'))
+            continue
         if k not in DEFAULTS:
-            raise ValueError('unknown flow option %r (options: %s)' % (k, ', '.join(NAMES)))
+            raise ValueError('unknown flow option %r (options: %s, %s)' % (k, ', '.join(NAMES), MEASURE_ENTRY))
         out[k] = truth(v if sep else 'true')
     return out

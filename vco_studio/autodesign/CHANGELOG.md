@@ -3,6 +3,16 @@
 Versions of the automatic design (`./autodesign --version`). Design Studio keeps its own `VERSION` and `CHANGELOG.md` at
 the repository root.
 
+## Unreleased
+
+- Cell option `measure_entry` (`flowopts.py`): the names of the measurements that go through the two entries of the
+  measure layer instead of the earlier measurement code. Empty by default: nothing changes, also not the record.
+  `bank` (bank pre-tune → the `BANK_AC` test), `bias` (the bias replica of the PVT conditions → `BIAS_DC`) and `scan`
+  (the tank scan → `measure.scan.scan`) follow it; `cm`, `gain`, `osc`, `pvt`, `chain` are accepted and reserved.
+  `launch run --set cell.measure_entry=bank,bias,scan`, `launch autosize --flow-opt measure_entry=bank,bias,scan`;
+  recorded in `autosize.json` `flow_options.measure_entry`. Every solver process an entry starts is charged to the cell
+  ledger. With the option on the entries need VCO TB Generator 1.5.4 and Tank Scan Lab API 1.3.
+
 ## 1.1.0 - 2026-12
 
 - Design recipes are packs of the automatic design: `<family>.autodesign` (`packs/autodesign/<family>/`, pack kind

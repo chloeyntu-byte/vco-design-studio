@@ -485,19 +485,29 @@ def _lines(rows, base):
     return out
 
 
+FIXTURE_TYPES = ('dut', 'component', 'aux')
+AUX_TESTS = ('BIAS_DC',)            # an auxiliary circuit beside the DUT (the bias replica)
+
+
+def fixture_of(test):
+    """Fixture type of a test: a capacitor bank alone is a ``component`` (its slot is the module of its register),
+    the bias replica is an ``aux`` circuit, every other test (the tank scan included) simulates the whole ``dut``."""
+    test = str(test)
+    if test.startswith('BANK_AC'):
+        slot = 'bank' if test == 'BANK_AC' else module_name(test[len('BANK_AC_'):])
+        return {'type': 'component', 'slots': [slot]}
+    if test in AUX_TESTS:
+        return {'type': 'aux'}
+    return {'type': 'dut'}
+
+
 def _fixtures(rows):
-    """Fixture type of every test of the rows: a capacitor bank alone is a component (its slot is the module of its
-    register), every other test simulates the whole DUT."""
+    """Fixture type of every test of the rows (``fixture_of``)."""
     out = {}
     for item in rows:
         test = item.get('test')
-        if not test:
-            continue
-        if str(test).startswith('BANK_AC'):
-            slot = 'bank' if test == 'BANK_AC' else module_name(str(test)[len('BANK_AC_'):])
-            out[test] = {'type': 'component', 'slots': [slot]}
-        else:
-            out[test] = {'type': 'dut'}
+        if test:
+            out[test] = fixture_of(test)
     return out
 
 
@@ -567,7 +577,7 @@ def write(path, rows, *, producer=None, supply_roles=None, fixtures=None):
     """Write the table and its manifest (replacing an existing table). Returns the manifest.
 
     supply_roles: {supply or source name: role of ``SUPPLY_ROLES``} (``run_tests`` returns it); fixtures: {test:
-    {'type': 'dut' | 'component', 'slots': [...]}}, by default derived from the tests of the rows."""
+    {'type': 'dut' | 'component' | 'aux', 'slots': [...]}}, by default derived from the tests of the rows (``fixture_of``)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = list(rows)

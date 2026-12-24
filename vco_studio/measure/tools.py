@@ -21,6 +21,41 @@ class ToolMissing(RuntimeError):
     """The site profile names no usable folder for a tool."""
 
 
+class ToolTooOld(RuntimeError):
+    """The installed tool is older than what a request of the measure layer needs."""
+
+
+TITLES = {'tbgen': 'VCO TB Generator', 'caplab': 'Tank Scan Lab'}
+
+
+def version_tuple(text):
+    """'1.5.4' -> (1, 5, 4); a part that is no number counts as 0."""
+    out = []
+    for part in str(text or '0').split('.'):
+        digits = ''
+        for ch in part.strip():
+            if not ch.isdigit():
+                break
+            digits += ch
+        out.append(int(digits) if digits else 0)
+    return tuple(out)
+
+
+def at_least(found, minimum):
+    a, b = version_tuple(found), version_tuple(minimum)
+    width = max(len(a), len(b))
+    return a + (0,) * (width - len(a)) >= b + (0,) * (width - len(b))
+
+
+def require(tool, minimum, what, found=None):
+    """Raise ToolTooOld unless the tool (its identity ``found``, default: the installed one) is at least version
+    ``minimum``; ``what`` names what needs it."""
+    found = found if found is not None else identity(tool)
+    if not at_least(found.get('version'), minimum):
+        raise ToolTooOld('%s %s at %s is too old for %s: version %s or newer is needed (site profile tools.%s)'
+                         % (TITLES[tool], found.get('version'), found.get('root'), what, minimum, tool))
+
+
 def root(tool):
     """Folder of a tool: ``tools.<tool>`` of the site profile."""
     if tool not in PACKAGES:
