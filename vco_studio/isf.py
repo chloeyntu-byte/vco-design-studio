@@ -25,6 +25,7 @@ def cli_dispatch(args):
     from .generator import generate, resolve_project, set_codes
     from . import site
     project=resolve_project(read_json(args.project));codes={}
+    integrations.require_isf(args.level)
     for text in args.code:
         key,value=text.split('=',1)
         if key in codes:raise ValueError('duplicate bank code: '+key)
@@ -56,10 +57,10 @@ def prepare(data, output, open_ui=False, gm=None, native_binding=None, completen
     """Export a private DUT and build the requested VCO testbench level. Runs in the process of the tool (toolrun.py)."""
     from . import site, native
     from .pdk import load_profile
-    from .exttools import TOOL_ROOTS, module
+    from .exttools import module, root
     from .toolrun import write
     generated=Path(data['generated_dir'])
-    tbroot=TOOL_ROOTS['tbgen']
+    tbroot=root('tbgen')
     binding=copy.deepcopy(native_binding or json.loads((generated/'binding.json').read_text()))
     native_profile=site.load().get('isf_native',{})
     if any(not row.get('library') for row in binding.get('roles',{}).values()):

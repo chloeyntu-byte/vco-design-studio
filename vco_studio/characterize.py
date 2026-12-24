@@ -27,6 +27,8 @@ def bank_ac(generated_dir,output_dir,bank='main',codes=None,frequencies_hz=None,
     if len(f)<2 or any(v<=0 for v in f) or sorted(set(f))!=list(f):raise ValueError('At least two increasing unique positive frequencies required')
     vdd=p['parameters']['vdd'];vcm=float(vcm if vcm is not None else vdd/2)
     vlog=float(p['parameters'].get('vdd_bank') or vdd)   # bank drivers and bits at the bank logic level
+    from .exttools import require
+    require('bank_ac')                 # the Y matrices are evaluated by it: refuse before the solver runs
     dest=Path(output_dir).resolve();dest.mkdir(parents=True,exist_ok=False);samples=[];receipts=[]
     from . import site
     from .runner import run_bounded,wrap_env

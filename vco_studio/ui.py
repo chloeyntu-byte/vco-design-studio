@@ -1,5 +1,6 @@
 """VCO Design Studio: isolated, asynchronous Tk front end to the shared APIs."""
 from __future__ import annotations
+from . import exttools
 from .catalog import electrical_section
 from .vendored import fieldwork_tk as fw
 from .ui_fonts import normalize_family_case
@@ -1496,6 +1497,11 @@ class StudioApp:
         if tool == 'tbgen':
             self._open_tbgen()
             return
+        try:
+            exttools.require(tool)
+        except exttools.ToolMissing as error:
+            self._error(error)
+            return
         if self.generated_dir is None or self.generated_revision != self.revision:
             self._error(ValueError('Generate the current design first; existing outputs use earlier inputs'))
             return
@@ -1725,6 +1731,8 @@ class StudioApp:
         from .packs import PackNotInstalled
         if isinstance(error, PackNotInstalled):
             messagebox.showerror('Structure pack %s not installed' % error.family, str(error), parent=self.root)
+        elif isinstance(error, exttools.ToolMissing):
+            messagebox.showinfo('Optional tool not available', str(error), parent=self.root)
 
     def _log(self, level, text):
         line = '{} [{}] {}\n'.format(dt.datetime.now().strftime('%H:%M:%S'), level, text)

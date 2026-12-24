@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "vco.tool-action.v1",
+  "title": "Action of an optional tool on a generated design (docs/TOOL_INTEGRATIONS.md \"Optional tools\")",
+  "description": "<output>/action.json, written by the Studio before it starts the tool. launch tool-run runs an action of caplab or isf again; the design must be unchanged. Fields are only added; readers ignore unknown fields.",
+  "type": "object",
+  "required": [
+    "schema",
+    "tool",
+    "generated_dir",
+    "output_dir",
+    "source_graph_hash",
+    "input_files",
+    "options"
+  ],
+  "properties": {
+    "schema": {
+      "const": "vco.tool-action.v1"
+    },
+    "tool": {
+      "enum": [
+        "caplab",
+        "isf",
+        "optimizer",
+        "z11"
+      ],
+      "description": "optimizer needs the evaluator of the Studio and z11 is computed by the Studio: their files are records, not started by tool-run"
+    },
+    "generated_dir": {
+      "type": "string",
+      "description": "generated design directory (absolute)"
+    },
+    "output_dir": {
+      "type": "string",
+      "description": "result folder of the action (absolute); a tool started from the file writes beside the file"
+    },
+    "source_graph_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "input_files": {
+      "type": "object",
+      "description": "files of the design with their sha256, checked before the tool runs",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "options": {
+      "type": "object",
+      "description": "arguments of the tool: port, samples, sample_provenance (caplab); completeness, gm, open_ui, native_binding (isf); variables, budget, batch_size, algorithm, seed (optimizer); port, frequencies_hz (z11)"
+    }
+  }
+}

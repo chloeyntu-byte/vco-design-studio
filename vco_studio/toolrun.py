@@ -200,7 +200,7 @@ def _error(exc):
 
 def _adapter(table, tool):
     if tool not in table:
-        raise ValueError('Unknown tool: ' + str(tool))
+        raise ValueError('No action file of %r can be run by itself (possible: %s)' % (tool, ', '.join(sorted(table))))
     name, attribute = table[tool]
     module = optional(name)
     if module is None:

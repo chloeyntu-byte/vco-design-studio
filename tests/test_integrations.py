@@ -223,8 +223,7 @@ class RealToolTests(unittest.TestCase):
     def test_optimizer_requires_explicit_evaluator(self):
         with self.assertRaisesRegex(ValueError, 'explicit project evaluator'):
             api.optimize(self.generated, [{'parameter_id': 'c', 'minimum': .1e-12, 'maximum': 2e-12}], None, self.root / 'optimizer')
-        receipt = json.loads((self.root / 'optimizer' / 'receipt.json').read_text())
-        self.assertEqual(receipt['status'], 'failed')
+        self.assertFalse((self.root / 'optimizer').exists())
 
     def test_matrix_graph_identity_required(self):
         with self.assertRaisesRegex(ValueError, 'provenance'):
@@ -291,9 +290,9 @@ class ToolProcess(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unsupported'):
             self.optimize(lambda *a: {}, 'bad', algorithm='nsga2')
         self.assertEqual(json.loads((self.root / 'bad' / 'receipt.json').read_text())['status'], 'failed')
-        with self.assertRaisesRegex(RuntimeError, 'caplab'):          # the tool is not configured here
+        with self.assertRaisesRegex(exttools.ToolMissing, 'tools.caplab'):          # the tool is not configured here
             api.export_caplab(self.generated, self.root / 'cap', ['OUTP', 'OUTN'])
-        self.assertTrue((self.root / 'cap' / 'action.json').is_file())
+        self.assertFalse((self.root / 'cap').exists())
 
     def test_an_action_file_runs_by_hand_and_checks_its_input(self):
         output = self.root / 'hand'
@@ -304,6 +303,40 @@ class ToolProcess(unittest.TestCase):
                               cwd=str(Path(api.__file__).resolve().parents[1]), stderr=subprocess.DEVNULL)
         self.assertEqual(done.returncode, 1)
         self.assertIn('changed after', json.loads((output / 'result.json').read_text())['error']['message'])
+
+    def launch(self, *args):
+        return subprocess.run([sys.executable, str(Path(api.__file__).resolve().parents[1] / 'run.py'), *map(str, args)], text=True,
+                              capture_output=True)
+
+    def test_a_missing_tool_is_refused_before_anything_is_written(self):
+        project = self.root / 'project.json'
+        project.write_text((self.generated / 'project.json').read_text())
+        for args, key in ((('caplab-export', self.generated), 'tools.caplab'),
+                          (('bank-ac', self.generated, '--codes', '0', '--freq-ghz', '5,10'), 'tools.caplab'),
+                          (('isf', '--project', project), 'tools.isf')):
+            output = self.root / ('missing-' + args[0])
+            done = self.launch(*args, '--output', output)
+            error = json.loads(done.stderr.strip().splitlines()[-1])
+            self.assertEqual((done.returncode, error['kind']), (2, 'missing_dependency'), error)
+            self.assertIn('tools.', error['message'])
+            if args[0] != 'isf':                # a TB Generator beside the Studio may be found: then ISF Explorer is named
+                self.assertIn(key, error['message'])
+            self.assertFalse(output.exists())
+        self.assertEqual(self.launch('z11', self.generated, '--output', self.root / 'z', '--freq-ghz', '10').returncode, 0)
+
+    def test_action_and_result_files_follow_their_schemas(self):
+        from vco_studio.schemacheck import validate
+        with self.assertRaises(ValueError):
+            self.optimize(lambda *a: {}, 'record', algorithm='nsga2')
+        output = self.root / 'action'
+        output.mkdir()
+        (output / 'action.json').write_text(json.dumps(api.action_spec('caplab', self.generated, output, port=['OUTP', 'OUTN'])))
+        done = self.launch('tool-run', output / 'action.json')
+        self.assertEqual(done.returncode, 2)
+        self.assertEqual(json.loads(done.stdout)['error']['type'], 'ToolMissing')
+        for name, path in (('vco.tool-action.v1', self.root / 'record' / 'action.json'), ('vco.tool-action.v1', output / 'action.json'),
+                           ('vco.tool-result.v1', output / 'result.json')):
+            self.assertEqual(validate(json.loads(path.read_text()), name), [], path)
 
     def test_cancel_stops_the_tool_process(self):
         output = self.root / 'slow'
@@ -319,6 +352,39 @@ class ToolProcess(unittest.TestCase):
             toolrun.run(output, event)
         self.assertIsNotNone(started[0].poll())
 
+
+
+@unittest.skipUnless(os.environ.get('DISPLAY'), 'needs an X display')
+class AdvancedPage(unittest.TestCase):
+    def test_a_missing_tool_is_named_and_the_others_run(self):
+        import tkinter as tk
+        from vco_studio import site, ui
+        with tempfile.TemporaryDirectory() as temp:
+            site.reset_cache()
+            root = tk.Tk()
+            self.addCleanup(root.destroy)
+            app = ui.StudioApp(root, runtime=Path(temp) / 'runtime', page='tools')
+            root.update()
+            texts = []
+
+            def walk(widget):
+                for child in widget.winfo_children():
+                    if child.winfo_class() == 'TLabel':
+                        texts.append(str(child.cget('text')))
+                    walk(child)
+            walk(app.tools_page)
+            self.assertEqual(sum('needs Cap Array Lab (not configured)' in t for t in texts), 2)
+            self.assertEqual(sum('needs Circuit optimizer (not configured)' in t for t in texts), 1)
+            started = []
+            with mock.patch.object(ui.messagebox, 'showinfo') as shown, \
+                    mock.patch.object(app, '_start', lambda label, work, done: started.append(label)):
+                app.generated_dir, app.generated_revision = Path(temp), app.revision
+                for tool in ('caplab', 'optimizer', 'bank_ac', 'z11', 'simulate'):
+                    app.run_tool(tool)
+            self.assertEqual(shown.call_count, 3)
+            self.assertIn('tools.caplab', shown.call_args_list[0][0][1])
+            self.assertEqual(started, ['z11', 'simulate'])
+            self.assertTrue(all('disabled' not in b.state() for b in app.tool_buttons))
 
 if __name__ == '__main__':
     unittest.main()

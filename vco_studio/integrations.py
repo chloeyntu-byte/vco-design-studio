@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import static_z, toolrun
 from .caplab_export import caplab_analyze, export_caplab  # noqa: F401
+from .exttools import require, root
 from .toolrun import action_spec, write
 
 
@@ -21,6 +22,9 @@ def _check_cancel(event):
 
 def execute_action(spec, evaluate=None, cancel_event=None, log=None):
     options = dict(spec.get('options') or {})
+    if spec['tool'] == 'optimizer' and not callable(evaluate):
+        raise ValueError('external circuit optimizer requires an explicit project evaluator callback; no default synthetic objective')
+    require(spec['tool'])
 
     def work(data, output):
         if spec['tool'] == 'optimizer':
@@ -42,8 +46,6 @@ def _z11(data, output, port, frequencies_hz, selected_instances=None):
 
 def _optimize(data, output, evaluate, cancel_event, log, variables, budget=12, batch_size=4,
               algorithm='bayesian_optimization', seed=1, parameters=None):
-    if not callable(evaluate):
-        raise ValueError('external circuit optimizer requires an explicit project evaluator callback; no default synthetic objective')
     if not 1 <= int(budget) <= 100000 or not 1 <= int(batch_size) <= int(budget):
         raise ValueError('Invalid optimization budget/batch size')
     names = [v['parameter_id'] for v in variables]
@@ -140,12 +142,19 @@ def z11_analyze(generated_dir, output_dir, port, frequencies_hz, **options):
                                       **options))
 
 
+def require_isf(level):
+    """Refuse a testbench level whose tools are missing: ISF Explorer itself is only needed for L-d."""
+    for tool in ('tbgen', 'isf') if level == 'L-d' else ('tbgen',):
+        root(tool)
+
+
 def prepare_isf(generated, output, *, open_ui=False, gm=None, native_binding=None, completeness='L-d', cancel_event=None):
     """Export a private DUT and build the requested VCO testbench level (isf.prepare, in its own process)."""
     if completeness not in ('L-a', 'L-b', 'L-c', 'L-d'):
         raise ValueError('Unknown testbench completeness level: ' + str(completeness))
     if open_ui and completeness != 'L-d':
         raise ValueError('Opening ISF Explorer requires L-d')
+    require_isf(completeness)
     output = Path(output).resolve()
     if output.exists() and any(output.iterdir()):
         raise FileExistsError('ISF output must be new or empty')

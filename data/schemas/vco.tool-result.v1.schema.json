@@ -1,0 +1,58 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "vco.tool-result.v1",
+  "title": "Result of an action run in the process of a tool (docs/TOOL_INTEGRATIONS.md \"Optional tools\")",
+  "description": "<output>/result.json beside the action file: either result or error.",
+  "type": "object",
+  "required": [
+    "schema",
+    "tool"
+  ],
+  "properties": {
+    "schema": {
+      "const": "vco.tool-result.v1"
+    },
+    "tool": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "result": {
+      "type": "object",
+      "description": "what the tool returned"
+    },
+    "error": {
+      "type": "object",
+      "required": [
+        "type",
+        "message",
+        "invalid"
+      ],
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "invalid": {
+          "type": "boolean",
+          "description": "true: the request or its input was refused; false: the tool failed"
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "required": [
+        "result"
+      ]
+    },
+    {
+      "required": [
+        "error"
+      ]
+    }
+  ]
+}

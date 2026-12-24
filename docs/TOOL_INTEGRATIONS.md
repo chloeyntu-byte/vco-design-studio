@@ -49,3 +49,24 @@ A caller that schedules the external commands itself passes its lock prefix with
 in the commands with `wrapped_by` `tool`; `{resource}` becomes `virtuoso` or `spectre`, `{library}` the work library;
 an empty prefix runs them without a wrapper. The single solver commands (`wrapped_by` `caller`, e.g. `simulate`) never
 lock by themselves. Without either, the site `sim_lock_command` applies as before.
+
+## Optional tools
+
+Cap Array Lab, ISF Explorer, VCO TB Generator and the circuit optimizer are optional. An entry of the advanced tools page
+whose tool is not configured says so, and its button names the site key to set (`tools.caplab`, `tools.isf`,
+`tools.tbgen`, `tools.optimizer`, [BINDINGS.md](BINDINGS.md)); the command refuses with exit code 2 before anything is
+written or a solver starts. The other entries are not affected. The port impedance needs no tool.
+
+The Studio does not import these tools. It writes the request into the new output folder and starts a process that runs it:
+
+| File | Schema | Content |
+|---|---|---|
+| `action.json` | `vco.tool-action.v1` ([schema](../data/schemas/vco.tool-action.v1.schema.json)) | tool, generated design with its hashes, options |
+| `result.json` | `vco.tool-result.v1` ([schema](../data/schemas/vco.tool-result.v1.schema.json)) | `result`, or `error` with `type`, `message`, `invalid` |
+| `receipt.json` | `vco.tool-receipt.v1` | status, input and result identity, tool sources, limits of the result (not for `isf`) |
+| `tool.log` | - | what the tool printed |
+
+`launch tool-run <output>/action.json` runs an action of Cap Array Lab or ISF Explorer by hand and writes its files beside the
+action file (copy `action.json` into a new folder to keep the first result; ISF needs a new folder); it refuses a design
+that changed since. The optimizer asks the Studio for every measurement and the port impedance is computed
+in the Studio: their `action.json` is a record only. Cancel ends the process of the tool.

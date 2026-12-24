@@ -635,7 +635,8 @@ def main(argv=None):
         return _error('invalid_request', ValueError('referenced item not found (check candidate/task ids)'), EXIT_INVALID)
     except (InvalidRequest, ValueError, FileExistsError, FileNotFoundError, KeyError, IsADirectoryError,
             NotADirectoryError, json.JSONDecodeError) as exc:
-        return _error('invalid_request', exc, EXIT_INVALID)
+        from .exttools import ToolMissing
+        return _error('missing_dependency' if isinstance(exc, ToolMissing) else 'invalid_request', exc, EXIT_INVALID)
     except Exception as exc:  # noqa: BLE001 - CLI boundary
         return _error('operational', exc, EXIT_ERROR)
     if isinstance(payload, str):

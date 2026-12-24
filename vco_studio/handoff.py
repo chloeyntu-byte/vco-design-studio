@@ -734,6 +734,14 @@ COMMANDS = {
     'pack_list': {'usage': 'launch pack list [--json]', 'inputs': [], 'outputs': ['pack rows (stdout JSON)']},
     'pack_install': {'usage': 'launch pack install SOURCE [--to ROOT] [--trust-code]', 'inputs': ['pack zip or folder'], 'outputs': []},
     'pack_export': {'usage': 'launch pack export ID --out ZIP', 'inputs': [], 'outputs': ['ZIP']},
+    'caplab_export': {'usage': 'launch caplab-export GENERATED --output O [--port P,N]', 'inputs': ['generated design directory'],
+                      'outputs': ['O/action.json', 'O/result.json', 'O/receipt.json', 'O/caplab-workbook.json']},
+    'z11': {'usage': 'launch z11 GENERATED --output O --freq-ghz F [--port P,N]', 'inputs': ['generated design directory'],
+            'outputs': ['O/action.json', 'O/receipt.json', 'O/impedance.json', 'O/network.json (Z11 Studio)']},
+    'isf': {'usage': 'launch isf --project J [--level L-a|L-b|L-c|L-d] [--output O] [--gm I] [--open-ui]', 'inputs': ['project.json'],
+            'outputs': ['O/generated', 'O/explorer/action.json', 'O/explorer/result.json']},
+    'tool_run': {'usage': 'launch tool-run ACTION', 'inputs': ['action.json (vco.tool-action.v1; caplab, isf)'],
+                 'outputs': ['result.json beside it (vco.tool-result.v1)']},
     'pdk_ids': {'usage': 'launch pdk ids [--out F]', 'inputs': [], 'outputs': ['F (ic.pdk_ids.v1)']},
 }
 
@@ -743,7 +751,7 @@ COMMANDS = {
 _RESOURCES = {'spectre': {'tool': ('postcal', 'cm_test', 'autosize', 'campaign', 'verify', 'run', 'step_run'),
                           'caller': ('simulate', 'bank_ac', 'representative', 'optimize', 'flow_measure', 'flow_sweep',
                                      'flow_converge', 'flow_calibrate', 'loopgain', 'tank_scan')},
-              'virtuoso': {'tool': ('native_export', 'native_netlist_post', 'pdk_onboard', 'worklib_set', 'tb'),
+              'virtuoso': {'tool': ('native_export', 'native_netlist_post', 'pdk_onboard', 'worklib_set', 'tb', 'isf', 'tool_run'),
                            'caller': ()}}
 for _entry in COMMANDS.values():
     _entry.update(external_eda=False, resources=[], wrapped_by=None)

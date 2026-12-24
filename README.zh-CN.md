@@ -233,7 +233,7 @@ Flux Studio、磁件拟合工具、Tank Scan Lab、Cap Array Lab 和 **external 
 - **Flux Studio v1.3.0 及以上**（自带 Studio 调用的接口 `flux_api.py`）为无源结构对话框提供磁件结构库和离线检查，并为逐磁件模型生成 EM 交接包。有工作库时交接还会传递库名（`TFGEN_LIBRARY`），**Flux Studio v1.3.1 及以上**会自动载入；v1.3.0 会忽略它，需要在 Flux 中自己选库。更早的 Flux 版本没有 `flux_api.py`，不会被识别。没有 Flux 时 Studio 降级运行：`launch passive status` 报告未找到 Flux，`launch passive show` 和对话框保留结构包的默认磁件（不能改选其他结构），`launch passive check` 退出码 1、`launch passive handoff` 退出码 2（未找到 Flux），理想模型和导入的 EM（Touchstone）模型照常可用。上面的无源结构截图用的是替身结构库，不是 Flux 发布版。
 - Tank Scan Lab 后处理实测双端口 Y 矩阵并导出工作簿；求解器 AC 测量由 Studio 的 `bank-ac` 执行，无源导出本身不是实测数据。
 - 端口阻抗（`launch z11`）由 Studio 自己计算，是无源 RLC/互感网络的静态估算，不代表完整有源振荡器或相噪；同时把网络写成 Z11 Studio 文件。只有 2f 网络设计（`launch cmr-design`）需要 `tools.z11`。
-- Cap Array Lab、优化器和 ISF Explorer 都在各自的进程里运行：一次工具动作就是一个文件 `<输出目录>/action.json`，手动执行 `python -m vco_studio.toolrun <输出目录>/action.json` 结果相同，写出 `result.json`。
+- Cap Array Lab、优化器和 ISF Explorer 都在各自的进程里运行：一次工具动作就是一个文件 `<输出目录>/action.json`，手动执行 `launch tool-run <输出目录>/action.json` 结果相同，写出 `result.json`。
 - 外部电路优化器需兼容的 `circuit_optimizer` 模块和显式 evaluator，后者提供状态、可行性、违例和证据；搜索结果的电气资格由 evaluator 的测量决定。
 
 用 `./launch site` 查看已配置的工具目录。缺少工具仅影响对应可选功能，不影响离线快速开始。

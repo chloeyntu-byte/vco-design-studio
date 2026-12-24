@@ -263,7 +263,7 @@ Flux Studio, the magnetic fitting tool, Tank Scan Lab, Cap Array Lab and an **ex
 - Cap Array Lab postprocesses measured two-port Y matrices and exports workbooks. Studio's `bank-ac` performs the solver-based AC measurement; a passive export alone is not measured data.
 - The port impedance (`launch z11`) is a static estimate of the passive RLC/mutual-inductance network computed by the Studio itself, not of the full active oscillator or its phase noise. It also writes the network as a Z11 Studio file; `tools.z11` is only needed by the 2f network design (`launch cmr-design`).
 - The external circuit optimizer requires compatible `circuit_optimizer` modules and an explicit evaluator with status, feasibility, violations and evidence. A search result is electrically qualified only by its evaluator measurements.
-- Cap Array Lab, the optimizer and ISF Explorer run in processes of their own: a tool action is a file, `<output>/action.json`, and `python -m vco_studio.toolrun <output>/action.json` runs the same action by hand and writes `result.json`.
+- Cap Array Lab, the optimizer and ISF Explorer run in processes of their own: a tool action is a file, `<output>/action.json`, and `launch tool-run <output>/action.json` runs the same action by hand and writes `result.json`.
 
 Use `./launch site` to inspect configured tool roots. Missing tools make their optional functions unavailable; they do not affect the offline quick start.
 

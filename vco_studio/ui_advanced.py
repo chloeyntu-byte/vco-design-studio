@@ -11,6 +11,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
+from . import exttools
 from .vendored import fieldwork_tk as fw
 
 HEADLINE = 'Generating the circuit needs nothing on this page: Generate also writes the testbench (tb.scs).'
@@ -34,6 +35,16 @@ GROUPS = (
     )),
 )
 OPT_PARAMETERS = ['core_width_scale', 'L_scale', 'bank_cap_scale', 'aux_cap_scale', 'loss_scale', 'k_scale']
+
+
+def _missing(tool):
+    """Name of the optional tool an entry needs and this host does not have; its button then says how to set it."""
+    for name in exttools.NEEDS.get(tool, ()):
+        try:
+            exttools.root(name)
+        except exttools.ToolMissing:
+            return exttools.TITLES[name]
+    return None
 
 
 def build(app, notebook):
@@ -62,7 +73,9 @@ def build(app, notebook):
             button = ttk.Button(group, text=label, width=24, command=lambda tool=tool: app.run_tool(tool))
             button.grid(row=row, column=0, sticky='w', pady=4)
             app.tool_buttons.append(button)
-            ttk.Label(group, text=purpose, foreground=fw.DIM).grid(row=row, column=1, sticky='w', padx=(12, 0))
+            missing = _missing(tool)
+            ttk.Label(group, text=purpose + (' · needs %s (not configured)' % missing if missing else ''),
+                      foreground=fw.DIM).grid(row=row, column=1, sticky='w', padx=(12, 0))
             row += 1
             extra = ttk.Frame(group)
             if tool == 'bank_ac':

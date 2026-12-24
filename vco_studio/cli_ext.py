@@ -9,7 +9,7 @@ MODULES = (
     ('knowledge', ('kb', 'diagnose-result')),
     ('select', ('select', 'seed', 'table')),
     ('autosize', ('autosize', 'campaign', 'ratio-design', 'campaign-worker')),
-    ('tools_cli', ('z11', 'caplab-export')),
+    ('tools_cli', ('z11', 'caplab-export', 'tool-run')),
     ('loopgain', ('loopgain', 'tank-scan')),
     ('sizing', ('plan',)),
     ('cmtest', ('cm-test',)),

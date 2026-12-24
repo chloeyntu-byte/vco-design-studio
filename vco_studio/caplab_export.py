@@ -9,18 +9,26 @@ from pathlib import Path
 import sys
 
 from . import toolrun
-from .exttools import module, source
+from .exttools import module, require, source
 from .static_z import passives
 from .toolrun import digest, write
 
 
 def execute(spec, cancel_event=None, log=None):
+    require('caplab')
     return toolrun.action(spec, lambda data, output: toolrun.run(output, cancel_event), cancel_event, log)
 
 
 def caplab_analyze(generated_dir, samples, output_dir, port, sample_provenance):
-    return execute(toolrun.action_spec('caplab', generated_dir, output_dir, samples=samples, port=list(port),
-                                       sample_provenance=sample_provenance))
+    spec = toolrun.action_spec('caplab', generated_dir, output_dir, samples=samples, port=list(port),
+                               sample_provenance=sample_provenance)
+    _check_provenance(sample_provenance, spec['source_graph_hash'], port)
+    return execute(spec)
+
+
+def _check_provenance(provenance, graph_hash, port):
+    if not provenance or provenance.get('source_graph_hash') != graph_hash or provenance.get('port') != list(port):
+        raise ValueError('Y sample provenance must bind exact source_graph_hash and port')
 
 
 def export_caplab(generated_dir, output_dir, port, **options):
@@ -28,8 +36,8 @@ def export_caplab(generated_dir, output_dir, port, **options):
 
 
 def analyze(data, output, port, samples=None, sample_provenance=None, selected_instances=None):
-    if samples is not None and (not sample_provenance or sample_provenance.get('source_graph_hash') != data['graph_hash'] or sample_provenance.get('port') != list(port)):
-        raise ValueError('Y sample provenance must bind exact source_graph_hash and port')
+    if samples is not None:
+        _check_provenance(sample_provenance, data['graph_hash'], port)
     decomposition = module('caplab', 'caplab.decomposition')
     resonance = module('caplab', 'caplab.resonance')
     workbook = module('caplab', 'caplab.workbook')
@@ -71,8 +79,6 @@ def analyze(data, output, port, samples=None, sample_provenance=None, selected_i
                              'Ideal L/C use Q=1e15 only in workbook visualization; no simulated measurement is invented.',
                              'Resonance is complex Y interpolation, not a new solver point or HB result.']}
     if samples is not None:
-        if not sample_provenance or sample_provenance.get('source_graph_hash') != data['graph_hash'] or sample_provenance.get('port') != list(port):
-            raise ValueError('Y sample provenance must bind exact source_graph_hash and port')
         if sample_provenance.get('kind') not in ('native_ac', 'native_sp', 'analytic_fixture', 'external_matrix'):
             raise ValueError('Declare sample kind: native_ac/native_sp/analytic_fixture/external_matrix')
         if not samples:

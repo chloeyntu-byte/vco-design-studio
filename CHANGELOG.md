@@ -23,11 +23,13 @@
   [Layers](CONTRIBUTING.md#layers)). `launch diagnose-result` and all other commands are unchanged.
 - The advanced tools no longer run inside the Studio process. Cap Array Lab, the circuit optimizer and the ISF Explorer
   hand-off run in processes of their own; a tool action is a file (`action.json`) that also runs by hand
-  (`python -m vco_studio.toolrun`), Cancel ends the process, and what the tool prints is in `tool.log`. The static port
+  (`launch tool-run`), Cancel ends the process, and what the tool prints is in `tool.log`. The static port
   impedance (`launch z11`) is computed by the Studio and needs no external tool; same results. The optimizer's package name
   can be given in the site profile (`"optimizer": {"root": ..., "package": ...}`).
   `launch isf` reads the library definitions of the design's own PDK (work library, `pdk_workspaces`) before the
   `isf_native` fallback of the site profile, which could belong to another PDK.
+- An advanced tool that is not configured says which site key to set, on its button and as exit code 2, before anything is
+  written; bank admittance checks this before the solver runs. ISF finds the VCO TB Generator as its own button does.
 - vco-shared 0.2.2: colours of file dialogs, menu buttons and disabled entries.
 - Three flow options, on by default (`launch run --set cell.<name>=false` gives the behaviour before):
   `cmr_device_caps`: the CMR network design of the `cmr_z11` 2f strategy reads a design variable that is a PDK fixed

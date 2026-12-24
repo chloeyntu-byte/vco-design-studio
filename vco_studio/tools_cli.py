@@ -15,6 +15,9 @@ def cli_register(sub):
     c.add_argument('generated')
     c.add_argument('--output', required=True)
     c.add_argument('--port', default='OUTP,OUTN')
+    text = 'run a tool action file (vco.tool-action.v1, <output>/action.json) and write result.json beside it'
+    c = sub.add_parser('tool-run', help=text, description=text)
+    c.add_argument('action')
 
 
 def _freqs(text):
@@ -28,7 +31,15 @@ def _freqs(text):
 
 
 def cli_dispatch(args):
-    from .cliutil import EXIT_OK
+    from .cliutil import EXIT_ERROR, EXIT_INVALID, EXIT_OK
+    if args.command == 'tool-run':
+        import json
+        from . import toolrun
+        code = toolrun.main([args.action])
+        result = Path(args.action).resolve().parent / 'result.json'
+        answer = json.loads(result.read_text(encoding='utf-8'))
+        invalid = (answer.get('error') or {}).get('invalid')
+        return answer, EXIT_OK if not code else EXIT_INVALID if invalid else EXIT_ERROR
     if args.command == 'z11':
         from .integrations import z11_analyze
         port = args.port.split(',')
