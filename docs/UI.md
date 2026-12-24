@@ -2,7 +2,7 @@
 
 The entry point is `launch gui`; `--runtime` chooses an output directory separate from the program. Load the synthetic example or choose a family to inspect it. `--page topology|viewer|devices|guide|tools` selects the first page (`guide` opens the topology page with its structure notes, `tools` unfolds the advanced tools).
 
-The shared theme is vendored unchanged in `vco_studio/fieldwork_tk.py`. Main and log windows use a header, neutral global actions and product-purple focus. **Generate** writes circuit files and builds into the work library when Virtuoso is available. The status chip reports idle, running, completion, warning or error. Background work has a progress indicator and cancellation; errors and task receipts remain in the log. Drawings use the theme Canvas palette.
+The theme is the shared one of all tools, `_vendor/vco_shared/uikit/fieldwork_tk.py` (never edited here). Main and log windows use a header, neutral global actions and product-purple focus. **Generate** writes circuit files and builds into the work library when Virtuoso is available. The status chip reports idle, running, completion, warning or error. Background work has a progress indicator and cancellation; errors and task receipts remain in the log. Drawings use the theme Canvas palette.
 
 The header holds the global actions: **Open project**, **Save project**, **Structure packs** (install, remove,
 verify and list structure packs, [PACKS.md](PACKS.md)) and **Passive structures…** (choose the magnetic structure of

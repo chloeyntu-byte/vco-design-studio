@@ -7,7 +7,7 @@ import math
 import re
 
 from .common import ROOT
-from . import fieldwork_tk as fw
+from .vendored import fieldwork_tk as fw
 
 SUPPLY = re.compile(r'^(VDD\w*|AVDD\w*|VCC\w*)$', re.I)
 GROUND = re.compile(r'^(VSS\w*|AVSS\w*|GND\w*|PGS_GND|0|gnd!)$', re.I)

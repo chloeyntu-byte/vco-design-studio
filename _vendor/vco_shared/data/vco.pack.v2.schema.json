@@ -1,0 +1,30 @@
+{
+ "$schema": "http://json-schema.org/draft-07/schema#",
+ "$id": "vco.pack.v2",
+ "title": "Pack manifest (pack.json): the fields every tool reads",
+ "description": "Contract v1.6. The tool that loads a kind validates provides / plugin and its other fields with its own schema; the others read only these.",
+ "type": "object",
+ "required": ["schema", "id", "kind", "family", "name", "summary", "version", "order", "provides", "license"],
+ "properties": {
+  "schema": {"const": "vco.pack.v2"},
+  "id": {"type": "string"},
+  "kind": {"type": "string"},
+  "family": {"type": "string", "description": "the pack's name: folder name and first part of the id"},
+  "block": {"type": "string", "description": "block type the pack belongs to; absent = vco"},
+  "name": {"$ref": "#/definitions/text"},
+  "summary": {"$ref": "#/definitions/text"},
+  "version": {"type": "string"},
+  "order": {"type": "integer"},
+  "license": {"type": "string", "description": "SPDX id, or LicenseRef-<name> for a closed pack"},
+  "open_source": {"type": "boolean"},
+  "api": {"type": "object", "additionalProperties": {"type": "string"}, "description": "tool or interface name -> version range"},
+  "requires": {"type": "array", "items": {"type": "object", "required": ["id"], "additionalProperties": false,
+   "properties": {"id": {"type": "string"}, "version": {"type": "string"}}}},
+  "files_sha256": {"type": "object", "additionalProperties": {"type": "string"}},
+  "provides": {"type": "object"}
+ },
+ "additionalProperties": true,
+ "definitions": {
+  "text": {"type": "object", "anyOf": [{"required": ["zh"]}, {"required": ["en"]}], "properties": {"zh": {"type": "string"}, "en": {"type": "string"}}, "additionalProperties": false}
+ }
+}

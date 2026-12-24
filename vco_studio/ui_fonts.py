@@ -5,7 +5,7 @@ capitalization from fontconfig, so match the theme's preferred families without
 case sensitivity and derive the product styles from that selected family.
 """
 from tkinter import font as tkfont, ttk
-from . import fieldwork_tk as fw
+from .vendored import fieldwork_tk as fw
 
 
 def normalize_family_case(root):

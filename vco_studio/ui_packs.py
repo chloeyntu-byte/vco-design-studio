@@ -7,7 +7,7 @@ import json
 from tkinter import filedialog, messagebox, simpledialog, ttk
 import tkinter as tk
 
-from . import fieldwork_tk as fw
+from .vendored import fieldwork_tk as fw
 
 COLUMNS = (('id', 'Id', 130), ('kind', 'Kind', 80), ('family', 'Family', 80), ('version', 'Version', 60),
            ('root', 'Source / root', 300), ('notes', 'Shadows / warnings', 200), ('code', 'Code', 60))

@@ -19,7 +19,6 @@ import os
 import shutil
 import subprocess
 import sys
-import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,14 +89,13 @@ def export(ref, out, packs):
 def pack_zips(out, zdir):
     zdir = Path(zdir)
     zdir.mkdir(parents=True, exist_ok=True)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from vco_studio.vendored import packkit
     made = []
     for kind_dir in sorted((Path(out) / 'packs').glob('*')):
         for pack in sorted(p for p in kind_dir.iterdir() if (p / 'pack.json').is_file()):
             z = zdir / ('%s-%s.zip' % (kind_dir.name, pack.name))
-            with zipfile.ZipFile(z, 'w', zipfile.ZIP_DEFLATED) as zf:
-                for f in sorted(pack.rglob('*')):
-                    if f.is_file():
-                        zf.write(f, pack.name + '/' + f.relative_to(pack).as_posix())
+            packkit.build_zip([pack], z)
             made.append(str(z))
     return made
 

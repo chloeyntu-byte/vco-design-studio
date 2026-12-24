@@ -14,7 +14,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import pdk, pdkparams
-from . import fieldwork_tk as fw
+from .vendored import fieldwork_tk as fw
 from .common import si_text
 from .ui_widgets import dialog_header
 

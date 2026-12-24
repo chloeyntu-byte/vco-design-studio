@@ -1,0 +1,47 @@
+{
+ "schema": "vco.shared.roles.v1",
+ "description": "Words for the electrical facts of a design file (packaged.json, contract v1.6 K5 / K6). Register roles, module kinds and net classes are the ones ds.packaged.v1 already uses. A block pack may add words (vco_shared.roles.merge).",
+ "register_role": {
+  "main_tuning": "main tuning bank",
+  "second_harmonic_tuning": "auxiliary bank: common-mode resonance at twice the oscillation frequency",
+  "tail_resistor": "switched tail-resistor array"
+ },
+ "register_encoding": {
+  "binary": "bit k switches 2^k units",
+  "thermometer": "code k switches k units, one pin per unit"
+ },
+ "register_polarity": {
+  "zero_all_on": "code 0 connects every unit",
+  "zero_all_off": "code 0 disconnects every unit"
+ },
+ "module_kind": {
+  "inductor": "magnetic part (inductor or transformer)",
+  "gm": "cross-coupled pair",
+  "bias": "current source and its bias devices",
+  "bank": "switched capacitor array",
+  "fixed_cap": "fixed capacitor",
+  "decap": "decoupling capacitor",
+  "resistor_array": "switched resistor array"
+ },
+ "magnet_role": {
+  "main": "tank magnet",
+  "tail": "tail or head magnet, tuned to a harmonic"
+ },
+ "net_class": {
+  "tank": "carries the oscillation",
+  "tank_bank": "inside a capacitor bank, between capacitor and switch",
+  "tap": "centre tap of a winding",
+  "dc": "supply, ground or a node that carries bias current",
+  "bias": "bias voltage",
+  "ctrl": "control bit or switch gate",
+  "rf": "unclassified net of an old naming version"
+ },
+ "slot_role": {
+  "bank": "main tuning bank",
+  "aux_bank": "auxiliary bank",
+  "tail_r": "tail resistor array",
+  "ft_array": "fine-tuning array",
+  "tank_inductor": "tank magnet (inductor or transformer)",
+  "tail_inductor": "tail or head magnet"
+ }
+}

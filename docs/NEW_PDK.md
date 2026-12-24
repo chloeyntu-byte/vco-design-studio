@@ -33,6 +33,8 @@ The registration block:
 - An unknown PDK gives an error that lists the registered ids.
 
 `launch pdk list` prints the registry (id, aliases, supply, file, source); `launch bindings` lists the same entries.
+`launch pdk ids [--out F]` writes the table of ids and accepted aliases for other tools (schema `ic.pdk_ids.v1`): it
+has no paths and no binding content, so every tool can resolve a PDK name to the same id.
 
 ## 2. Binding capabilities
 

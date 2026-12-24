@@ -63,7 +63,7 @@ class VendoredCopy(unittest.TestCase):
                               str(golden), '--expect-version', vendored.VCO_SHARED_VERSION],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
         self.assertEqual(run.returncode, 0, run.stdout)
-        for kind in ('cdslib', 'interface', 'naming', 'touchstone'):
+        for kind in ('cdslib', 'interface', 'naming', 'packs', 'touchstone'):
             self.assertRegex(run.stdout, r'%s\s+ok' % kind)
 
 

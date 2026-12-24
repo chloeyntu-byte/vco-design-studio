@@ -1,6 +1,6 @@
 """VCO Design Studio: isolated, asynchronous Tk front end to the shared APIs."""
 from __future__ import annotations
-from . import fieldwork_tk as fw
+from .vendored import fieldwork_tk as fw
 from .ui_fonts import normalize_family_case
 import copy
 import datetime as dt

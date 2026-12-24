@@ -237,6 +237,23 @@ class MagneticFit(unittest.TestCase):
         self.assertTrue(pm.quick_calibration(p)[0])
 
 
+class IdTable(unittest.TestCase):
+    def test_every_name_in_the_table_resolves_to_its_id(self):
+        from vco_studio import cli
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'ids.json'
+            res, code = cli.dispatch(cli.build_parser().parse_args(['pdk', 'ids', '--out', str(out)]))
+            self.assertEqual((code, res['status']), (0, 'written'))
+            table = read_json(out)
+        self.assertEqual(table, pdkreg.id_table())
+        self.assertEqual(table['schema'], 'ic.pdk_ids.v1')
+        self.assertEqual([r['id'] for r in table['pdks']], list(pdkreg.ids()))
+        for row in table['pdks']:
+            self.assertEqual(set(row), {'id', 'aliases', 'node_nm'})
+            for name in [row['id']] + row['aliases']:
+                self.assertEqual(pdkreg.canonical(name), row['id'], name)
+
+
 class Onboard(unittest.TestCase):
     def test_merge_keeps_engineered_fields(self):
         base = read_json(DEMO)

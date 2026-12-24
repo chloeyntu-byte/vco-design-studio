@@ -17,7 +17,7 @@ import math
 import tkinter as tk
 from tkinter import ttk
 
-from . import fieldwork_tk as fw
+from .vendored import fieldwork_tk as fw
 
 CLASS_LABELS = {'inductor': 'Inductor (P / N / CT)', 'transformer': 'Transformer (P1 P2 / S1 S2 / PCT SCT)'}
 _S = fw.SERIES          # dark plot palette of the kit (cyan, yellow, magenta, green, violet, orange, blue, light grey)

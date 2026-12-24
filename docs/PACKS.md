@@ -1,8 +1,9 @@
 # Structure packs
 
 A structure family (its topology templates, packaging specs, drawings and notes) lives in a **structure pack**: a
-self-contained folder with a `pack.json` manifest (schema `vco.pack.v1`,
-[data/schemas/vco.pack.v1.schema.json](../data/schemas/vco.pack.v1.schema.json)). An installed pack makes its family
+self-contained folder with a `pack.json` manifest (schema `vco.pack.v2`, or `vco.pack.v1`:
+[data/schemas/vco.pack.v1.schema.json](../data/schemas/vco.pack.v1.schema.json); v2 is v1 with `license` required and
+an optional `block`, the kind of circuit block, default `vco`). An installed pack makes its family
 appear in the Studio, in the CLI (`launch catalog`, `baselines`, `describe`, `project` ...) and in the design flow.
 Without the pack the family is absent everywhere, and a project that names it is refused with `PackNotInstalled`.
 Code: `vco_studio/packs.py`.
@@ -10,9 +11,11 @@ Code: `vco_studio/packs.py`.
 **What ships.** Studio bundles six schematic packs, Class-B, Du, Guo, Hegazi, Lim and Murphy. The
 `demo_a` binding is fictional. Pack generation and self-tests run offline with that binding.
 
-Schematic packs live at `<pack root>/schematic/<family>/`. A `<family>.layout` pack belongs to the
-separate layout tool. Studio can list external pack metadata for hand-off and reports its verify and
-self-test status as `external`.
+Schematic packs live at `<pack root>/schematic/<family>/`. The other kinds belong to other tools: `<family>.layout`
+(layout tool), `<family>.autodesign` (automatic design flow), `<family>.passive` and `<family>.solver` (passive
+structure tool), `<pdk>.pdk` and `<name>.block`, each under `<pack root>/<kind>/<family>/`. Several tools can share one root. Studio lists such a pack's
+metadata with the status `external` and never checks, loads or removes it; one it cannot read is a warning, not an
+error.
 
 A schematic pack may hold:
 
@@ -74,11 +77,17 @@ launch pack new <family> [--to ROOT]
 - `install` checks the schema, `api.ds`, `requires`, `files_sha256` and id clashes before copying. A pack that carries
   Python (`*.py`, `provides.hooks`) runs code when used: `install` lists the files and needs `--trust-code`. `--force`
   installs a second copy that shadows an existing one. Without `--to` the target is the first non-bundled root, else
-  the bundled one. A zip may not contain absolute or `..` paths.
+  the bundled one. A zip may hold several packs: the schematic ones are installed, after every check of all of them,
+  and the others are left to their tools. A zip may not contain absolute or `..` paths. Its `PACK_SHA256SUMS` must
+  match; a zip of an older version without that file is accepted (its `files_sha256` is still checked).
+- `requires` entries name an id and optionally a version range: `>=`, `>`, `<=`, `<` and `==` clauses joined by commas,
+  for example `">=1.2,<2"`. `api.ds` takes the same ranges. A pack whose requirement is not met is not loaded.
 - `remove` is refused while another installed pack requires the id (`--force` overrides). `--from` picks the root
   when the pack exists in several.
-- `export` writes a zip `<kind>/<family>/...` whose `pack.json` carries a fresh `files_sha256`; an existing output
-  file is refused.
+- `export` writes a zip `<kind>/<family>/...` whose `pack.json` carries a fresh `files_sha256`, with
+  `PACK_SHA256SUMS` (`sha256sum` lines of every other member) at the root; an existing output file is refused.
+- `list` gives per pack `id`, `kind`, `block`, `version`, `root`, `source`, `provides`, `requires` (each with `ok`:
+  true, false, or null when no pack of that kind is visible), `code`, `license` and `errors`.
 - `new` scaffolds an empty pack (`version 0.1.0`, `api.ds` = this version) for you to fill.
 
 **Selftest** (`selftest.json`, schema `vco.pack.schematic_selftest.v1`): each case names a `variant` and a `binding`

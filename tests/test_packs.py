@@ -14,6 +14,7 @@ from unittest import mock
 
 from vco_studio import catalog, packs
 from vco_studio.common import ROOT
+from vco_studio.vendored import packkit
 
 FAMILIES = ['hegazi', 'murphy', 'lim', 'guo', 'du', 'class_b']
 
@@ -230,6 +231,93 @@ class Cli(unittest.TestCase):
             env = {'VCO_PACKS_PATH': str(root), 'VCO_PACKS_BUNDLED': '0'}
             code, result, _ = launch('pack', 'selftest', 'class_b.layout', env=env)
             self.assertEqual((code, result['status']), (0, 'external'))
+
+
+    def test_v2_packs_of_other_tools_are_listed_only(self):
+        root = self.tmp / 'root'
+
+        def pack(kind, family, **extra):
+            d = root / kind / family
+            d.mkdir(parents=True)
+            m = dict({'schema': 'vco.pack.v2', 'id': packs.pack_id(family, kind), 'kind': kind, 'family': family,
+                      'version': '2.0.0', 'order': 1, 'license': 'MIT', 'name': {'en': kind}, 'summary': {'en': ''}}, **extra)
+            (d / 'pack.json').write_text(json.dumps(m))
+        # sections DS does not know, and no provides at all
+        pack('layout', 'class_b', plugin={'api': 'vco.layout.plugin.v1'}, requires=[{'id': 'class_b', 'version': '>=1.0.0,<2'}])
+        pack('layout', 'other', requires=[{'id': 'class_b', 'version': '>=9'}, {'id': 'absent'}, {'id': 'x.passive'}])
+        pack('pdk', 'demo_a', provides={'structures': {'class_b.layout': {}}})
+        pack('autodesign', 'class_b')
+        (root / 'layout' / 'broken').mkdir()
+        (root / 'layout' / 'broken' / 'pack.json').write_text('not json')
+        with PackEnv(root, bundled=True):
+            listing = packs.listing()
+            self.assertEqual((listing['status'], listing['errors']), ('ok', []))
+            rows = {p['id']: p for p in listing['packs']}
+            for id in ('class_b.layout', 'demo_a.pdk', 'class_b.autodesign'):
+                self.assertEqual((rows[id]['status'], rows[id]['block']), ('external', 'vco'))
+                self.assertEqual(packs.verify(id)['status'], 'external')
+                self.assertEqual(packs.remove(id)['status'], 'external')
+            self.assertTrue((root / 'layout' / 'class_b' / 'pack.json').is_file())
+            self.assertEqual(rows['class_b.layout']['requires'], [{'id': 'class_b', 'version': '>=1.0.0,<2', 'ok': True}])
+            self.assertEqual([r['ok'] for r in rows['other.layout']['requires']], [False, False, None])
+            self.assertIn('broken', listing['warnings'][0]['path'])
+            self.assertEqual([p.id for p in packs.families()], FAMILIES)
+
+    def test_v2_schematic_pack(self):
+        root = self.tmp / 'root'
+        d = root / 'schematic' / 'class_b'
+        d.parent.mkdir(parents=True)
+        shutil.copytree(packs.get('class_b').dir, d)
+        m = json.loads((d / 'pack.json').read_text())
+
+        def write(**change):
+            (d / 'pack.json').write_text(json.dumps({k: v for k, v in dict(m, **change).items() if v is not None}))
+            packs.reload()
+        with PackEnv(root, bundled=False):
+            write(schema='vco.pack.v2', block='vco')
+            self.assertEqual(packs.verify('class_b', selftest=False)['status'], 'ok')
+            write(schema='vco.pack.v2', license=None)
+            self.assertIn('license', packs.errors()[0]['error'])
+            write(schema='vco.pack.v3')
+            self.assertIn('vco.pack.v2', packs.errors()[0]['error'])
+            write(schema='vco.pack.v2', requires=[{'id': 'class_b', 'version': '>=99'}])
+            self.assertIn('installed is', packs.errors()[0]['error'])
+
+    def test_zip_checksums_and_several_packs(self):
+        root, src = self.tmp / 'root', self.tmp / 'src'
+        for name in ('class_b', 'lim'):
+            shutil.copytree(packs.get(name).dir, src / name)
+        lay = src / 'layout'
+        lay = lay / 'lim'
+        lay.mkdir(parents=True)
+        (lay / 'plugin.py').write_text('pass\n')
+        (lay / 'pack.json').write_text(json.dumps(
+            {'schema': 'vco.pack.v2', 'id': 'lim.layout', 'kind': 'layout', 'family': 'lim', 'version': '1.0.0', 'order': 1,
+             'name': {'en': 'x'}, 'summary': {'en': 'x'}, 'license': 'MIT', 'provides': {},
+             'files_sha256': packs.file_manifest(lay)}))
+        zp = self.tmp / 'all.zip'
+        packkit.build_zip([src / 'class_b', src / 'lim', lay], zp)
+        with PackEnv(root, bundled=False):
+            out = packs.install(zp, to=root)
+            self.assertEqual([p['id'] for p in out['packs']], ['class_b', 'lim'])
+            self.assertEqual([p.id for p in packs.installed()], ['lim', 'class_b'])
+            self.assertFalse((root / 'layout').exists())
+        # one changed member: refused before anything is copied
+        bad = self.tmp / 'bad.zip'
+        with zipfile.ZipFile(zp) as a, zipfile.ZipFile(bad, 'w') as b:
+            for n in a.namelist():
+                b.writestr(n, a.read(n) + (b' ' if n.endswith('lim/README.md') else b''))
+        with PackEnv(self.tmp / 'root2', bundled=False), self.assertRaisesRegex(ValueError, 'PACK_SHA256SUMS'):
+            packs.install(bad, to=self.tmp / 'root2')
+        self.assertFalse((self.tmp / 'root2').exists())
+        # a zip of an older version: no checksum file, <family>/ at the root
+        old = self.tmp / 'old.zip'
+        with zipfile.ZipFile(old, 'w') as z:
+            for f in sorted((src / 'class_b').rglob('*')):
+                if f.is_file():
+                    z.write(f, 'class_b/' + f.relative_to(src / 'class_b').as_posix())
+        with PackEnv(self.tmp / 'root3', bundled=False):
+            self.assertEqual(packs.install(old, to=self.tmp / 'root3')['id'], 'class_b')
 
 
 class SchematicSelftest(unittest.TestCase):

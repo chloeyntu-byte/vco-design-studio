@@ -106,7 +106,7 @@ def open_guide(app):
     """Dialog "Structure notes" of the current variant (one window per Studio; reused and refreshed)."""
     import tkinter as tk
     from tkinter import ttk
-    from . import fieldwork_tk as fw
+    from .vendored import fieldwork_tk as fw
     win = getattr(app, 'guide_window', None)
     if win is not None and win.winfo_exists():
         refresh_guide(app)

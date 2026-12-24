@@ -3,7 +3,7 @@ import json
 import tkinter as tk
 from tkinter import ttk, font as tkfont
 
-from . import fieldwork_tk as fw
+from .vendored import fieldwork_tk as fw
 PLOT = fw.tk_plot_colors()
 INK = fw.TEXT
 WIRE = fw.SERIES[0]

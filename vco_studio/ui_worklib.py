@@ -10,7 +10,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import fieldwork_tk as fw, runner
+from . import runner
+from .vendored import fieldwork_tk as fw
 
 KIND_TEXT = {'design': 'design library', 'pdk': 'PDK / technology', 'cadence': 'Cadence reference'}
 NO_WORKLIB = 'Choose a work library to recognize its PDK and enable the native build.'

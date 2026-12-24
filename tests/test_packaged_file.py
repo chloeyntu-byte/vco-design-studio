@@ -7,7 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from vco_studio import catalog, cli, generator, handoff, lvs_cdl, packaged_file, schemacheck
+from vco_studio import (catalog, cli, generator, handoff, lvs_cdl, packaged_file, packs, schemacheck, schematic,
+                        tailres)
 
 
 def _ports(cdl, cell):
@@ -87,6 +88,68 @@ class PackagedFileTests(unittest.TestCase):
         doc = packaged_file.from_generated(self.design, interface=interface)
         self.assertEqual(doc['split']['source'], 'interface')
         self.assertNotIn('PGS_GND', doc['split']['passive_ports'])
+
+    def test_every_net_of_the_split_names_table_has_a_native_net(self):
+        def graph_nets(sub):
+            return {p['name'] for p in sub['ports']} | {net for i in sub['instances'] for net in i['nodes'].values()}
+
+        seen = 0
+        for pack in packs.installed('schematic'):
+            for variant in (v['id'] for v in pack.variants()):
+                for tail in (False, True):
+                    project = catalog.default_project(pack.family, variant)
+                    if tail and not tailres.supported(pack.family, variant)[0]:
+                        continue
+                    if tail:
+                        tailres.set_option(project, 'on')
+                    graph, resolved = generator.make_graph(project)
+                    split = packaged_file.build(graph, resolved['binding'], project)['split']
+                    if split['status'] == 'unsupported':
+                        continue
+                    seen += 1
+                    native = schematic.prepare(pack.family, variant, graph=graph, binding=resolved['binding'],
+                                               logical_split_cell='VCO_DUT')['packaged']
+                    subs = {s['name']: s for s in native['subcircuits']}
+                    aliases = split['names']['control_bit_aliases']      # cell -> {packaged name: OA name}
+                    renamed = split['native_nets']
+                    for row in split['names']['nets']:
+                        sub, suffix = native, ''
+                        for part in filter(None, row['path'].split('/')):
+                            inst = next(i for i in sub['instances'] if i['name'] == part)
+                            suffix = inst['master']
+                            sub = subs[suffix]
+                        have = graph_nets(sub)
+                        names = renamed.get(row['path'], {}).get(row['name'])
+                        with self.subTest(family=pack.family, variant=variant, tail_r=tail, path=row['path'], net=row['name']):
+                            if names is None:
+                                self.assertIn(row['name'], have | {aliases.get(suffix, {}).get(net) for net in have})
+                            else:
+                                self.assertNotIn(row['name'], have)
+                                self.assertLessEqual(set(names), have)
+        self.assertGreaterEqual(seen, 10)
+
+    def test_a_winding_net_maps_to_the_contact_it_is_drawn_on(self):
+        generator.generate(catalog.default_project('hegazi', 'tail'), self.root / 'hegazi')
+        renamed = packaged_file.from_generated(self.root / 'hegazi')['split']['native_nets']
+        self.assertEqual(renamed, {'Passive_TOP': {'OUTN': ['OUTN__OUT'], 'OUTP': ['OUTP__OUT'], 'SN': ['SN__GM'],
+                                                   'TAIL': ['TAIL__ISRC'], 'VDD': ['VDD__CT']}})
+
+    def test_a_terminal_without_a_native_pin_has_no_native_net(self):
+        doc = self.doc
+        graph, binding, project = (json.loads((self.design / f).read_text()) for f in ('graph.json', 'binding.json', 'project.json'))
+        native = schematic.prepare('class_b', 'cmos', graph=graph, binding=binding, logical_split_cell='VCO_DUT')
+        native['packaged']['subcircuits'][-1]['instances'][0]['nodes'].pop('CT')
+        with patch.object(schematic, 'prepare', return_value=native):
+            renamed = packaged_file.native_nets(doc['split']['packaged'], graph, binding, project, 'VCO_DUT')
+        self.assertEqual(renamed['Passive_TOP']['TAP'], [])
+
+    def test_native_nets_of_an_unusable_interface_are_null(self):
+        with patch.object(packaged_file, 'native_nets', side_effect=ValueError('pin set differs')):
+            doc = packaged_file.from_generated(self.design)
+        self.assertEqual(doc['split']['status'], 'ok')
+        self.assertIsNone(doc['split']['native_nets'])
+        self.assertIn('pin set differs', doc['split']['native_nets_reason'])
+        self.assertEqual(schemacheck.validate(doc, schemacheck.load(packaged_file.SCHEMA)), [])
 
     def test_structure_without_split_is_recorded_not_refused(self):
         manifest = generator.generate(catalog.default_project('guo', 'wideband'), self.root / 'guo')

@@ -1,7 +1,8 @@
-"""Structure packs: the registry of installed structure families (docs/PACKS.md, schema ``vco.pack.v1``).
+"""Structure packs: the registry of installed structure families (docs/PACKS.md, schemas ``vco.pack.v2`` and ``v1``).
 
 DS uses schematic packs (``<root>/schematic/<family>/``). Each pack holds a manifest and its topologies,
-schematic and UI specs, paper figures and notes. DS can read metadata of external layout packs for hand-off.
+schematic and UI specs, paper figures and notes. Packs of the other registered kinds (``packkit.KINDS``) belong to other
+tools: DS lists their metadata and never checks, loads or changes them.
 
 Pack roots, searched in order (first hit wins per id; a pack shadowed from a lower-priority root is a warning listed by
 ``launch pack list`` with both roots; two packs with one id at the same priority level are an error):
@@ -16,6 +17,9 @@ Pack roots, searched in order (first hit wins per id; a pack shadowed from a low
     packs.collect(resource, kind=None)-> [Contribution] core part first, then packs by id
     packs.resolve(ref)                -> Path of ``pack:<id>/<rel>``, ``core:<rel>`` or a legacy repo path
     packs.reload()                    -> drop the cache (tests, UI after install/remove)
+
+The rules every tool shares (ids, version ranges, manifest check, files_sha256, zips, list rows) are the vendored
+``vco_shared.packkit``; this module is the registry of DS.
 
 Pack paths never enter a design identity (graph_hash, physical_identity, binding_identity, template hashes, job keys);
 logical references use ``pack:<id>/<rel>``. ``Pack.provenance()`` is for records only (never hashed).
@@ -32,16 +36,18 @@ import sys
 import tempfile
 import zipfile
 from collections import namedtuple
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+
+from .vendored import packkit
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA = 'vco.pack.v1'
-SCHEMA_FILE = ROOT / 'data' / 'schemas' / 'vco.pack.v1.schema.json'
-KINDS = ('schematic', 'layout')
+SCHEMA = packkit.SCHEMA          # written by ``pack new``; v1 manifests stay readable
+SCHEMA_FILE = ROOT / 'data' / 'schemas' / 'vco.pack.v1.schema.json'     # the sections of a schematic pack (v1 and v2)
+OWN = 'schematic'                # the kind DS checks and loads
+KINDS = tuple(packkit.KINDS)
 EXTERNAL_LAYOUT = 'Layout pack — used by the separate layout tool, not by DS.'
 BUNDLED = ROOT / 'packs'
-MANIFEST = 'pack.json'
-_ID = re.compile(r'^[a-z][a-z0-9_]*(\.layout)?$')
+MANIFEST = packkit.MANIFEST
 
 Contribution = namedtuple('Contribution', 'owner pack value path')
 
@@ -63,7 +69,38 @@ class PackNotInstalled(ValueError, LookupError):
 
 
 def pack_id(family, kind='schematic'):
-    return family + '.layout' if kind == 'layout' and not str(family).endswith('.layout') else family
+    suffix = packkit.KINDS[kind][0] if kind in packkit.KINDS else ''
+    return family if str(family).endswith(suffix) else family + suffix
+
+
+def kind_of(id):
+    """The kind a pack id names by its suffix (``schematic`` without a registered one)."""
+    return packkit.split_id(id)[1] or OWN
+
+
+def external_message(kind):
+    """Why DS does not handle a pack of this kind; None for the kind DS loads."""
+    if kind == OWN:
+        return None
+    if kind == 'layout':
+        return EXTERNAL_LAYOUT
+    return 'Pack of kind %s — used by %s, not by DS.' % (kind, packkit.KINDS[kind][1] or 'other tools')
+
+
+def _external(id):
+    """The answer of the pack commands for a pack of another tool; None for a schematic pack id."""
+    message = external_message(kind_of(id))
+    return {'id': id, 'status': 'external', 'message': message} if message else None
+
+
+def requirement_problem(req, found):
+    """Why one ``requires`` entry is not met by the packs ``found`` ({id: Pack}); None when it is."""
+    have = found.get(req['id'])
+    if have is None:
+        return '%s, which is not installed' % req['id']
+    if packkit.version_ok(have.version, req.get('version')):
+        return None
+    return '%s %s, installed is %s' % (req['id'], req['version'], have.version)
 
 
 # ------------------------------------------------------------------------------------------------ roots
@@ -112,6 +149,7 @@ class Pack:
         self.kind = manifest['kind']
         self.family = manifest['family']
         self.version = manifest.get('version', '0.0.0')
+        self.block = manifest.get('block') or packkit.DEFAULT_BLOCK
         self.order = manifest.get('order', 1000)
         self.provides = manifest.get('provides') or {}
         self._hooks = None
@@ -221,7 +259,7 @@ class Pack:
         if self._hooks is not None:
             return self._hooks or None
         rel = self.provides.get('hooks')
-        if not rel or self.kind == 'layout':
+        if not rel or self.kind != OWN:
             self._hooks = False
             return None
         init = self.path(rel)
@@ -245,10 +283,7 @@ class Pack:
 
     def manifest_digest(self):
         """sha256 of the files manifest (canonical JSON of files_sha256); None when the pack has none."""
-        files = self.manifest.get('files_sha256')
-        if not files:
-            return None
-        return hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        return packkit.files_digest(self.manifest)
 
     def provenance(self):
         """Record of the pack used (autosize.json, freeze.json, delivery.json, native receipts). Never hashed."""
@@ -261,10 +296,12 @@ class Pack:
     def summary_row(self):
         row = {'id': self.id, 'kind': self.kind, 'family': self.family, 'version': self.version, 'order': self.order,
                 'name': self.text('name'), 'variants': [v['id'] for v in self.variants()], 'root': str(self.root),
-                'source': self.source, 'path': str(self.dir), 'hooks': bool(self.provides.get('hooks'))}
+                'source': self.source, 'path': str(self.dir), 'hooks': bool(self.provides.get('hooks')),
+                'schema': self.manifest['schema'], 'block': self.block, 'code': self.has_code(),
+                'license': self.manifest.get('license'), 'provides': self.manifest.get('provides') or {}}
 
-        if self.kind == 'layout':
-            row.update(status='external', message=EXTERNAL_LAYOUT)
+        if self.kind != OWN:
+            row.update(status='external', message=external_message(self.kind))
         return row
 
 
@@ -329,19 +366,27 @@ def _schema():
     return json.loads(SCHEMA_FILE.read_text(encoding='utf-8'))
 
 
+def _foreign_problems(manifest, directory, kind):
+    """What keeps DS from listing a pack of another tool: only the fields the list shows. That tool checks the rest."""
+    if not isinstance(manifest, dict):
+        return ['$: not an object']
+    errs = ['no %s' % k for k in ('schema', 'id', 'kind', 'family') if not isinstance(manifest.get(k), str)]
+    if not errs and (manifest['kind'] != kind or manifest['id'] != pack_id(manifest['family'], kind)
+                     or Path(directory).name != manifest['family']):
+        errs.append('id %s, kind %s, family %s do not match the folder %s/%s'
+                    % (manifest['id'], manifest['kind'], manifest['family'], kind, Path(directory).name))
+    return errs
+
+
 def validate_manifest(manifest, directory=None, kind=None):
-    """Errors of one pack.json ([] = valid): JSON schema + id/kind/folder agreement + declared files exist."""
+    """Errors of one pack.json of a schematic pack ([] = valid): the shared rules, DS's sections, declared files."""
     from .schemacheck import validate
-    errs = validate(manifest, _schema()) if isinstance(manifest, dict) else ['$: not an object']
+    errs = packkit.validate(manifest, directory) or validate(dict(manifest, schema=packkit.SCHEMA_V1), _schema())
     if errs:
         return errs
-    if manifest['id'] != pack_id(manifest['family'], manifest['kind']):
-        errs.append('id %r must be %r for kind %s' % (manifest['id'], pack_id(manifest['family'], manifest['kind']), manifest['kind']))
     if kind is not None and manifest['kind'] != kind:
         errs.append('pack of kind %s found under %s/' % (manifest['kind'], kind))
     if directory is not None:
-        if Path(directory).name != manifest['family']:
-            errs.append('folder %s does not match family %s' % (Path(directory).name, manifest['family']))
         for v in (manifest.get('provides') or {}).get('variants') or []:
             for key in ('topology', 'schematic', 'ui', 'template'):
                 if v.get(key) and not (Path(directory) / v[key]).is_file():
@@ -357,21 +402,29 @@ def _load():
     if _CACHE['sig'] == sig and _CACHE['state'] is not None:
         return _CACHE['state']
     found, errors, duplicates, warnings = {}, [], [], []
+
+    def problem(kind, d, text):
+        """An error for a pack DS loads; a pack of another tool never makes the registry fail."""
+        if kind == OWN:
+            errors.append({'path': str(d), 'error': text})
+        else:
+            warnings.append({'path': str(d), 'warning': '%s pack not listed: %s' % (kind, text)})
+
     for label, root, kind, d, m in _scan_candidates():
         try:
             manifest = json.loads(m.read_text(encoding='utf-8'))
         except (OSError, ValueError) as exc:
-            errors.append({'path': str(d), 'error': 'unreadable pack.json: %s' % exc})
+            problem(kind, d, 'unreadable pack.json: %s' % exc)
             continue
-        errs = validate_manifest(manifest, d, kind)
+        errs = validate_manifest(manifest, d, kind) if kind == OWN else _foreign_problems(manifest, d, kind)
         if errs:
-            errors.append({'path': str(d), 'error': '; '.join(errs)})
+            problem(kind, d, '; '.join(errs))
             continue
         if manifest['id'] in found:
             first = found[manifest['id']]
             # a pack in a higher-priority root (env before site before bundled) shadows the lower one: a warning, listed
             # with both roots; two packs with one id at the same priority level are an error
-            same_level = first.source == label
+            same_level = first.source == label and kind == OWN
             duplicates.append({'id': manifest['id'], 'used': str(first.dir), 'used_root': str(first.root),
                                'used_source': first.source, 'shadowed': str(d), 'shadowed_root': str(root),
                                'shadowed_source': label, 'level': 'error' if same_level else 'warning'})
@@ -406,12 +459,12 @@ def _load():
     while changed:
         changed = False
         for p in list(found.values()):
-            if p.kind == 'layout':
+            if p.kind != OWN:
                 continue
             for req in p.manifest.get('requires') or []:
-                if req['id'] not in found:
-                    errors.append({'path': str(p.dir), 'error': 'pack %s requires %s, which is not installed (pack not '
-                                   'loaded)' % (p.id, req['id'])})
+                unmet = requirement_problem(req, found)
+                if unmet:
+                    errors.append({'path': str(p.dir), 'error': 'pack %s requires %s (pack not loaded)' % (p.id, unmet)})
                     found.pop(p.id, None)
                     changed = True
                     break
@@ -773,50 +826,20 @@ def provenance_for(family, kind='schematic'):
 
 # ------------------------------------------------------------------------------------------------ manifest / verify
 
-def file_manifest(directory):
-    """{relpath: sha256} of every file in a pack folder except pack.json and caches."""
-    d = Path(directory)
-    out = {}
-    for p in sorted(d.rglob('*')):
-        if not p.is_file() or p.name in (MANIFEST, SUPPLEMENT) or '__pycache__' in p.parts or p.suffix == '.pyc':
-            continue
-        out[p.relative_to(d).as_posix()] = hashlib.sha256(p.read_bytes()).hexdigest()
-    return out
-
-
-def check_files(directory, manifest):
-    files = manifest.get('files_sha256')
-    if not files:
-        return ['files_sha256 missing']
-    have = file_manifest(directory)
-    errs = ['missing file %s' % k for k in sorted(set(files) - set(have))]
-    errs += ['unlisted file %s' % k for k in sorted(set(have) - set(files))]
-    errs += ['sha256 mismatch %s' % k for k in sorted(set(files) & set(have)) if files[k] != have[k]]
-    return errs
+file_manifest = packkit.file_manifest
+check_files = packkit.check_files
 
 
 def _api_ok(manifest):
     from .site import version
-
-    def t(v):
-        return tuple(int(x) for x in re.findall(r'\d+', v)[:3])
-    errs = []
-    want = (manifest.get('api') or {}).get('ds')
-    if want:
-        m = re.match(r'^\s*>=\s*([0-9.]+)\s*$', want)
-        if not m:
-            errs.append('unsupported api.ds requirement %r' % want)
-        elif t(version()) < t(m.group(1)):
-            errs.append('needs design system %s, this is %s' % (want, version()))
-    return errs
+    return packkit.api_errors(manifest, {'ds': version()})
 
 
 def verify(id, selftest=True):
     """Verify the schematic pack and optionally regenerate its self-test projects."""
     p = get(id)
-    if id.endswith('.layout'):
-        return {'schema': 'vco.pack.verify.v1', 'id': id, 'status': 'external',
-                'message': EXTERNAL_LAYOUT, 'checks': {}, 'errors': [], 'pack': p.summary_row() if p else None}
+    if _external(id):
+        return dict(_external(id), schema='vco.pack.verify.v1', checks={}, errors=[], pack=p.summary_row() if p else None)
     if p is None:
         raise PackNotInstalled(id)
     errs = validate_manifest(p.manifest, p.dir, p.kind) + check_files(p.dir, p.manifest) + _api_ok(p.manifest)
@@ -933,16 +956,16 @@ def schematic_selftest(p, write=False):
 
 def write_selftest(id):
     """Regenerate schematic self-test values and refresh files_sha256."""
-    if id.endswith('.layout'):
-        return {'id': id, 'status': 'external', 'message': EXTERNAL_LAYOUT}
+    if _external(id):
+        return _external(id)
     schematic_selftest(require(id), write=True)
     return write_manifest(id)
 
 
 def write_manifest(id):
     """Refresh files_sha256 of a pack in place (maintainers, after editing pack files)."""
-    if id.endswith('.layout'):
-        return {'id': id, 'status': 'external', 'message': EXTERNAL_LAYOUT}
+    if _external(id):
+        return _external(id)
     p = require(id)
     m = json.loads((p.dir / MANIFEST).read_text(encoding='utf-8'))
     m['files_sha256'] = file_manifest(p.dir)
@@ -964,32 +987,42 @@ def _default_target_root():
     return BUNDLED
 
 
-def _source_dir(src, tmp):
+def _read_sources(src, tmp):
+    """[(folder, manifest)] of the packs of a folder or zip: the schematic ones, or all of them when it has none. A zip
+    is checked and written to ``tmp``."""
     src = Path(src)
-    if src.is_file() and zipfile.is_zipfile(src):
-        with zipfile.ZipFile(src) as z:
-            for n in z.namelist():
-                if n.startswith('/') or '..' in Path(n).parts:
-                    raise ValueError('unsafe path in pack zip: %s' % n)
-            z.extractall(tmp)
-        hits = sorted(Path(tmp).rglob(MANIFEST), key=lambda p: len(p.parts))
-        if not hits:
-            raise ValueError('no pack.json in %s' % src)
-        return hits[0].parent
-    if (src / MANIFEST).is_file():
-        return src
-    raise ValueError('not a pack folder or zip (no pack.json): %s' % src)
+    if src.is_dir() and (src / MANIFEST).is_file():
+        return [(src, json.loads((src / MANIFEST).read_text(encoding='utf-8')))]
+    if not (src.is_file() and zipfile.is_zipfile(str(src))):
+        raise ValueError('not a pack folder or zip (no pack.json): %s' % src)
+    rows = packkit.read_zip(src)
+    rows = [r for r in rows if (r['manifest'] or {}).get('kind') == OWN] or rows
+    out = []
+    for n, row in enumerate(rows):
+        manifest = row['manifest'] or {}
+        if row['errors'] and external_message(manifest.get('kind', OWN)) is None:
+            raise ValueError('pack %s failed checks: %s' % (manifest.get('id', row['prefix']), '; '.join(row['errors'])))
+        folder = Path(tmp) / str(n) / PurePosixPath(row['prefix']).name
+        for rel, data in row['files'].items():
+            (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+            (folder / rel).write_bytes(data)
+        out.append((folder, manifest))
+    return out
+
+
+def _code(d):
+    return sorted(p.relative_to(d).as_posix() for p in Path(d).rglob('*.py'))
 
 
 def source_info(src):
     """What a pack folder / zip is before installing it (UI confirmation): id, kind, family, version and the Python
     files it carries (installing those needs ``trust_code``). No checks beyond reading pack.json; ``install`` checks."""
     with tempfile.TemporaryDirectory(prefix='vco-pack-') as tmp:
-        d = _source_dir(src, tmp)
-        m = json.loads((d / MANIFEST).read_text(encoding='utf-8'))
-        code = sorted(p.relative_to(d).as_posix() for p in d.rglob('*.py'))
-    return {'id': m.get('id'), 'kind': m.get('kind'), 'family': m.get('family'), 'version': m.get('version'),
-            'requires': [r.get('id') for r in m.get('requires') or []], 'code': code}
+        found = [(m, _code(d)) for d, m in _read_sources(src, tmp)]
+    m = found[0][0]
+    return {'id': ', '.join(str(x.get('id')) for x, _ in found), 'kind': m.get('kind'), 'family': m.get('family'),
+            'version': m.get('version'), 'requires': [r.get('id') for x, _ in found for r in x.get('requires') or []],
+            'code': [rel if len(found) == 1 else '%s: %s' % (x.get('id'), rel) for x, code in found for rel in code]}
 
 
 def locations(id):
@@ -1006,39 +1039,54 @@ def locations(id):
 
 
 def install(src, to=None, trust_code=False, force=False):
+    """Install the schematic packs of a folder or zip (a zip may hold several packs; those of other tools are left to
+    them). Every check runs before the first copy. Returns the record of the pack; for several, of the first, with all
+    of them in ``packs``."""
+    root = Path(to) if to else _default_target_root()
     with tempfile.TemporaryDirectory(prefix='vco-pack-') as tmp:
-        d = _source_dir(src, tmp)
-        m = json.loads((d / MANIFEST).read_text(encoding='utf-8'))
-        if m.get('kind') == 'layout':
-            return {'id': m.get('id'), 'status': 'external', 'message': EXTERNAL_LAYOUT}
-        errs = validate_manifest(m)
-        if errs:
-            raise ValueError('invalid pack.json: ' + '; '.join(errs))
-        errs = check_files(d, m) + _api_ok(m)
-        if errs:
-            raise ValueError('pack %s failed checks: %s' % (m['id'], '; '.join(errs)))
-        for req in m.get('requires') or []:
-            if get(req['id']) is None:
-                raise ValueError('pack %s requires %s, which is not installed' % (m['id'], req['id']))
-        code = sorted(p.relative_to(d).as_posix() for p in d.rglob('*.py'))
-        if code and not trust_code:
-            raise ValueError('pack %s carries Python code (%s): installing it runs that code; re-run with --trust-code '
-                             'after reviewing it' % (m['id'], ', '.join(code)))
-        existing = get(m['id'])
-        if existing is not None and not force:
-            raise FileExistsError('pack %s is already installed at %s (use pack remove first, or --force to shadow)'
-                                  % (m['id'], existing.dir))
-        root = Path(to) if to else _default_target_root()
-        dest = root / m['kind'] / m['family']
-        if dest.exists():
-            raise FileExistsError('target exists: %s' % dest)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(d, dest)
+        sources = _read_sources(src, tmp)
+        first = sources[0][1]
+        if first.get('kind') in KINDS and first['kind'] != OWN:
+            return {'id': first.get('id'), 'status': 'external', 'message': external_message(first['kind'])}
+        available = dict(_load()['packs'], **{m['id']: Pack(d, m, root, 'source') for d, m in sources
+                                              if m.get('id') and m.get('kind') and m.get('family')})
+        for d, m in sources:
+            _check_install(d, m, available, root, trust_code, force)
+        for d, m in sources:
+            dest = root / m['kind'] / m['family']
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(d, dest)
+        rows = [{'status': 'installed', 'id': m['id'], 'version': m.get('version'),
+                 'path': str(root / m['kind'] / m['family']), 'root': str(root), 'hooks': _code(d)} for d, m in sources]
     reload()
     in_path = any(Path(r).resolve() == root.resolve() for _, r in roots())
-    return {'status': 'installed', 'id': m['id'], 'version': m.get('version'), 'path': str(dest), 'root': str(root),
-            'hooks': code, 'root_searched': in_path,
-            'note': None if in_path else 'root %s is not searched: add it to $VCO_PACKS_PATH or site packs_dirs' % root}
+    out = dict(rows[0], root_searched=in_path,
+               note=None if in_path else 'root %s is not searched: add it to $VCO_PACKS_PATH or site packs_dirs' % root)
+    return dict(out, packs=rows) if len(rows) > 1 else out
+
+
+def _check_install(d, m, available, root, trust_code, force):
+    errs = validate_manifest(m)
+    if errs:
+        raise ValueError('invalid pack.json: ' + '; '.join(errs))
+    errs = check_files(d, m) + _api_ok(m)
+    if errs:
+        raise ValueError('pack %s failed checks: %s' % (m['id'], '; '.join(errs)))
+    for req in m.get('requires') or []:
+        unmet = requirement_problem(req, available)
+        if unmet:
+            raise ValueError('pack %s requires %s' % (m['id'], unmet))
+    code = _code(d)
+    if code and not trust_code:
+        raise ValueError('pack %s carries Python code (%s): installing it runs that code; re-run with --trust-code '
+                         'after reviewing it' % (m['id'], ', '.join(code)))
+    existing = get(m['id'])
+    if existing is not None and not force:
+        raise FileExistsError('pack %s is already installed at %s (use pack remove first, or --force to shadow)'
+                              % (m['id'], existing.dir))
+    dest = root / m['kind'] / m['family']
+    if dest.exists():
+        raise FileExistsError('target exists: %s' % dest)
 
 
 def dependents(id):
@@ -1046,6 +1094,8 @@ def dependents(id):
 
 
 def remove(id, root=None, force=False):
+    if _external(id):
+        return _external(id)
     if root is not None:
         cand = [(lbl, r) for lbl, r in roots() if Path(r).resolve() == Path(root).resolve()] or [('given', Path(root))]
         fam, _, kind = id.partition('.')
@@ -1068,28 +1118,27 @@ def remove(id, root=None, force=False):
 
 
 def export(id, out):
-    p = get(id)
-    if p is None:
-        fam, _, kind = id.partition('.')
-        raise PackNotInstalled(fam, kind or 'schematic')
-    m = json.loads((p.dir / MANIFEST).read_text(encoding='utf-8'))
-    m['files_sha256'] = file_manifest(p.dir)
+    if _external(id):
+        return _external(id)
+    p = require(id)
     out = Path(out)
     if out.exists():
         raise FileExistsError(str(out))
     out.parent.mkdir(parents=True, exist_ok=True)
-    prefix = '%s/%s/' % (p.kind, p.family)
-    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
-        z.writestr(prefix + MANIFEST, json.dumps(m, ensure_ascii=False, indent=2) + '\n')
-        for rel in m['files_sha256']:
-            z.write(p.dir / rel, prefix + rel)
-    return {'status': 'exported', 'id': id, 'out': str(out), 'files': len(m['files_sha256']),
-            'files_sha256': hashlib.sha256(json.dumps(m['files_sha256'], sort_keys=True, separators=(',', ':')).encode()).hexdigest()}
+    with tempfile.TemporaryDirectory(prefix='vco-pack-') as tmp:        # a refreshed manifest, the pack stays as it is
+        copy = Path(tmp) / p.dir.name
+        shutil.copytree(p.dir, copy, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', SUPPLEMENT))
+        m = json.loads((copy / MANIFEST).read_text(encoding='utf-8'))
+        files = m['files_sha256'] = file_manifest(copy)
+        _write_manifest(copy / MANIFEST, m)
+        packkit.build_zip([copy], out)
+    return {'status': 'exported', 'id': id, 'out': str(out), 'files': len(files),
+            'files_sha256': packkit.files_digest(m)}
 
 
 def new(family, kind='schematic', to=None):
-    if kind == 'layout':
-        return {'id': pack_id(family, kind), 'status': 'external', 'message': EXTERNAL_LAYOUT}
+    if kind != OWN:
+        return _external(pack_id(family, kind))
     if not re.match(r'^[a-z][a-z0-9_]*$', family):
         raise ValueError('family id must match [a-z][a-z0-9_]*')
     root = Path(to) if to else _default_target_root()
@@ -1117,8 +1166,11 @@ def _ds_version():
 
 def listing():
     st = _load()
+    versions = {p.id: p.version for p in st['packs'].values()}
     return {'schema': 'vco.pack.list.v1', 'roots': [{'source': l, 'path': str(r), 'exists': r.is_dir()} for l, r in roots()],
-            'packs': [dict(p.summary_row(), shadows=[d['shadowed'] for d in st['duplicates'] if d['id'] == p.id])
+            'packs': [dict(p.summary_row(), shadows=[d['shadowed'] for d in st['duplicates'] if d['id'] == p.id],
+                           requires=packkit.requires(p.manifest, versions),
+                           errors=[e['error'] for e in st['errors'] if e['path'] == str(p.dir)])
                       for p in installed()], 'duplicates': st['duplicates'], 'warnings': st['warnings'],
             'errors': st['errors'], 'status': 'ok' if not st['errors'] else 'error'}
 
@@ -1126,8 +1178,8 @@ def listing():
 def info(id):
     p = get(id)
     if p is None:
-        if id.endswith('.layout'):
-            return {'id': id, 'status': 'external', 'message': EXTERNAL_LAYOUT}
+        if _external(id):
+            return _external(id)
         raise PackNotInstalled(id)
     out = dict(p.summary_row(), manifest={k: v for k, v in p.manifest.items() if k != 'files_sha256'},
                files=len(p.manifest.get('files_sha256') or {}), files_sha256=p.manifest_digest(),
@@ -1139,10 +1191,11 @@ def info(id):
 
 def cli_register(sub):
     c = sub.add_parser('pack', help='structure packs: list / info / verify / install / remove / export / new',
-                       description='Schematic structure packs. Layout packs are used by the external layout tool.')
+                       description='Schematic structure packs. Packs of other kinds are listed only: other tools use them.')
     ps = c.add_subparsers(dest='pack_command', metavar='<pack command>')
     ps.required = True
-    ps.add_parser('list', help='installed packs, pack roots, duplicates and errors')
+    x = ps.add_parser('list', help='installed packs, pack roots, duplicates and errors')
+    x.add_argument('--json', action='store_true', help='accepted for the common tool command line; the output is always JSON')
     x = ps.add_parser('info', help='manifest of one pack')
     x.add_argument('id')
     x = ps.add_parser('verify', help='schema, file, API and recipe checks plus offline schematic self-test')
@@ -1162,7 +1215,7 @@ def cli_register(sub):
     x.add_argument('id')
     x.add_argument('--from', dest='root', help='pack root to remove it from (default: where it is resolved)')
     x.add_argument('--force', action='store_true', help='remove even when another pack requires it')
-    x = ps.add_parser('export', help='zip a pack (writes files_sha256 into the zipped pack.json)')
+    x = ps.add_parser('export', help='zip a pack (refreshed files_sha256, PACK_SHA256SUMS at the root)')
     x.add_argument('id')
     x.add_argument('--out', required=True)
     x = ps.add_parser('new', help='scaffold a new pack')
@@ -1188,8 +1241,8 @@ def cli_dispatch(args):
         out = verify(args.id, selftest=not getattr(args, 'no_selftest', False))
         return out, (0 if out['status'] in ('ok', 'external') else 1)
     if c == 'selftest':
-        if args.id.endswith('.layout'):
-            return {'id': args.id, 'status': 'external', 'message': EXTERNAL_LAYOUT}, 0
+        if _external(args.id):
+            return _external(args.id), 0
         out = schematic_selftest(require(args.id))
         return out, (0 if out['status'] == 'ok' else 1)
     if c == 'install':

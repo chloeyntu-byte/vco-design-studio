@@ -11,7 +11,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
-from . import fieldwork_tk as fw
+from .vendored import fieldwork_tk as fw
 
 HEADLINE = 'Generating the circuit needs nothing on this page: Generate also writes the testbench (tb.scs).'
 SUBLINE = 'The tools below are optional and act on the current generated design; regenerate after changing inputs.'

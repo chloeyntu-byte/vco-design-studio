@@ -1,5 +1,5 @@
 """Small shared Tk widgets of the Studio dialogs."""
-from . import fieldwork_tk as fw
+from .vendored import fieldwork_tk as fw
 
 
 class Tooltip:

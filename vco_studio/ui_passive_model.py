@@ -16,7 +16,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from . import fieldwork_tk as fw
+from .vendored import fieldwork_tk as fw
 
 KIND_LABELS = {'ideal': 'Ideal (graph)', 'quick': 'Quick model (recorded)', 'em': 'EM (nport)', 'em_fit': 'EM fit'}
 

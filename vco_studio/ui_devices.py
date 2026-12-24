@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import modules, tailres
-from . import fieldwork_tk as fw
+from .vendored import fieldwork_tk as fw
 
 FIXED_IND = 'ideal: analogLib/ind (fixed) · structure: Passive structures…'
 FIXED_RC = 'Ideal C / R: analogLib/cap, analogLib/res (fixed)'

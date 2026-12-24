@@ -41,6 +41,14 @@
   the layout interface.
 - `to-layout` without `--no-launch` exits 2 when Layout RCopt cannot be started (the profile is still written,
   `status` `written_not_launched`, `error` says why); with `--no-launch` nothing changes.
+- Structure packs: `vco.pack.v2` manifests are read (and written by `pack new`); a pack root shared with other tools no
+  longer makes `pack list` fail, packs of the other kinds (`layout`, `autodesign`, `passive`, `pdk`) are listed as
+  `external` and never checked or removed. `requires` and `api.ds` take version ranges. `pack export` adds
+  `PACK_SHA256SUMS`, `pack install` checks it and accepts a zip with several packs.
+- `packaged.json`: `split.native_nets` maps the Passive_TOP nets of the split view to their names in the native
+  schematic (`SN` is `SN__GM` there), which the names table did not say.
+- Vendored vco-shared 0.2.0: the pack rules and the desktop theme come from it; `vco_studio/fieldwork_tk.py` is gone.
+- `launch pdk ids`: table of PDK ids and aliases for other tools (`ic.pdk_ids.v1`).
 - Disk slimming: measured points drop their raw psf after extraction (`evidence_purged` in result.json, hashes kept;
   `VCO_KEEP_PSF=1`, site `keep_psf` or `simulation.keep_psf` keeps it; top-20 noise contributors and the fundamental
   balance are stored in result.json); `launch step prune` and an automatic prune after a successful deliver remove step

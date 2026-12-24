@@ -58,12 +58,20 @@ The file uses schema `ds.packaged.v1` ([schema](../data/schemas/ds.packaged.v1.s
 | `packaged` | packaged graph in the design naming: `name`, `ports`, `parameters`, `instances` (`name`, `role`, `master`, `nodes`, `parameters`), `subcircuits` |
 | `modules`, `names`, `equivalent` | schematic module table (`name`, `cell`, `kind`, `members`, `ports`, `port_order`), names table ([Naming](NAMING.md)) and the packaging equivalence verdict |
 | `control_ports`, `control_bit_aliases` | OA control port to MSB-first members, and Studio control net to OA/CDL member name (see "Control ports") |
-| `split` | `status` `ok`, `unsupported` (structure without a split) or `error` with `reason`. With `ok`: `source` (`logical` or `interface`), `packaged` (TOP = `Active_TOP` + `Passive_TOP`), `names`, `cells` (subcircuit to CDL cell), `active_ports`, `passive_ports`, `contacts` (connection point to `[net, device.terminal]`), `outputs`, `feeds`, `port_points`, `control_ports` of Active_TOP |
+| `split` | `status` `ok`, `unsupported` (structure without a split) or `error` with `reason`. With `ok`: `source` (`logical` or `interface`), `packaged` (TOP = `Active_TOP` + `Passive_TOP`), `names`, `cells` (subcircuit to CDL cell), `active_ports`, `passive_ports`, `contacts` (connection point to `[net, device.terminal]`), `outputs`, `feeds`, `port_points`, `control_ports` of Active_TOP, `native_nets` (below) |
 | `views.v1` | naming v2 designs only: the same design packaged under its naming v1 names (`packaged`, `modules`, `names`, `equivalent`) |
 
 The split view without an interface is the logical split: every magnet counts as shielded, so Passive_TOP has
 `PGS_GND`. With an interface, its magnet roles and shield switches apply. The file is not part of any design
 identity.
+
+`split.packaged` and `split.names` describe the LVS source, where a winding of Passive_TOP sits on its logical net, for
+example `SN`, next to the contact nets `SN__GM` and `SN__AUX` of the Passive pins. The native schematic has no net
+`SN` there: each winding leg is on one contact net and ideal shorts join the others to it. `split.native_nets` gives
+the native name of every such net, `{"Passive_TOP": {"SN": ["SN__GM"]}}`; a net that is not listed keeps its name.
+Two legs on one net can give two names; a centre tap without a pin has none (`[]`). The choice follows the interface when one is given, so read the file written
+with the same interface as the export. It is `null`, with `native_nets_reason`, when the native export would refuse
+that interface.
 
 The LVS source of the same split comes from
 
@@ -85,7 +93,7 @@ hashes across hand-offs. Hashes use canonical JSON with top-level `revision` and
 snapped to the interface grid. Supply `versions.graph_hash` from the generated design.
 
 The hash rule, the split naming (`split_packaged`, connection-point pin names) and the schema are those of the
-vendored **vco-shared 0.1.1** (`_vendor/vco_shared`, the `vcoif` package), so DS, the layout tool and Flux compute
+vendored **vco-shared** (`_vendor/vco_shared`, the `vcoif` package), so DS, the layout tool and Flux compute
 bit-identical hashes and names. cds.lib files are read with its `cdslib` rules (measured on Virtuoso IC 6.1.8) and
 Passive Touchstone passivity uses its `touchstone.passivity` rule: passive when `min eig(I - S^H S) >= -1e-6` at
 every sample; a model that misses this but keeps `sigma_max <= 1 + 1e-6` is used with a warning, a larger

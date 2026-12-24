@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import array_scaling, cdfprobe, fabrication, generator, ideal_passive, modules, pdk, tailres
-from . import fieldwork_tk as fw
+from .vendored import fieldwork_tk as fw
 from .common import format_number, si_text
 
 

@@ -5,12 +5,14 @@ import os
 import shutil
 import sys
 import tempfile
+import zipfile
 
 from goldenlib import golden_files, load_json, materialize
 
 import vco_shared
-from vco_shared import vcoif
+from vco_shared import packkit, roles, vcoif
 from vco_shared.edautil import cdslib
+from vco_shared.expr import evaluate_expression
 
 
 def _call(fn, *a):
@@ -193,11 +195,119 @@ def part_touchstone(golden):
     return {'ok': not fails, 'checked': n, 'failures': fails}
 
 
+def part_expr(golden):
+    doc = load_json(os.path.join(golden, 'expr', 'cases.json'))
+    fails = []
+    for case in doc['cases']:
+        got = _call(evaluate_expression, case['expr'], doc['parameters'].get(case['parameters'], {}))
+        want = case['expected']
+        # SyntaxError / TypeError texts are the interpreter's and change between Python versions
+        if not _same(got, want, want.get('error') not in ('SyntaxError', 'TypeError')):
+            fails.append('%r %s: %s != %s' % (case['expr'], case['parameters'] or '', got, want))
+    return {'ok': not fails and bool(doc['cases']), 'checked': len(doc['cases']), 'failures': fails}
+
+
+def _write_tree(root, files):
+    for rel, text in files.items():
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(text)
+
+
+def _write_zip(path, case):
+    members = {n: t.encode('utf-8') for n, t in case['members'].items()}
+    sums = case['sums']
+    if sums is not False:
+        listed = {n: packkit._sha(b) for n, b in members.items()}
+        listed.update(sums if isinstance(sums, dict) else {})
+        members[packkit.SUMS] = ''.join('%s  %s\n' % (h, n) for n, h in sorted(listed.items())).encode()
+    with zipfile.ZipFile(path, 'w') as z:
+        for name, data in members.items():
+            z.writestr(name, data)
+
+
+def part_packs(golden):
+    doc = load_json(os.path.join(golden, 'packs', 'cases.json'))
+    fails, n = [], [0]
+
+    def expect(what, got, want):
+        n[0] += 1
+        if got != want:
+            fails.append('%s: %r != %r' % (what, got, want))
+
+    def one_error(what, errors, text):          # text None: no error at all; else one of the errors holds it
+        if text is None:
+            expect(what, errors, [])
+        else:
+            expect(what + ' (%s in %s)' % (text, errors), any(text in e for e in errors), True)
+    for have, spec, want in doc['versions']:
+        got = _call(packkit.version_ok, have, spec)
+        expect('version %s %r' % (have, spec), 'error' if 'error' in got else got['value'], want)
+    for name, kind, id in doc['ids']:
+        expect('id %s' % id, (packkit.pack_id(name, kind), packkit.split_id(id)), (id, (name, kind)))
+    for ref, want in doc['refs']:
+        got = _call(packkit.parse_ref, ref)
+        expect('ref %s' % ref, list(got['value']) if 'value' in got else None, want)
+    for i, case in enumerate(doc['manifests']):
+        one_error('manifest %d' % i, packkit.validate(case['manifest'], case['folder']), case['error'])
+    row = doc['requires']
+    expect('requires', [r['ok'] for r in packkit.requires(row['manifest'], row['installed'])], row['ok'])
+    tmp = tempfile.mkdtemp(prefix='vco-shared-packs-')
+    try:
+        tree = os.path.join(tmp, 'tree')
+        _write_tree(tree, doc['files']['tree'])
+        expect('files_sha256', packkit.file_manifest(tree), doc['files']['files_sha256'])
+        expect('digest', packkit.files_digest(doc['files']), doc['files']['digest'])
+        for i, case in enumerate(doc['zips']):
+            path = os.path.join(tmp, '%d.zip' % i)
+            _write_zip(path, case)
+            got = _call(packkit.read_zip, path)
+            if 'error' in case:
+                one_error('zip %s' % case['name'], [got.get('message', '')], case['error'])
+                continue
+            packs = {p['manifest']['id']: p for p in got.get('value', [])}
+            expect('zip %s packs' % case['name'], sorted(packs), sorted(case['packs']))
+            for id, texts in case['packs'].items():
+                errors = packs[id]['errors'] if id in packs else ['absent']
+                expect('zip %s %s' % (case['name'], id), len(errors) >= len(texts) if texts else errors, True if texts else [])
+                for text in texts:
+                    one_error('zip %s %s' % (case['name'], id), errors, text)
+            expect('zip %s code' % case['name'], sorted(c for p in packs.values() for c in p['code']), case['code'])
+        scan, roots = doc['scan'], []
+        for source, files in scan['roots']:
+            _write_tree(os.path.join(tmp, source), files)
+            roots.append((source, os.path.join(tmp, source)))
+        got = packkit.scan(roots, scan['kinds'])
+        expect('scan packs', [[p['id'], p['manifest'].get('version'), p['source'], p['foreign']] for p in got['packs']], scan['packs'])
+        expect('scan shadowed', [[p['id'], p['manifest'].get('version'), p['source']] for p in got['shadowed']], scan['shadowed'])
+        expect('scan errors', [os.path.relpath(e['path'], roots[0][1]) for e in got['errors']], scan['errors'])
+        # build -> read: the same packs, whatever the order of the folders
+        folders = [p['dir'] for p in packkit.scan(roots)['packs'] if p['manifest'].get('files_sha256')]
+        made = [packkit.build_zip(f, os.path.join(tmp, 'out%d.zip' % i)) for i, f in enumerate((folders, folders[::-1]))]
+        expect('build is reproducible', made[0]['sha256'], made[1]['sha256'])
+        expect('build and read', sorted((p['manifest']['id'], p['prefix'], p['errors'] == []) for p in packkit.read_zip(made[0]['zip'])),
+               [('coded.passive', 'passive/coded/', True), ('demo.layout', 'layout/demo/', True)])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return {'ok': not fails, 'checked': n[0], 'failures': fails}
+
+
+def part_roles(golden):
+    doc = load_json(os.path.join(golden, 'roles', 'cases.json'))
+    fails = []
+    for i, case in enumerate(doc['cases']):
+        got = roles.check(case['packaged'])
+        if len(got) != len(case['errors']) or not all(t in e for t, e in zip(case['errors'], got)):
+            fails.append('case %d: %s != %s' % (i, got, case['errors']))
+    return {'ok': not fails, 'checked': len(doc['cases']), 'failures': fails}
+
+
 def main():
     golden = sys.argv[1]
     parts = {}
     for name, fn in (('interface', part_interface), ('naming', part_naming), ('cdslib', part_cdslib),
-                     ('touchstone', part_touchstone)):
+                     ('touchstone', part_touchstone), ('expr', part_expr), ('packs', part_packs), ('roles', part_roles)):
         try:
             parts[name] = fn(golden)
         except Exception as e:     # noqa: BLE001

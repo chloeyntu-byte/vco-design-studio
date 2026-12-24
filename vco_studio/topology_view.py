@@ -671,7 +671,7 @@ def _tk_viewer_class():
     import tkinter as tk
     from tkinter import ttk, font as tkfont
 
-    from . import fieldwork_tk as fw
+    from .vendored import fieldwork_tk as fw
     plot = fw.tk_plot_colors()
     remap = {'#22344a': fw.TEXT, '#2f6f92': fw.SERIES[0], '#7a4a10': fw.DIM, '#a43a1d': fw.accent('vco'),
              '#1e6b8a': fw.SERIES[0], '#8a4f9e': fw.SERIES[4], '#55687c': fw.DIM, '#fbfcfe': plot['bg'], '#bd5b24': fw.accent('vco')}

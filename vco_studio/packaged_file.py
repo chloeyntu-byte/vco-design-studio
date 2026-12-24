@@ -24,6 +24,30 @@ def _view(prep):
             'equivalent': bool(prep['equivalence'].get('equivalent'))}
 
 
+def _nodes(packaged, suffix):
+    """{(instance, terminal): net} of one cell of a packaged graph."""
+    sub = next(s for s in packaged['subcircuits'] if s['name'] == suffix)
+    return {(i['name'], term): net for i in sub['instances'] for term, net in i['nodes'].items()}
+
+
+def native_nets(split_graph, graph, binding, project, cell, interface=None):
+    """{instance path: {net of the split view: [nets of the native schematic]}} for the nets the native export renames.
+
+    The split view describes the LVS source: a winding of Passive_TOP sits on its logical net (SN), next to the contact
+    nets of the Passive pins (SN__GM, SN__AUX). The native schematic has no such net: it puts each winding leg on one
+    contact net and joins the other contacts to it with ideal shorts. Two legs of one net can give two native nets; a
+    centre tap without a pin has none (empty list)."""
+    from .hierarchy import PASSIVE_INST, PASSIVE_SUFFIX
+    from .schematic import prepare
+    how = {'split_interface': interface} if (interface or {}).get('top_assembly') else {'logical_split_cell': cell}
+    native = _nodes(prepare(project['family'], project['variant'], graph=graph, binding=binding, **how)['packaged'],
+                    PASSIVE_SUFFIX)
+    out = {}
+    for pin, net in _nodes(split_graph, PASSIVE_SUFFIX).items():
+        out.setdefault(net, set()).update({native[pin]} if pin in native else ())
+    return {PASSIVE_INST: {net: sorted(names) for net, names in sorted(out.items()) if names != {net}}}
+
+
 def _split(prep, graph, binding, project, cell, interface):
     from . import split_schematic
     from .lvs_cdl import split_view
@@ -31,7 +55,11 @@ def _split(prep, graph, binding, project, cell, interface):
         return {'status': 'unsupported',
                 'reason': 'The structure has no Active_TOP / Passive_TOP split (naming v2 with magnets and a split-capable pack).'}
     pk, split, names, built = split_view(prep, graph, binding, project, cell, interface)
-    return {'status': 'ok', 'source': 'interface' if interface else 'logical', 'packaged': pk, 'names': names,
+    try:
+        native = {'native_nets': native_nets(pk, graph, binding, project, cell, interface)}
+    except (ValueError, KeyError) as exc:       # an interface the native export would refuse; the split view stands
+        native = {'native_nets': None, 'native_nets_reason': '%s: %s' % (type(exc).__name__, exc)}
+    return {'status': 'ok', 'source': 'interface' if interface else 'logical', 'packaged': pk, 'names': names, **native,
             'cells': built['hierarchy'], 'active_ports': split['active'], 'passive_ports': split['passive'],
             'contacts': split['contacts'], 'outputs': split['outputs'], 'feeds': split['feeds'],
             'port_points': split['port_points'], 'control_ports': split['control_ports']}

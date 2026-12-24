@@ -8,20 +8,20 @@ Usage::
 
     import fieldwork_tk as fw
     root = tk.Tk()
-    fw.apply(root, product="flux")          # flux | cap | layout | isf | vco
+    fw.apply(root, product="flux")          # a key of ACCENTS
     bar = fw.header(root, "Flux Studio", "RF passive layout and EMX")
     bar.pack(fill="x")
     ttk.Button(panel, text="Run", style="Primary.TButton")
     chip = fw.StatusChip(statusbar); chip.set("running", "Sweep 3/8")
     fw.apply_matplotlib()                    # optional, if matplotlib is used
 
-Vendor this single file into each product (no dependency on the website).
+Part of vco-shared (uikit): change it there, never in a vendored copy.
 """
 import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 # --- palette ---------------------------------------------------------------
 BG = "#111412"        # window
@@ -42,6 +42,9 @@ ACCENTS = {
     "layout": "#EC5AA5",  # Tr3 magenta
     "isf": "#93D65E",     # Tr4 green
     "vco": "#9C8CFF",     # Tr5 violet
+    "rcannot": "#5AA9FF",
+    "rcopt": "#FF8A3D",
+    "autodesign": "#2FC6A0",
 }
 INK = "#111412"       # text on accent fills
 
