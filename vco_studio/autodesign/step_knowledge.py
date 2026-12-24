@@ -559,13 +559,25 @@ def _step_doc(step, cond):
         out['step_file'] = _rel(f)
     fam = (cond.get('family') or '').lower()
     if fam:
-        # the structure notes live in the family's structure pack (pack.json provides.knowledge.structure)
+        # the structure notes: the design notes of the family's autodesign pack, else the notes of its structure pack
+        # (pack.json provides.knowledge.structure)
         from ..kernel import packs
-        pack = packs.get(fam)
-        rel = ((pack.provides.get('knowledge') or {}).get('structure') if pack is not None and pack.kind == 'schematic' else None)
-        f = pack.path(rel) if rel else None
+        from . import recipes
+        f = None
+        for pack in (_usable_pack(recipes, fam), packs.get(fam)):
+            rel = (pack.provides.get('knowledge') or {}).get('structure') if pack is not None and pack.kind in ('schematic', recipes.KIND) else None
+            if rel and pack.path(rel).is_file():
+                f = pack.path(rel)
+                break
         out['structure_file'] = _rel(f) if f is not None and f.is_file() else None
     return out
+
+
+def _usable_pack(recipes, family):
+    try:
+        return recipes.pack(family, own_recipe=True)
+    except (ValueError, OSError):
+        return None
 
 
 def _skills(step, symptoms):

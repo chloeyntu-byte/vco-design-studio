@@ -1114,10 +1114,33 @@ def _code(rec):
     return EXIT_MEASURE_FAILED if (rec or {}).get('status') in ('failed', 'blocked') else EXIT_OK
 
 
+GATED = ('run', 'init', 'context', 'tool')     # `step` commands that work on the design of a structure
+
+
+def require_recipe(task=None, family=None, variant=None):
+    """The check of a design command before it writes a file or starts a solver process: the structure of the task's
+    design state (else the one given) must have a design recipe (recipes.require: RecipeMissing, exit code 2). A task
+    whose structure the select step will choose passes; that step chooses among the structures that have one."""
+    from . import recipes
+    structure = None
+    if task:
+        try:
+            structure = structure_of(task)
+        except (OSError, ValueError, KeyError):         # no design state yet, or not a task: the command says so
+            structure = None
+    if structure is None and family:
+        structure = (family, variant)
+    if structure is not None:
+        recipes.require(structure[0], structure[1])
+
+
 def cli_dispatch(args):
     from ..kernel.cliutil import EXIT_OK, EXIT_INVALID
     if args.command not in ('step', 'run'):
         return None
+    if args.command == 'run' or args.step_cmd in GATED:
+        require_recipe(getattr(args, 'task', None) or getattr(args, 'design', None), getattr(args, 'family', None),
+                       getattr(args, 'variant', None))
     try:
         if args.command == 'run':
             cell_set = cell_settings(getattr(args, 'set', None))

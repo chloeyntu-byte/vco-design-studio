@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- The design recipes left the structure packs. A structure pack states the circuit only: the bundled packs are version
+  1.1.0, their topology files have no `design_recipe` and the packs no `coefficients.json`. The recipes are the packs
+  `<family>.autodesign` (`packs/autodesign/<family>/recipes/<variant>.json`, [docs/PACKS.md](docs/PACKS.md)), which the
+  automatic design reads. Without them Design Studio, the testbench request and the measurements work as before and
+  give the same files; the design commands name the missing pack. A structure pack 1.0.0 is read as before. No graph,
+  netlist or design-identity change.
+- Pack commands: `launch pack verify | install | remove | export` and `verify --write-manifest` work on autodesign
+  packs when the automatic design is installed (`packs.HANDLERS`); `launch pack list` keeps listing them as `external`,
+  and a broken one, or a broken supplement beside one, is a warning that does not change the status of the list.
+  `launch pack verify` of a structure pack checks the circuit facts (`electrical`) and reports `recipes: not_declared`
+  for a pack without a recipe of its own. A zip may hold a structure pack and its autodesign pack.
+- `catalog.parameter_names(family, variant)`: the project parameters of a structure, with the optional scales the
+  generator reads (`catalog.OPTIONAL_SCALES`). `catalog.recipe()` is kept for structure packs 1.0.0 and returns the
+  circuit facts only for a pack without `design_recipe`.
+- `launch cmr-design --spec FILE` takes the design variables of the 2f network from a file; by default they come from
+  the structure's design recipe. `launch recipe` is a command of the automatic design (`vco_studio/autodesign/flows.py`).
+
 - The automatic design has its own entry `./autodesign`, `describe`, version and changelog; its changes are recorded in
   `vco_studio/autodesign/CHANGELOG.md` from now on. `./launch <same command>` is unchanged, and `launch describe --json`
   marks those commands `provided_by: autodesign`.

@@ -270,7 +270,7 @@ class CalibrationBudget(ValueError):
 
 @flow._locked_mutation()
 def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_states=200000, design=None):
-    from ..kernel.catalog import recipe
+    from ..autodesign.recipes import recipe
     from ..kernel.generator import generate
     from ..kernel.simulator import run
     from ..measure.cmtest import code_table
@@ -480,6 +480,11 @@ def cli_dispatch(args):
         return None
     from ..kernel.cliutil import EXIT_OK, EXIT_MEASURE_FAILED
     codes = 'all' if args.codes == 'all' else read_json(args.codes)
+    # the structure's design recipe decides whether it is calibrated per code: without one, stop before the task is touched
+    from ..autodesign import recipes
+    state = read_json(Path(args.workspace).resolve() / 'task.json')
+    project = read_json(Path(flow._candidate(state, args.candidate)['directory']) / 'project.json')
+    recipes.require(project['family'], project.get('variant'))
     out = calibrate(args.workspace, args.candidate, codes, args.timeout, args.max_joint_states,
                     read_json(args.design_ref) if args.design_ref else None)
     return out, (EXIT_OK if out.get('spec_pass') else EXIT_MEASURE_FAILED)

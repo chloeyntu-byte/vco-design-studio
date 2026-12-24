@@ -1,0 +1,37 @@
+{
+  "schema": "vco.pack.v2",
+  "id": "guo.autodesign",
+  "kind": "autodesign",
+  "family": "guo",
+  "name": {
+    "en": "Guo design recipes"
+  },
+  "summary": {
+    "en": "How the automatic design tunes the Guo structures."
+  },
+  "version": "1.0.0",
+  "order": 40,
+  "api": {
+    "autodesign": ">=1.1.0"
+  },
+  "requires": [
+    {
+      "id": "guo",
+      "version": ">=1.1.0,<2"
+    }
+  ],
+  "license": "MIT",
+  "provides": {
+    "recipes": [
+      {
+        "variant": "wideband",
+        "recipe": "recipes/wideband.json"
+      }
+    ]
+  },
+  "files_sha256": {
+    "LICENSE": "fccf4ecc7c5e1493404489b7badf7919611b45bfaf6c3678b5de53a54400550a",
+    "README.md": "0e8c270edbb9fcf803a3786d83812f32a3c0518db08e6285a748ca190acf9388",
+    "recipes/wideband.json": "b3eb01422b6f5cf60a4664ff2242471c4a294c9d1afe5c9ffdbc151f80eb6090"
+  }
+}

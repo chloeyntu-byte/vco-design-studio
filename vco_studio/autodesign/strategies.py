@@ -110,14 +110,18 @@ def _legacy(r):
 
 
 def _load_pack_code(family):
-    """A pack that brings strategy code registers it when its hooks module is imported."""
-    try:
-        from ..kernel import packs
-        p = packs.get(packs.pack_id(family, 'schematic')) if family else None
-        if p is not None and p.provides.get('hooks'):
-            p._hook_module()
-    except Exception:  # noqa: BLE001 - a broken hooks module shows as an unknown strategy below
-        pass
+    """A pack that brings strategy code registers it when its hooks module is imported: the family's autodesign pack
+    (when it is usable: recipes.pack), and its structure pack (a pack written before that kind)."""
+    from ..kernel import packs
+    from . import recipes
+    for kind in (recipes.KIND, 'schematic'):
+        try:
+            p = None if not family else (recipes.pack(family, own_recipe=True) if kind == recipes.KIND
+                                         else packs.get(packs.pack_id(family, kind)))
+            if p is not None and p.provides.get('hooks'):
+                p._hook_module()
+        except Exception:  # noqa: BLE001 - a broken hooks module shows as an unknown strategy below
+            pass
 
 
 def normalize(r, family=None, variant=None):
@@ -174,7 +178,7 @@ def normalize(r, family=None, variant=None):
 
 
 def recipe(family, variant):
-    from ..kernel.catalog import recipe as _recipe
+    from .recipes import recipe as _recipe
     return _recipe(family, variant)
 
 

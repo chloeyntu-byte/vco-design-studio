@@ -156,7 +156,7 @@ class TailArrayTests(unittest.TestCase):
         }}}
         p['array_scaling'] = {'tail_array': {'res': {'param': 'r', 'value': 9}}}
         variant = catalog.get_variant('class_b', 'nmos')
-        variant['design_recipe']['tail_r'] = {'n': {'terminals': ['MN1.s', 'MN2.s']}}
+        variant['electrical']['tail_r'] = {'n': {'terminals': ['MN1.s', 'MN2.s']}}
         with patch.object(catalog, 'get_variant', return_value=variant):
             graph, resolved = generator.make_graph(p)
         deck = generator.emit_circuit(graph, resolved['binding'])
@@ -258,7 +258,7 @@ class ClassBTailTests(unittest.TestCase):
                 p.update(tail_r={'r_lsb_ohm': 8}, naming='v1')
                 graph, _ = generator.make_graph(p)
                 packaged, _ = T.packaged_for(family, variant, graph)
-                rec = catalog.recipe(family, variant)['tail_r']
+                rec = catalog.electrical(family, variant)['tail_r']
                 spec = T.load_ui(family, variant)
                 drawn = T.tail_overlay(spec, {k: rec[k] for k in attach}, tailres.config(p),
                                        links=tailres.link_pairs(family, variant), packaged=packaged)

@@ -46,6 +46,12 @@ SCHEMA_FILE = ROOT / 'data' / 'schemas' / 'vco.pack.v1.schema.json'     # the se
 OWN = 'schematic'                # the kind DS checks and loads
 KINDS = tuple(packkit.KINDS)
 EXTERNAL_LAYOUT = 'Layout pack — used by the separate layout tool, not by DS.'
+# A kind whose packs another part of this package checks: kind -> its module (a name for common.optional()), with
+# ``validate_manifest(manifest, directory) -> [errors]``, ``verify(pack) -> {'checks': {...}, 'errors': [...]}`` and
+# ``api_versions() -> {interface: version}``. With the module installed the commands that work on one pack (verify,
+# install, remove, export, --write-manifest) accept the kind; without it they answer `external`. The registry itself
+# (the list, its errors and warnings) treats the kind as another tool's either way.
+HANDLERS = {'autodesign': 'autodesign.recipes'}
 BUNDLED = ROOT / 'packs'
 MANIFEST = packkit.MANIFEST
 
@@ -87,10 +93,30 @@ def external_message(kind):
     return 'Pack of kind %s — used by %s, not by DS.' % (kind, packkit.KINDS[kind][1] or 'other tools')
 
 
-def _external(id):
-    """The answer of the pack commands for a pack of another tool; None for a schematic pack id."""
-    message = external_message(kind_of(id))
-    return {'id': id, 'status': 'external', 'message': message} if message else None
+def handler(kind):
+    """The module that checks the packs of ``kind`` for the pack commands (HANDLERS), when that part is installed; None
+    for the kind DS loads itself and for every other kind."""
+    name = HANDLERS.get(kind)
+    if name is None:
+        return None
+    from .common import optional
+    return optional(name)
+
+
+def _external(id, handled=True):
+    """The answer of the pack commands for a pack of another tool; None for a schematic pack id and, unless ``handled``
+    is false (a command only schematic packs have), for a kind whose handler is installed."""
+    kind = kind_of(id)
+    message = external_message(kind)
+    if message is None or (handled and handler(kind) is not None):
+        return None
+    return {'id': id, 'status': 'external', 'message': message}
+
+
+def _not_installed(id):
+    """The error of a pack command for an id no installed pack has (a schematic family, or ``<name>.<kind>``)."""
+    name, kind = packkit.split_id(id)
+    return PackNotInstalled(name if kind else id, kind or OWN)
 
 
 def requirement_problem(req, found):
@@ -259,7 +285,7 @@ class Pack:
         if self._hooks is not None:
             return self._hooks or None
         rel = self.provides.get('hooks')
-        if not rel or self.kind != OWN:
+        if not rel:
             self._hooks = False
             return None
         init = self.path(rel)
@@ -437,18 +463,26 @@ def _load():
             continue
         found[manifest['id']] = Pack(d, manifest, root, label)
     # Data supplements of installed packs (private overlay data next to a shared pack; docs/OVERLAY.md).
+    def refused(kind, d, text):
+        """A supplement that is not merged: an error beside a pack DS loads, a warning beside a pack of another tool
+        (that pack is still listed, without the supplement's data)."""
+        if kind == OWN:
+            errors.append({'path': str(d), 'error': text})
+        else:
+            warnings.append({'path': str(d), 'warning': '%s supplement not merged: %s' % (kind, text)})
+
     for label, root, kind, d, m in _scan_supplements():
         try:
             data = json.loads(m.read_text(encoding='utf-8'))
         except (OSError, ValueError) as exc:
-            errors.append({'path': str(d), 'error': 'unreadable %s: %s' % (SUPPLEMENT, exc)})
+            refused(kind, d, 'unreadable %s: %s' % (SUPPLEMENT, exc))
             continue
         sid = pack_id(d.name, kind)
         if not isinstance(data, dict) or data.get('schema') != SUPPLEMENT_SCHEMA or data.get('id') != sid:
-            errors.append({'path': str(d), 'error': '%s must have schema %s and id %s' % (SUPPLEMENT, SUPPLEMENT_SCHEMA, sid)})
+            refused(kind, d, '%s must have schema %s and id %s' % (SUPPLEMENT, SUPPLEMENT_SCHEMA, sid))
             continue
         if any(d.rglob('*.py')):
-            errors.append({'path': str(d), 'error': 'a pack supplement carries data only (no Python files)'})
+            refused(kind, d, 'a pack supplement carries data only (no Python files)')
             continue
         if sid not in found:
             warnings.append({'path': str(d), 'warning': 'supplement for %s, which is not installed (ignored)' % sid})
@@ -832,7 +866,40 @@ check_files = packkit.check_files
 
 def _api_ok(manifest):
     from .site import version
-    return packkit.api_errors(manifest, {'ds': version()})
+    module = handler(manifest.get('kind'))
+    return packkit.api_errors(manifest, dict(module.api_versions() if module is not None else {}, ds=version()))
+
+
+def _manifest_errors(manifest, directory=None, kind=None):
+    """Errors of a pack.json the pack commands work on: a schematic pack's, or a handled kind's by its module."""
+    module = handler(manifest.get('kind')) if isinstance(manifest, dict) else None
+    if module is None:
+        return validate_manifest(manifest, directory, kind)
+    errs = list(module.validate_manifest(manifest, directory))
+    if not errs and kind is not None and manifest['kind'] != kind:
+        errs.append('pack of kind %s found under %s/' % (manifest['kind'], kind))
+    return errs
+
+
+def _verify_handled(p, module):
+    """`pack verify` of a pack another part of the package checks: the checks every kind shares (manifest, files, api,
+    requirements, supplements) here, the content by its module."""
+    manifest, files, api = _manifest_errors(p.manifest, p.dir, p.kind), check_files(p.dir, p.manifest), _api_ok(p.manifest)
+    found = _load()['packs']
+    unmet = ['requires %s' % x for x in (requirement_problem(req, found) for req in p.manifest.get('requires') or []) if x]
+    errs = manifest + files + api + unmet
+    checks = {'schema': not manifest, 'files_sha256': not files, 'api': not api, 'requires': not unmet,
+              'selftest': 'not_declared'}
+    for d, sup in p.supplements:
+        serr = ['supplement %s: %s' % (d, e) for e in check_files(d, sup)] if sup.get('files_sha256') else []
+        errs += serr
+        checks['supplements'] = checks.get('supplements', True) and not serr
+    if not manifest and not unmet:
+        own = module.verify(p)
+        checks.update(own['checks'])
+        errs += own['errors']
+    return {'schema': 'vco.pack.verify.v1', 'id': p.id, 'status': 'ok' if not errs else 'failed', 'checks': checks,
+            'errors': errs, 'pack': p.summary_row()}
 
 
 def verify(id, selftest=True):
@@ -841,7 +908,9 @@ def verify(id, selftest=True):
     if _external(id):
         return dict(_external(id), schema='vco.pack.verify.v1', checks={}, errors=[], pack=p.summary_row() if p else None)
     if p is None:
-        raise PackNotInstalled(id)
+        raise _not_installed(id)
+    if p.kind != OWN:
+        return _verify_handled(p, handler(p.kind))
     errs = validate_manifest(p.manifest, p.dir, p.kind) + check_files(p.dir, p.manifest) + _api_ok(p.manifest)
     checks = {'schema': not validate_manifest(p.manifest, p.dir, p.kind), 'files_sha256': not check_files(p.dir, p.manifest),
               'api': not _api_ok(p.manifest), 'selftest': 'not_declared'}
@@ -851,12 +920,18 @@ def verify(id, selftest=True):
         checks['supplements'] = checks.get('supplements', True) and not serr
     from . import catalog
     bad = []
+    own_recipe = False
     for v in p.variants():
         try:
-            catalog.recipe(p.family, v['id'])
+            catalog.electrical(p.family, v['id'])
+            if isinstance(catalog.get_variant(p.family, v['id']).get('design_recipe'), dict):
+                # a pack written before the pack kind autodesign: the recipe it carries is still read, and checked
+                own_recipe = True
+                catalog.recipe(p.family, v['id'])
         except Exception as exc:  # noqa: BLE001 - reported
             bad.append('%s: %s' % (v['id'], exc))
-    checks['recipes'] = not bad
+    checks['electrical'] = not bad
+    checks['recipes'] = (not bad) if own_recipe else 'not_declared'
     errs += bad
     cerr = coefficient_errors(p)
     checks['coefficients'] = not cerr
@@ -956,8 +1031,8 @@ def schematic_selftest(p, write=False):
 
 def write_selftest(id):
     """Regenerate schematic self-test values and refresh files_sha256."""
-    if _external(id):
-        return _external(id)
+    if _external(id, handled=False):
+        return _external(id, handled=False)
     schematic_selftest(require(id), write=True)
     return write_manifest(id)
 
@@ -996,11 +1071,11 @@ def _read_sources(src, tmp):
     if not (src.is_file() and zipfile.is_zipfile(str(src))):
         raise ValueError('not a pack folder or zip (no pack.json): %s' % src)
     rows = packkit.read_zip(src)
-    rows = [r for r in rows if (r['manifest'] or {}).get('kind') == OWN] or rows
+    rows = [r for r in rows if _installs((r['manifest'] or {}).get('kind'))] or rows
     out = []
     for n, row in enumerate(rows):
         manifest = row['manifest'] or {}
-        if row['errors'] and external_message(manifest.get('kind', OWN)) is None:
+        if row['errors'] and _installs(manifest.get('kind', OWN)):
             raise ValueError('pack %s failed checks: %s' % (manifest.get('id', row['prefix']), '; '.join(row['errors'])))
         folder = Path(tmp) / str(n) / PurePosixPath(row['prefix']).name
         for rel, data in row['files'].items():
@@ -1008,6 +1083,11 @@ def _read_sources(src, tmp):
             (folder / rel).write_bytes(data)
         out.append((folder, manifest))
     return out
+
+
+def _installs(kind):
+    """True for the kinds `pack install` copies: schematic packs, and a kind whose handler is installed."""
+    return kind == OWN or handler(kind) is not None
 
 
 def _code(d):
@@ -1039,14 +1119,14 @@ def locations(id):
 
 
 def install(src, to=None, trust_code=False, force=False):
-    """Install the schematic packs of a folder or zip (a zip may hold several packs; those of other tools are left to
-    them). Every check runs before the first copy. Returns the record of the pack; for several, of the first, with all
-    of them in ``packs``."""
+    """Install the schematic packs of a folder or zip, and those of a kind whose handler is installed (HANDLERS). A zip
+    may hold several packs; those of other tools are left to them. Every check runs before the first copy. Returns the
+    record of the pack; for several, of the first, with all of them in ``packs``."""
     root = Path(to) if to else _default_target_root()
     with tempfile.TemporaryDirectory(prefix='vco-pack-') as tmp:
         sources = _read_sources(src, tmp)
         first = sources[0][1]
-        if first.get('kind') in KINDS and first['kind'] != OWN:
+        if first.get('kind') in KINDS and not _installs(first['kind']):
             return {'id': first.get('id'), 'status': 'external', 'message': external_message(first['kind'])}
         available = dict(_load()['packs'], **{m['id']: Pack(d, m, root, 'source') for d, m in sources
                                               if m.get('id') and m.get('kind') and m.get('family')})
@@ -1066,7 +1146,7 @@ def install(src, to=None, trust_code=False, force=False):
 
 
 def _check_install(d, m, available, root, trust_code, force):
-    errs = validate_manifest(m)
+    errs = _manifest_errors(m)
     if errs:
         raise ValueError('invalid pack.json: ' + '; '.join(errs))
     errs = check_files(d, m) + _api_ok(m)
@@ -1138,7 +1218,7 @@ def export(id, out):
 
 def new(family, kind='schematic', to=None):
     if kind != OWN:
-        return _external(pack_id(family, kind))
+        return _external(pack_id(family, kind), handled=False)
     if not re.match(r'^[a-z][a-z0-9_]*$', family):
         raise ValueError('family id must match [a-z][a-z0-9_]*')
     root = Path(to) if to else _default_target_root()
@@ -1180,7 +1260,7 @@ def info(id):
     if p is None:
         if _external(id):
             return _external(id)
-        raise PackNotInstalled(id)
+        raise _not_installed(id)
     out = dict(p.summary_row(), manifest={k: v for k, v in p.manifest.items() if k != 'files_sha256'},
                files=len(p.manifest.get('files_sha256') or {}), files_sha256=p.manifest_digest(),
                required_by=dependents(p.id))
@@ -1241,8 +1321,8 @@ def cli_dispatch(args):
         out = verify(args.id, selftest=not getattr(args, 'no_selftest', False))
         return out, (0 if out['status'] in ('ok', 'external') else 1)
     if c == 'selftest':
-        if _external(args.id):
-            return _external(args.id), 0
+        if _external(args.id, handled=False):
+            return _external(args.id, handled=False), 0
         out = schematic_selftest(require(args.id))
         return out, (0 if out['status'] == 'ok' else 1)
     if c == 'install':

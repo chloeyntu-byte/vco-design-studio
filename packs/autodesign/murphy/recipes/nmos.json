@@ -1,0 +1,25 @@
+{
+  "schema": "vco.autodesign.recipe.v1",
+  "family": "murphy",
+  "variant": "nmos",
+  "recipe": {
+    "strategies": {
+      "bias": "self_biased",
+      "harmonic_2f": "aux_per_code",
+      "gain_knobs": "registry",
+      "candidates": "recipe_list"
+    },
+    "two_f": {
+      "step": "aux_per_code"
+    },
+    "gain_knobs": [],
+    "base_candidates": [
+      {
+        "vdd": 0.75
+      },
+      {
+        "vdd": 0.6
+      }
+    ]
+  }
+}

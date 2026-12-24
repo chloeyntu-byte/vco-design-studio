@@ -4,7 +4,7 @@ tests/steps_harness.py, run with every option off). R1 2026-12-22: five that cut
 that repair two defects of the 2f step and the explore variants.
 
   pvt_prior      the first TT TR target and the TT gain acceptance / target come from the per PDK x structure priors
-                 `pvt_shrink` and `pvt_gain_ratio` (packs.coefficient_table); the measured values correct them
+                 `pvt_shrink` and `pvt_gain_ratio` (coefficients.table); the measured values correct them
   checks_first   gain and pvt run before multistart and twof; a candidate that does not pass gets neither
   recover_prune  gain recovery: knob tiers by hit rate, model predictions drop hopeless values before the tank scan,
                  the first HB of the verified probes starts together

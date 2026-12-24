@@ -2129,12 +2129,18 @@ class CellFlow:
         family = family or task.get('family')
         variant = variant or task.get('variant')
         how = 'given'
+        from . import recipes
         if not family:
             usable = [r for r in ranking if r.get('fom_1m_worst') is not None]
             if not usable:
                 raise ValueError('no measured lookup ranking for this PDK: give the structure (launch run --task T --family F)')
-            family, variant, how = usable[0]['family'], usable[0]['variant'], 'top of the lookup ranking'
+            # the flow designs a structure that has a design recipe; the ranking itself lists every measured one
+            designable = [r for r in usable if recipes.available(r['family'], r['variant'])]
+            if not designable:
+                recipes.require(usable[0]['family'], usable[0]['variant'])
+            family, variant, how = designable[0]['family'], designable[0]['variant'], 'top of the lookup ranking'
         v = get_variant(family, variant)
+        recipes.require(family, v['id'])
         task['chosen'] = {'family': family, 'variant': v['id'], 'how': how}
         return 'given' if how == 'given' else 'ranked'
 
@@ -2645,7 +2651,7 @@ class CellFlow:
                 record.pop('diagnosis')
         except Exception as exc:  # noqa: BLE001 - a diagnosis never changes the design outcome
             record['diagnosis'] = {'error': str(exc)[:200]}
-        from ..kernel.packs import record_provenance
+        from .recipes import record_provenance
         write_json(self.workdir / 'autosize.json', record_provenance(record, (record.get('cell') or {}).get('family')
                                                                         or (record.get('project') or {}).get('family')))
         # disk hygiene for the whole cell: AHDL compile caches of every sub-run (HB, loop gain, tank scan, CM test) are
@@ -2930,6 +2936,8 @@ def conduct_cell(cell, workdir, budget=64, seed=None, log=None, timeout_s=300, l
     flow from disk before every step (the resumability check of tests/test_steps.py). skip: {step: {by, source, reason}}
     (steps.skip_setting), use: strategy overrides {slot: {...}}; status_dir: keep <status_dir>/status.json
     (vco_studio/autodesign/flowstatus.py)."""
+    from . import recipes
+    recipes.require(cell['family'], cell.get('variant'))       # no design recipe: nothing is written, no solver starts
     extra = {'return_stack': []}
     if skip:
         bad = [n for n in skip if n not in CELL_STEPS]

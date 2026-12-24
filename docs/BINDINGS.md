@@ -118,7 +118,7 @@ no measured data, and the demo binding declares none. Fit them on your own PDK a
 - `tail_stage`: the tail-resistor stage of the gain recovery (`autosize._tail_calibration`). Without `exp_width` and
   `x_max > 1` no wider realization is planned (power-target factor 1 only); the array exponents fall back to the
   square-law form (H1 ~ P^0.5); `p_frac` defaults to 1 (the spec power). The measured tail points and their fit determine the table.
-- A structure pack may override the tail exponents per family (`coefficients.json`, key `tail_exp`).
+- An autodesign pack may override the tail exponents per family (`coefficients.json`, key `tail_exp`, under `"*"`).
 
 Method thresholds that are not fitted coefficients (acceptance margins, extrapolation penalties, search grids) are
 named constants in the code and cell options; they are tunable choices, not measured properties.

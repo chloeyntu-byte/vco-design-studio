@@ -934,21 +934,5 @@
       },
       "note": "N side only: NMOS sources SN->VSS; the PMOS side keeps its top current source MBP (VDC), which sets the current, so it gets no array. Reference baseline: a designer option only, autosize does not add the tail stage (auto_stage false)"
     }
-  },
-  "design_recipe": {
-    "strategies": {
-      "bias": "current_source",
-      "harmonic_2f": "none",
-      "gain_knobs": "registry",
-      "candidates": "recipe_list"
-    },
-    "two_f": {
-      "step": "none",
-      "note": "reference baseline without a 2f network"
-    },
-    "gain_knobs": [],
-    "tail_r": {
-      "auto_stage": false
-    }
   }
 }

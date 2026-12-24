@@ -9,7 +9,7 @@
   "summary": {
     "en": "Harmonic filtering at the common source node."
   },
-  "version": "1.0.0",
+  "version": "1.1.0",
   "order": 10,
   "api": {
     "ds": ">=1.3.8"
@@ -108,8 +108,8 @@
     "schematic/voltage.json": "26d3999b5d9d0236cbca4c4be3e84b5ded3cdb648d6d97d2536aca48d6e4cb4a",
     "schematic/voltage.ui.json": "041d52290a588cb50009b48768f87616e9e5a66e687ae6b3274a183889074f4a",
     "selftest.json": "6f8343b2c98eada55e5b0aacf7613eb1bc32375ea713186dc9264b8538d4c12d",
-    "topologies/tail.json": "4b617c845de51fbe5e9acae0496a0390d58a4efffc22b88e34b86e07259bd396",
-    "topologies/top.json": "18fc5c11a70be4aa9634a0bbdede53fd1676211dd0378ec85107d476e2e35ad1",
-    "topologies/voltage.json": "ba27607e82bd7fa79d25898619081c3906c6e5b7d363622f7c8f8e5050945c4b"
+    "topologies/tail.json": "9a1d4131337e6c667a4006fb4b11ef750575b8e021d3f57568c7a63cdb19cf7d",
+    "topologies/top.json": "f2d3c71697a0fa8fa492e43e946dd4585817a9b46344df969352867c38e63107",
+    "topologies/voltage.json": "1f8db06a48ad92d89e437db1c1c60b436ef1486d1993e395b2e5c697da36e032"
   }
 }

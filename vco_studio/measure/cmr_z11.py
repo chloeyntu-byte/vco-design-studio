@@ -20,14 +20,22 @@ import math
 import sys
 from pathlib import Path
 
-from ..kernel.common import read_json, write_json
+from ..kernel.common import optional, read_json, write_json
 
-def cmr_spec(family, variant=None):
-    """Design variables of a structure whose 2f step is cmr_z11 (packs/schematic/*/topologies design_recipe.two_f): mode_nodes,
-    vars {instance: (parameter, low, high)}, follow {inductor: (series R, parallel R)}; None for other structures."""
-    from ..kernel.catalog import recipe
-    t = recipe(family, variant)['two_f']
-    if t.get('step') != 'cmr_z11':
+def cmr_spec(family, variant=None, two_f=None):
+    """Design variables of a structure whose 2f step is cmr_z11: mode_nodes, vars {instance: (parameter, low, high)},
+    follow {inductor: (series R, parallel R)}; None for other structures. They are the `two_f` section of the
+    structure's design recipe: ``two_f`` when the caller has it, else read from the automatic design (its pack
+    ``<family>.autodesign``); without the automatic design the caller gives them (`cmr-design --spec`)."""
+    if two_f is None:
+        recipes = optional('autodesign.recipes')
+        if recipes is None:
+            raise ValueError('the design variables of the 2f network of %s are part of its design recipe (pack '
+                             '%s.autodesign of the automatic design, which is not installed): give them with --spec FILE'
+                             % (family, family))
+        two_f = recipes.recipe(family, variant)['two_f']
+    t = two_f
+    if t.get('step', 'cmr_z11') != 'cmr_z11':
         return None
     return {'mode_nodes': tuple(t['mode_nodes']), 'vars': {k: tuple(v) for k, v in t['vars'].items()},
             'follow': {k: tuple(v) for k, v in t.get('follow', {}).items()},
@@ -238,17 +246,17 @@ def optimize(graph, mode_nodes, spec, band, fit, z_floors=None, seed=7, gens=100
     return {'base': base_st, 'pareto': results, 'chosen': pick}
 
 
-def design(generated_dir, output_dir, band_hz, lock=None, device_caps=True):
+def design(generated_dir, output_dir, band_hz, lock=None, device_caps=True, two_f=None):
     """Full CMR design for one generated design (the mid code): fit, optimize, save Z11 documents and a plot.
     band_hz: (2 f_low, 2 f_high) of the evaluated band. Returns {'overrides', 'fit', 'base', 'chosen', ...}.
     device_caps: a design variable that is a PDK fixed capacitor starts from the device's modelled value (var_value;
-    flow option cmr_device_caps)."""
+    flow option cmr_device_caps). two_f: the design variables (cmr_spec); None reads the structure's design recipe."""
     import numpy as np
     from .cmtest import scan, z2_return
     gen = Path(generated_dir).resolve()
     graph = read_json(gen / 'graph.json')
     project = read_json(gen / 'project.json')
-    spec = cmr_spec(project['family'], project.get('variant'))
+    spec = cmr_spec(project['family'], project.get('variant'), two_f)
     if not spec:
         raise ValueError('no CMR design variables for family %s' % project['family'])
     dest = Path(output_dir).resolve()
@@ -317,6 +325,9 @@ def cli_register(sub):
     c.add_argument('--band-ghz', required=True, help='2f band, e.g. 17.6,26.4')
     c.add_argument('--output', required=True)
     c.add_argument('--project-output', help='write the generated project with the designed overrides merged (ready for launch simulate / flow-add)')
+    c.add_argument('--spec', help='JSON file with the design variables (mode_nodes, vars {instance: [parameter, low, high]}, '
+                                  'follow, phase_target_deg, required_peaks, fit_error_max, ref_band_center_hz); '
+                                  'default: the two_f section of the structure\'s design recipe (automatic design)')
 
 
 def cli_dispatch(args):
@@ -325,7 +336,8 @@ def cli_dispatch(args):
         return None
     from ..kernel import site
     lo, hi = [float(x) * 1e9 for x in args.band_ghz.split(',')]
-    r = design(args.generated, args.output, (lo, hi), lock=site.load().get('sim_lock_command'))
+    r = design(args.generated, args.output, (lo, hi), lock=site.load().get('sim_lock_command'),
+               two_f=read_json(args.spec) if args.spec else None)
     if args.project_output:
         p = read_json(Path(args.generated) / 'project.json')
         p.setdefault('overrides', {}).update(r['overrides'])

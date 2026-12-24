@@ -28,10 +28,10 @@ LOOKUP_DIR = _overlay_path('data/lookup')     # core data/lookup, else the priva
 
 
 def _has_aux(family):
-    """Any variant of the family has an aux (2f) register (design_recipe / template registers)."""
-    from ..kernel.catalog import list_families, recipe
+    """Any variant of the family has an aux (2f) register (template registers)."""
+    from ..kernel.catalog import get_variant, list_families
     f = next((x for x in list_families() if x['id'] == family), None)
-    return bool(f) and any(recipe(family, v['id'])['aux_register'] for v in f['variants'])
+    return bool(f) and any('aux' in get_variant(family, v['id']).get('defaults', {}).get('registers', {}) for v in f['variants'])
 
 def known_limits():
     """The known infeasible cells: a list of limit records, merged from the core part

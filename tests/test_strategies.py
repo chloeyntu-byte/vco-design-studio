@@ -1,5 +1,5 @@
 """Strategy slots (vco_studio/autodesign/strategies.py): the registry and its method tables, the pack declaration
-`design_recipe.strategies` and the recipe fields of before, overrides (`--use`), the choice shown by `launch step list`."""
+`strategies` of the design recipe and the recipe fields of before, overrides (`--use`), the choice shown by `launch step list`."""
 import fixture_env  # noqa: F401
 import copy
 import json
@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from vco_studio import autosize as A, catalog, cellflow, flowtable as T, strategies as X  # noqa: E402
+from vco_studio.autodesign import recipes  # noqa: E402
 
 BUILTIN = {('class_b', 'cmos'): ('current_source', 'none'), ('class_b', 'nmos'): ('self_biased', 'none'),
            ('class_b', 'tail'): ('current_source', 'none'), ('du', 'autotracking'): ('self_biased', 'ratio'),
@@ -88,9 +89,9 @@ class Recipe(unittest.TestCase):
             for v in fam['variants']:
                 key = (fam['id'], v['id'])
                 seen.add(key)
-                raw = catalog.get_variant(*key)['design_recipe']
+                raw = recipes.source(*key)[0]
                 self.assertEqual(sorted(raw['strategies']), sorted(X.SLOTS), key)
-                r = catalog.recipe(*key)
+                r = recipes.recipe(*key)
                 st = r['strategies']
                 self.assertEqual((st['bias']['name'], st['harmonic_2f']['name']), BUILTIN[key], key)
                 self.assertEqual((st['gain_knobs']['name'], st['candidates']['name']), ('registry', 'recipe_list'), key)
@@ -104,7 +105,7 @@ class Recipe(unittest.TestCase):
     def test_a_recipe_without_the_declaration_maps_to_the_same_strategies(self):
         for key in BUILTIN:
             variant = catalog.get_variant(*key)
-            raw = dict(copy.deepcopy(variant['design_recipe']), **catalog.electrical_section(variant))
+            raw = dict(recipes.source(*key)[0], **catalog.electrical_section(variant))
             declared = X.normalize(copy.deepcopy(raw), *key)
             raw.pop('strategies')
             legacy = X.normalize(raw, *key)
@@ -155,16 +156,16 @@ class Use(unittest.TestCase):
         self.assertEqual(sorted(m), ['bias', 'candidates'])
 
     def test_override_changes_the_recipe_of_the_process(self):
-        base = catalog.recipe('hegazi', 'tail')
+        base = recipes.recipe('hegazi', 'tail')
         X.activate('hegazi', 'tail', X.parse_use(['harmonic_2f=none']))
-        r = catalog.recipe('hegazi', 'tail')
+        r = recipes.recipe('hegazi', 'tail')
         self.assertEqual((r['two_f'], r['strategies']['harmonic_2f']), ({'step': 'none'}, {'name': 'none', 'source': 'override'}))
         self.assertEqual(r['power_knob'], base['power_knob'])
-        self.assertEqual(catalog.recipe('hegazi', 'top')['two_f']['step'], 'aux_per_code')      # another structure: untouched
+        self.assertEqual(recipes.recipe('hegazi', 'top')['two_f']['step'], 'aux_per_code')      # another structure: untouched
         X.activate('hegazi', 'tail', None)
-        self.assertEqual(catalog.recipe('hegazi', 'tail')['two_f'], base['two_f'])
+        self.assertEqual(recipes.recipe('hegazi', 'tail')['two_f'], base['two_f'])
         X.activate('murphy', 'nmos', X.parse_use(['candidates=none', 'bias=current_source']))
-        r = catalog.recipe('murphy', 'nmos')
+        r = recipes.recipe('murphy', 'nmos')
         self.assertEqual((r['base_candidates'], r['power_knob']), ([], {'param': 'vdc', 'sign': 1}))
         self.assertTrue(A.uses_vdc_knob('murphy', 'nmos'))
 

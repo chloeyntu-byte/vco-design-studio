@@ -1,0 +1,39 @@
+{
+  "schema": "vco.pack.v2",
+  "id": "lim.autodesign",
+  "kind": "autodesign",
+  "family": "lim",
+  "name": {
+    "en": "Lim design recipes"
+  },
+  "summary": {
+    "en": "How the automatic design tunes the Lim structures."
+  },
+  "version": "1.0.0",
+  "order": 30,
+  "api": {
+    "autodesign": ">=1.1.0"
+  },
+  "requires": [
+    {
+      "id": "lim",
+      "version": ">=1.1.0,<2"
+    }
+  ],
+  "license": "MIT",
+  "provides": {
+    "recipes": [
+      {
+        "variant": "inverse_f",
+        "recipe": "recipes/inverse_f.json"
+      }
+    ],
+    "coefficients": "coefficients.json"
+  },
+  "files_sha256": {
+    "LICENSE": "fccf4ecc7c5e1493404489b7badf7919611b45bfaf6c3678b5de53a54400550a",
+    "README.md": "2b44cdc56827c726ce9965de1e03798ebadad52e942d10b53d1408f6b97f9ab5",
+    "coefficients.json": "8646818b3e6c890d7abbaa86f39d5faf97798a02147cd51aad68dd348dd083c5",
+    "recipes/inverse_f.json": "96c38bf6a3f4ade5b11c99dea2a799fff9d47cade79d5ff0e3c296dabe02a4ef"
+  }
+}

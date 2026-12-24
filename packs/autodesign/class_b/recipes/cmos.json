@@ -1,0 +1,21 @@
+{
+  "schema": "vco.autodesign.recipe.v1",
+  "family": "class_b",
+  "variant": "cmos",
+  "recipe": {
+    "strategies": {
+      "bias": "current_source",
+      "harmonic_2f": "none",
+      "gain_knobs": "registry",
+      "candidates": "recipe_list"
+    },
+    "two_f": {
+      "step": "none",
+      "note": "reference baseline without a 2f network"
+    },
+    "gain_knobs": [],
+    "tail_r": {
+      "auto_stage": false
+    }
+  }
+}

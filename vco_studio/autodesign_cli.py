@@ -2,7 +2,9 @@
 
 It offers the commands the automatic design does (cli_ext.owned('autodesign')), ``describe --json`` and ``--version``.
 A command runs through the same code as ``launch <command>``, which stays: same output and exit code. So the usage line
-of a command's ``--help`` still starts with ``launch``.
+of a command's ``--help`` still starts with ``launch``. ``pack`` is the pack command of ``launch`` as well (install,
+remove, verify, export work on the packs of kind ``autodesign``); ``pack list`` shows those packs in full, where
+``launch pack list`` lists them as another tool's.
 """
 from __future__ import annotations
 
@@ -32,6 +34,7 @@ def _help(about):
         if not row.get('internal'):
             purposes.setdefault(word, row.get('group') or row['purpose'])
     lines += ['  %-16s %s' % (word, text) for word, text in purposes.items()]
+    lines += ['  %-16s %s' % ('pack', 'automatic-design packs (<family>.autodesign): list / info / verify / install / remove / export')]
     lines += ['  %-16s %s' % ('describe', 'the tool self-description (--json)'), '  %-16s %s' % ('--version', 'the version')]
     return '\n'.join(lines)
 
@@ -46,6 +49,15 @@ def main(argv=None):
         return cli._error('invalid_request', exc, EXIT_INVALID)
     command = argv[0] if argv else None
     if command in cli_ext.owned('autodesign'):
+        return cli.main(argv)
+    if command == 'pack':
+        recipes = optional('autodesign.recipes')
+        if recipes is None:
+            return _missing(command)
+        if argv[1:2] == ['list'] and set(argv[2:]) <= {'--json'}:
+            out = recipes.listing()
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+            return EXIT_OK if out['status'] == 'ok' else 1
         return cli.main(argv)
     if command in ('-h', '--help', '--version', 'describe'):
         about = optional('autodesign.describe')

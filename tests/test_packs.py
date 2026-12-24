@@ -154,7 +154,9 @@ class Cli(unittest.TestCase):
     def test_list_info_verify(self):
         code, out, _ = launch('pack', 'list')
         self.assertEqual(code, 0)
-        self.assertEqual({p['id'] for p in out['packs']}, set(FAMILIES))
+        self.assertEqual({p['id'] for p in out['packs'] if p['kind'] == 'schematic'}, set(FAMILIES))
+        self.assertEqual({p['id']: p['status'] for p in out['packs'] if p['kind'] != 'schematic'},
+                         {f + '.autodesign': 'external' for f in FAMILIES})        # the design recipes: another part's packs
         self.assertEqual(out['roots'][-1]['source'], 'bundled')
         code, out, _ = launch('pack', 'info', 'class_b')
         self.assertEqual((code, out['manifest']['catalog']), (0, 'reference_baseline'))
@@ -228,6 +230,13 @@ class Cli(unittest.TestCase):
             self.assertEqual(res['status'], 'external')
             self.assertEqual(res['message'], packs.EXTERNAL_LAYOUT)
             self.assertEqual(packs.listing()['packs'][0]['status'], 'external')
+            # the pack window says so as well and leaves the folder alone
+            from vco_studio.studio import ui_packs
+            window = mock.Mock()
+            with mock.patch.object(ui_packs.messagebox, 'askyesno', return_value=True):
+                self.assertEqual(ui_packs.PackDialog.remove(window, 'class_b.layout')['status'], 'external')
+            window._show.assert_called_once_with(packs.EXTERNAL_LAYOUT)
+            self.assertTrue((lay / 'pack.json').is_file())
             env = {'VCO_PACKS_PATH': str(root), 'VCO_PACKS_BUNDLED': '0'}
             code, result, _ = launch('pack', 'selftest', 'class_b.layout', env=env)
             self.assertEqual((code, result['status']), (0, 'external'))
@@ -255,9 +264,16 @@ class Cli(unittest.TestCase):
             rows = {p['id']: p for p in listing['packs']}
             for id in ('class_b.layout', 'demo_a.pdk', 'class_b.autodesign'):
                 self.assertEqual((rows[id]['status'], rows[id]['block']), ('external', 'vco'))
+            for id in ('class_b.layout', 'demo_a.pdk'):
                 self.assertEqual(packs.verify(id)['status'], 'external')
                 self.assertEqual(packs.remove(id)['status'], 'external')
             self.assertTrue((root / 'layout' / 'class_b' / 'pack.json').is_file())
+            # a kind another part of the package checks (packs.HANDLERS): listed as another tool's, and the pack
+            # commands work on it; this one has no recipes, which verify reports and the list does not
+            out = packs.verify('class_b.autodesign')
+            self.assertEqual((out['status'], out['checks']['schema']), ('failed', False))
+            self.assertEqual(packs.remove('class_b.autodesign')['status'], 'removed')
+            self.assertFalse((root / 'autodesign' / 'class_b').exists())
             self.assertEqual(rows['class_b.layout']['requires'], [{'id': 'class_b', 'version': '>=1.0.0,<2', 'ok': True}])
             self.assertEqual([r['ok'] for r in rows['other.layout']['requires']], [False, False, None])
             self.assertIn('broken', listing['warnings'][0]['path'])

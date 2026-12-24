@@ -48,10 +48,11 @@ def aux_tuned_per_code(project):
         return False
     if regs['aux'].get('track'):
         return False
-    from ..kernel.catalog import recipe
+    from ..kernel.catalog import get_variant
     try:
-        r = recipe(project['family'], project.get('variant'))
-        return not r.get('aux_tracks')
+        # the structure's own rule (template registers): a fact of the circuit, read without the design recipe
+        template = get_variant(project['family'], project.get('variant')).get('defaults', {}).get('registers', {})
+        return not (template.get('aux') or {}).get('track')
     except (ValueError, KeyError, OSError):
         return True
 ALIGN_TOL_DEG = 15.0      # |phase| at 2 f0 beyond this at the end of the aux range = range short (reported, not a law)

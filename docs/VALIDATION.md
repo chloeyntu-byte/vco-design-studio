@@ -68,7 +68,7 @@ bindings, and keeps its temporary files in one folder that is removed at the end
   the supply limit (registration and generation share the `vdd_max` rule; quantized levels stay inside the range) and
   the model-path / placeholder diagnostics.
 - `launch kb check`: 29 cards, no problems. `tools/check_docs.py`: local links and documented CLI help passed.
-- `launch pack verify class_b`: schema, files_sha256, api, recipes and the generator selftest (two cases on `demo_a`)
+- `launch pack verify class_b`: schema, files_sha256, api, circuit facts and the generator selftest (two cases on `demo_a`)
   passed.
 - The release scanner reported zero findings with the reviewed allowlist `.oss-allow` (the project's own website
   domain in the two READMEs and the release notes).

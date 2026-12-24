@@ -1443,18 +1443,5 @@
       "refused": "PMOS top current source MB (VDC mirror) already sets the current"
     }
   },
-  "design_recipe": {
-    "strategies": {
-      "bias": "current_source",
-      "harmonic_2f": "aux_per_code",
-      "gain_knobs": "registry",
-      "candidates": "recipe_list"
-    },
-    "two_f": {
-      "step": "aux_per_code"
-    },
-    "gain_knobs": [],
-    "gain_knobs_note": "removed 2026-11-16: across 331 archived runs the recipe probes (core width x1.5/x2.5, Lim drain winding x2/x2.5) were HB-verified 35 times and never won; the general L-up (37) and TR-margin (24) probes did"
-  },
   "qualification": "Seed topology. Verify implementation, operating point and performance with the target binding."
 }

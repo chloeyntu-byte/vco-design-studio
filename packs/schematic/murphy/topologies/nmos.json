@@ -1382,25 +1382,5 @@
       "note": "core sources were on VSS; array SN->VSS (no bypass capacitor: the CM/2f current of the core returns through it)"
     }
   },
-  "design_recipe": {
-    "strategies": {
-      "bias": "self_biased",
-      "harmonic_2f": "aux_per_code",
-      "gain_knobs": "registry",
-      "candidates": "recipe_list"
-    },
-    "two_f": {
-      "step": "aux_per_code"
-    },
-    "gain_knobs": [],
-    "base_candidates": [
-      {
-        "vdd": 0.75
-      },
-      {
-        "vdd": 0.6
-      }
-    ]
-  },
   "qualification": "Seed topology. Verify implementation, operating point and performance with the target binding."
 }

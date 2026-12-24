@@ -17,18 +17,24 @@ structure tool), `<pdk>.pdk` and `<name>.block`, each under `<pack root>/<kind>/
 metadata with the status `external` and never checks, loads or removes it; one it cannot read is a warning, not an
 error.
 
+The automatic design is part of this package, so its packs (`<family>.autodesign`: the design recipes of a family,
+`recipes/<variant>.json`, `vco_studio/autodesign/recipes.py`) are a special case: they are listed as `external` like the
+others, and a broken one never changes the status of the list, but `launch pack verify`, `install`, `remove`, `export`
+and `verify --write-manifest` work on them when the automatic design is installed (`packs.HANDLERS`). A zip that holds a
+structure pack and its autodesign pack installs both. `./autodesign pack list` shows these packs in full: usable or not,
+and why.
+
 A schematic pack may hold:
 
 | path | content |
 |---|---|
 | `pack.json` | `id`, `kind`, `family`, `name` / `summary` (`en`, `zh`), `version`, `order` (UI order), `api` (`ds: ">=1.2.0"`), `requires`, `license`, `catalog` (`family` or `reference_baseline`), `ui` flags, `provides`, `files_sha256` |
-| `topologies/<variant>.json` | structure template (electrical graph, defaults) and `design_recipe`, with the line that chooses the structure's design strategies (below) |
+| `topologies/<variant>.json` | structure template (electrical graph, defaults) and the circuit facts (`electrical`, below) |
 | `schematic/<variant>.json`, `<variant>.ui.json` | packaging spec and paper-style drawing ([SCHEMATIC.md](SCHEMATIC.md)) |
 | `papers/index.json`, `papers/figures/*` | paper index fragment and figure crops (only for packs whose license allows it) |
 | `knowledge/structure.md`, `knowledge/cards/*.json` | structure notes and family-specific knowledge cards |
 | `concept.json` | concept overview per variant; `drawing.ConceptViewer` reads it (the Studio main window no longer shows it: the Topology page and the Structure notes cover it) |
 | `magnets.json` | magnet recipes used as the stock structure of the passive-structure selection ([PASSIVE.md](PASSIVE.md)) |
-| `coefficients.json` | optional per-PDK / per-structure numbers the flow uses; without it the core defaults apply |
 | `selftest.json` | reference projects with expected identities (below) |
 | `hooks/__init__.py` | optional Python for behaviour that cannot be data (the example pack has none), e.g. a design strategy of the pack's own (below) |
 | `README.md`, `LICENSE` | what the pack is and its license |
@@ -53,7 +59,40 @@ twice the oscillation frequency in that mode and `reported` when the mode is onl
 `design`). `tail_r` gives the source terminals of the core per side (`n`, `p`), or `refused` with the reason. Packs
 written before this section keep the same fields in `design_recipe`, which is still read.
 
-### Design strategies (`design_recipe.strategies`)
+A structure pack states what the circuit is, and nothing about how it is designed. The bundled packs (version 1.1.0)
+hold no `design_recipe` and no `coefficients.json`: Design Studio, the testbench request and the measurements need
+neither. A pack of version 1.0.0, which carried both, is read as before.
+
+## Design recipes: the packs of the automatic design
+
+How the automatic design tunes a structure is a pack of its own, `<family>.autodesign` at
+`<pack root>/autodesign/<family>/` (`vco_studio/autodesign/recipes.py`):
+
+| path | content |
+|---|---|
+| `pack.json` | schema `vco.pack.v2`, `kind: autodesign`, `requires` the structure pack with the version range the recipes were written for, `api` (`autodesign: ">=1.1.0"`), `provides.recipes`: `[{variant, recipe, profiles}]` |
+| `recipes/<variant>.json` | `{schema: vco.autodesign.recipe.v1, family, variant, recipe}`: the strategies of the structure and their parameters (below), base candidates, `osc_power`, `hb`, `tail_r.auto_stage` |
+| `recipes/<variant>.<name>.json` | optional: another complete recipe of the same structure, listed under `profiles` as `{name: file}` and read by name (`recipes.recipe(family, variant, profile)`); the entry `recipe` is the default |
+| `coefficients.json` | optional, technology-neutral numbers only (`"*"`); a number measured on a PDK belongs to the site's `data/coefficients.json` ([OVERLAY.md](OVERLAY.md)) |
+| `knowledge/structure.md`, `knowledge/cards/*.json` | optional design notes and knowledge cards (`provides.knowledge`) |
+| `hooks/__init__.py` | optional Python that registers a strategy of the pack's own (`provides.hooks`; installing needs `--trust-code`) |
+
+A recipe refers to the circuit only by name: a `two_f` knob is a project parameter of the structure
+(`catalog.parameter_names(family, variant)`) or one of its winding scales, a network variable is an instance of the
+template with that parameter, `mode_nodes` are the nodes of the structure's design CM mode. `launch pack verify
+<family>.autodesign` checks every recipe against the installed structure pack.
+
+Without the pack the structure is there for Design Studio and missing for the automatic design: `autosize`, `run`,
+`step run`, `campaign`, `ratio-design`, `flow-calibrate` and `recipe --family` stop before they write a file or start a
+solver, with exit code 2 and the name of the missing pack; `./autodesign describe --json` lists under `blocks` only the
+structures that have a recipe. With both a structure pack 1.0.0 (its own `design_recipe`) and an autodesign pack
+installed, the autodesign pack decides when it is usable (its `requires` is met), else the structure pack's own recipe
+is read.
+
+Lookup-table fragments, known limits and measured evidence are data of one technology: they stay in the private
+supplement of the structure pack (`provides.lookup`, `limits`, `evidence`).
+
+### Design strategies (`strategies` of a recipe)
 
 The design flow is the same for every structure; what differs is in four slots, each filled by a strategy registered by
 name (`vco_studio/autodesign/strategies.py`; `launch step list --family F --variant V` shows the choice per step):
@@ -66,18 +105,19 @@ name (`vco_studio/autodesign/strategies.py`; `launch step list --family F --vari
 | `candidates` | the base redesign candidates after the template | `recipe_list`, `none` |
 
 ```json
-"design_recipe": {
+"recipe": {
   "strategies": {"bias": "current_source", "harmonic_2f": "aux_per_code", "gain_knobs": "registry", "candidates": "recipe_list"},
   "two_f": {"step": "aux_per_code"}, "gain_knobs": [], "base_candidates": []
 }
 ```
 
 An entry is a name or `{"name": ..., <parameters>}`. The parameters of the built-in strategies are
-`electrical.power_knob` (sign, max_v) and the recipe fields `two_f` (knobs, vars, ...; `ratio` also takes `grid`), `gain_knobs` and `base_candidates`;
-a pack without `strategies` is read from those fields alone. A declaration that contradicts them is refused by
+`electrical.power_knob` (sign, max_v) and the recipe fields `two_f` (knobs, vars, ...; `ratio` also takes `grid`), `gain_knobs` and `base_candidates`
+(a knob is one of the structure's project parameters, `catalog.parameter_names(family, variant)`, or one of its winding scales);
+a recipe without `strategies` is read from those fields alone. A declaration that contradicts them is refused by
 `launch pack verify`. To tune a structure another way, register a strategy (a class with the slot's method table,
-`strategies.METHODS`) in the pack's `hooks/__init__.py` and name it in this line; the steps and the flow table do not
-change. For one run, `launch run --use harmonic_2f=none` (or another slot) overrides the pack's choice and is recorded.
+`strategies.METHODS`) in the `hooks/__init__.py` of the autodesign pack (or of a structure pack 1.0.0) and name it in
+this line; the steps and the flow table do not change. For one run, `launch run --use harmonic_2f=none` (or another slot) overrides the pack's choice and is recorded.
 
 `ui` flags: `independent_aux: false` (no independent aux control in the Studio), `keep_target_cell: true` (keep
 `VCO_<family>_<variant>` as the Virtuoso cell name). `catalog: reference_baseline` lists the pack under
@@ -87,8 +127,8 @@ Other manifest sections read by core through `packs.setting(family, section, key
 behaviour without the pack): `flags.*`, `native.*` and `guidance.{variant, mechanism, fallback}` (the mechanism
 candidates proposed by the noise guidance, in `fallback.rank` order).
 
-Shared data are merged from the core part and the packs (core first, then packs by id): knowledge cards, lookup table
-fragments, known limits, the evidence index, the paper index and magnet recipes. A logical reference to a pack file is
+Shared data are merged from the core part and the packs (core first, then packs by id): knowledge cards (structure and
+autodesign packs), lookup table fragments, known limits, the evidence index, the paper index and magnet recipes. A logical reference to a pack file is
 written `pack:<id>/<rel>`.
 
 ## Pack roots
@@ -117,8 +157,10 @@ launch pack export <id> --out <zip>
 launch pack new <family> [--to ROOT]
 ```
 
-- `verify` checks the schema, `files_sha256`, the `api` requirement, every variant's design recipe, the coefficients
-  and, unless `--no-selftest`, the selftest. `--write-manifest` refreshes `files_sha256` first (after editing pack
+- `verify` checks the schema, `files_sha256`, the `api` requirement, every variant's circuit facts (`electrical`), the
+  design recipe of a pack that still carries one (`recipes`: `not_declared` otherwise), the coefficients and, unless
+  `--no-selftest`, the selftest. For an autodesign pack: schema, `files_sha256`, `api`, `requires`, every recipe read
+  and compared with the structure pack (`recipes`), and no number of one technology (`coefficients`). `--write-manifest` refreshes `files_sha256` first (after editing pack
   files); `--write-selftest` records the selftest values first (maintainers, after a reviewed change).
 - `install` checks the schema, `api.ds`, `requires`, `files_sha256` and id clashes before copying. A pack that carries
   Python (`*.py`, `provides.hooks`) runs code when used: `install` lists the files and needs `--trust-code`. `--force`

@@ -402,7 +402,7 @@ def _interp(amap, m, amax):
 def regress_codes(project, record=None, mains=None):
     """Every main code (or `mains`); aux structures get the code-table candidate of the design: its per-code 2f map
     (record.evaluation.aux_map) interpolated; without a map the project's own aux rule (tracking / fixed) applies."""
-    from ..kernel.catalog import recipe
+    from ..autodesign.recipes import recipe
     regs = project['registers']
     bits = int(regs['main']['bits'])
     mains = list(range(2 ** bits)) if mains in (None, 'all') else [int(m) for m in mains]
@@ -656,7 +656,7 @@ def _tr_bound(pools, spec):
 def calibrate(flow, timeout_s=300, max_joint_states=200000):
     timeout_s = _hb_timeout(flow, timeout_s)
     from .calibration import constraints, design_reference, point_rank, select_lut
-    from ..kernel.catalog import recipe
+    from ..autodesign.recipes import recipe
     task, cs, tdir = _task(flow), _cs(flow), _task_dir(flow)
     cand, cdir = _candidate(flow)
     s0 = _flow_solvers(flow)
@@ -1076,7 +1076,7 @@ def match_delivery_hb(spec_tb, project, cdir):
     expressions of the testbench variables, so every code starts at its own bias (Guo: VDC is per code). The frequency
     guess is the CLI one (tb: delivery_options frequency_guess_hz). Returns the settings used."""
     from ..kernel import naming
-    from ..kernel.catalog import recipe
+    from ..kernel.catalog import electrical
     from ..kernel.generator import ic_rule
 
     settings = project.get('simulation') or {}
@@ -1104,7 +1104,7 @@ def match_delivery_hb(spec_tb, project, cdir):
     version = naming.version(project)
     rule = ic_rule(family, variant, version)
     try:
-        odc = recipe(family, variant, version).get('output_dc')
+        odc = electrical(family, variant, version)['output_dc']
     except (ValueError, KeyError, OSError):
         odc = None
     cm = {'vdc': 'VDC', 'half_vdd': 'VDD*0.5'}.get(odc, 'VDD')

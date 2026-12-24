@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from vco_studio import catalog, design_facts, generator, packaged_file, schemacheck, tailres, vendored  # noqa: F401
+from vco_studio.autodesign import recipes
 from vco_shared import roles
 
 STRUCTURES = [(f['id'], v['id']) for f in catalog.list_studio_families() for v in f['variants']]
@@ -28,10 +29,12 @@ class ElectricalFacts(unittest.TestCase):
             with self.subTest(structure=family + '/' + variant):
                 raw = catalog.get_variant(family, variant)
                 self.assertIn('electrical', raw)
-                left = set(raw['design_recipe']) & set(catalog.ELECTRICAL_KEYS)
+                self.assertNotIn('design_recipe', raw)             # the recipe is the automatic design's (its own pack)
+                written = recipes.source(family, variant)[0]
+                left = set(written) & set(catalog.ELECTRICAL_KEYS)
                 self.assertLessEqual(left, {'tail_r'})
-                self.assertLessEqual(set(raw['design_recipe'].get('tail_r') or {}), set(catalog.RECIPE_TAIL_KEYS))
-                facts, recipe = catalog.electrical(family, variant), catalog.recipe(family, variant)
+                self.assertLessEqual(set(written.get('tail_r') or {}), set(catalog.RECIPE_TAIL_KEYS))
+                facts, recipe = catalog.electrical(family, variant), recipes.recipe(family, variant)
                 self.assertEqual(facts['power_knob'], recipe['power_knob'])
                 self.assertEqual(facts['winding_scales'], recipe['winding_scales'])
                 self.assertEqual(facts['ic_rule'], recipe.get('ic_rule', {}))
@@ -40,11 +43,13 @@ class ElectricalFacts(unittest.TestCase):
 
     def test_a_pack_of_before_reads_the_same(self):
         for family, variant in STRUCTURES:
+            # a topology file of before: no `electrical`, the facts and the recipe together in `design_recipe`
             old = copy.deepcopy(catalog.get_variant(family, variant))
+            old['design_recipe'] = recipes.source(family, variant)[0]
             facts = old.pop('electrical')
             tail = dict(facts.pop('tail_r', None) or {}, **(old['design_recipe'].get('tail_r') or {}))
             old['design_recipe'].update(facts, **({'tail_r': tail} if tail else {}))
-            want = [(catalog.electrical(family, variant, n), catalog.recipe(family, variant, n)) for n in ('v1', 'v2')]
+            want = [(catalog.electrical(family, variant, n), recipes.recipe(family, variant, naming=n)) for n in ('v1', 'v2')]
             with patch.object(catalog, 'get_variant', side_effect=lambda *a: copy.deepcopy(old)):
                 self.assertEqual([(catalog.electrical(family, variant, n), catalog.recipe(family, variant, n))
                                   for n in ('v1', 'v2')], want)
@@ -52,9 +57,10 @@ class ElectricalFacts(unittest.TestCase):
     def test_a_structure_without_the_section_gets_the_defaults(self):
         bare = copy.deepcopy(catalog.get_variant('class_b', 'nmos'))
         bare.pop('electrical')
-        bare.pop('design_recipe')
         with patch.object(catalog, 'get_variant', return_value=bare):
             facts = catalog.electrical('class_b', 'nmos')
+            only = catalog.recipe('class_b', 'nmos')               # the former interface: facts, no recipe field
+        self.assertEqual(set(only), {'power_knob', 'cm_modes', 'winding_scales', 'family', 'variant', 'aux_register', 'aux_tracks'})
         self.assertEqual((facts['output_dc'], facts['ic_rule'], facts['tail_r']), ('vdd', {}, None))
         self.assertEqual(facts['cm_modes'], [{'name': 'cm', 'nodes': {'OUTP': .5, 'OUTN': .5}, 'ref': None, 'role': 'design'}])
 

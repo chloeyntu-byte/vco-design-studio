@@ -30,7 +30,7 @@ from pathlib import Path
 
 from ..kernel.common import read_json, write_json, evaluate_expression
 from ..kernel.solver_budget import BudgetExhausted, executor_scope
-from ..kernel.packs import CoefficientTable
+from .coefficients import CoefficientTable
 from ..measure.pvtcond import POINTS, condition, derive_corner, tail_code, _INVENTORY, _resolved
 
 GRID = {'corners': ('ss', 'tt', 'ff'), 'temps': (-40, 25, 80), 'vdd_pct': (-5, 0, 5)}     # final verification grid
@@ -53,7 +53,7 @@ HB_ALLOWANCE = 5                     # HB runs the measurement may use beyond th
 # from the TT design to the guaranteed PVT band, k = 1 - PVT TR / TT TR, and the H1 / TT lowest-code loop-gain ratio.
 # Both are stable per structure (42-cell regression on one 65 nm process: k 0.26-0.37, standard deviation 0.04 over all cells; ratio
 # 0.65-0.89 by structure), so the first round can start at the TT TR target and TT gain targets the measurement would
-# otherwise set after a whole round. Values: the coefficient tables (packs.coefficient_table): the PDK-wide
+# otherwise set after a whole round. Values: the coefficient tables (coefficients.table): the PDK-wide
 # `default` in data/coefficients.json, the structure's own in its pack's coefficients.json; none -> no prior.
 PRIOR_SHRINK = CoefficientTable('pvt_shrink')
 PRIOR_GAIN_RATIO = CoefficientTable('pvt_gain_ratio')

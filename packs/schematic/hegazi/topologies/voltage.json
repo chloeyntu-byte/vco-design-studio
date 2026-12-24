@@ -1413,17 +1413,5 @@
       "note": "sources sit on S with the 2f tail inductor LT (and its loss RPLT) to VSS: the array goes between the inductor ground end (new net TAIL) and VSS (no bypass capacitor: it adds series resistance to the LT 2f path)"
     }
   },
-  "design_recipe": {
-    "strategies": {
-      "bias": "self_biased",
-      "harmonic_2f": "aux_per_code",
-      "gain_knobs": "registry",
-      "candidates": "recipe_list"
-    },
-    "two_f": {
-      "step": "aux_per_code"
-    },
-    "gain_knobs": []
-  },
   "qualification": "Seed topology. Verify implementation, operating point and performance with the target binding."
 }

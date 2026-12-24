@@ -30,17 +30,30 @@ def with_two_banks():
                                    pins_msb_first=[pin.replace('main_', 'aux_', 1)
                                                    for pin in main_register['pins_msb_first']]))
     variant['defaults']['registers']['aux'] = {'bits': 4, 'value': 0}
-    # the 2f design step of a structure with an aux bank: aux code per main code (the strategy line of the pack's
-    # declaration and the recipe field say the same, vco_studio/autodesign/strategies.py)
-    recipe = variant.setdefault('design_recipe', {})
+    return variant
+
+
+def two_bank_recipe(recipe):
+    """The design recipe of the structure with the second bank: the aux code is designed per main code (the strategy
+    line and the recipe field say the same, vco_studio/autodesign/strategies.py)."""
     recipe['two_f'] = {'step': 'aux_per_code'}
     if 'strategies' in recipe:
         recipe['strategies'] = dict(recipe['strategies'], harmonic_2f='aux_per_code')
-    return variant
+    return recipe
 
 
 def use_two_banks(stack):
     variant = with_two_banks()
     for module in (catalog, generator):
         stack.enter_context(patch.object(module, 'get_variant', return_value=variant))
+    try:
+        from vco_studio.autodesign import recipes
+    except ImportError:              # Design Studio alone: no design recipe to change
+        return variant
+    source = recipes.source
+
+    def changed(family, variant_=None, profile=None):
+        recipe, origin = source(family, variant_, profile)
+        return two_bank_recipe(recipe), origin
+    stack.enter_context(patch.object(recipes, 'source', side_effect=changed))
     return variant

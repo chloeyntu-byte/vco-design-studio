@@ -19,7 +19,7 @@ FLICKER_SLOPE = 25.0       # dB/dec between 100k and 1M above this -> 1/f^3 corn
 
 
 def recipe_step(project):
-    from ..kernel.catalog import recipe
+    from .recipes import recipe
     return recipe(project['family'], project.get('variant'))['two_f']['step']
 
 def _pn(m, off):
@@ -277,7 +277,7 @@ def next_action(workspace, state, launch='launch'):
     bits = project['registers'].get('main', {}).get('bits', 4)
     mains = {int(((r.get('registers') or {}).get('main') or {}).get('value', -1)) for r in measured}
     missing = sorted(set(range(2 ** bits)) - mains)
-    from ..kernel.catalog import recipe
+    from .recipes import recipe
     per_code_aux = recipe(project['family'], project.get('variant'))['two_f']['step'] == 'aux_per_code'
     calibrated = calibration and calibration.get('spec_pass') and calibration.get('main_codes_complete')
     if per_code_aux and (missing or not calibrated):

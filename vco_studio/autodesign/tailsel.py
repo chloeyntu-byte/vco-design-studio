@@ -359,7 +359,7 @@ BALANCE_DROP_MAX = 1.0               # balance prior: the top stack at most R0 (
 def auto_stage(family, variant):
     """False when the structure offers the array as a designer option only (design_recipe.tail_r.auto_stage false,
     e.g. the Class-B reference baseline): autosize then does not add the tail-code stage by itself."""
-    from ..kernel.catalog import recipe
+    from .recipes import recipe
     try:
         rec = recipe(family, variant).get('tail_r') or {}
     except (ValueError, KeyError, OSError):

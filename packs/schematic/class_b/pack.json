@@ -9,7 +9,7 @@
   "summary": {
     "en": "Cross-coupled LC tank with a switched main bank."
   },
-  "version": "1.0.0",
+  "version": "1.1.0",
   "order": 60,
   "api": {
     "ds": ">=1.3.8"
@@ -110,8 +110,8 @@
     "schematic/tail.json": "0690e4baa8c440c77708ae269854482243a856dc85e0a5c275b5522f5bd945b5",
     "schematic/tail.ui.json": "83a36c5a0482b5538a3423465ed613ee3feb7a4559111e43a882a078e120f997",
     "selftest.json": "9dafe5573dbe306abf01a472e67913716f1aad3f28c8a70740ee5dc4d5bf7678",
-    "topologies/cmos.json": "0377d6d66da2484dbdf4f46de42291606bbf67e0e90f239a38497ea5b6c5027b",
-    "topologies/nmos.json": "0c4354f09b28ba62a5e51e522790c9e86560f3f8d467c253a6f942ea8e2a4b97",
-    "topologies/tail.json": "03f89bca2c220b9f6f7edef4014079f815cbdee689f8be48d3aa91994eeed58d"
+    "topologies/cmos.json": "3737e39310215ce70ae1bf4c521c591249b9fb792b0587c6c6f127ef12cfae6c",
+    "topologies/nmos.json": "e0b3a80108a82e3fcd7d3d58d1650dd614676e5c0725698f3d24c57be89e34b6",
+    "topologies/tail.json": "1f8e6ccf2a5fd95fefa1dcb2516b36a99740d4f45fe31b85fc7c5e85be7b8e28"
   }
 }

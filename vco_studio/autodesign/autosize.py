@@ -39,10 +39,10 @@ import traceback
 from pathlib import Path
 
 from ..kernel.common import ROOT, read_json, write_json
-from ..kernel.packs import ANY_PDK, CoefficientTable
+from .coefficients import ANY_PDK, CoefficientTable
 
 def _recipe(family, variant):
-    from ..kernel.catalog import recipe
+    from .recipes import recipe
     return recipe(family, variant)
 
 
@@ -4570,6 +4570,9 @@ def run_worker(grid_file, outdir, worker_key, budget, solver_budget=DEFAULT_TOTA
 def campaign(grid_file, outdir, budget=64, workers=None, solver_budget=DEFAULT_TOTAL):
     """Run all cells; one worker process per (pdk, family/variant), each warm-starting its own cells."""
     grid = read_json(grid_file)
+    from . import recipes
+    for family, variant in sorted({(c['family'], c['variant']) for c in _cells(grid)}):
+        recipes.require(family, variant)          # before a folder or a worker process exists
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     write_json(outdir / 'grid.json', grid)
@@ -4662,6 +4665,11 @@ def cli_dispatch(args):
     from ..kernel.cliutil import EXIT_OK, EXIT_MEASURE_FAILED
     if args.command == 'ratio-design':
         from ..kernel import site
+        if not args.knobs:
+            # the knobs come from the structure's design recipe: without one, stop before anything is written
+            from . import recipes
+            first = read_json(Path(args.generated[0]) / 'project.json')
+            recipes.require(first['family'], first.get('variant'))
         Path(args.output).mkdir(parents=True, exist_ok=True)
         info = ratio_design_cli(args.generated, args.output, args.knobs.split(',') if args.knobs else None, lock=site.load().get('sim_lock_command'), solver_budget=args.solver_budget)
         return {k: v for k, v in info.items() if k != 'trials'}, EXIT_OK
@@ -4738,7 +4746,7 @@ def cli_dispatch(args):
 def ratio_design_cli(generated_dirs, output, knobs=None, lock=None, solver_budget=DEFAULT_TOTAL):
     """`launch ratio-design`: the 2f ratio step on already measured designs (one generated dir per evaluated code,
     each with sim/result.json), AC only. Returns the chosen factors and writes the project with them applied."""
-    from ..kernel.catalog import recipe
+    from .recipes import recipe
     codes = {}
     project = None
     for g in generated_dirs:
@@ -4747,8 +4755,7 @@ def ratio_design_cli(generated_dirs, output, knobs=None, lock=None, solver_budge
         p = read_json(Path(g) / 'project.json')
         codes[int(p['registers']['main']['value'])] = r
         project = project or p
-    rec = recipe(project['family'], project.get('variant'))
-    knobs = tuple(knobs or rec['two_f'].get('knobs') or ())
+    knobs = tuple(knobs or recipe(project['family'], project.get('variant'))['two_f'].get('knobs') or ())
     if len(knobs) != 2:
         raise ValueError('the structure has no ratio step (design_recipe.two_f); give --knobs drift,level')
     ex = Executor(output, 0, lock_command=lock, solver_budget=solver_budget)

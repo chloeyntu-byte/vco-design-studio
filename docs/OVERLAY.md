@@ -18,10 +18,10 @@ repository. Nothing in the shared code names a technology; the overlay only adds
 | any repository-relative path | `site.resolve`: a stored path such as `data/...` that does not exist in the repository is looked up in the overlay (also an absolute path under this checkout) |
 | `data/pdk_bindings/*.json`, `index.json` | Binding registry (source `private`, after `$VCO_BINDINGS_PATH` and site `binding_dirs`); catalog rows for `launch bindings` |
 | `packs/<kind>/<family>/pack.json` | Complete structure packs (searched after site `packs_dirs`, before the bundled packs) |
-| `packs/<kind>/<family>/supplement.json` | Data supplement of an installed pack, see below |
+| `packs/<kind>/<family>/supplement.json` | Data supplement of an installed pack (a structure pack, or an autodesign pack: `packs/autodesign/<family>/`), see below |
 | `data/knowledge/cards/*.json` | Knowledge cards after the core cards (same id: the overlay card wins) |
 | `data/lookup/`, `data/evidence/`, `data/papers/` | Lookup tables, evidence index and paper index when the repository has none |
-| `data/coefficients.json` | Core coefficient table (`{pdk: {"<family>/<variant>" or "family" or "default": {key: value}}}`), before the packs' coefficients |
+| `data/coefficients.json` | Coefficient table of the automatic design: every number measured on a PDK, per structure and PDK-wide (`{pdk: {"<family>/<variant>" or "<family>" or "default": {key: value}}}`; keys starting with `_` are notes). The packs are neutral to the technology and hold no such number |
 | `docs/knowledge/` | Step knowledge (lessons, step notes, envelopes) |
 | `native/profiles/pdk-*.json` | Native PDK profiles, next to the repository's |
 | `tools/check.sh` | Run by `tools/check.sh` after the shared checks (when `$VCO_PRIVATE_ROOT` is not set) |
@@ -35,6 +35,12 @@ files overlay the pack's files by relative path, except `pack.json`, Python file
 resources the pack does not declare (for example `lookup`, `limits`, `papers`, `evidence`, `knowledge.cards`) and
 `legacy_paths` adds path aliases. A supplement carries data only and is not part of the pack identity
 (`files_sha256`); records list it under `supplements` in the pack provenance.
+
+A supplement that cannot be merged (unreadable, wrong `schema` or `id`, Python files) is an error of `launch pack list`
+beside a structure pack. Beside a pack of another kind it is a warning there (`<kind> supplement not merged: ...`: the
+pack is used without the supplement's data), and `./autodesign pack list` shows it as an error of the autodesign pack.
+The supplement of an autodesign pack typically holds the design notes, the knowledge cards and the recipes whose notes
+name the technologies; lookup fragments, limits and evidence are in the supplement of the structure pack.
 
 ## Site keys for local data
 

@@ -148,6 +148,9 @@ class PackDialog:
         except Exception as error:  # noqa: BLE001 - shown in the dialog
             self._show('Remove failed: %s' % error)
             return None
+        if out['status'] == 'external':
+            self._show(out['message'])
+            return out
         self.refresh()
         self._show('Removed %s (%s).' % (id, out['path']))
         return out

@@ -1,0 +1,47 @@
+{
+  "schema": "vco.pack.v2",
+  "id": "hegazi.autodesign",
+  "kind": "autodesign",
+  "family": "hegazi",
+  "name": {
+    "en": "Hegazi design recipes"
+  },
+  "summary": {
+    "en": "How the automatic design tunes the Hegazi structures."
+  },
+  "version": "1.0.0",
+  "order": 10,
+  "api": {
+    "autodesign": ">=1.1.0"
+  },
+  "requires": [
+    {
+      "id": "hegazi",
+      "version": ">=1.1.0,<2"
+    }
+  ],
+  "license": "MIT",
+  "provides": {
+    "recipes": [
+      {
+        "variant": "tail",
+        "recipe": "recipes/tail.json"
+      },
+      {
+        "variant": "top",
+        "recipe": "recipes/top.json"
+      },
+      {
+        "variant": "voltage",
+        "recipe": "recipes/voltage.json"
+      }
+    ]
+  },
+  "files_sha256": {
+    "LICENSE": "fccf4ecc7c5e1493404489b7badf7919611b45bfaf6c3678b5de53a54400550a",
+    "README.md": "8b313bcc688bf9657aa7a2c9c2c3ff4a2dd30389cf6f685e538142e59ceaf4a2",
+    "recipes/tail.json": "72786c563b4403bfc911ba2c659005d572679a70322d68fe000a8199006477e4",
+    "recipes/top.json": "ba895296fa39bfd5754fd3f81c21ede7be27eb21b5751313baea7d4a18bce82f",
+    "recipes/voltage.json": "42d33e4d5fe6bca69d983fa0a66ed5d58ae841257054e6e65751cdb3258c515b"
+  }
+}

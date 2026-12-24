@@ -1,0 +1,117 @@
+{
+  "schema": "vco.pack.v1",
+  "id": "class_b",
+  "kind": "schematic",
+  "family": "class_b",
+  "name": {
+    "en": "Class-B"
+  },
+  "summary": {
+    "en": "Cross-coupled LC tank with a switched main bank."
+  },
+  "version": "1.0.0",
+  "order": 60,
+  "api": {
+    "ds": ">=1.3.8"
+  },
+  "requires": [],
+  "license": "MIT",
+  "catalog": "reference_baseline",
+  "qualification": "target-PDK measurement required",
+  "ui": {
+    "keep_target_cell": true
+  },
+  "legacy_paths": {
+    "data/reference_baselines/class_b/": "topologies/",
+    "data/schematic/class_b/": "schematic/",
+    "docs/knowledge/structures/class_b.md": "knowledge/structure.md"
+  },
+  "guidance": {
+    "variant": "nmos",
+    "mechanism": "Conventional baseline isolates engineered harmonic-return benefit from core/tank/bank loading.",
+    "fallback": {
+      "rank": 0,
+      "when": "always"
+    }
+  },
+  "flags": {
+    "passive_nport_tuned_c0": [
+      "cmos"
+    ],
+    "frozen_pilot_bank_order": [
+      "cmos"
+    ]
+  },
+  "native": {
+    "magnetic_styles": {
+      "cmos": [
+        "scaled",
+        "replicate_mcap"
+      ]
+    }
+  },
+  "provides": {
+    "variants": [
+      {
+        "id": "nmos",
+        "name": {
+          "en": "NMOS"
+        },
+        "topology": "topologies/nmos.json",
+        "schematic": "schematic/nmos.json",
+        "ui": "schematic/nmos.ui.json"
+      },
+      {
+        "id": "tail",
+        "name": {
+          "en": "tail-current bias"
+        },
+        "topology": "topologies/tail.json",
+        "schematic": "schematic/tail.json",
+        "ui": "schematic/tail.ui.json"
+      },
+      {
+        "id": "cmos",
+        "name": {
+          "en": "CMOS"
+        },
+        "topology": "topologies/cmos.json",
+        "schematic": "schematic/cmos.json",
+        "ui": "schematic/cmos.ui.json"
+      }
+    ],
+    "knowledge": {
+      "structure": "knowledge/structure.md"
+    },
+    "baselines": [
+      {
+        "id": "class_b",
+        "variants": [
+          "nmos",
+          "tail",
+          "cmos"
+        ]
+      }
+    ],
+    "concept": "concept.json",
+    "magnets": "magnets.json",
+    "selftest": "selftest.json"
+  },
+  "files_sha256": {
+    "LICENSE": "fccf4ecc7c5e1493404489b7badf7919611b45bfaf6c3678b5de53a54400550a",
+    "README.md": "4706520d2fe9c2da1375b596dc1e298187c29121013015e2893c48619f8eaf35",
+    "concept.json": "5d80ddce4fe7f6625d4d1cd8b3d91290da82d5f253dc961e1a685467e4a6e48c",
+    "knowledge/structure.md": "b909bf90b923e665de37e25c42a20d29e535389d5622f53b57af3ad040312286",
+    "magnets.json": "363eb4b9ac3f0392d1c1e3cf8b5f67bca698c4a656557dc714cf34effb269f9c",
+    "schematic/cmos.json": "1a29ceaca04b0dc0f92f16fa8117645c65628bab57c2e8ea673b7aeea77a024a",
+    "schematic/cmos.ui.json": "3dfb0a055dd09817814f7016d57801230a0584408bbf86f43a26c123d495a04d",
+    "schematic/nmos.json": "cef9398c4e2a9cdbff69e5051213dfd194e495c56b8b2dca015f752d657efa58",
+    "schematic/nmos.ui.json": "1387854ee82255b4469739fdfc01d29ee4453b5626e389ba8c2f9a12e29981f6",
+    "schematic/tail.json": "0690e4baa8c440c77708ae269854482243a856dc85e0a5c275b5522f5bd945b5",
+    "schematic/tail.ui.json": "83a36c5a0482b5538a3423465ed613ee3feb7a4559111e43a882a078e120f997",
+    "selftest.json": "9dafe5573dbe306abf01a472e67913716f1aad3f28c8a70740ee5dc4d5bf7678",
+    "topologies/cmos.json": "0377d6d66da2484dbdf4f46de42291606bbf67e0e90f239a38497ea5b6c5027b",
+    "topologies/nmos.json": "0c4354f09b28ba62a5e51e522790c9e86560f3f8d467c253a6f942ea8e2a4b97",
+    "topologies/tail.json": "03f89bca2c220b9f6f7edef4014079f815cbdee689f8be48d3aa91994eeed58d"
+  }
+}

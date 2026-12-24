@@ -1,0 +1,47 @@
+{
+  "schema": "vco.pack.v2",
+  "id": "class_b.autodesign",
+  "kind": "autodesign",
+  "family": "class_b",
+  "name": {
+    "en": "Class-B design recipes"
+  },
+  "summary": {
+    "en": "How the automatic design tunes the Class-B structures."
+  },
+  "version": "1.0.0",
+  "order": 60,
+  "api": {
+    "autodesign": ">=1.1.0"
+  },
+  "requires": [
+    {
+      "id": "class_b",
+      "version": ">=1.1.0,<2"
+    }
+  ],
+  "license": "MIT",
+  "provides": {
+    "recipes": [
+      {
+        "variant": "nmos",
+        "recipe": "recipes/nmos.json"
+      },
+      {
+        "variant": "tail",
+        "recipe": "recipes/tail.json"
+      },
+      {
+        "variant": "cmos",
+        "recipe": "recipes/cmos.json"
+      }
+    ]
+  },
+  "files_sha256": {
+    "LICENSE": "fccf4ecc7c5e1493404489b7badf7919611b45bfaf6c3678b5de53a54400550a",
+    "README.md": "164719a5979e5d12ad5a0abba6de204d557acf1c1de9ff3d7375a1e569485faf",
+    "recipes/cmos.json": "91f967bfd86396b8f1c0c581cf9fba223fcc2eb8b97d2aba74819575efe8cad0",
+    "recipes/nmos.json": "ad0382d35fd7f747103800e7600b663abeb5c2b87fc374c2dde4f4c54bb7593b",
+    "recipes/tail.json": "93a122d0614de93a44f23994a2c54dbbbc0fd0a48429ea1102148b48553bb8ef"
+  }
+}

@@ -25,7 +25,7 @@ from __future__ import annotations
 import copy
 import math
 
-from ..kernel.packs import CoefficientTable
+from .coefficients import CoefficientTable
 
 U_MAX = 4.0               # widest relative core the supply plan considers (search bound, not a physical limit)
 KAPPA_MAX = 2.0           # L at most halved by the TR re-solve in the plan (search bound)

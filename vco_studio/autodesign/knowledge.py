@@ -27,13 +27,16 @@ LIFECYCLE_BONUS = {'current': 3.0, 'provisional': 0.0}   # reviewed cards outran
 # ----------------------------------------------------------------------------------------- cards
 def card_files():
     """[(path, logical ref)] of every card file: core data/knowledge/cards/*.json (ref = repo-relative path, as before),
-    then each installed schematic pack's ``provides.knowledge.cards`` glob (ref = ``pack:<id>/<rel>``), packs by id."""
+    then the ``provides.knowledge.cards`` glob of each installed structure pack and usable autodesign pack (ref =
+    ``pack:<id>/<rel>``), packs by id."""
     from ..kernel import packs
     from ..kernel import overlay
+    from . import recipes
     out = []
     for d in overlay.dirs('data/knowledge/cards'):         # core, then the private overlay root (same id: later wins)
         out += [(f, f.relative_to(ROOT).as_posix() if ROOT in f.parents else str(f)) for f in sorted(d.glob('*.json'))]
-    for pack in sorted(packs.installed('schematic'), key=lambda p: p.id):
+    holders = packs.installed('schematic') + [p for p in packs.installed(recipes.KIND) if not recipes.problems(p)]
+    for pack in sorted(holders, key=lambda p: p.id):
         spec = (pack.provides.get('knowledge') or {}).get('cards') if isinstance(pack.provides.get('knowledge'), dict) else None
         for f in (pack.glob(spec) if spec else []):
             out.append((f, packs.ref_of(f)))

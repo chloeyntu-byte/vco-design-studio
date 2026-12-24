@@ -1,0 +1,42 @@
+{
+  "schema": "vco.pack.v2",
+  "id": "murphy.autodesign",
+  "kind": "autodesign",
+  "family": "murphy",
+  "name": {
+    "en": "Murphy design recipes"
+  },
+  "summary": {
+    "en": "How the automatic design tunes the Murphy structures."
+  },
+  "version": "1.0.0",
+  "order": 20,
+  "api": {
+    "autodesign": ">=1.1.0"
+  },
+  "requires": [
+    {
+      "id": "murphy",
+      "version": ">=1.1.0,<2"
+    }
+  ],
+  "license": "MIT",
+  "provides": {
+    "recipes": [
+      {
+        "variant": "nmos",
+        "recipe": "recipes/nmos.json"
+      },
+      {
+        "variant": "cmos",
+        "recipe": "recipes/cmos.json"
+      }
+    ]
+  },
+  "files_sha256": {
+    "LICENSE": "fccf4ecc7c5e1493404489b7badf7919611b45bfaf6c3678b5de53a54400550a",
+    "README.md": "5aad00c400f5fac7c2c2c4b237262a5764c056ac4aee396d7d214b2cb3af41ea",
+    "recipes/cmos.json": "b3d55640e7093cd8f5422dc7b91ca667eb10f266c128d6e569d4a5585d0e4c68",
+    "recipes/nmos.json": "60d36eca2dda0fcc272ed7a7f19dd3ad930421d702e0fc79fc9c441fb666365b"
+  }
+}

@@ -189,6 +189,18 @@ def _binding_pdk(ref):
 
 TWO_F_STEPS = ('aux_per_code', 'ratio', 'cmr_z11', 'none')
 
+# Project parameters the generator reads when a project has them (generator.make_graph, `par.get(...)`): a topology's
+# defaults need not list them. The one list of their names.
+OPTIONAL_SCALES = ('core_total_scale', 'core_length_scale', 'fixed_cap_scale', 'bank_switch_scale', 'aux_switch_scale',
+                   'bank_bias_r_scale')
+
+
+def parameter_names(family, variant=None):
+    """The project parameters of a structure by name: those of its template (``defaults.parameters``), then the optional
+    scales the generator reads (OPTIONAL_SCALES)."""
+    names = list(get_variant(family, variant).get('defaults', {}).get('parameters') or {})
+    return names + [name for name in OPTIONAL_SCALES if name not in names]
+
 
 # Circuit facts of a structure: the topology file's top-level ``electrical`` section (docs/PACKS.md "Electrical facts").
 # A pack written before the section keeps them in ``design_recipe``; both are read, the section first.
@@ -263,11 +275,15 @@ def electrical(family, variant=None, naming='v1'):
 
 
 def recipe(family, variant=None, naming='v1'):
-    """The structure's design recipe (packs/schematic/<family>/topologies/<variant>.json `design_recipe`): the strategy
-    of each slot (`strategies`: bias, harmonic_2f, gain_knobs, candidates) with their parameters (2f design step, gain
-    knobs, base candidates), together with the circuit facts of electrical() (power knob, CM test modes, HB start-up rule). The single place where a structure's
-    flow differs from the common one (`launch recipe --markdown` prints the flow from it)."""
+    """Former interface, kept for structure packs written before the pack kind ``autodesign`` and for callers outside
+    the package. A topology file that still has ``design_recipe`` reads as it always did: the strategy of each slot
+    (`strategies`: bias, harmonic_2f, gain_knobs, candidates) with their parameters (2f design step, gain knobs, base
+    candidates), together with the circuit facts of electrical() (power knob, CM test modes, HB start-up rule). Without
+    that section only the circuit facts are returned (`power_knob`, `cm_modes`, `winding_scales` and the other facts
+    the pack writes), with `family`, `variant`, `aux_register` and `aux_tracks`. The automatic design reads
+    autodesign.recipes.recipe(): the recipe of the pack ``<family>.autodesign``."""
     v = get_variant(family, variant)
+    legacy = isinstance(v.get('design_recipe'), dict)
     r = deepcopy(v.get('design_recipe') or {})
     # the circuit facts (electrical()) are returned with the recipe, under the field names they always had
     for key, value in deepcopy(electrical_section(v)).items():
@@ -275,32 +291,34 @@ def recipe(family, variant=None, naming='v1'):
     # the strategy slots (vco_studio/autodesign/strategies.py: bias, harmonic_2f, gain_knobs, candidates): the pack's
     # `strategies` line, else the fields of before (power_knob, two_f, gain_knobs, base_candidates); both forms are
     # returned, consistent; a run's `--use` overrides apply here
-    strategies = optional('autodesign.strategies')     # part of the automatic design; without it the pack's own fields are returned
+    strategies = optional('autodesign.strategies') if legacy else None    # without it the pack's own fields are returned
     if strategies is not None:
         strategies.normalize(r, family, v.get('id', variant))
     r.setdefault('power_knob', {'param': 'core_width_scale', 'sign': 1})
     r.setdefault('cm_modes', [{'name': 'cm', 'nodes': {'OUTP': .5, 'OUTN': .5}, 'ref': None}])
     if naming == 'v2':
         _v2_nets(r, family, v['id'])
-    r.setdefault('two_f', {'step': 'none'})
-    if r['two_f']['step'] not in TWO_F_STEPS:
-        raise ValueError('unknown 2f step %r for %s/%s' % (r['two_f']['step'], family, variant))
+    if legacy:
+        r.setdefault('two_f', {'step': 'none'})
+        if r['two_f']['step'] not in TWO_F_STEPS:
+            raise ValueError('unknown 2f step %r for %s/%s' % (r['two_f']['step'], family, variant))
     r.setdefault('winding_scales', {})
     _check_winding_scales(r['winding_scales'], v)
-    for cand in r.get('base_candidates') or []:
-        # ordered base redesign choices (Murphy NMOS, Guo, Du, Lim): VDD, winding scales and bank switch width only
-        if not isinstance(cand, dict) or not cand or any(k not in {'vdd', 'bank_switch_scale'} | set(r['winding_scales']) for k in cand) \
-                or not 0 < float(cand.get('vdd', 1.0)) or any(float(v) <= 0 for v in cand.values()):
-            # (the candidate VDD is checked against the PDK's supply levels where it is used: cellflow, pdkreg.supply)
-            raise ValueError('invalid base candidate %r for %s/%s' % (cand, family, variant))
-    r.setdefault('gain_knobs', [])
-    for probe in r['gain_knobs']:
-        if probe.get('param') not in {'core_width_scale', 'core_length_scale'} | set(r['winding_scales']):
-            raise ValueError('unknown gain knob %r' % probe.get('param'))
-        if probe['param'] == r['power_knob']['param']:
-            raise ValueError('gain knob must be independent of the power knob')
-        if not probe.get('factors') or any(not 0 < float(x) < float('inf') for x in probe['factors']):
-            raise ValueError('gain probe factors must be positive and finite')
+    if legacy:
+        for cand in r.get('base_candidates') or []:
+            # ordered base redesign choices (Murphy NMOS, Guo, Du, Lim): VDD, winding scales and bank switch width only
+            if not isinstance(cand, dict) or not cand or any(k not in {'vdd', 'bank_switch_scale'} | set(r['winding_scales']) for k in cand) \
+                    or not 0 < float(cand.get('vdd', 1.0)) or any(float(v) <= 0 for v in cand.values()):
+                # (the candidate VDD is checked against the PDK's supply levels where it is used: cellflow, pdkreg.supply)
+                raise ValueError('invalid base candidate %r for %s/%s' % (cand, family, variant))
+        r.setdefault('gain_knobs', [])
+        for probe in r['gain_knobs']:
+            if probe.get('param') not in {'core_width_scale', 'core_length_scale'} | set(r['winding_scales']):
+                raise ValueError('unknown gain knob %r' % probe.get('param'))
+            if probe['param'] == r['power_knob']['param']:
+                raise ValueError('gain knob must be independent of the power knob')
+            if not probe.get('factors') or any(not 0 < float(x) < float('inf') for x in probe['factors']):
+                raise ValueError('gain probe factors must be positive and finite')
     r['family'], r['variant'] = family, v.get('id', variant)
     regs = v.get('defaults', {}).get('registers', {})
     r['aux_register'] = 'aux' in regs

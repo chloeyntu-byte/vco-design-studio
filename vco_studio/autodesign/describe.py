@@ -130,6 +130,8 @@ COMMANDS = {
                   [_out('json', '--output', 'user', note='markdown or CSV with --format')]),
     'plan': _cmd('plan --spec S [--family F] [--output O]', 'hand plan: power, gm, Rp, Q, L, C and bank',
                  [_in('json', '--spec', 'user', required=True, note=_SPEC)], [_out('json', '--output', 'user')]),
+    'recipe': _cmd('recipe [--family F [--variant V]] [--markdown [--output O]]',
+                   'design flow of a structure (common steps + its design recipe), or of every structure as markdown'),
     'kb_cards': _cmd('kb cards [--stage S] [--symptom C] [--task T]', 'find curated cards', [_task(False)], group=_KB),
     'kb_show': _cmd('kb show ID', 'show a card or knowledge record', group=_KB),
     'kb_search': _cmd('kb search QUERY [--task T]', 'search the user knowledge backend', [_task(False)], group=_KB),
@@ -166,11 +168,10 @@ def _probe_tool(name):
 
 
 def _blocks():
-    """The installed structures the flow can design (their pack has a design recipe) and the bound PDKs."""
-    from ..kernel import catalog, pdkreg
-    rows = ['%s/%s' % (f['id'], v['id']) for f in catalog.list_studio_families() for v in f['variants']
-            if catalog.get_variant(f['id'], v['id']).get('design_recipe')]
-    return [{'block': 'vco', 'structures': rows, 'pdks': pdkreg.ids()}]
+    """The installed structures the flow can design (those with a design recipe: recipes.py) and the bound PDKs."""
+    from ..kernel import pdkreg
+    from . import recipes
+    return [{'block': 'vco', 'structures': ['%s/%s' % row for row in recipes.structures()], 'pdks': pdkreg.ids()}]
 
 
 def _depends(commit):

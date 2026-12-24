@@ -897,19 +897,5 @@
     "tail_r": {
       "refused": "NMOS tail current source MB (VDC mirror) already sets the current"
     }
-  },
-  "design_recipe": {
-    "strategies": {
-      "bias": "current_source",
-      "harmonic_2f": "none",
-      "gain_knobs": "registry",
-      "candidates": "recipe_list"
-    },
-    "two_f": {
-      "step": "none",
-      "note": "reference baseline without a 2f network"
-    },
-    "gain_knobs": [],
-    "gain_knobs_note": "removed 2026-11-16 with the other recipe gain probes (never won in 35 HB verifications)"
   }
 }
