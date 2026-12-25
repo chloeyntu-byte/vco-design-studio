@@ -54,8 +54,7 @@ def uses_vdc_knob(family, variant):
 
 from ..kernel.runner import SolverInterrupted
 from ..kernel.solver_budget import BudgetExhausted, SolverBudget, DEFAULT_TOTAL, executor_scope
-from ..measure.compat import ended
-from ..measure.tankscan_lab import scan_engine
+from ..measure.flow_records import ended
 
 
 class InfrastructureError(RuntimeError):
@@ -105,7 +104,7 @@ class _Runtime:
         self.excluded = {}      # directory -> count: reservations under it are not charged to ex.used until consumed
         self.index = None       # measurement key -> generated dir of a measured result (lazy, from disk)
         self.tsl = None         # tank-scan cache: scan key hash -> {'codes', 'lo', 'hi', 'label'} (lazy, from disk; _tsl_cache)
-        self.designs = None     # sizing digest -> {'design': d###-<label>, 'circuit', 'models'} (measure_entry osc; lazy, from disk)
+        self.designs = None     # sizing digest -> {'design': d###-<label>, 'circuit', 'models'} (lazy, from disk)
         if self.parallel > 1:
             from ..kernel.runner import set_parallel
             set_parallel(self.parallel)
@@ -163,46 +162,21 @@ def _outcome(fut):
     return value
 
 
-def _measure_key(dest, timeout_s):
-    """Identity of one HB/hbnoise measurement: the exact solver input (tb.scs, circuit.scs, models.scs), the
-    generated project (controls, numerics, bias table) and the timeout. Equal keys are the same Spectre run."""
-    import hashlib
-    h = hashlib.sha256()
-    for name in ('tb.scs', 'circuit.scs', 'models.scs'):
-        h.update(name.encode() + b'\0' + (Path(dest) / name).read_bytes() + b'\0')
-    project = read_json(Path(dest) / 'project.json')
-    if project.get('tail_r'):
-        # the tail table enters the netlist only as the code of the generated main code (tb TAIL_CODE): a table that
-        # gives the same code is the same solver input (the tail stage's measured codes are reused by its verification)
-        from ..kernel import tailres
-        try:
-            cfg = tailres.config(project)
-            main = int(project['registers']['main']['value'])
-            project = dict(project, tail_r=dict({k: v for k, v in project['tail_r'].items() if k not in ('table', 'code')},
-                                                code=tailres.code_at(cfg, main)))
-        except (ValueError, KeyError, TypeError):
-            pass
-    h.update(json.dumps(project, sort_keys=True, default=str).encode())
-    h.update(b'\0timeout=%r' % float(timeout_s))
-    return h.hexdigest()
-
-
 class Executor:
     """Generate + simulate one design point; counts solver runs against a budget.
 
-    Throughput: a measured result is reused for an identical later request (same solver input,
-    _measure_key; across steps, candidates and resumed runs of the cell work directory), and requests the sequential
+    Throughput: a measured result is reused for an identical later request (same solver input, the key of
+    _osc_request; across steps, candidates and resumed runs of the cell work directory), and requests the sequential
     design code is certain to make next can be started ahead in parallel (prefetch, prefetch_cm, prefetch_gain; at
     most sim_parallel() at once, each under the sim lock). The design code still consumes every result in its own
     order, so decisions, logs, evidence and budget checks are those of the sequential run: ex.used counts a
     prefetched run only when it is consumed.
 
-    With the cell option measure_entry naming `osc` (flowopts.py) a measurement is a point of the OSC_PN / OSC_HB test
-    of the measure-layer entry (measure.tb.run_tests) instead of a `launch simulate` child (_measure_entry): every
-    request still gets its generated directory d###-<label> (the record of the measured state: project, result, CM
+    A measurement is a point of the OSC_PN / OSC_HB test of the measure layer (measure.tb.run_tests): every
+    request gets its generated directory d###-<label> (the record of the measured state: project, result, CM
     table, loop gain), but the states of one sizing point are measured on one design directory (the first generated
     one of that sizing) as points with their codes, aux codes and per-code bias, and the result of a point lives in
-    the point cache of the entry below that directory (<design>/measure). prefetch() is then one run_tests call per
+    the point cache below that directory (<design>/measure). prefetch() is one run_tests call per
     design with all its points; the sequential request finds each point in the cache."""
 
     def __init__(self, workdir, budget, timeout_s=300, lock_command=None, log=None, solver_budget=DEFAULT_TOTAL):
@@ -300,14 +274,23 @@ class Executor:
         with rt.mutex:
             if rt.index is None:
                 rt.index = {}
+                earlier = []
                 for f in sorted(self.workdir.glob('d[0-9][0-9][0-9]*/' + MEASURE_KEY)):
                     try:
-                        k = read_json(f)['key']
+                        request = read_json(f)
+                        k = request['key']
+                        if not request.get('entry'):
+                            earlier.append(f.parent.name)
                         measured = read_json(f.parent / 'sim' / 'result.json').get('status') == 'measured'
                     except (OSError, ValueError, KeyError):
                         continue
                     if measured:
                         rt.index.setdefault(k, str(f.parent))
+                if earlier:
+                    # a cell started before 2026-12-25: its results are read, but none answers a request again
+                    self.log('resumed cell: %d measured states (%s ... %s) are from the measurement code before the measure layer; '
+                             'they stay the results of the steps that ended, and every step from here on measures again the '
+                             'states it needs' % (len(earlier), earlier[0], earlier[-1]))
             return rt.index
 
     def _reusable(self, key):
@@ -327,61 +310,60 @@ class Executor:
                 if self._reusable(key) is None:
                     self._index()[key] = str(dest)
 
-    def _solve(self, project, dest, cancel=None):
-        """The solver part of one measurement (any thread): returns (result, denied)."""
-        out = dest / 'sim'
-        if self.lock_command:
-            from ..kernel.runner import run_bounded
-            from ..kernel.solver_budget import child_env
-            cmd = list(self.lock_command) + [_launch(), 'simulate', str(dest), '--output', str(out), '--timeout', str(self.timeout_s)]
-            env = child_env(self.solver_budget.path)
-            env['PYTHONDONTWRITEBYTECODE'] = '1'
-            # bounded: an interrupted campaign terminates the lock holder, which terminates simulate -> spectre
-            run_bounded(cmd, dest, self.timeout_s + 7200, dest / 'lock.log', cancel_event=cancel, env=env)
-            try:
-                result = read_json(out / 'result.json')
-            except (OSError, ValueError):
-                result = {'status': 'failed', 'error': 'no result.json (lock or launch failure)', 'failure_class': 'infrastructure', 'path': str(out)}
-        else:
-            from ..kernel.simulator import run
-            result = run(dest, out, self.timeout_s, cancel_event=cancel)
-        try:
-            denied = read_json(out / 'solver-process.json').get('state') == 'denied'
-        except (OSError, ValueError):
-            denied = False
-        return result, denied
-
     def prefetch(self, requests, reserve=1):
         """Start measurements the sequential code will request next, in parallel: requests = [(project, label,
         noise), ...] (a fourth element: the `condition` of measure()). All or nothing: only when every one fits the
         budgets (headroom); a request already in flight or already measured is skipped. Returns the number started.
-        measure() consumes them in its own order."""
+        measure() consumes them in its own order. The requests are grouped by design directory (and test and analysis
+        settings) and every group is one run_tests call with its points in parallel. The directory of each point in the
+        point cache is left out of ex.used until measure() takes the point (_in_flight_hb)."""
         if not requests or not self.parallel_ok():
             return 0
         if not self.headroom(len(requests), reserve):
             return 0
-        if any(self._by_entry(r[3] if len(r) > 3 else None) for r in requests):
-            return self._prefetch_entry(requests)
+        import threading
         rt = self._rt()
-        started = []
-        for project, label, noise in (r[:3] for r in requests):
+        groups, started = {}, []
+        for item in requests:
+            project, label, noise = item[:3]
+            condition = item[3] if len(item) > 3 else None
             if not noise:
                 project = copy.deepcopy(project)
                 project['simulation'] = dict(project.get('simulation') or {}, noise=False)
+            sizing = _osc_sizing(project)
             try:
                 dest = self._generate(project, label, keep_failed=False)
             except DesignInvalid:
                 continue            # the sequential request raises it itself
-            key = _measure_key(dest, self.timeout_s)
-            if key in rt.pending or self._reusable(key):
+            req = self._osc_request(project, dest, noise, condition, sizing)
+            key = req['key']
+            if key in rt.pending or self._reusable(key) or req['known']:
+                # in flight, measured before, or known to the entry (a failure of the design it keeps): nothing to
+                # start; the sequential request deals with it
                 shutil.rmtree(dest, ignore_errors=True)
                 continue
-            write_json(dest / MEASURE_KEY, {'key': key, 'label': label, 'prefetched': True})
-            rt.exclude(dest)
-            rt.pending[key] = {'future': rt.submit(self._solve, project, dest, rt.cancel), 'dest': dest, 'label': label}
-            started.append(label)
+            write_json(dest / MEASURE_KEY, {'key': key, 'label': label, 'prefetched': True, 'entry': req['record']})
+            name = json.dumps([req['design'], req['test'], req['fidelity'], req['analysis']], sort_keys=True)
+            group = next((g for g in groups.setdefault(name, []) if _pvt_merge(g['pvt'], req['pvt']) is not False), None)
+            if group is None:
+                group = {'pvt': None, 'reqs': [], 'jobs': []}
+                groups[name].append(group)
+            group['pvt'] = _pvt_merge(group['pvt'], req['pvt'])
+            group['reqs'].append(req)
+            group['jobs'].append((key, dest, label, req['folder']))
+        flat = [g for gs in groups.values() for g in gs]
+        for group in flat:
+            done = {}
+            for _key, _dest, _label, folder in group['jobs']:
+                rt.exclude(folder)
+                done[folder] = threading.Event()
+            share = rt.parallel if len(flat) == 1 else max(1, rt.parallel // len(flat))
+            future = rt.submit(self._osc_group, group['reqs'], group['pvt'], rt.cancel, min(share, len(group['reqs'])), done)
+            for key, dest, label, folder in group['jobs']:
+                rt.pending[key] = {'future': future, 'dest': dest, 'label': label, 'folder': folder, 'done': done[folder]}
+                started.append(label)
         if started:
-            self.log('parallel: started %s' % ', '.join(started))
+            self.log('parallel: started %s (%d run_tests call(s))' % (', '.join(started), len(flat)))
         return len(started)
 
     def take_side(self, tag, directory):
@@ -409,25 +391,27 @@ class Executor:
 
     @executor_scope
     def measure(self, project, label, noise=True, condition=None):
-        """One HB (noise=False) or HB + hbnoise measurement of a project. `condition` (only with the cell option
-        measure_entry naming `pvt`): the project is a PVT condition of the design `condition['base']` (pvtcond.condition)
-        and is measured as a condition point of that design (_measure_entry)."""
+        """One HB (noise=False) or HB + hbnoise measurement of a project: a point of the OSC_HB / OSC_PN test of the
+        measure layer (measure.tb.run_tests), its record in <generated>/sim/result.json. `condition`: the project is a
+        PVT condition of the design `condition['base']` (pvtdesign.entry_condition) and is measured as a condition point
+        of that design. The policies of a design measurement live here: the retry with oscic=default after a linear-IC
+        start failure, the phase-noise plausibility recheck (_osc_pn_recheck), the infrastructure counter."""
         if not noise:
             project = copy.deepcopy(project)
             project['simulation'] = dict(project.get('simulation') or {}, noise=False)
         if self.used >= self.budget:
             raise BudgetExhausted('cell budget of %d solver runs exhausted' % self.budget)
-        if self._by_entry(condition):
-            return self._measure_entry(project, label, noise, condition)
+        from ..measure import flow_records as FR, tb as MT
+        _entry_tools('tbgen')
+        sizing = _osc_sizing(project)
         dest = self._generate(project, label)
-        key = _measure_key(dest, self.timeout_s)
+        req = self._osc_request(project, dest, noise, condition, sizing)
+        key = req['key']
         rt = self._rt()
         job = rt.pending.pop(key, None)
         if job is None:
             src = self._reusable(key)
             if src is not None:
-                # the same solver input was measured before in this cell: reuse it (the CM table and loop gain of
-                # that generated dir are reused with it)
                 shutil.rmtree(dest, ignore_errors=True)
                 result = read_json(Path(src) / 'sim' / 'result.json')
                 result['_generated'] = src
@@ -437,19 +421,41 @@ class Executor:
                 self.history.append(summ)
                 self.log('%s %s [reused %s]' % (label, _line(result), Path(src).name))
                 return result
-            write_json(dest / MEASURE_KEY, {'key': key, 'label': label})
-            os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
-            result, denied = self._solve(project, dest)
+            write_json(dest / MEASURE_KEY, {'key': key, 'label': label, 'entry': req['record']})
         else:
+            # started ahead (prefetch): wait until this point has ended, the others of its group may still run; it is
+            # asked for again below and comes from the cache of the entry (a point the group did not reach, or that
+            # was refused there, runs or is refused now)
             shutil.rmtree(dest, ignore_errors=True)
             dest = job['dest']
             try:
-                result, denied = _outcome(job['future'])
+                job['done'].wait()
             finally:
-                rt.include(dest)
-        out = dest / 'sim'
-        if denied:
-            raise BudgetExhausted('solver budget denied in simulate child')
+                rt.include(job['folder'])
+        out_dir = dest / 'sim'
+        table = None
+        known = False
+        try:
+            out = self._osc_run(req)
+            result = FR.osc_result(out, dest, noise=noise, timeout_s=self.timeout_s)
+            table = _table(out, result)
+            # the point cache of the entry had the result before this request: a point that failed before for a reason
+            # of the design (the entry keeps such a result; this executor never reuses a failed one), or a measured
+            # one whose record directory is gone. No solver run, so nothing is charged
+            known = job is None and bool(out['points'][0].get('cached'))
+        except MT.MeasureError as exc:
+            result = {'status': 'failed', 'error': 'measurement refused: %s' % str(exc)[:300], 'failure_class': 'infrastructure'}
+        out_dir.mkdir(parents=True, exist_ok=True)
+        result['path'] = str(out_dir)
+        result['receipt'] = {'schema': FR.OSC_RESULT, 'generated_dir': str(dest), 'graph_hash': result.get('graph_hash'),
+                             'entry': 'measure.tb.run_tests', 'test': req['test'], 'design_dir': req['design'],
+                             'point': req['point'], 'fidelity': req['fidelity'], 'analysis': req['analysis'],
+                             'timeout_s': float(self.timeout_s), 'key': key,
+                             'entry_receipt': (result.get('entry') or {}).get('receipt')}
+        _osc_link(out_dir, result)
+        if result.get('status') == 'measured' and noise:
+            self._osc_pn_recheck(result, req, dest, label, table)
+        write_json(out_dir / 'result.json', result)
         if self.lock_command:
             if result.get('failure_class') == 'infrastructure':
                 self._infra = getattr(self, '_infra', 0) + 1
@@ -458,35 +464,26 @@ class Executor:
             else:
                 self._infra = 0
         if (result.get('status') != 'measured' and result.get('failure_class') == 'solver_error'
-                and (project.get('simulation') or {}).get('oscic', 'lin') == 'lin' and _lin_ic_start_failure(out)):
-            # the linear-IC start state can be too hard for tstab (Newton failure in the first femtoseconds): retry once
-            # with the transient start from the mode-matched IC kick
+                and (project.get('simulation') or {}).get('oscic', 'lin') == 'lin' and _lin_ic_start_failure(out_dir)):
             self.log('%s linear-IC start failed in tstab; retry with oscic=default' % label)
             retry = copy.deepcopy(project)
             retry['simulation'] = dict(retry.get('simulation') or {}, oscic='default')
-            return self.measure(retry, label + '-tran', noise=noise)
+            return self.measure(retry, label + '-tran', noise=noise, **({'condition': condition} if condition is not None else {}))
         if result.get('status') != 'measured':
-            try:
-                from ..kernel.simulator import dc_power_mw, is_guess_failure
-                result['dc_power_mw'] = dc_power_mw(out, project)
-                result['guess_failure'] = is_guess_failure(result)
-            except Exception:
-                pass
-        _compact(out)
+            # the DC power of the state is measured when a caller asks for it (dc_power, one tank scan): the test has
+            # no DC operating point of its own to read it from
+            result['guess_failure'] = FR.guess_failure(result)
         self._remember(key, dest, result)
         result['_generated'] = str(dest)
         result['_label'] = label
-        _evidence(self, 'add_hb', project, result, label=label, iteration=_label_parts(label)[0], step=_label_parts(label)[1])
+        # the rows of the entry go to the long table of the cell (<workdir>/evidence/results.csv); hb.csv is formed from them
+        _evidence(self, 'add_hb', project, result, label=label, iteration=_label_parts(label)[0], step=_label_parts(label)[1],
+                  table=table)
         self.history.append(_summ(result, project))
-        self.log('%s %s' % (label, _line(result)))
+        self.log('%s %s%s' % (label, _line(result), ' [known to the point cache: not simulated again]' if known else ''))
         return result
 
 
-    # ------------------------------------------------------------------ measure_entry osc / pvt: through measure.tb
-    def _by_entry(self, condition=None):
-        """Does a measurement of this executor go through the measure-layer entry? Cell option measure_entry: `osc`
-        (every HB / PN measurement), or `pvt` for a PVT condition point (`condition` given)."""
-        return _entry_on(self, 'osc') or (condition is not None and _entry_on(self, 'pvt'))
 
     def _osc_designs(self):
         rt = self._rt()
@@ -530,14 +527,14 @@ class Executor:
         """What the entry is asked for one request: the test (OSC_PN with noise, OSC_HB without), the design directory
         of the sizing point, the point (the state `dest` netlists, stated in full: codes, bias, supplies, temperature,
         frequency guess), the fidelity and analysis settings of the project, and the key of the request (the cache
-        key of the point in the entry + the time limit: equal keys are the same solver run, as _measure_key).
+        key of the point + the time limit: equal keys are the same solver run).
         With `condition` ({'base': the design at the same code, 'corner', 'name'}) the design directory is the one of
         the base design and the point carries the condition: the model sections of the corner go to the entry as
         `pvt`, temperature, supplies and the mirrored bias are the point's (they are what `dest` netlists)."""
-        from ..measure import compat as MC, points as MP, tb as MT
+        from ..measure import flow_records as FR, points as MP, tb as MT
         dest = Path(dest)
         point = MP.own_point(MP.design_facts(dest))
-        fidelity, analysis = MC.osc_settings(project)
+        fidelity, analysis = FR.osc_settings(project)
         pvt = None
         if condition is not None:
             design, sizing, files = self._osc_design(condition['base'], None, label='%s-design' % (condition.get('name') or 'pvt'))
@@ -587,153 +584,15 @@ class Executor:
             for event in done.values():
                 event.set()
 
-    def _prefetch_entry(self, requests):
-        """prefetch() through the measure-layer entry: the requests are grouped by design directory (and test and
-        analysis settings) and every group is one run_tests call with its points in parallel. The directory of each
-        point in the cache of the entry is left out of ex.used until measure() takes the point (_in_flight_hb)."""
-        import threading
-        rt = self._rt()
-        groups, started = {}, []
-        for item in requests:
-            project, label, noise = item[:3]
-            condition = item[3] if len(item) > 3 else None
-            if not noise:
-                project = copy.deepcopy(project)
-                project['simulation'] = dict(project.get('simulation') or {}, noise=False)
-            sizing = _osc_sizing(project)
-            try:
-                dest = self._generate(project, label, keep_failed=False)
-            except DesignInvalid:
-                continue            # the sequential request raises it itself
-            req = self._osc_request(project, dest, noise, condition, sizing)
-            key = req['key']
-            if key in rt.pending or self._reusable(key) or req['known']:
-                # in flight, measured before, or known to the entry (a failure of the design it keeps): nothing to
-                # start; the sequential request deals with it
-                shutil.rmtree(dest, ignore_errors=True)
-                continue
-            write_json(dest / MEASURE_KEY, {'key': key, 'label': label, 'prefetched': True, 'entry': req['record']})
-            name = json.dumps([req['design'], req['test'], req['fidelity'], req['analysis']], sort_keys=True)
-            group = next((g for g in groups.setdefault(name, []) if _pvt_merge(g['pvt'], req['pvt']) is not False), None)
-            if group is None:
-                group = {'pvt': None, 'reqs': [], 'jobs': []}
-                groups[name].append(group)
-            group['pvt'] = _pvt_merge(group['pvt'], req['pvt'])
-            group['reqs'].append(req)
-            group['jobs'].append((key, dest, label, req['folder']))
-        flat = [g for gs in groups.values() for g in gs]
-        for group in flat:
-            done = {}
-            for _key, _dest, _label, folder in group['jobs']:
-                rt.exclude(folder)
-                done[folder] = threading.Event()
-            share = rt.parallel if len(flat) == 1 else max(1, rt.parallel // len(flat))
-            future = rt.submit(self._osc_group, group['reqs'], group['pvt'], rt.cancel, min(share, len(group['reqs'])), done)
-            for key, dest, label, folder in group['jobs']:
-                rt.pending[key] = {'future': future, 'dest': dest, 'label': label, 'folder': folder, 'done': done[folder]}
-                started.append(label)
-        if started:
-            self.log('parallel: started %s (%d run_tests call(s) of the measure entry)' % (', '.join(started), len(flat)))
-        return len(started)
-
-    def _measure_entry(self, project, label, noise, condition=None):
-        """measure() through the measure-layer entry (cell option measure_entry `osc`, or `pvt` for a condition point):
-        the same record as the `launch simulate` child gave (measure.compat.osc_result, written to
-        <generated>/sim/result.json), the same reuse of an identical request, the same accounting. The policies of the
-        earlier measurement stay here: the retry with oscic=default after a linear-IC start failure, the phase-noise
-        plausibility recheck (_osc_pn_recheck), the infrastructure counter."""
-        from ..measure import compat as MC, tb as MT
-        _entry_tools('osc')
-        sizing = _osc_sizing(project)
-        dest = self._generate(project, label)
-        req = self._osc_request(project, dest, noise, condition, sizing)
-        key = req['key']
-        rt = self._rt()
-        job = rt.pending.pop(key, None)
-        if job is None:
-            src = self._reusable(key)
-            if src is not None:
-                shutil.rmtree(dest, ignore_errors=True)
-                result = read_json(Path(src) / 'sim' / 'result.json')
-                result['_generated'] = src
-                result['_label'] = label
-                summ = _summ(result, project)
-                summ['reused'] = Path(src).name
-                self.history.append(summ)
-                self.log('%s %s [reused %s]' % (label, _line(result), Path(src).name))
-                return result
-            write_json(dest / MEASURE_KEY, {'key': key, 'label': label, 'entry': req['record']})
-        else:
-            # started ahead (prefetch): wait until this point has ended, the others of its group may still run; it is
-            # asked for again below and comes from the cache of the entry (a point the group did not reach, or that
-            # was refused there, runs or is refused now)
-            shutil.rmtree(dest, ignore_errors=True)
-            dest = job['dest']
-            try:
-                job['done'].wait()
-            finally:
-                rt.include(job['folder'])
-        out_dir = dest / 'sim'
-        table = None
-        known = False
-        try:
-            out = self._osc_run(req)
-            result = MC.osc_result(out, dest, noise=noise, timeout_s=self.timeout_s)
-            table = _table(out, result)
-            # the point cache of the entry had the result before this request: a point that failed before for a reason
-            # of the design (the entry keeps such a result; this executor never reuses a failed one), or a measured
-            # one whose record directory is gone. No solver run, so nothing is charged
-            known = job is None and bool(out['points'][0].get('cached'))
-        except MT.MeasureError as exc:
-            result = {'status': 'failed', 'error': 'measure entry: %s' % str(exc)[:300], 'failure_class': 'infrastructure'}
-        out_dir.mkdir(parents=True, exist_ok=True)
-        result['path'] = str(out_dir)
-        result['receipt'] = {'schema': MC.OSC_RESULT, 'generated_dir': str(dest), 'graph_hash': result.get('graph_hash'),
-                             'entry': 'measure.tb.run_tests', 'test': req['test'], 'design_dir': req['design'],
-                             'point': req['point'], 'fidelity': req['fidelity'], 'analysis': req['analysis'],
-                             'timeout_s': float(self.timeout_s), 'key': key,
-                             'entry_receipt': (result.get('entry') or {}).get('receipt')}
-        _osc_link(out_dir, result)
-        if result.get('status') == 'measured' and noise:
-            self._osc_pn_recheck(result, req, dest, label, table)
-        write_json(out_dir / 'result.json', result)
-        if self.lock_command:
-            if result.get('failure_class') == 'infrastructure':
-                self._infra = getattr(self, '_infra', 0) + 1
-                if self._infra >= 2:
-                    raise InfrastructureError('simulator unreachable twice in a row (%s): %s' % (label, result.get('error')))
-            else:
-                self._infra = 0
-        if (result.get('status') != 'measured' and result.get('failure_class') == 'solver_error'
-                and (project.get('simulation') or {}).get('oscic', 'lin') == 'lin' and _lin_ic_start_failure(out_dir)):
-            self.log('%s linear-IC start failed in tstab; retry with oscic=default' % label)
-            retry = copy.deepcopy(project)
-            retry['simulation'] = dict(retry.get('simulation') or {}, oscic='default')
-            return self.measure(retry, label + '-tran', noise=noise, **({'condition': condition} if condition is not None else {}))
-        if result.get('status') != 'measured':
-            # the DC power of the state is measured when a caller asks for it (dc_power, one tank scan): the test has
-            # no DC operating point of its own to read it from, as the earlier run had
-            result['guess_failure'] = MC.guess_failure(result)
-        self._remember(key, dest, result)
-        result['_generated'] = str(dest)
-        result['_label'] = label
-        # the rows of the entry go to the long table of the cell (<workdir>/evidence/results.csv); hb.csv is formed from them
-        _evidence(self, 'add_hb', project, result, label=label, iteration=_label_parts(label)[0], step=_label_parts(label)[1],
-                  table=table)
-        self.history.append(_summ(result, project))
-        self.log('%s %s%s' % (label, _line(result), ' [known to the measure entry: not simulated again]' if known else ''))
-        return result
-
     def _osc_pn_recheck(self, result, req, dest, label, table=None):
-        """The phase-noise plausibility policy of the earlier measurement on a result of the entry
-        (measure.osc.pn_recheck: an inconsistent curve is measured once more with the frequency guess at the measured
+        """The phase-noise plausibility policy (measure.osc.pn_recheck: an inconsistent curve is measured once more with the frequency guess at the measured
         carrier, another point of the same design: one more hb_pn process). `table`: the long-table rows of the
         request; the rows of the recheck are added to them."""
-        from ..measure import compat as MC, osc as MO
+        from ..measure import flow_records as FR, osc as MO
 
         def again(f_hz):
             out = self._osc_run(dict(req, point=dict(req['point'], f_hz=f_hz)))
-            second = MC.osc_result(out, dest, noise=True, timeout_s=self.timeout_s)
+            second = FR.osc_result(out, dest, noise=True, timeout_s=self.timeout_s)
             if table is not None:
                 extra = _table(out, second)
                 table['rows'] += extra['rows']
@@ -744,24 +603,23 @@ class Executor:
         MO.pn_recheck(result, again, log=lambda message: self.log('%s %s' % (label, message)))
 
     def dc_power(self, r):
-        """DC power (mW, the design rule) of the state of a failed measurement `r`: what the earlier run read from its
-        own DC operating point (result `dc_power_mw`). A result of the measure-layer entry has none (the OSC tests
-        save no DC operating point), so it is measured here when a caller needs it: one tank scan of the state
+        """DC power (mW, the design rule) of the state of a failed measurement `r` (result `dc_power_mw`). The OSC tests save no
+        DC operating point, so it is measured here when a caller needs it: one tank scan of the state
         (measure.scan, its `power_dc`; charged to the cell ledger as dc_ac), kept in the result. None when the scan
         gives none or the budget is spent."""
         if 'dc_power_mw' in r or not r.get('entry') or not r.get('_generated'):
             return r.get('dc_power_mw')
-        from ..measure import compat as MC, scan as MS
+        from ..measure import flow_records as FR, scan as MS
         gen = Path(r['_generated'])
         value = None
         try:
-            _entry_tools('scan')
+            _entry_tools('caplab')
             project = read_json(gen / 'project.json')
             guess = float(project['parameters'].get('frequency_guess_ghz') or 0) * 1e9 or None
             res = MS.scan(gen, [int(project['registers']['main']['value'])], out_dir=gen / 'dc' / 'measure',
                           lock=self.lock_command or False, f_hint=guess, timeout_s=300, **_entry_hooks(self))
             ended(res)
-            value = MC.dc_power_mw(res['codes'][0])
+            value = FR.dc_power_mw(res['codes'][0])
             if r.get('path'):
                 # the scan goes to the long table; its power_dc row completes the hb.csv row of the failed point
                 from . import evidence_pack
@@ -770,7 +628,7 @@ class Executor:
             value = None
         except SolverInterrupted:
             raise
-        except Exception as exc:  # noqa: BLE001 - as the earlier fallback: no DC power, never a failed measurement
+        except Exception as exc:  # noqa: BLE001 - no DC power, never a failed measurement
             self.log('%s DC power of the failed point not measured: %s' % (r.get('_label'), str(exc)[:160]))
         r['dc_power_mw'] = value
         return value
@@ -782,15 +640,15 @@ OSC_ENTRY_DIR = 'measure'          # <design directory>/measure: the point cache
 
 def _table(out, result=None):
     """The rows of an entry result for the long table of the cell (evidence_pack.table_of). For a point the test did
-    not qualify only for SPCRTRF-15311 and the flow reads as measured (compat.unsteady), the power of the design rule
+    not qualify only for SPCRTRF-15311 and the flow reads as measured (flow_records.unsteady), the power of the design rule
     and the figures of merit the record computed are added as rows of the same point (the test leaves them out of a
     failed point), flagged like its other rows (`warned unsteady`): the table then holds every number the flow read."""
     from . import evidence_pack
-    from ..measure import compat as MC, results as R
+    from ..measure import flow_records as FR, results as R
     table = evidence_pack.table_of(out)
     try:
         point = out['points'][0]
-        if result is None or result.get('status') != 'measured' or not MC.unsteady(point):
+        if result is None or result.get('status') != 'measured' or not FR.unsteady(point):
             return table
         base = next((r for r in table['rows'] if r['metric'] == 'f0' and r.get('value') is not None), None)
         have = {(r['metric'], json.dumps(r.get('qual') or {}, sort_keys=True)) for r in table['rows'] if r.get('value') is not None}
@@ -799,7 +657,7 @@ def _table(out, result=None):
         keep = {k: base[k] for k in R.COLUMNS if k not in ('metric', 'qual', 'module', 'kind', 'value', 'unit', 'attachment')}
         m = result['metrics']
         extra = [('power', {}, m['power_mw'] * 1e-3)]
-        extra += [('fom', {'offset_hz': float(o)}, m.get('fom_%d_db' % o)) for o in MC.OSC_OFFSETS]
+        extra += [('fom', {'offset_hz': float(o)}, m.get('fom_%d_db' % o)) for o in FR.OSC_OFFSETS]
         for metric, qual, value in extra:
             if value is not None and (metric, json.dumps(qual, sort_keys=True)) not in have:
                 table['rows'].append(R.row(metric=metric, qual=qual, value=value, **keep))
@@ -812,7 +670,7 @@ def _osc_sizing(project):
     """Digest of what a design is apart from the state it is generated at: the project without its register values,
     frequency guess and analysis settings (they are the point and the analysis of the entry request) and without the
     tail-resistor table and code (the table enters the netlist only as the code of the generated main code: the
-    point states it, as _measure_key reads it)."""
+    point states it)."""
     import hashlib
     p = copy.deepcopy(project)
     for reg in (p.get('registers') or {}).values():
@@ -856,7 +714,7 @@ def _pvt_merge(a, b):
 
 
 def _osc_link(out_dir, result):
-    """The solver log and netlist of an entry measurement under the names the earlier run directory had
+    """The solver log and netlist of a measurement under fixed names in its record directory
     (<generated>/sim/spectre.log, input.scs): what reads the log of a result (the linear-IC retry, the time-limit and
     crash diagnosis) keeps reading it there (measure.osc.link_files, shared with the delivery chain)."""
     from ..measure import osc as MO
@@ -871,67 +729,28 @@ def _lin_ic_start_failure(run_dir):
     return 'Linear IC: estimated frequency' in log and 'No convergence achieved with the minimum time step' in log
 
 
-def _compact(run_dir):
-    """Campaign disk hygiene: drop the AHDL cache, gzip the operating-point dump (neither is hashed evidence)."""
-    import gzip
-    import shutil
-    shutil.rmtree(Path(run_dir) / 'tb.ahdlSimDB', ignore_errors=True)
-    op = Path(run_dir) / 'psf' / 'dcOpInfo.info'
-    if op.is_file():
-        with open(op, 'rb') as fi, gzip.open(str(op) + '.gz', 'wb', 6) as fo:
-            shutil.copyfileobj(fi, fo)
-        op.unlink()
-
-
 @executor_scope
 def _probe(ex, generated_dir, label):
-    """Short transient (counts as one solver run) to find the free-running frequency. With the cell option
-    measure_entry naming `osc`: the OSC_START test of the measure-layer entry (_probe_entry)."""
-    if _entry_on(ex, 'osc'):
-        r = _probe_entry(ex, generated_dir)
-        ex.log('%s probe %s' % (label, ('f=%.4fG amp=%.3f' % (r['frequency_hz'] / 1e9, r['amplitude_v'])) if r.get('status') == 'measured' else r.get('error')))
-        return r
-    from ..kernel.simulator import probe_frequency
-    out = Path(generated_dir) / 'probe'
-    if ex.lock_command:
-        import json as _json
-        from ..kernel.runner import run_bounded
-        code = ('import sys,json;sys.path.insert(0,%r);from vco_studio.simulator import probe_frequency;'
-                'r=probe_frequency(%r,%r);print(json.dumps({k:r.get(k) for k in (\'status\',\'frequency_hz\',\'amplitude_v\',\'error\')}))') % (str(ROOT), str(generated_dir), str(out))
-        from ..kernel import site
-        run_bounded(list(ex.lock_command) + [site.python(), '-c', code], generated_dir, 600, Path(generated_dir) / 'probe-lock.log')
-        try:
-            r = read_json(out / 'probe.json')
-        except (OSError, ValueError):
-            r = {'status': 'failed', 'error': 'probe produced no result'}
-    else:
-        r = probe_frequency(generated_dir, out)
+    """The start-up probe of a generated design, to find its free-running frequency: the OSC_START test of the measure
+    layer at its own state (a 30 ns transient, the time step from the frequency guess; measure.osc.probe, shared with the
+    recovery of `launch flow-measure`), one `probe` process of the cell ledger; the record also goes to
+    <generated>/probe/probe.json. A probe of the same directory asked again comes from the point cache."""
+    from ..measure import osc as MO
+    _entry_tools('tbgen')
+    r = MO.probe(generated_dir, lock=ex.lock_command or False, stop_ns=PROBE_STOP_NS, timeout_s=PROBE_TIMEOUT_S,
+                 on_rows=lambda rows, out, req: _table_keep(ex, out), **_entry_hooks(ex))
     ex.log('%s probe %s' % (label, ('f=%.4fG amp=%.3f' % (r['frequency_hz'] / 1e9, r['amplitude_v'])) if r.get('status') == 'measured' else r.get('error')))
     return r
 
 
-PROBE_STOP_NS = 30        # the window of the start-up probe (simulator.probe_frequency)
+PROBE_STOP_NS = 30        # the window of the start-up probe (OSC_START)
 PROBE_TIMEOUT_S = 120     # its time limit
 
 
-def _probe_entry(ex, generated_dir):
-    """The start-up probe through the measure-layer entry: the OSC_START test of the generated design at its own state
-    (the transient of the earlier probe: 30 ns, the time step from the frequency guess), one `probe` process of the
-    cell ledger; the record of simulator.probe_frequency (measure.compat.probe_record), also written to
-    <generated>/probe/probe.json. A probe of the same directory asked again comes from the cache of the entry.
-    (measure.osc.probe, shared with the recovery of `launch flow-measure`.)"""
-    from ..measure import osc as MO
-    _entry_tools('osc')
-    return MO.probe(generated_dir, lock=ex.lock_command or False, stop_ns=PROBE_STOP_NS, timeout_s=PROBE_TIMEOUT_S,
-                    on_rows=lambda rows, out, req: _table_keep(ex, out), **_entry_hooks(ex))
-
-
 def _failed_dc_power(ex, r):
-    """DC power (mW) of a measurement that did not give an oscillation: the earlier run states it in the result; a
-    result of the measure-layer entry gets it from the executor on request (Executor.dc_power: one tank scan)."""
-    if 'dc_power_mw' in r or not r.get('entry') or not hasattr(ex, 'dc_power'):
-        return r.get('dc_power_mw')
-    return ex.dc_power(r)
+    """DC power (mW) of a measurement that did not give an oscillation, measured by the executor on request
+    (Executor.dc_power: one tank scan); None for an executor without solver (tests)."""
+    return ex.dc_power(r) if hasattr(ex, 'dc_power') else r.get('dc_power_mw')
 
 
 def _summ(r, project):
@@ -1481,34 +1300,18 @@ def _realize(ex, project, cell, knob, split=0.5, max_iter=5, label='mid', p_frac
     return fallback(r, project)
 
 
-def _entry_on(ex, name, cell=None):
-    """Does the measurement `name` of this cell go through the measure-layer entries (flow option measure_entry,
-    flowopts.py; default: yes)?"""
-    from . import flowopts
-    if cell is None:
-        cell = getattr(ex, 'cell', None)
-    # an executor without cell options (a helper called outside the cell flow, a stand-in of a test): the default
-    return flowopts.measure_on(cell if isinstance(cell, dict) else {}, name)
-
-
-def _entry_tools(name):
-    """Refuse a measurement through the measure-layer entries when an executing tool is too old for it (the ledger
-    callback and the time limit need VCO TB Generator 1.5.4 / Tank Scan Lab API 1.3): a clear error before the step
-    measures anything, instead of a measurement that fails inside the step and is taken for a failed solver run."""
+def _entry_tools(tool):
+    """Refuse a measurement when its tool is too old (the tests of the design steps need VCO TB Generator 1.5.6,
+    `tbgen` / Tank Scan Lab API 1.3, `caplab`): a clear error before the step measures anything, instead of a
+    measurement that fails inside the step and is taken for a failed solver run."""
     from ..measure import scan as MS, tb as MT, tools
-    what = 'the cell option measure_entry (%s)' % name
-    if name in ('scan', 'gain'):
-        tools.require('caplab', MS.TSL_CONTROL, what)
-    else:
-        tools.require('tbgen', MT.TBGEN_CONTROL, what)
+    tools.require(tool, MS.TSL_CONTROL if tool == 'caplab' else MT.TBGEN_DM, 'the measurements of the design flow')
 
 
 def _entry_admit(ex=None):
-    """The `before_run(kind, cwd)` of a measure-layer entry call: every solver process the entry starts is admitted
-    by and charged to the cell ledger in effect (kernel.solver_budget, as run_bounded does for the earlier measurement
-    code); a spent budget raises BudgetExhausted and the process does not start. The ledger is the one in scope, else
-    the executor's own (a measurement started ahead in a worker thread, prefetch_gain, is outside every scope: the
-    earlier loopgain child got the executor's ledger explicitly). Without a ledger nothing is charged."""
+    """The `before_run(kind, cwd)` of a measure-layer call: every solver process it starts is admitted by and charged to
+    the cell ledger in effect (kernel.solver_budget); a spent budget raises BudgetExhausted and the process does not start. The ledger is the one in scope, else
+    the executor's own (a measurement started ahead in a worker thread, prefetch_gain, is outside every scope). Without a ledger nothing is charged."""
     from ..kernel import solver_budget as SB
     path = SB.current_path() or getattr(getattr(ex, 'solver_budget', None), 'path', None)
 
@@ -1520,27 +1323,16 @@ def _entry_admit(ex=None):
 
 # how a loop gain was measured (gain record `method`, PVT point `gain_method`; docs/RULES.md Startup gain)
 GAIN_METHODS = {
-    'loopgain': 'loopgain two-step (DC operating point + AC, terminal gm) at the HB frequency',
     'loopgain_peak': 'loopgain two-step at the Re Z21 peak of its sweep (no oscillation)',
     'tsl_f': 'Tank Scan Lab through measure.scan at a given frequency (the HB frequency)',
     'tsl_resonance': 'Tank Scan Lab through measure.scan at the tank resonance (no oscillation)'}
 
 
-def _gain_by_entry(ex, project, cell=None):
-    """Is the loop gain of this design measured through the measure-layer entry (measure.scan at the HB frequency)?
-    Flow option measure_entry name `gain`, and the structure is not one whose loop gain keeps the earlier measurement
-    (coefficient `gain_measure`, gainmodel.gain_measure: a per-structure fact of the gm definition, not a switch)."""
-    if not _entry_on(ex, 'gain', cell):
-        return False
-    from . import gainmodel
-    return gainmodel.gain_measure(project) == 'tsl'
-
-
 def _entry_settle(ex=None):
-    """The `after_run(kind, cwd, record)` of a measure-layer entry call, the pair of _entry_admit: the receipt the
+    """The `after_run(kind, cwd, record)` of a measure-layer call, the pair of _entry_admit: the receipt the
     admission wrote into the run directory of the process (solver-process.json, state `reserved`) gets its terminal
     state (state, exit_code, stop_reason, start_epoch, elapsed_s, pid as far as the tool states it) and the ledger entry
-    of the reservation is settled with it, as kernel.runner.run_bounded does for the earlier measurement code (METHODS,
+    of the reservation is settled with it, as kernel.runner.run_bounded does for its processes (METHODS,
     Cell solver accounting). A process without a reservation (no ledger in effect, a refused one) is left alone."""
     from ..kernel import solver_budget as SB
 
@@ -1564,17 +1356,17 @@ def _entry_settle(ex=None):
 
 
 def _entry_hooks(ex=None):
-    """before_run / after_run of a measure-layer entry call: admission by and settlement in the cell ledger."""
+    """before_run / after_run of a measure-layer call: admission by and settlement in the cell ledger."""
     return {'before_run': _entry_admit(ex), 'after_run': _entry_settle(ex)}
 
 
-def _scan_entry(ex, project, dest, codes, f_hint):
-    """The tank scan of the given main codes through the measure-layer entry (measure.scan.scan on the design's own
-    testbench), returned as tankscan_lab.scan returns it: {'codes': {code: vco.loopgain.v3 record}, 'processes',
-    'runtime_s'}; the records also go to <dest>/code<c>/loopgain.json and a summary to <dest>/tankscan_lab.json. A scan
-    that failed as a whole (solver crash, time limit, no solver) raises tankscan_lab.ScanError like the earlier scan."""
+def _run_scan(ex, project, dest, codes, f_hint):
+    """The tank scan of the given main codes (measure.scan.scan on the design's own testbench) with the records the flow
+    reads: {'codes': {code: vco.loopgain.v3 record}, 'processes', 'runtime_s', 'table'}; the records also go to
+    <dest>/code<c>/loopgain.json and a summary to <dest>/tankscan_lab.json. A scan that failed as a whole (solver
+    crash, time limit, no solver) raises measure.scan.MeasureError."""
     from ..kernel.generator import generate
-    from ..measure import compat as MC, scan as MS, tankscan_lab
+    from ..measure import flow_records as FR, scan as MS
     t0 = time.time()
     dest = Path(dest).resolve()
     if dest.exists() and any(dest.iterdir()):
@@ -1584,21 +1376,18 @@ def _scan_entry(ex, project, dest, codes, f_hint):
     p0 = copy.deepcopy(project)
     p0['registers']['main']['value'] = codes[0]
     generate(p0, dest / 'design')
-    try:
-        out = MS.scan(dest / 'design', codes, out_dir=dest / 'measure', lock=ex.lock_command or False, f_hint=f_hint,
-                      timeout_s=300, **_entry_hooks(ex))
-        ended(out)
-    except MS.MeasureError as exc:
-        raise tankscan_lab.ScanError(str(exc))
+    out = MS.scan(dest / 'design', codes, out_dir=dest / 'measure', lock=ex.lock_command or False, f_hint=f_hint,
+                  timeout_s=300, **_entry_hooks(ex))
+    ended(out)
     broken = [c for c in out['codes'] if c['status'] != 'measured' and c['failure_class'] in MS.NOT_CACHED]
     if broken:
-        raise tankscan_lab.ScanError('tank scan failed (%s) in %s' % (broken[0]['failure_class'], broken[0].get('run_dir') or dest))
-    records = MC.scan_records(out, dest / 'design')
+        raise MS.MeasureError('tank scan failed (%s) in %s' % (broken[0]['failure_class'], broken[0].get('run_dir') or dest))
+    records = FR.scan_records(out, dest / 'design')
     for c, rec in records.items():
         write_json(dest / ('code%d' % c) / 'loopgain.json', rec)
     runtime = time.time() - t0
     write_json(dest / 'tankscan_lab.json', {
-        'schema': tankscan_lab.SCHEMA, 'entry': 'measure.scan', 'engine': out['tool'],
+        'schema': 'vco.tankscan_lab.v1', 'entry': 'measure.scan', 'engine': out['tool'],
         'codes': {str(c): {k: v for k, v in rec.items() if k != 'devices'} for c, rec in records.items()},
         'grid': MS.sweep_options({}, f_hint), 'hints': out.get('hints'), 'run_dir': out.get('run_dir'),
         'measure': str(dest / 'measure'), 'processes': out['processes'], 'runtime_s': runtime})
@@ -1687,48 +1476,14 @@ def _label_parts(label):
 
 
 @executor_scope
-def _scan(ex, project, code, f_hint, label, gm_given=None, off_only=False):
-    """Small-signal tank scan of one bank code: resonance, Rp and startup gain/margin there, at the
-    DC operating point. Seconds instead of an HB run; never needs oscillation. With the Tank Scan Lab engine one
-    Spectre process scans the requested code together with every main code (end codes only with cell
-    scan_all_codes=False or $VCO_SCAN_ALL_CODES=0); the
-    other codes of the same design are served from that run (gm_given/off_only are not needed: every record carries
-    gm, Z21 and margin). Every scanned code goes to the evidence pack."""
-    if scan_engine(ex) == 'tank-scan-lab':
-        r = _scan_tsl(ex, project, code, f_hint, label)
-        if r is not False:
-            return r
-    from ..kernel.generator import generate
-    from ..measure import loopgain
-    n = len(list(ex.workdir.glob('s[0-9][0-9][0-9]*'))) + 1
-    dest = ex.workdir / ('s%03d-%s' % (n, label))
-    try:
-        generate(_set_code(project, main=code, guess_hz=f_hint), dest)
-    except (ValueError, FileNotFoundError) as exc:
-        raise DesignInvalid(str(exc))
-    loopgain.LOCK = ex.lock_command
-    ex.lg_used += 1
-    try:
-        r = loopgain.run(dest, dest / 'scan', f_hz=f_hint, timeout_s=300, span=4.0, points=300, at_peak=True, merge_rule=True,
-                         gm_given=gm_given, off_only=off_only)
-    except (KeyboardInterrupt, SystemExit, BudgetExhausted, SolverInterrupted):
-        raise
-    except Exception as exc:          # a scan failure must not stop sizing; HB takes over
-        ex.log('%s scan failed: %s' % (label, str(exc)[:160]))
-        return None
-    finally:
-        loopgain.LOCK = None
-    r = dict(r, engine='legacy', _path=str(dest / 'scan' / 'loopgain.json'))
-    it, step = _label_parts(label)
-    _evidence(ex, 'add_tank', _set_code(project, main=code), {code: r}, label=label, iteration=it, step=step, f_hint=f_hint)
-    return r
-
-
-def _scan_tsl(ex, project, code, f_hint, label):
-    """Tank Scan Lab engine for _scan; False = not applicable (fall back to legacy), None = scan failed."""
-    from ..measure import tankscan_lab
-    if _entry_on(ex, 'scan'):
-        _entry_tools('scan')
+def _scan(ex, project, code, f_hint, label):
+    """Small-signal tank scan of one bank code (Tank Scan Lab through measure.scan): resonance, Rp and startup
+    gain/margin there, at the DC operating point. Seconds instead of an HB run; never needs oscillation. One Spectre
+    process scans the requested code together with every main code (end codes only with cell scan_all_codes=False or
+    $VCO_SCAN_ALL_CODES=0); the other codes of the same design are served from that run. Every scanned code goes to the
+    evidence pack. None: the scan failed (HB takes over)."""
+    from ..measure import scan as MS
+    _entry_tools('caplab')
     cache = _tsl_cache(ex)
     key = _tsl_key(project)
     hit = cache.get(key)
@@ -1738,8 +1493,8 @@ def _scan_tsl(ex, project, code, f_hint, label):
         return r
     top = 2 ** int(project['registers']['main']['bits']) - 1
     cell = getattr(ex, 'cell', None) or {}
-    # every main code by default: one process scans all codes (a modest cost over the end codes alone and less than
-    # the legacy end-code scan), so a failed design keeps its per-code gm/Rp/loss split
+    # every main code by default: one process scans all codes (a modest cost over the end codes alone), so a failed design
+    # keeps its per-code gm/Rp/loss split
     all_codes = cell.get('scan_all_codes', os.environ.get('VCO_SCAN_ALL_CODES', '1') not in ('0', 'false', 'no'))
     codes = list(range(top + 1)) if all_codes else sorted({0, top, int(code)})
     if int(code) != codes[0]:
@@ -1747,23 +1502,13 @@ def _scan_tsl(ex, project, code, f_hint, label):
         codes.insert(0, int(code))
     n = len(list(ex.workdir.glob('s[0-9][0-9][0-9]*'))) + 1
     dest = ex.workdir / ('s%03d-%s' % (n, label))
-    tankscan_lab.LOCK = ex.lock_command
     ex.lg_used += 1
     lo, hi = f_hint / 1.5, f_hint * 1.5
     try:
-        if _entry_on(ex, 'scan'):
-            # flow option measure_entry: the same scan through the measure-layer entry (same window: f_hint / 6 .. x 6)
-            out = _scan_entry(ex, _set_code(project, main=code, guess_hz=f_hint), dest / 'scan', codes, f_hint)
-        else:
-            out = tankscan_lab.scan(_set_code(project, main=code, guess_hz=f_hint), dest / 'scan', codes, lo, hi, timeout_s=300)
+        out = _run_scan(ex, _set_code(project, main=code, guess_hz=f_hint), dest / 'scan', codes, f_hint)
     except (KeyboardInterrupt, SystemExit, BudgetExhausted, SolverInterrupted):
         raise
-    except tankscan_lab.ScanError as exc:
-        if 'legacy' in str(exc) or 'changes the circuit' in str(exc):  # structure outside the engine's scope
-            ex.log('%s scan: Tank Scan Lab engine not applicable (%s); legacy scan' % (label, str(exc)[:120]))
-            import shutil as _sh
-            _sh.rmtree(dest, ignore_errors=True)
-            return False
+    except MS.MeasureError as exc:
         ex.log('%s scan failed: %s' % (label, str(exc)[:160]))
         return None
     except (ValueError, FileNotFoundError) as exc:
@@ -1774,21 +1519,18 @@ def _scan_tsl(ex, project, code, f_hint, label):
     except Exception as exc:
         ex.log('%s scan failed: %s' % (label, str(exc)[:160]))
         return None
-    finally:
-        tankscan_lab.LOCK = None
     recs = {}
     for c, r in out['codes'].items():
         r = dict(r, _path=str(dest / 'scan' / ('code%d' % c) / 'loopgain.json'))
         recs[c] = r if r.get('valid') or r.get('f_hz') else None
-    write_json(dest / 'scan' / 'loopgain.json', out['codes'][int(code)])   # the requested code, legacy location
+    write_json(dest / 'scan' / 'loopgain.json', out['codes'][int(code)])   # the requested code, beside the scan
     cache[key] = {'codes': recs, 'lo': lo / 4 * 1.5, 'hi': hi * 4 / 1.5, 'label': label}
     _tsl_store(ex, dest / 'scan', key, cache[key])
     it, step = _label_parts(label)
-    # a scan of the measure-layer entry: its rows go to the long table of the cell and the three files are formed from them
-    _evidence(ex, 'add_tank', project, out['codes'], label=label, iteration=it, step=step, f_hint=f_hint, table=out.get('table'))
-    ex.log('%s scan (Tank Scan Lab%s, codes %s, %d process(es), %.0f s)' % (
-        label, ' through the measure entry' if _entry_on(ex, 'scan') else '', ','.join(map(str, codes)), out['processes'],
-        out['runtime_s']))
+    # the rows of the scan go to the long table of the cell and the three tank-scan files are formed from them
+    _evidence(ex, 'add_tank', project, out['codes'], label=label, iteration=it, step=step, f_hint=f_hint, table=out['table'])
+    ex.log('%s scan (Tank Scan Lab, codes %s, %d process(es), %.0f s)' % (
+        label, ','.join(map(str, codes)), out['processes'], out['runtime_s']))
     return recs.get(int(code))
 
 
@@ -1847,17 +1589,15 @@ def _keep_aux_switch(project, s0, a0):
 
 @executor_scope
 def _bank_pretune(ex, project, cell, tag):
-    """Bank pre-tune before the tank scan (vco_studio/measure/bankpre.py, docs/METHODS.md): the main bank alone, bank-ac at
-    f0 over its end codes, searches switch width and bias resistance; sets bank_switch_scale/bank_bias_r_scale of
+    """Bank pre-tune before the tank scan (vco_studio/measure/bankpre.py, docs/METHODS.md): the main bank alone (the
+    BANK_AC test) at f0 over its end codes, searches switch width and bias resistance; sets bank_switch_scale/bank_bias_r_scale of
     project in place and records every trial in absolute device terms (evidence/bank_tune.csv). Cached per bank logic
     level and starting point; a failed measurement keeps the starting values."""
     from ..measure import bankpre
     from ..kernel.generator import generate, bank_logic_vdd, resolve_project, make_graph
-    from ..measure.characterize import bank_ac
     if not bankpre.enabled(cell) or 'main' not in project['registers']:
         return None
-    if _entry_on(ex, 'bank', cell):
-        _entry_tools('bank')
+    _entry_tools('tbgen')
     par = project['parameters']
     s0, r0 = float(par.get('bank_switch_scale', 1.0)), float(par.get('bank_bias_r_scale', 1.0))
     a0 = float(par.get('aux_switch_scale', 1.0))
@@ -1880,7 +1620,7 @@ def _bank_pretune(ex, project, cell, tag):
     f0 = float(cell['f0_hz'])
     target = bankpre.ratio_target(cell.get('tr_min', 0.3))
     rows, trials_abs = [], []
-    # flow option redesign_warm: one bank-ac measurement per bank setting (s, r, codes) of the cell. A PVT TR redesign
+    # flow option redesign_warm: one BANK_AC measurement per bank setting (s, r, codes) of the cell. A PVT TR redesign
     # searches the same bank against another C-ratio window; the settings it visits again are not measured again
     from . import flowopts
     mcache = ex.__dict__.setdefault('_bank_ac_cache', {}) if flowopts.on(cell, 'redesign_warm') else None
@@ -1914,18 +1654,13 @@ def _bank_pretune(ex, project, cell, tag):
             graph = read_json(d / 'gen' / 'graph.json')
             row.update(bankpre.unit_summary(graph, read_json(d / 'gen' / 'binding.json')))
             ex.lg_used += 1
-            if _entry_on(ex, 'bank', cell):
-                # flow option measure_entry: the BANK_AC test of the testbench, every code in one AC run per frequency
-                from ..measure import compat as MC, tb as MT
-                out = MT.run_tests(d / 'gen', 'BANK_AC', [{'f_hz': f} for f in (0.9 * f0, f0, 1.1 * f0)], out_dir=d / 'measure',
-                                   lock=ex.lock_command or False, timeout_s=180, **_entry_hooks(ex))
-                ended(out)
-                _table_keep(ex, out)
-                res = {'rows': MC.bank_rows(out, 'main', codes)}
-            else:
-                res = bank_ac(d / 'gen', d / 'bankac', bank='main', codes=list(codes), frequencies_hz=[0.9 * f0, f0, 1.1 * f0],
-                              timeout_s=180, lock_command=ex.lock_command)
-            summ = bankpre.summarize(res.get('rows') or [], 'main', bits, f0)
+            # the BANK_AC test of the testbench: every code in one AC run per frequency
+            from ..measure import flow_records as FR, tb as MT
+            out = MT.run_tests(d / 'gen', 'BANK_AC', [{'f_hz': f} for f in (0.9 * f0, f0, 1.1 * f0)], out_dir=d / 'measure',
+                               lock=ex.lock_command or False, timeout_s=180, **_entry_hooks(ex))
+            ended(out)
+            _table_keep(ex, out)
+            summ = bankpre.summarize(FR.bank_rows(out, 'main', codes), 'main', bits, f0)
         except (KeyboardInterrupt, SystemExit, BudgetExhausted, SolverInterrupted):     # a cancel is not a failed trial
             raise
         except Exception as exc:
@@ -1933,9 +1668,6 @@ def _bank_pretune(ex, project, cell, tag):
             rows.append(row)
             ex.log('%s bank pre-tune s=%.3g r=%.3g failed: %s' % (tag, s, r, str(exc)[:120]))
             return None
-        finally:
-            for sub in (d / 'bankac').glob('code_*') if (d / 'bankac').exists() else []:
-                shutil.rmtree(sub / 'psf', ignore_errors=True)
         if summ:
             q = summ['q']
             row.update({k: (round(v, 4) if isinstance(v, float) else v) for k, v in summ.items() if k in (
@@ -2081,7 +1813,7 @@ def _presize(ex, project, cell, max_scans=8, knob=None):
         lo = _scan(ex, project, 0, f0 * (1 - tr_min / 2), 'pre%d-lo' % it)
         if not lo or not lo.get('Rp_diff_ohm'):
             break
-        hi = _scan(ex, project, top, f0 * (1 + tr_min / 2), 'pre%d-hi' % it, gm_given=lo.get('terminal_gm'))
+        hi = _scan(ex, project, top, f0 * (1 + tr_min / 2), 'pre%d-hi' % it)
         if not hi:
             break
         f_lo, f_hi = lo['f_hz'], hi['f_hz']
@@ -2527,7 +2259,7 @@ def _bias_table(ex, project, cell, knob, mid):
         lo_v, hi_v = max(0.2, v_mid - 0.3), min(knob.vmax, v_mid + 0.3)
         points, per = {str(midc): round(v_mid, 6)}, {str(midc): round(g_t, 3)}
         for code, f_hint in ((0, f0 * (1 - tr / 2)), (top, f0 * (1 + tr / 2))):
-            sc = _scan(ex, base, code, f_hint, 'eq-m%d' % code, gm_given=s_mid.get('terminal_gm'), off_only=True)
+            sc = _scan(ex, base, code, f_hint, 'eq-m%d' % code)
             if not sc or not sc.get('Z21_ohm') or sc['Z21_ohm'] <= 0:
                 points[str(code)] = round(v_mid, 6)
                 continue
@@ -3059,29 +2791,25 @@ def _fom_score(r):
     return sum(m['fom_%d_db' % o] for o in (10000, 100000, 1000000, 10000000)) / 4
 
 
-CM_TIMEOUT_S = 600        # one solver process of a CM table (the time limit of the earlier scans)
+CM_TIMEOUT_S = 600        # one solver process of a CM table
 
 
 def _cm_source(ex, gen, out, f_hz, **kw):
-    """Who measures a CM table of this cell: with the flow option measure_entry name `cm` the measure-layer entry
-    (cmtest.EntrySource: CM2F_AC + OSC_HB of the design's testbench, charged to and settled in the cell ledger), else
-    {} (the module's own netlists, as before). Returned as the keyword of cmtest.code_table."""
-    if not _entry_on(ex, 'cm'):
-        return {}
-    from ..measure.cmtest import EntrySource
-    _entry_tools('cm')
-    return {'source': EntrySource(gen, out, f_hz, lock=ex.lock_command, hooks=_entry_hooks(ex), timeout_s=CM_TIMEOUT_S, **kw)}
+    """The measurements of a CM table of this cell (cmtest.CmSource: the CM2F_AC and OSC_HB tests of the design's
+    testbench), charged to and settled in the cell ledger."""
+    from ..measure.cmtest import CmSource
+    _entry_tools('tbgen')
+    return CmSource(gen, out, f_hz, lock=ex.lock_command, hooks=_entry_hooks(ex), timeout_s=CM_TIMEOUT_S, **kw)
 
 
 def _cm_run(ex, gen, out, f_hz, aux, hb, cal):
     from ..measure.cmtest import code_table
     source = _cm_source(ex, gen, out, f_hz)
     try:
-        return code_table(gen, out, f_hz, aux, hb=hb and cal is None, lock=ex.lock_command, cal=cal,
-                          before_run=ex.before_run, passive_only=not hb, **source)
+        return code_table(gen, out, f_hz, source, aux, hb=hb and cal is None, cal=cal, passive_only=not hb)
     finally:
-        for done in (getattr(source.get('source'), 'outs', None) or []):
-            _table_keep(ex, done)          # the rows of the CM2F_AC / OSC_HB runs of the entry
+        for done in source.outs:
+            _table_keep(ex, done)          # the rows of the CM2F_AC / OSC_HB runs
 
 
 def _table_keep(ex, out):
@@ -3094,26 +2822,15 @@ def _table_keep(ex, out):
 
 def _dm_resonance(ex, gen, f0):
     """Passive differential tank resonance of a generated design near f0 (the 2f ratio design follows the fundamental
-    of a trial with it): a DM sweep 0.5 .. 2 x f0 at 200 points per decade. With the flow option measure_entry name
-    `cm` it is the differential excitation of the CM2F_AC test on that sweep (TB Generator 1.5.6; an older one has no
-    differential excitation without a swept register: then the earlier DM scan, logged once per executor)."""
+    of a trial with it): the differential excitation of the CM2F_AC test on a sweep 0.5 .. 2 x f0 at 200 points per
+    decade."""
     from ..measure import cmtest
-    if _entry_on(ex, 'cm'):
-        from ..measure import tools
-        if tools.at_least(tools.identity('tbgen').get('version'), cmtest.EntrySource.DM_WITHOUT_SWEEP):
-            src = _cm_source(ex, gen, Path(gen) / 'dm', f0, dm=True, analysis={'cm2f_lo': 0.5, 'cm2f_hi': 2.0})['source']
-            try:
-                return cmtest.dm_resonance(src.curves(None)['passive']['dm'][None], f0)
-            finally:
-                for done in src.outs:
-                    _table_keep(ex, done)
-        if not getattr(ex, '_dm_fallback_logged', False):
-            ex._dm_fallback_logged = True
-            ex.log('2f ratio design: VCO TB Generator below %s has no differential excitation without a swept register; '
-                   'the DM resonance uses the earlier scan' % cmtest.EntrySource.DM_WITHOUT_SWEEP)
-    d = cmtest.scan(gen, Path(gen) / 'dm', f0 * 0.5, f0 * 2, 'passive', [cmtest.DM_MODE], None, lock=ex.lock_command,
-                    before_run=ex.before_run)['dm'][None]
-    return cmtest.dm_resonance(d, f0)
+    src = _cm_source(ex, gen, Path(gen) / 'dm', f0, dm=True, analysis={'cm2f_lo': 0.5, 'cm2f_hi': 2.0})
+    try:
+        return cmtest.dm_resonance(src.curves(None)['passive']['dm'][None], f0)
+    finally:
+        for done in src.outs:
+            _table_keep(ex, done)
 
 
 def prefetch_cm(ex, items):
@@ -3174,11 +2891,8 @@ def _cm_table(ex, r, label, aux='all', cal=None, hb=True):
         ex.log('%s cm-test failed: %s' % (label, str(exc)[:160]))
         return None
     try:
-        facts = None
-        if _entry_on(ex, 'cm'):
-            from ..measure import points as MP
-            facts = MP.design_facts(gen)
-        _evidence(ex, 'add_cm', read_json(gen / 'project.json'), t, label=label, path=str(out / 'cmtable.json'), facts=facts)
+        from ..measure import points as MP
+        _evidence(ex, 'add_cm', read_json(gen / 'project.json'), t, label=label, path=str(out / 'cmtable.json'), facts=MP.design_facts(gen))
     except (OSError, ValueError):
         pass
     rec = t.get('recommend') or {}
@@ -3240,8 +2954,12 @@ def _trial_table(ex, trial, code, r, tab, tag, aux='all', f0=None, generated=Non
     cal = dict((tab or {}).get('cal') or {}, view=(tab or {}).get('view'))
     ex.cm_trials = getattr(ex, 'cm_trials', 0) + 1
     f_hz = f0 or r['metrics']['frequency_hz']
-    return code_table(g, g / 'cm', f_hz, aux, hb=False, lock=ex.lock_command, cal=cal,
-                      before_run=ex.before_run, passive_only=aux is None, **_cm_source(ex, g, g / 'cm', f_hz))
+    source = _cm_source(ex, g, g / 'cm', f_hz)
+    try:
+        return code_table(g, g / 'cm', f_hz, source, aux, hb=False, cal=cal, passive_only=aux is None)
+    finally:
+        for done in source.outs:
+            _table_keep(ex, done)
 
 
 def _shortness(tab):
@@ -3449,7 +3167,7 @@ def _cmr(ex, project, cell, knob, ev, codes, judge=None, p_frac=1.0):
     """CMR network design (vco_studio/measure/cmr_z11.py) on the mid code for the measured band, applied as overrides.
     p_frac: the power target fraction the changed design is re-shaped at (an explore variant keeps its own)."""
     from . import flowopts
-    from ..measure.cmr_z11 import design
+    from ..measure.cmr_z11 import design, sweep_range
     mid = 2 ** (project['registers']['main']['bits'] - 1)
     r = codes.get(mid) if _ok(codes.get(mid)) else next((x for x in codes.values() if _ok(x)), None)
     if not r or not r.get('_generated'):
@@ -3461,14 +3179,11 @@ def _cmr(ex, project, cell, knob, ev, codes, judge=None, p_frac=1.0):
         # flow option cmr_device_caps (off: the design as before 2026-12-24, which fails with KeyError 'c' on a design
         # whose network capacitor is a PDK device)
         kw = {} if flowopts.on(cell, 'cmr_device_caps') else {'device_caps': False}
-        if _entry_on(ex, 'cm'):
-            # flow option measure_entry `cm`: the passive CM curve and the HB Z2 of the design come from the testbench
-            # (CM2F_AC on the range the fit reads, OSC_HB)
-            from ..measure.cmr_z11 import sweep_range
-            f0 = float(r['metrics']['frequency_hz'])
-            lo, hi = sweep_range(band)
-            kw.update(_cm_source(ex, r['_generated'], run_dir, f0, analysis={'cm2f_lo': lo / f0, 'cm2f_hi': hi / f0}))
-        d = design(r['_generated'], run_dir, band, lock=ex.lock_command, **kw)
+        # the passive CM curve and the HB Z2 of the design: CM2F_AC on the range the fit reads, OSC_HB
+        f0 = float(r['metrics']['frequency_hz'])
+        lo, hi = sweep_range(band)
+        source = _cm_source(ex, r['_generated'], run_dir, f0, analysis={'cm2f_lo': lo / f0, 'cm2f_hi': hi / f0})
+        d = design(r['_generated'], run_dir, band, source, **kw)
     except (BudgetExhausted, SolverInterrupted):
         raise
     except Exception as exc:
@@ -3756,33 +3471,9 @@ def _aux_calibrate(ex, project, cell, ev, codes, quick=False, prev_aux=None, jud
     return ev, project, codes, info
 
 
-def _loopgain_cmd(ex, gen, out, r):
-    cmd = [_launch(), 'loopgain', str(gen), '--output', str(out), '--f-ghz', '%.6f' % (r['metrics']['frequency_hz'] / 1e9)]
-    return list(ex.lock_command) + cmd if ex.lock_command else cmd
-
-
-def _denied_under(d):
-    """A solver reservation under directory d was refused by the cell ledger."""
-    for f in Path(d).rglob('solver-process.json'):
-        try:
-            if read_json(f).get('state') == 'denied':
-                return True
-        except (OSError, ValueError):
-            continue
-    return False
-
-
-def _loopgain_child(ex, gen, out, r, cancel):
-    from ..kernel.runner import run_bounded
-    from ..kernel.solver_budget import child_env
-    env = child_env(ex.solver_budget.path)
-    run_bounded(_loopgain_cmd(ex, gen, out, r), gen, 3600, gen / 'loopgain-lock.log', cancel_event=cancel, env=env)
-    return _denied_under(out)
-
-
 def prefetch_gain(ex, results):
-    """Start the first loop-gain run of every measured design without a valid record, in parallel (each code is one
-    `launch loopgain` child under the sim lock); _gain consumes them in the sequential order."""
+    """Start the loop-gain scan of every measured design without a record, in parallel (each one a tank scan under the
+    sim lock); _gain consumes them in the sequential order."""
     if not (getattr(ex, 'parallel_ok', lambda: False)() and getattr(_gain, '_vco_real', False)):
         return 0
     todo = []
@@ -3790,106 +3481,61 @@ def prefetch_gain(ex, results):
         if not _ok(r) or not r.get('_generated'):
             continue
         gen = Path(r['_generated'])
-        if _entry_on(ex, 'gain') and _gain_by_entry(ex, read_json(gen / 'project.json')):
-            if (gen / GAIN_ENTRY_DIR).exists():
-                continue
-        else:
-            out = gen / 'loopgain'
-            if any(_valid_record(d) for d in (gen / 'loopgain', gen / 'loopgain-retry')) or out.exists():
-                continue
-        if any(Path(x['_generated']) == gen for x in todo):
+        if (gen / GAIN_DIR).exists() or any(Path(x['_generated']) == gen for x in todo):
             continue
         todo.append(r)
     if len(todo) < 2 or not ex.headroom(len(todo), reserve=1, processes=8 * len(todo)):
         return 0
-    rt = ex._rt()
     for r in todo:
         gen = Path(r['_generated'])
-        if _entry_on(ex, 'gain') and _gain_by_entry(ex, read_json(gen / 'project.json')):
-            ex.start_side('lg', gen / GAIN_ENTRY_DIR, _gain_entry_run, ex, gen, r['metrics']['frequency_hz'], _entry_hooks(ex))
-        else:
-            ex.start_side('lg', gen / 'loopgain', _loopgain_child, ex, gen, gen / 'loopgain', r, rt.cancel)
+        ex.start_side('lg', gen / GAIN_DIR, _gain_scan, ex, gen, r['metrics']['frequency_hz'], _entry_hooks(ex))
     ex.log('parallel: loop gain of %d designs' % len(todo))
     return len(todo)
 
 
-def _valid_record(d):
-    try:
-        return read_json(Path(d) / 'loopgain.json').get('gm_Z21_ext') is not None
-    except (OSError, ValueError):
-        return False
-
-
 @executor_scope
-def _gain(ex, r, label):
-    """Startup gain of a measured design (launch loopgain, docs/METHODS.md). Every DC/AC and phase HB uses the
-    common solver ledger (ex.lg_used counts aggregate calls). Returns None when there is nothing to measure, a dict with 'error' on failure."""
-    if not _ok(r) or not r.get('_generated'):
+def _gain(ex, r, label, resonance=False, f_hint=None):
+    """Startup gain of a measured design (docs/RULES.md Startup gain; docs/METHODS.md): the tank scan of its own state
+    (measure.scan) evaluated at its HB frequency; resonance=True (a design point that does not oscillate): at the tank
+    resonance of the scan around `f_hint`. ex.lg_used counts the scans that ran. Returns None when there is nothing to
+    measure, a dict with 'error' on failure."""
+    if not r or not r.get('_generated') or not (_ok(r) or resonance):
         return None
     gen = Path(r['_generated'])
-    if _entry_on(ex, 'gain') and _gain_by_entry(ex, read_json(gen / 'project.json')):
-        return _gain_entry(ex, r, label)
-    out = gen / 'loopgain'
-    cached = {}
-    side = ex.take_side('lg', out) if hasattr(ex, 'take_side') else None
+    out = gen / (GAIN_RESONANCE_DIR if resonance else GAIN_DIR)
+    f_hz = None if resonance else float(r['metrics']['frequency_hz'])
+    lg = None
+    side = ex.take_side('lg', out) if (hasattr(ex, 'take_side') and not resonance) else None
     if side is not None:
-        # the first run was started in parallel (prefetch_gain): it counts here, in the sequential order
+        # started in parallel (prefetch_gain): it counts here, in the sequential order
         ex.lg_used += 1
         if side[0] == 'exc':
             raise side[1]
-        if side[1]:
-            raise BudgetExhausted('solver budget denied in loopgain child')
-    for d in (gen / 'loopgain', gen / 'loopgain-retry'):
-        # a valid record of the first run or of its retry is reused
+        lg = side[1]
+    else:
         try:
-            c = read_json(d / 'loopgain.json')
-        except (OSError, ValueError):
-            continue
-        if c.get('gm_Z21_ext') is not None:
-            cached, out = c, d
-            break
-    if cached.get('gm_Z21_ext') is None and side is None:
-        cmd = _loopgain_cmd(ex, gen, out, r)
-        from ..kernel.runner import run_bounded
-        ledger = getattr(ex, 'solver_budget', None)
-        denied = ledger.snapshot()['denied'] if ledger else 0
-        ex.lg_used += 1
-        run_bounded(cmd, gen, 3600, gen / 'loopgain-lock.log')
-        if ledger and ledger.snapshot()['denied'] > denied:
-            raise BudgetExhausted('solver budget denied in loopgain child')
-    try:
-        lg = read_json(out / 'loopgain.json')
-    except (OSError, ValueError):
-        lg = None
-    if lg is None and not (gen / 'loopgain-retry').exists():
-        # one retry in a fresh directory: a solver crash (e.g. a segmentation fault while flattening a PDK device in
-        # the terminal-gm run) must not fail a design closed; a second failure does
-        from ..kernel.runner import run_bounded
-        ledger = getattr(ex, 'solver_budget', None)
-        denied = ledger.snapshot()['denied'] if ledger else 0
-        cmd = [_launch(), 'loopgain', str(gen), '--output', str(gen / 'loopgain-retry'), '--f-ghz', '%.6f' % (r['metrics']['frequency_hz'] / 1e9)]
-        if ex.lock_command:
-            cmd = list(ex.lock_command) + cmd
-        ex.lg_used += 1
-        ex.log('%s gain: loopgain failed, one retry' % label)
-        run_bounded(cmd, gen, 3600, gen / 'loopgain-retry-lock.log')
-        if ledger and ledger.snapshot()['denied'] > denied:
-            raise BudgetExhausted('solver budget denied in loopgain child')
-        try:
-            lg = read_json(gen / 'loopgain-retry' / 'loopgain.json')
-            out = gen / 'loopgain-retry'
+            lg = read_json(out / 'loopgain.json')
         except (OSError, ValueError):
             lg = None
+        if lg is None or lg.get('gm_Z21_ext') is None:
+            ex.lg_used += 1
+            lg = _gain_scan(ex, gen, f_hz, _entry_hooks(ex), f_hint=f_hint)
     if lg is None:
-        ex.log('%s gain: loopgain failed (see %s)' % (label, gen / 'loopgain-lock.log'))
-        return {'error': 'loopgain failed', 'log': str(gen / 'loopgain-lock.log')}
-    return _gain_record(ex, r, gen, lg, out, label, 'loopgain')
+        ex.log('%s gain: the tank scan gave no loop gain (see %s)' % (label, out / 'failure.json'))
+        return {'error': 'the tank scan gave no loop gain', 'log': str(out / 'failure.json'),
+                'method': GAIN_METHODS['tsl_resonance' if resonance else 'tsl_f']}
+    if resonance:
+        # the record is of the resonance the scan found, not of the estimate that centred its window
+        r = dict(r, metrics=dict(r.get('metrics') or {}, frequency_hz=lg.get('f_hz') or f_hint))
+    g = _gain_record(ex, r, gen, lg, out, label, 'tsl_resonance' if resonance else 'tsl_f')
+    if resonance:
+        g.update(f_hz=lg.get('f_hz'), f_estimate_hz=f_hint, evaluated_at=lg.get('evaluated_at'))
+    return g
 
 
 def _gain_record(ex, r, gen, lg, out, label, method):
-    """The gain record of a measured design from its vco.loopgain.v3 record `lg` (<out>/loopgain.json): the same for
-    the earlier loopgain and for the measure-layer entry (measure.compat.gain_record); `method` (GAIN_METHODS) says
-    which of them measured it."""
+    """The gain record of a measured design from its vco.loopgain.v3 record `lg` (<out>/loopgain.json,
+    measure.flow_records.gain_record); `method` (GAIN_METHODS) says how it was measured."""
     from .sizing import gain_class
     # the acceptance uses the loop gain gm*Z21 (drain current -> gate voltage); equal to gm*Rp_drain when the gates sit on
     # the opposite drains, and including the transformer for drain-gate coupled cores (Guo, Lim)
@@ -3903,7 +3549,7 @@ def _gain_record(ex, r, gen, lg, out, label, method):
          'valid': bool(lg.get('valid') and loop is not None), 'port': lg.get('port'), 'merged': [(m['node'], m['to']) for m in lg.get('merged', [])],
          'class': gain_class(loop), 'path': str(out / 'loopgain.json'), 'method': GAIN_METHODS[method]}
     if loop is None:
-        g['error'] = 'loopgain did not measure gm_Z21_ext'
+        g['error'] = 'the scan has no gm_Z21_ext'
     try:
         _evidence(ex, 'add_loopgain', read_json(gen / 'project.json'), g, f_hz=r['metrics']['frequency_hz'], label=label,
                   slices=lg.get('results_rows'))
@@ -3915,20 +3561,20 @@ def _gain_record(ex, r, gen, lg, out, label, method):
 
 _gain._vco_real = True
 
-GAIN_ENTRY_DIR = 'gain'                 # <generated>/gain: the loop gain through the measure-layer entry at the HB frequency
+GAIN_DIR = 'gain'                       # <generated>/gain: the loop gain at the HB frequency
 GAIN_RESONANCE_DIR = 'gain-resonance'   # ... at the tank resonance (a design point that does not oscillate)
-GAIN_TIMEOUT_S = 300                    # one Spectre process of the scan (the time limit of the earlier loopgain)
+GAIN_TIMEOUT_S = 300                    # one Spectre process of the scan
 
 
-def _gain_entry_run(ex, gen, f_hz, hooks, f_hint=None):
-    """The loop gain of a generated design through the measure-layer entry: measure.scan.scan of its own state (the
+def _gain_scan(ex, gen, f_hz, hooks, f_hint=None):
+    """The loop gain of a generated design from measure.scan.scan of its own state (the
     codes and bias it netlists), evaluated at `f_hz` (the HB frequency); `f_hz` None: at the tank resonance the scan
     finds in its window around `f_hint`. Writes and returns the vco.loopgain.v3 record (<gen>/gain/loopgain.json, or
     <gen>/gain-resonance/loopgain.json), None when the scan has no value there (the reason is in <dir>/failure.json).
     Runs in any thread (prefetch_gain); a spent budget raises BudgetExhausted."""
-    from ..measure import compat as MC, scan as MS
+    from ..measure import flow_records as FR, scan as MS
     gen = Path(gen)
-    out = gen / (GAIN_ENTRY_DIR if f_hz is not None else GAIN_RESONANCE_DIR)
+    out = gen / (GAIN_DIR if f_hz is not None else GAIN_RESONANCE_DIR)
     try:
         cached = read_json(out / 'loopgain.json')
         if cached.get('gm_Z21_ext') is not None:
@@ -3946,7 +3592,7 @@ def _gain_entry_run(ex, gen, f_hz, hooks, f_hint=None):
         write_json(out / 'failure.json', {'error': str(exc)[:400]})
         return None
     entry = res['codes'][0]
-    lg = MC.gain_record(entry, gen)
+    lg = FR.gain_record(entry, gen)
     if entry['status'] != 'measured' or lg.get('gm_Z21_ext') is None:
         write_json(out / 'failure.json', {'status': entry['status'], 'failure_class': entry.get('failure_class'),
                                           'run_dir': entry.get('run_dir'), 'warning': lg.get('warning')})
@@ -3962,42 +3608,6 @@ def _gain_entry_run(ex, gen, f_hz, hooks, f_hint=None):
         ex.log('evidence pack: long table of the loop gain failed: %s' % str(exc)[:120])
     write_json(out / 'loopgain.json', lg)
     return lg
-
-
-def _gain_entry(ex, r, label, resonance=False, f_hint=None):
-    """_gain through the measure-layer entry (flow option measure_entry `gain`): the gain record of the design from
-    measure.scan at its HB frequency; resonance=True (a design point that does not oscillate, docs/RULES.md Startup
-    gain): at the tank resonance of the scan around `f_hint`. ex.lg_used counts the scans that ran."""
-    gen = Path(r['_generated'])
-    out = gen / (GAIN_RESONANCE_DIR if resonance else GAIN_ENTRY_DIR)
-    f_hz = None if resonance else float(r['metrics']['frequency_hz'])
-    lg = None
-    side = ex.take_side('lg', out) if (hasattr(ex, 'take_side') and not resonance) else None
-    if side is not None:
-        # started in parallel (prefetch_gain): it counts here, in the sequential order
-        ex.lg_used += 1
-        if side[0] == 'exc':
-            raise side[1]
-        lg = side[1]
-    else:
-        try:
-            lg = read_json(out / 'loopgain.json')
-        except (OSError, ValueError):
-            lg = None
-        if lg is None or lg.get('gm_Z21_ext') is None:
-            ex.lg_used += 1
-            lg = _gain_entry_run(ex, gen, f_hz, _entry_hooks(ex), f_hint=f_hint)
-    if lg is None:
-        ex.log('%s gain: the tank scan gave no loop gain (see %s)' % (label, out / 'failure.json'))
-        return {'error': 'loop gain through the measure entry failed', 'log': str(out / 'failure.json'),
-                'method': GAIN_METHODS['tsl_resonance' if resonance else 'tsl_f']}
-    if resonance:
-        # the record is of the resonance the scan found, not of the estimate that centred its window
-        r = dict(r, metrics=dict(r.get('metrics') or {}, frequency_hz=lg.get('f_hz') or f_hint))
-    g = _gain_record(ex, r, gen, lg, out, label, 'tsl_resonance' if resonance else 'tsl_f')
-    if resonance:
-        g.update(f_hz=lg.get('f_hz'), f_estimate_hz=f_hint, evaluated_at=lg.get('evaluated_at'))
-    return g
 
 
 def design_summary(generated_dir):
@@ -4255,7 +3865,7 @@ def _tr_scan_offset(ex, project, cell, ev):
         top = 2 ** project['registers']['main']['bits'] - 1
         f0, tr_min = cell['f0_hz'], cell.get('tr_min', 0.30)
         lo = _scan(ex, _set_code(project, main=0), 0, f0 * (1 - tr_min / 2), 'trofs-lo')
-        hi = _scan(ex, _set_code(project, main=top), top, f0 * (1 + tr_min / 2), 'trofs-hi', gm_given=(lo or {}).get('terminal_gm'))
+        hi = _scan(ex, _set_code(project, main=top), top, f0 * (1 + tr_min / 2), 'trofs-hi')
         if not lo or not hi or not lo.get('f_hz') or not hi.get('f_hz') or ev.get('tr_pct') is None:
             return 0.0
         tr_scan = (hi['f_hz'] - lo['f_hz']) / ((hi['f_hz'] + lo['f_hz']) / 2)
@@ -4800,14 +4410,14 @@ def _tail_points(ex, proj, e, cds, cell, codes, tails, power_code, label, mirror
             pt['tail_r'] = dict({k: v for k, v in pt['tail_r'].items() if k not in ('table', 'code')}, code=int(t))
             pc, _ = P._code_project(_self(), pt, c, (cds or {}).get(c), aux_map)
             ph = P.condition(pc, h1c['corner'], h1c['temp_c'], h1c['vdd_pct'], mirror=mirror)
-            # measure_entry `pvt`: the H1 point as a condition point of the design at this code and tail code
-            reqs.append(('H1', c, t, ph, '%s-c%d-t%d-H1' % (label, c, t), False, P.entry_condition(ex, _self(), pc, h1c['corner'], 'H1')))
+            # the H1 point as a condition point of the design at this code and tail code
+            reqs.append(('H1', c, t, ph, '%s-c%d-t%d-H1' % (label, c, t), False, P.entry_condition(pc, h1c['corner'], 'H1')))
             if c == power_code or (pn and c in codes):
                 reqs.append(('TT', c, t, pc, '%s-c%d-t%d-TT' % (label, c, t), bool(pn), None))
-    _prefetch(ex, [(p, lab, noise) + ((at,) if at else ()) for _, _, _, p, lab, noise, at in reqs], reserve=0)
+    _prefetch(ex, [(p, lab, noise, at) for _, _, _, p, lab, noise, at in reqs], reserve=0)
     res = []
     for cond, c, t, p, lab, noise, at in reqs:
-        res.append((cond, c, t, ex.measure(p, lab, noise=noise, **({'condition': at} if at else {})), lab))
+        res.append((cond, c, t, ex.measure(p, lab, noise=noise, condition=at), lab))
     # loop gains of the H1 points: the oscillating ones first (their H1 / TT frequency shift centres the Z21 sweep of a
     # point that does not oscillate)
     ref = {}
@@ -5351,8 +4961,7 @@ def cli_register(sub):
     c.add_argument('--flow-opt', action='append', default=[], metavar='NAME=VALUE',
                    help='flow option of the cell design, all on by default (vco_studio/autodesign/flowopts.py): pvt_prior, checks_first, '
                         'recover_prune, redesign_warm, hb_dedupe, cmr_device_caps, variant_power_keep, variant_2f_quick; '
-                        'e.g. --flow-opt checks_first=false. Also measure_entry=NAME[,NAME...] (default all): the '
-                        'measurements that go through the measure-layer entries (bank, bias, scan, cm, gain)')
+                        'e.g. --flow-opt checks_first=false')
     c.add_argument('--skip', metavar='STEP[,STEP...]',
                    help='cell steps to skip (flow table: skippable steps only, `launch step list`), e.g. --skip twof,multistart; '
                         'each is recorded (status skipped) and the flow continues as if it had produced nothing')

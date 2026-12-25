@@ -1,5 +1,5 @@
 """A cancel ends the step that measures: it is never read as a failed measurement (kernel.runner.SolverInterrupted, exit
-code 3). A cancelled call of the measure layer returns its points as `cancelled`; measure.*.ended() turns that into the cancel."""
+code 3). A cancelled call of the measure layer returns its points as `cancelled`; measure.flow_records.ended turns that into the cancel."""
 import ast
 import copy
 import sys
@@ -33,10 +33,9 @@ class CancelledCalls(unittest.TestCase):
         self.project = default_project('hegazi', 'tail')
         self.log = []
         self.ex = A.Executor(self.root / 'w', 16, lock_command=[], log=self.log.append)
-        self.ex.cell = {'measure_entry': 'all'}
+        self.ex.cell = {}
         for p in (mock.patch.object(MT, 'run_tests', cancelled), mock.patch.object(MS, 'scan', cancelled),
-                  mock.patch.object(A, '_entry_tools', lambda *a: None),
-                  mock.patch.object(A, 'scan_engine', lambda ex=None: 'tank-scan-lab')):
+                  mock.patch.object(A, '_entry_tools', lambda *a: None)):
             p.start()
             self.addCleanup(p.stop)
 
@@ -55,8 +54,7 @@ class CancelledCalls(unittest.TestCase):
         self.assertFalse(list(self.ex.workdir.glob('d*/sim/result.json')))
 
     def test_a_trial_of_the_bank_pretune(self):
-        cell = {'pdk': 'demo_a', 'family': 'hegazi', 'variant': 'tail', 'f0_hz': 10e9, 'p_cap_mw': 5.0, 'tr_min': 0.3, 'main_bits': 4,
-                'measure_entry': 'all'}
+        cell = {'pdk': 'demo_a', 'family': 'hegazi', 'variant': 'tail', 'f0_hz': 10e9, 'p_cap_mw': 5.0, 'tr_min': 0.3, 'main_bits': 4}
         search = lambda measure, s0, r0, *a, **k: (measure(s0, r0), [])                 # one trial at the starting values
         with mock.patch('vco_studio.measure.bankpre.search', search), self.assertRaises(SolverInterrupted):
             A._bank_pretune(self.ex, copy.deepcopy(self.project), cell, 'base')
@@ -100,7 +98,7 @@ class CancelledCalls(unittest.TestCase):
 class Handlers(unittest.TestCase):
     """Every broad handler around a measurement lets the cancel pass."""
     MEASURING = {'measure', 'evaluate', 'condition', 'mirror_for', 'prefetch', 'prefetch_gain', 'bank_ac', 'code_table', 'run_tests', 'run_states',
-                 'scan', 'z2', 'z2_return', 'z2_record', 'rerun', 'design', '_cm_run', '_trial_table', '_gain', '_gain_min', '_scan_entry',
+                 'scan', 'z2', 'z2_record', 'rerun', 'design', '_cm_run', '_trial_table', '_gain', '_gain_min', '_run_scan',
                  '_dispatch', 'run_bounded', 'run', None}                    # None: the call of a computed function (a side step)
     # the evidence and status records; the entry itself, which returns the cancelled point; the Maestro back end, whose cancel
     # is a KeyboardInterrupt

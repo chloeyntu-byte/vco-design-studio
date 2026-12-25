@@ -49,13 +49,11 @@ DEFAULTS = {
     'pvt_vdd_max': 1.1,             # highest supply a short H1 gain may raise to (V)
 }
 HB_ALLOWANCE = 5                     # HB runs the measurement may use beyond the candidate budget (3 + lin-IC retries)
-# Where the loop gain of a design point that does not oscillate is taken when the loop gain is read through the
-# measure-layer entry (the cell's measure_entry names `gain`; docs/RULES.md, Startup gain):
+# Where the loop gain of a design point that does not oscillate is taken (docs/RULES.md, Startup gain):
 #   'resonance'  the rule: the tank resonance the tank scan finds in its window around the frequency estimate
-#   'z21_peak'   the earlier reading: the Re Z21 peak of the loopgain sweep around the estimate (`launch loopgain
-#                --at-z21-peak`); a cell goes back to it with `h1_no_osc_gain: z21_peak`
-# A cell whose measure_entry does not name `gain` reads every loop gain with the loopgain and such a point at its
-# Re Z21 peak, whatever this says (the numbers of both readings: docs/METHODS.md, measurements through the measure layer).
+#   'z21_peak'   the Re Z21 peak of the two-step loop-gain sweep around the estimate (`launch loopgain --at-z21-peak`,
+#                measure/loopgain.py); a cell asks for it with `h1_no_osc_gain: z21_peak`
+# (the numbers of both readings: docs/METHODS.md, measurements through the measure layer)
 NO_OSC_GAIN = 'resonance'
 # Priors per PDK x structure (flow option pvt_prior, vco_studio/autodesign/flowopts.py): the relative shrink of the tuning range
 # from the TT design to the guaranteed PVT band, k = 1 - PVT TR / TT TR, and the H1 / TT lowest-code loop-gain ratio.
@@ -235,8 +233,9 @@ def _invert(curve, i_ref, near):
 class Mirror:
     """Current-mirror view of a vdc bias: diode-connected replica of the bias device (same model line), reference
     current from the TT / design-temperature curve at the designed VDC, the VDC of another condition is the replica's
-    gate voltage at that current. One Spectre DC sweep per (corner, temperature[, supply for a PMOS replica]), cached in
-    <workdir>/pvt/mirror/<hash>/curve.json; every sweep is a dc_ac solver process of the executor's ledger."""
+    gate voltage at that current. The replica curve is the BIAS_DC test of the design's testbench (measure.tb.run_tests),
+    one point per (corner, temperature[, supply for a PMOS replica]), cached in <workdir>/pvt/mirror/<hash>/curve.json;
+    every sweep is a dc_ac solver process of the executor's ledger."""
 
     def __init__(self, ex, project, generated_dir, workdir=None, timeout_s=600, runner=None):
         self.ex = ex
@@ -253,51 +252,22 @@ class Mirror:
         if self.device is None:
             raise ValueError('no MOS biased from VDC in %s' % graph.get('name'))
         circuit = (gen / 'circuit.scs').read_text(errors='replace')
-        self.nodes_line, self.model, self.params = _device_line(circuit, graph['name'], self.device['name'])
+        nodes, self.model, params = _device_line(circuit, graph['name'], self.device['name'])
+        self.replica = [nodes, self.model, params]
         # tail-resistor array under the bias device's source (Guo: core sources on SN, the array SN -> VSS): the replica
         # carries the same array at the point's tail code, with as many replica devices in parallel as sources share it,
         # so the replica current and the array drop are the core's
         self.array = _replica_array(graph, self.device, circuit, res)
         self.base = Path(workdir or getattr(ex, 'workdir', gen)) / 'pvt' / 'mirror'
         self.timeout_s = timeout_s
-        self.runner = runner            # tests: replace the solver (callable(netlist_text, dest) -> [(v, |i|)])
+        self.runner = runner            # tests: replace the measurement (callable(condition, dest) -> [(v, |i|)])
         self.curves = {}
         self.log = []
         vals = [float(evaluate_expression(res['parameters'].get('vdc', 0.5)))]
         tab = project.get('bias_table') or {}
         if tab.get('param') == 'vdc':
             vals += [float(v) for v in tab['points'].values()]
-        self.stop = round(max(1.4, 1.3 * max(vals + [self.vdd0])), 3)
-
-    # ---- replica netlist and run
-    def _netlist(self, corner, temp_c, vdd, tail=None):
-        inc = self.binding['model_includes'] if corner == 'tt' else derive_corner(self.binding, corner, _INVENTORY)['model_includes']
-        lines = ['simulator lang=spectre', 'global 0']
-        for i in inc:
-            lines.append('include "%s"%s' % (i['path'], (' section=' + i['section']) if i.get('section') else ''))
-        pmos = self.device['role'] == 'pmos'
-        d, g = self.device['nodes'].get('d'), self.device['nodes'].get('g')
-        arr = self.array if (self.array and tail is not None) else None
-        terms = ['VR' if n in (d, g) else ('RS' if arr and n == arr['net'] else ('VDDR' if pmos else '0')) for n in self.nodes_line]
-        lines += ['VDDR (VDDR 0) vsource dc=%.6g' % vdd, 'VR (VR 0) vsource dc=0.5']
-        if arr:
-            from ..kernel import tailres
-            # the array (and its switch drivers) as generated; bits at the bank logic level, which scales with VDD
-            vb = arr['vdd_bank'] * float(vdd) / self.vdd0
-            lines += arr['subckts'] + ['VDDL (VDDL 0) vsource dc=%.6g' % vb]
-            bits = tailres.bit_values(arr['style'], int(tail))
-            pins = []
-            for k in range(len(bits) - 1, -1, -1):
-                lines.append('VTB%d (TB%d 0) vsource dc=%.6g' % (k, k, vb * bits[k]))
-                pins.append('TB%d' % k)
-            for j in range(arr['devices']):
-                lines.append('MREP%s (%s) %s %s' % ('' if j == 0 else j, ' '.join(terms), self.model, self.params))
-            lines.append('XTR (RS 0 %s VDDL 0) %s' % (' '.join(pins), arr['cell']))
-        else:
-            lines.append('MREP (%s) %s %s' % (' '.join(terms), self.model, self.params))
-        lines += ['opts options temp=%g tnom=27' % temp_c,
-                  'sw dc dev=VR param=dc start=0 stop=%.4g step=%g' % (vdd if pmos else self.stop, MIRROR_STEP_V), 'save VR:p']
-        return '\n'.join(lines) + '\n'
+        self.stop = round(max(1.4, 1.3 * max(vals + [self.vdd0])), 3)       # the sweep range of the test (studio/tb_launch.py bias_replica)
 
     def curve(self, corner, temp_c, vdd, tail=None):
         pmos = self.device['role'] == 'pmos'
@@ -306,8 +276,9 @@ class Mirror:
         key = (corner, float(temp_c), round(float(vdd), 6) if (pmos or arr) else None, int(tail) if arr else None)
         if key in self.curves:
             return self.curves[key]
-        text = self._netlist(corner, temp_c, vdd, tail if arr else None)
-        h = hashlib.sha256(text.encode()).hexdigest()[:16]
+        cond = {'corner': corner, 'temp_c': float(temp_c), 'vdd': key[2], 'tail': key[3], 'stop': self.stop}
+        # the curve belongs to the replica: the same bias device (and array) of another design state has the same one
+        h = hashlib.sha256(json.dumps([self.replica, self.array, cond], sort_keys=True).encode()).hexdigest()[:16]
         dest = self.base / h
         cache = dest / 'curve.json'
         if cache.is_file():
@@ -317,29 +288,15 @@ class Mirror:
                 import shutil
                 shutil.rmtree(dest, ignore_errors=True)
             dest.mkdir(parents=True)
-            (dest / 'rep.scs').write_text(text)
-            if self.runner:
-                pts = self.runner(text, dest)
-            elif self._entry():
-                pts = self._measure(dest, corner, temp_c, vdd, tail if arr else None)
-            else:
-                pts = self._spectre(dest)
+            pts = self.runner(cond, dest) if self.runner else self._measure(dest, corner, temp_c, vdd, tail if arr else None)
             write_json(cache, {'corner': corner, 'temp_c': temp_c, 'vdd': vdd, 'device': self.device, 'curve': pts})
         self.curves[key] = pts
         return pts
 
-    def _entry(self):
-        """Flow option measure_entry (flowopts.py): is the replica curve the BIAS_DC test of the testbench?"""
-        from . import flowopts
-        cell = getattr(self.ex, 'cell', None)
-        return flowopts.measure_on(cell if isinstance(cell, dict) else {}, 'bias')
-
     def _measure(self, dest, corner, temp_c, vdd, tail=None):
-        """The replica curve through the measure-layer entry: the BIAS_DC test of the generated design at the condition
-        (model sections of the corner, temperature, supply; with the array its code and the bank logic level scaled with
-        the supply, as the replica netlist above states them). One dc_ac process of the ledger, like the sweep it
-        replaces. A design whose testbench has no BIAS_DC test falls back to that sweep."""
-        from ..measure import compat as MC, points as MP, tb as MT
+        """The replica curve: the BIAS_DC test of the generated design at the condition (model sections of the corner,
+        temperature, supply; with the array its code and the bank logic level scaled with the supply)."""
+        from ..measure import flow_records as FR, points as MP, tb as MT
         facts = MP.design_facts(self.gen)
         state, supplies = {}, {}
         if tail is not None and self.tail_register:
@@ -354,39 +311,15 @@ class Mirror:
         point = {'state': state, 'condition': {'process': corner, 'temp_c': float(temp_c), 'supplies': supplies}}
         from . import autosize as A
         lock = getattr(self.ex, 'lock_command', None)
+        out = MT.run_tests(self.gen, 'BIAS_DC', [point], out_dir=dest / 'measure', pvt=pvt, lock=lock or False,
+                           timeout_s=self.timeout_s, **A._entry_hooks(self.ex))
+        FR.ended(out)
+        A._table_keep(self.ex, out)
         try:
-            out = MT.run_tests(self.gen, 'BIAS_DC', [point], out_dir=dest / 'measure', pvt=pvt, lock=lock or False,
-                               timeout_s=self.timeout_s, **A._entry_hooks(self.ex))
-            MC.ended(out)
-            A._table_keep(self.ex, out)
-        except MT.MeasureError as exc:
-            if 'is not part of the testbench' not in str(exc):
-                raise
-            log = getattr(self.ex, 'log', None)
-            if log:
-                log('bias replica: no BIAS_DC test for this design (%s); replica sweep' % str(exc)[:120])
-            return self._spectre(dest)
-        try:
-            pts = MC.bias_curve(out)
-        except MC.CompatError as exc:
+            pts = FR.bias_curve(out)
+        except FR.RecordError as exc:
             raise RuntimeError('replica DC sweep failed in %s (%s)' % (dest, exc))
         return clip_replica(pts, self.device['role'], vdd)
-
-    def _spectre(self, dest):
-        from ..kernel import site
-        from ..kernel.runner import run_bounded, wrap_env
-        from ..kernel.simulator import psf_values
-        argv = [site.spectre(), '-64', 'rep.scs', '-format', 'psfascii', '-raw', 'psf', '+log', 'spectre.log']
-        cmd = wrap_env(argv, site.cadence_env(), 'pvt-mirror')
-        lock = getattr(self.ex, 'lock_command', None)
-        timeout = self.timeout_s + (3600 if lock else 0)
-        if lock:
-            cmd = list(lock) + list(cmd)
-        out = run_bounded(cmd, dest, timeout, dest / 'stdout.log', solver_kind='dc_ac')
-        if out['exit_code'] or out['stop_reason']:
-            raise RuntimeError('replica DC sweep failed in %s (%s)' % (dest, out['stop_reason'] or out['exit_code']))
-        pts = psf_values(dest / 'psf' / 'sw.dc', 'dc')
-        return [(float(x['dc']), abs(float(x['VR:p']))) for x in pts if 'VR:p' in x]
 
     def map(self, vdc_tt, corner, temp_c, vdd, tail=None):
         """VDC at the condition for the reference current the designed TT VDC sets (with a tail array: the replica with
@@ -414,9 +347,9 @@ def no_osc_gain(cell):
 
 
 def clip_replica(points, role, vdd):
-    """The replica curve of the BIAS_DC test in the range of the replica sweep it replaces. The gate sweep of the test
-    ends at a fixed voltage of the testbench; for a PMOS bias device that is the design supply, while the sweep of
-    Mirror ends at the supply of the condition (the source of the replica sits on it). With a lowered supply the test
+    """The replica curve of the BIAS_DC test up to the supply of the condition. The gate sweep of the test ends at a
+    fixed voltage of the testbench; for a PMOS bias device that is the design supply, while the source of the replica
+    sits on the supply of the condition. With a lowered supply the test
     curve therefore continues past VDD, where the gate is above the source rail, |I| rises again and the reference
     current can have a second crossing: those points are dropped. An NMOS curve is returned as it is."""
     if role != 'pmos':
@@ -742,14 +675,11 @@ def _code_project(A, project, code, r, aux_map=None):
     return p, rec
 
 
-def entry_condition(ex, A, base, corner, name):
-    """The `condition` of Executor.measure for a PVT point when the cell option measure_entry names `pvt` (else None):
-    the point is not simulated as a design of its own (the condition project generated and run by `launch simulate`)
-    but as a condition point of the design it belongs to, `base` (the TT project at the point's codes), through
-    measure.tb.run_tests: the model sections of `corner` as `pvt`, temperature, supplies and the mirrored bias as the
-    point. The condition project is still generated: it is the record of the point (its loop gain is scanned on it)."""
-    if not (hasattr(ex, '_by_entry') and A._entry_on(ex, 'pvt')):
-        return None
+def entry_condition(base, corner, name):
+    """The `condition` of Executor.measure for a PVT point: a condition point of the design it belongs to, `base` (the TT
+    project at the point's codes): the model sections of `corner` as `pvt`, temperature, supplies and the mirrored bias
+    as the point. The condition project is still generated: it is the record of the point (its loop gain is scanned on
+    it)."""
     return {'base': base, 'corner': corner, 'name': name}
 
 
@@ -858,19 +788,18 @@ def measure(ex, project, cell, e, cds, label, tr_target=None, mirror_runner=None
             out['mirror'] = dict(out.get('mirror') or {}, error=str(exc)[:200], bias='fixed VDC (mirror failed)')
             mirror = None
             p = condition(pc, pt['corner'], pt['temp_c'], pt['vdd_pct'])
-        reqs.append((name, pt, code, p, regs_rec, entry_condition(ex, A, pc, pt['corner'], name)))
+        reqs.append((name, pt, code, p, regs_rec, entry_condition(pc, pt['corner'], name)))
     if mirror is not None:
         out['mirror']['map'] = mirror.log
     old = ex.budget
     ex.budget = max(old, ex.used + HB_ALLOWANCE)
     try:
         if hasattr(ex, 'prefetch'):
-            ex.prefetch([(p, '%s-pvt%s' % (label, name), False) + ((cond,) if cond else ()) for name, _, _, p, _, cond in reqs],
+            ex.prefetch([(p, '%s-pvt%s' % (label, name), False, cond) for name, _, _, p, _, cond in reqs],
                         reserve=0)
         res = {}
         for name, pt, code, p, _, cond in reqs:
-            # measure_entry `pvt`: a condition point of the TT design through the measure-layer entry (entry_condition)
-            res[name] = ex.measure(p, '%s-pvt%s' % (label, name), noise=False, **({'condition': cond} if cond else {}))
+            res[name] = ex.measure(p, '%s-pvt%s' % (label, name), noise=False, condition=cond)     # entry_condition
         for name, pt, code, p, regs_rec, _cond in reqs:
             r = res[name]
             m = r.get('metrics') or {}
@@ -936,9 +865,9 @@ def measure(ex, project, cell, e, cds, label, tr_target=None, mirror_runner=None
 
 def _h1_gain(ex, A, r1, h1, points, label):
     """Loop gain of one H1-condition point (H1, or with a tail table H2 / H1c<code>) at its HB frequency. A point that
-    does not oscillate is read around the TT frequency of its code x the H2 / TT highest-code shift: through the
-    measure-layer entry (measure_entry `gain`) at the tank resonance of the tank scan (no_osc_gain: the rule), else,
-    or with the cell's h1_no_osc_gain z21_peak, at the Re Z21 peak of the loopgain sweep. Updates the point row (gain,
+    does not oscillate is read around the TT frequency of its code x the H2 / TT highest-code shift: at the tank
+    resonance of the tank scan (no_osc_gain: the rule), or with the cell's h1_no_osc_gain z21_peak at the Re Z21 peak of
+    the two-step loop-gain sweep. Updates the point row (gain,
     gain_record, gain_error, gain_f_hz, gain_f_source, gain_method)."""
     g = None
     if A._ok(r1):
@@ -951,21 +880,17 @@ def _h1_gain(ex, A, r1, h1, points, label):
             f0 = f0 * h2['f_hz'] / h2['f_tt_hz']
         elif f0 and (points.get('H1') or {}).get('f_hz') and (points.get('H1') or {}).get('f_tt_hz'):
             f0 = f0 * points['H1']['f_hz'] / points['H1']['f_tt_hz']
-        if f0 and A._entry_on(ex, 'gain') and no_osc_gain(getattr(ex, 'cell', None)) == 'resonance' \
-                and A._gain_by_entry(ex, read_json(Path(r1['_generated']) / 'project.json')):
-            # through the measure-layer entry (flow option measure_entry `gain`) at the tank resonance (the rule,
-            # NO_OSC_GAIN): the estimate only centres the window of the tank scan; the loop gain is taken at the
-            # resonance the scan finds (the numbers against the Re Z21 peak of the loopgain sweep: docs/METHODS.md
-            # section 10)
+        if f0 and no_osc_gain(getattr(ex, 'cell', None)) == 'resonance':
+            # the rule (NO_OSC_GAIN): the estimate only centres the window of the tank scan; the loop gain is taken at the
+            # resonance the scan finds
             shim = dict(r1, status='measured', metrics={'frequency_hz': f0})
-            g = A._gain_entry(ex, shim, label, resonance=True, f_hint=f0)
+            g = A._gain(ex, shim, label, resonance=True, f_hint=f0)
             h1['gain_f_estimate_hz'] = f0
             h1['gain_f_source'] = ('tank resonance of the scan (H1 condition does not oscillate): window around the TT '
                                    'frequency of the code x the H2/TT highest-code shift')
         elif f0:
-            # the loopgain (no `gain` in measure_entry, or the cell asks for it: h1_no_osc_gain z21_peak): the estimate
-            # only centres the sweep, the loop gain is taken at the Re Z21 peak around it (an estimate a few percent
-            # off resonance reads a markedly lower gain)
+            # the cell asks for it (h1_no_osc_gain z21_peak): the estimate only centres the sweep, the loop gain is taken
+            # at the Re Z21 peak around it (an estimate a few percent off resonance reads a markedly lower gain)
             shim = dict(r1, status='measured', metrics={'frequency_hz': f0})
             g = gain_at_z21_peak(ex, shim, label)
             h1['gain_f_estimate_hz'] = f0

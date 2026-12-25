@@ -1,5 +1,5 @@
-"""Flow option measure_entry (vco_studio/autodesign/flowopts.py): which measurements of the cell design go through the
-entries of the measure layer; and the ledger callback the flow hands to those entries."""
+"""What the design flow hands to the measure layer: the ledger callbacks of a call (every solver process is charged to
+the cell) and the tool versions it asks for; and the removed cell option measure_entry."""
 import fixture_env  # noqa: F401
 import sys
 import tempfile
@@ -13,73 +13,28 @@ from vco_studio.autodesign import autosize as A, flowopts as O, steps  # noqa: E
 from vco_studio.kernel import solver_budget as SB  # noqa: E402
 
 
-class Option(unittest.TestCase):
-    def test_default_is_every_name_and_none_the_earlier_measurement_code(self):
-        options = dict.fromkeys(O.NAMES, True)
-        for cell in (None, {}, {'measure_entry': None}, {'measure_entry': 'all'}):
-            self.assertEqual(O.measure_entry(cell), O.MEASURE_NAMES)
-            self.assertEqual(O.record(cell), dict(options, measure_entry=list(O.MEASURE_NAMES)))
-        for cell in ({'measure_entry': ''}, {'measure_entry': []}, {'measure_entry': 'none'}, {'measure_entry': False}):
-            self.assertEqual(O.measure_entry(cell), ())
-            self.assertFalse(any(O.measure_on(cell, name) for name in O.MEASURE_NAMES))
-            self.assertEqual(O.record(cell), dict(options, measure_entry=[]))
-        self.assertNotIn(O.MEASURE_ENTRY, O.DEFAULTS)
-        self.assertNotIn(O.MEASURE_ENTRY, O.NAMES)
+class RemovedOption(unittest.TestCase):
+    """`measure_entry` chose between the measure layer and the earlier measurement code until 2026-12-25."""
 
-    def test_names(self):
-        self.assertEqual(O.MEASURE_NAMES, ('bank', 'bias', 'scan', 'cm', 'gain', 'osc', 'pvt', 'chain'))
-        self.assertEqual(O.MEASURE_WIRED, O.MEASURE_NAMES)                  # every name follows the option (chain: T5b-2c)
-        for value in ('scan,bank', 'bank scan', 'bank+scan', ['scan', 'bank'], {'bank', 'scan'}, ('bank', 'scan'), ' Bank , SCAN '):
-            self.assertEqual(O.measure_names(value), ('bank', 'scan'), value)
-        self.assertEqual(O.measure_names('all'), O.MEASURE_NAMES)
-        self.assertEqual(O.measure_names(True), O.MEASURE_NAMES)
-        for bad in ('bank,nope', 'tank', 3, 'none,bank'):
-            with self.assertRaises(ValueError, msg=repr(bad)):
-                O.measure_names(bad)
-
-    def test_on_only_for_what_follows_the_option_today(self):
-        cell = {'measure_entry': 'bank,scan,osc,chain'}
-        self.assertTrue(O.measure_on(cell, 'bank') and O.measure_on(cell, 'scan') and O.measure_on(cell, 'osc'))
-        self.assertFalse(O.measure_on(cell, 'bias'))
-        self.assertFalse(O.measure_on(cell, 'pvt'))
-        self.assertTrue(O.measure_on(cell, 'chain'))                  # the delivery chain (T5b-2c)
-        with self.assertRaises(KeyError):
-            O.measure_on(cell, 'nope')
-        rec = O.record(cell)
-        self.assertEqual(rec['measure_entry'], ['bank', 'scan', 'osc', 'chain'])
-        self.assertNotIn('measure_entry_reserved', rec)           # no name is reserved any more
-        self.assertEqual({k: v for k, v in rec.items() if k in O.NAMES}, dict.fromkeys(O.NAMES, True))
-        self.assertNotIn('measure_entry_reserved', O.record({'measure_entry': 'bias'}))
-
-    def test_command_line_forms(self):
-        self.assertEqual(O.parse(['measure_entry=bank,bias,scan', 'checks_first=false']),
-                         {'measure_entry': ['bank', 'bias', 'scan'], 'checks_first': False})
-        self.assertEqual(O.parse(['measure_entry=none']), {'measure_entry': []})
-        self.assertEqual(O.parse(['measure_entry']), {'measure_entry': list(O.MEASURE_NAMES)})
-        with self.assertRaisesRegex(ValueError, 'unknown measure_entry name'):
-            O.parse(['measure_entry=bank,tank'])
+    def test_setting_it_is_refused_with_the_reason(self):
+        self.assertNotIn('measure_entry', O.NAMES)
+        with self.assertRaisesRegex(ValueError, 'measure_entry: the option was removed'):
+            O.parse(['measure_entry=none'])
+        with self.assertRaisesRegex(steps.StepRefused, 'cell.measure_entry: the option was removed'):
+            steps.cell_settings(['cell.measure_entry=bank,scan'])
         with self.assertRaisesRegex(ValueError, 'unknown flow option'):
             O.parse(['measure_entries=bank'])
-        # launch run --set cell.measure_entry=...
-        self.assertEqual(steps.cell_settings(['cell.measure_entry=bank,bias,scan']), {'measure_entry': ['bank', 'bias', 'scan']})
-        self.assertEqual(steps.cell_settings(['cell.measure_entry=["scan"]', 'cell.pvt_prior=false']),
-                         {'measure_entry': ['scan'], 'pvt_prior': False})
-        with self.assertRaisesRegex(steps.StepRefused, 'unknown measure_entry name'):
-            steps.cell_settings(['cell.measure_entry=bank,tank'])
-        for step in ('bank', 'presize', 'realize', 'codes', 'pvt', 'gain', 'twof', 'recover', 'explore', 'verify'):
-            self.assertIn('cell.measure_entry', steps.CONTRACTS[step]['options'])
+        self.assertEqual(steps.cell_settings(['cell.pvt_prior=false']), {'pvt_prior': False})
 
-    def test_the_executor_cell_decides(self):
-        import types
-        ex = types.SimpleNamespace(cell={'measure_entry': ['scan']})
-        self.assertTrue(A._entry_on(ex, 'scan'))
-        self.assertFalse(A._entry_on(ex, 'bank'))
-        self.assertTrue(A._entry_on(ex, 'bank', {'measure_entry': 'bank'}))          # an explicit cell wins
-        # an executor without cell options, or whose cell is not a set of options (a stand-in object): the default
-        from unittest import mock
-        self.assertTrue(A._entry_on(types.SimpleNamespace(), 'scan'))
-        self.assertTrue(A._entry_on(mock.Mock(), 'cm'))
-        self.assertTrue(A._entry_on(types.SimpleNamespace(cell=None), 'gain'))
+    def test_a_step_refuses_it_too(self):
+        from vco_studio.autodesign.cellflow import CellFlow
+        flow = CellFlow.__new__(CellFlow)
+        with self.assertRaisesRegex(steps.StepRefused, 'cell.measure_entry: the option was removed'):
+            flow.check_params('realize', {'cell.measure_entry': 'none'})
+        flow.check_params('realize', {'cell.pvt_prior': False})
+
+    def test_a_cell_that_still_states_it_is_read_without_it(self):
+        self.assertEqual(O.record({'measure_entry': ['bank'], 'hb_dedupe': False}), dict(dict.fromkeys(O.NAMES, True), hb_dedupe=False))
 
 
 class ExecutorLedger(unittest.TestCase):
@@ -117,14 +72,13 @@ class Tools(unittest.TestCase):
         versions = {'tbgen': {'tool': 'vco-tb-generator', 'version': '1.5.3', 'root': '/t'},
                     'caplab': {'tool': 'tank-scan-lab', 'version': '1.2', 'root': '/c'}}
         with mock.patch.object(tools, 'identity', lambda tool: dict(versions[tool])):
-            with self.assertRaisesRegex(tools.ToolTooOld, r'VCO TB Generator 1\.5\.3 .* cell option measure_entry \(bank\).* 1\.5\.4'):
-                A._entry_tools('bank')
-            with self.assertRaisesRegex(tools.ToolTooOld, r'Tank Scan Lab 1\.2 .* measure_entry \(scan\).* 1\.3'):
-                A._entry_tools('scan')
-            versions['tbgen']['version'], versions['caplab']['version'] = '1.5.4', '1.3'
-            A._entry_tools('bank')
-            A._entry_tools('bias')
-            A._entry_tools('scan')
+            with self.assertRaisesRegex(tools.ToolTooOld, r'VCO TB Generator 1\.5\.3 .* measurements of the design flow.* 1\.5\.6'):
+                A._entry_tools('tbgen')
+            with self.assertRaisesRegex(tools.ToolTooOld, r'Tank Scan Lab 1\.2 .* measurements of the design flow.* 1\.3'):
+                A._entry_tools('caplab')
+            versions['tbgen']['version'], versions['caplab']['version'] = '1.5.6', '1.3'
+            A._entry_tools('tbgen')
+            A._entry_tools('caplab')
 
 
 class Ledger(unittest.TestCase):
@@ -147,6 +101,75 @@ class Ledger(unittest.TestCase):
         free = A._entry_admit()
         free('dc_ac', root / 'a')
         self.assertEqual(budget.snapshot()['total'], 3)
+
+
+class LogicRail(unittest.TestCase):
+    """The passive curves need the bank logic on a net of its own: a design without one is tested with it."""
+
+    def test_a_design_with_its_banks_on_vdd(self):
+        import json
+        from unittest import mock
+        from vco_studio import catalog
+        from vco_studio.kernel.generator import generate
+        from vco_studio.measure import cmtest, tb as MT
+        root = Path(tempfile.mkdtemp(prefix='measure-rail-'))
+        shared = catalog.default_project('hegazi', 'tail')
+        own = json.loads(json.dumps(shared))
+        own['parameters']['bank_supply_separate'] = 1
+        generate(shared, root / 'shared')
+        generate(own, root / 'own')
+        seen = []
+
+        def run_tests(design, test, points, **kw):
+            seen.append(Path(design))
+            return {'rows': [], 'points': [], 'cancelled': False}
+        with mock.patch.object(MT, 'run_tests', run_tests):
+            for name in ('shared', 'own'):
+                source = cmtest.CmSource(root / name, root / name / 'cm', 9e9)
+                source._run('CM2F_AC', {})
+                source._run('OSC_HB', {})
+        self.assertEqual(seen, [(root / 'shared' / 'cm' / 'rail').resolve()] * 2 + [(root / 'own').resolve()] * 2)
+        # the same netlist as the design that states it, apart from the project text
+        self.assertEqual((seen[0] / 'circuit.scs').read_text(), (root / 'own' / 'circuit.scs').read_text())
+        self.assertIn('VDDB', (seen[0] / 'tb.scs').read_text())
+        with open(root / 'shared' / 'circuit.scs', 'a') as f:
+            f.write('// edited by hand\n')
+        with self.assertRaisesRegex(ValueError, 'its netlist was edited'):
+            cmtest.with_logic_rail(root / 'shared', root / 'x')
+
+
+class Commands(unittest.TestCase):
+    """`launch cm-test` and `launch cmr-design` run under the simulation lock of their caller: their calls take none and run
+    one solver process at a time."""
+
+    def test_they_take_no_lock_of_their_own(self):
+        import argparse
+        import json
+        from unittest import mock
+        from vco_studio import catalog
+        from vco_studio.kernel.generator import generate
+        from vco_studio.measure import cmr_z11, cmtest, tb as MT, tools
+        root = Path(tempfile.mkdtemp(prefix='measure-commands-'))
+        project = catalog.default_project('hegazi', 'tail')
+        (root / 'p.json').write_text(json.dumps(project))
+        generate(project, root / 'g')
+        calls = []
+
+        class Stop(RuntimeError):
+            pass
+
+        def run_tests(design, test, points, **kw):
+            calls.append((test, kw['lock'], kw['parallel']))
+            raise Stop('asked')
+        with mock.patch.object(tools, 'require_command', lambda *a, **k: None), mock.patch.object(MT, 'run_tests', run_tests):
+            with self.assertRaises(Stop):
+                cmtest.cli_dispatch(argparse.Namespace(command='cm-test', project=str(root / 'p.json'), output=str(root / 'cm'), codes='0',
+                                                       f_ghz='9', aux='all', no_hb=True))
+            with mock.patch.object(cmr_z11, 'design', lambda gen, out, band, source, **kw: source.curves(None)), self.assertRaises(Stop):
+                cmr_z11.cli_dispatch(argparse.Namespace(command='cmr-design', generated=str(root / 'g'), output=str(root / 'cmr'),
+                                                        band_ghz='17,20', spec=None, project_output=None))
+        self.assertGreaterEqual(len(calls), 2)                                  # one request or more of each command
+        self.assertEqual(set(calls), {('CM2F_AC', False, 1)})
 
 
 if __name__ == '__main__':

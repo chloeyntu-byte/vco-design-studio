@@ -1,8 +1,8 @@
-"""Real spawn processes and simulator subprocesses; no optimizer/flow mocks.
+"""Real spawn processes and solver subprocesses; no flow mocks.
 
-The configured solver is an explicit slow failure executable, not Spectre.
-It never generates electrical measurements. The test exercises the real
-shared generator, simulator.run receipts, flow state writes and OS flock.
+The solver is an explicit slow failure executable, not Spectre, started by a stand-in of the VCO TB Generator. It never
+generates electrical measurements. The test exercises the real shared generator, the receipts of the measure layer, flow
+state writes and OS flock.
 """
 import fixture_env  # noqa: F401 - test bindings, no user site
 import datetime
@@ -10,10 +10,13 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
+from unittest import mock
 
 INSTALL=Path(__file__).resolve().parents[1]
 if str(INSTALL) not in sys.path:sys.path.insert(0,str(INSTALL))
@@ -25,14 +28,26 @@ def load_flow():
     return flow
 
 
+def tool(solver):
+    """The VCO TB Generator of a worker: its solver run is the process of the test, which fails when it is released."""
+    import measure_fakes as F
+    from vco_studio.measure import points as P
+    backend=F.OscBackend(behave=lambda *a:(subprocess.call([solver]),'error')[1])
+    fake=types.SimpleNamespace(to_spec=F.to_spec,run=backend)
+    for target,value in (('vco_studio.measure.tb.base_request',lambda design_dir,workspace,**k:F.request_of(P.design_facts(design_dir))),
+                         ('vco_studio.measure.tools.identity',lambda name:{'tool':name,'version':'9.9','commit':'abc','root':'/nonexistent'}),
+                         ('vco_studio.measure.tools.module',lambda name,part=None:fake)):
+        mock.patch(target,value).start()
+
+
 def worker(operation,workspace,project,ready,reply,gate=None):
-    flow=load_flow()
+    flow=load_flow();tool(project['tools']['spectre'])
     ready.set()
     if gate is not None:gate.wait(10)
     try:
         if operation=='add':result=flow.add_candidate(workspace,project)
-        elif operation=='measure':result=flow.measure(workspace,'candidate_001',timeout_s=15,measure_entry='none')
-        elif operation=='sweep':result=flow.sweep(workspace,'candidate_001',[{'main':2}],timeout_s=15,measure_entry='none')
+        elif operation=='measure':result=flow.measure(workspace,'candidate_001',timeout_s=15)
+        elif operation=='sweep':result=flow.sweep(workspace,'candidate_001',[{'main':2}],timeout_s=15)
         elif operation=='bad-add':result=flow.add_candidate(workspace,dict(project,parameters={'vdd':.8}))
         else:raise AssertionError(operation)
         reply.put({'operation':operation,'status':'ok','result':result})
@@ -111,7 +126,7 @@ raise SystemExit(7)
         state=read_json(self.workspace/'task.json')
         self.assertEqual([row['id'] for row in state['candidates']],['candidate_001','candidate_002'])
         self.assertEqual(len(state['candidates'][0]['results']),1)
-        self.assertEqual(read_json(state['candidates'][0]['results'][0])['receipt']['exit_code'],7)
+        self.assertEqual(read_json(state['candidates'][0]['results'][0])['status'],'failed')
         self.assertEqual(self.flow.budget_usage(state)['solver_processes'],1)
 
     def test_sweep_and_add_preserve_both_mutations(self):
@@ -147,7 +162,7 @@ raise SystemExit(7)
         state=read_json(self.workspace/'task.json');candidate=state['candidates'][0]
         self.assertEqual(len(candidate['results']),2);self.assertEqual(len(set(candidate['results'])),2)
         self.assertEqual(sorted(p.name for p in (Path(candidate['directory'])/'code_grid').iterdir()),['point_0000','point_0001'])
-        self.assertEqual(self.flow.budget_usage(state)['solver_processes'],2)
+        self.assertEqual(self.flow.budget_usage(state)['solver_processes'],1)      # the same state: answered from the point cache
 
     def test_parallel_adds_preserve_orphan_and_allocate_unique_candidates(self):
         orphan=self.workspace/'candidates/candidate_002';orphan.mkdir();(orphan/'KEEP').write_text('historical orphan evidence')

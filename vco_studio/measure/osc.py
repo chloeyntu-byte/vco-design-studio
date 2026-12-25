@@ -1,23 +1,21 @@
-"""HB / PN measurements of generated states through the testbench entry, with the record `launch simulate` left.
+"""HB / PN measurements of generated states: points of the OSC_PN / OSC_HB test (measure.tb.run_tests) with a record per state.
 
-The delivery chain (delivery/flow.py: flow-measure, flow-sweep, flow-converge; calibration; the model check) measures
-states of one candidate: the main codes of the regress, the (main, aux) grid of the calibration, the convergence
-checks.  With the cell option ``measure_entry`` naming ``chain`` these are points of ``measure.tb.run_tests`` on the
-candidate directory instead of one `launch simulate` per state:
+The delivery chain (delivery/flow.py: flow-measure, flow-sweep, flow-converge; calibration; the model check) and the
+evaluator of the external optimizer measure states of one candidate: the main codes of the regress, the (main, aux) grid
+of the calibration, the convergence checks.  They are points of the test on the candidate directory:
 
-    results, outs = run_states(candidate_dir, [state_dir, ...], qualify_steady=True, timeout_s=300)
+    results, reqs = run_states(candidate_dir, [state_dir, ...], qualify_steady=True, timeout_s=300)
 
-Every state still has its generated directory (the record of the state: project, manifest, netlists as `launch
-simulate` would run them); ``run_states`` asks the entry for all of them in one call per design directory and writes
-for each the record directory ``<state>/simulation-<time>/`` with result.json (``compat.osc_result``), receipt.json
-and links to the Spectre log and netlist in the point directory of the entry.  The solver runs on the design
-directory (``<design>/measure/<TEST>/<key>/``): a state whose circuit or model netlist is not that of the design is
-its own design.  A point that is asked again (a resumed step) comes from the cache of the entry.
+Every state has its generated directory (the record of the state: project, manifest, netlists); ``run_states`` measures all
+of them in one call per design directory and writes for each the record directory ``<state>/simulation-<time>/`` with
+result.json (``flow_records.osc_result``), receipt.json and links to the Spectre log and netlist in the point
+directory.  The solver runs on the design directory (``<design>/measure/<TEST>/<key>/``): a state whose circuit or model
+netlist is not that of the design is its own design.  A point that is asked again (a resumed step) comes from the
+point cache.
 
 Also here, shared by the design flow (autodesign/autosize.py) and the delivery chain: the phase-noise plausibility
-policy on a result of the entry (``pn_recheck``), the start-up probe (``probe``), and the callbacks that keep a
-``solver-process.json`` beside every solver process the entry starts (``process_hooks``), which is what the task
-budget of the delivery flow counts.
+policy (``pn_recheck``), the start-up probe (``probe``), and the callbacks that keep a ``solver-process.json`` beside
+every solver process (``process_hooks``), which is what the task budget of the delivery flow counts.
 """
 import datetime
 import json
@@ -28,19 +26,15 @@ from pathlib import Path
 
 from ..kernel.common import read_json, write_json
 from ..kernel.runner import SolverInterrupted
-from . import compat as MC
+from . import flow_records as FR
 from . import points as MP
 from . import tb as MT
 
-ENTRY_DIR = 'measure'              # <design directory>/measure: the point cache of the entry
-RECORD = MC.OSC_RESULT             # schema of the receipt of a record directory
-PROBE_STOP_NS = 30                 # the window of the start-up probe (simulator.probe_frequency)
+ENTRY_DIR = 'measure'              # <design directory>/measure: the point cache
+RECORD = FR.OSC_RESULT             # schema of the receipt of a record directory
+PROBE_STOP_NS = 30                 # the window of the start-up probe
 PROBE_TIMEOUT_S = 120              # its time limit
 PROCESS = 'vco.solver.process.v1'
-
-
-class Refused(RuntimeError):
-    """A solver process was not admitted (the budget of the caller); the point leaves nothing behind."""
 
 
 def same_circuit(design_dir, generated_dir):
@@ -60,16 +54,16 @@ def with_noise(project):
 
 
 def request(design_dir, generated_dir, project=None):
-    """What the entry is asked for the state a generated directory netlists: {'test', 'design', 'out', 'point',
+    """The run_tests request of the state a generated directory netlists: {'test', 'design', 'out', 'point',
     'fidelity', 'analysis', 'noise', 'keep_raw'}.  The design directory is ``design_dir`` when the state has its
     circuit (``same_circuit``), else the generated directory itself; the point is the state in full
     (``points.own_point``); fidelity and analysis restate the analysis settings of the state's project
-    (``compat.osc_settings``)."""
+    (``flow_records.osc_settings``)."""
     from ..kernel.simulator import keep_psf
     dest = Path(generated_dir).resolve()
     project = project or read_json(dest / 'project.json')
     design = Path(design_dir).resolve() if design_dir is not None and same_circuit(design_dir, dest) else dest
-    fidelity, analysis = MC.osc_settings(project)
+    fidelity, analysis = FR.osc_settings(project)
     noise = with_noise(project)
     return {'test': 'OSC_PN' if noise else 'OSC_HB', 'design': str(design), 'out': str(design / ENTRY_DIR), 'generated': str(dest),
             'point': MP.own_point(MP.design_facts(dest)), 'fidelity': fidelity, 'analysis': analysis, 'noise': noise,
@@ -77,7 +71,7 @@ def request(design_dir, generated_dir, project=None):
 
 
 def harmonics_of(receipt):
-    """HB harmonics of a record of this module from its receipt (the analysis settings the entry was asked with), or
+    """HB harmonics of a record of this module from its receipt (the analysis settings of the request), or
     None when the receipt is not one."""
     try:
         return int(receipt['analysis']['profiles'][receipt['fidelity']]['harmonics'])
@@ -129,7 +123,7 @@ def process_hooks(admit=None):
 
 def started(receipt):
     """Does a ``solver-process.json`` stand for a solver process that was started?  A process the runner started
-    itself has its pid; a process of a measure-layer entry may have none (Tank Scan Lab states no pid), so the
+    itself has its pid; a process of the measure layer may have none (Tank Scan Lab states no pid), so the
     terminal state decides: ``finished`` (however it stopped), or ``failed`` because the call around a started
     process was interrupted.  ``reserved`` (not started yet, or its caller died before the end was written),
     ``denied`` and a failed launch do not count.  For the receipts of ``run_bounded`` this is the same set as "has a
@@ -142,9 +136,9 @@ def started(receipt):
 # ------------------------------------------------------------------------------------------------- records
 
 def link_files(out_dir, result):
-    """The solver log and netlist of an entry measurement under the names the earlier run directory had
+    """The solver log and netlist of a measurement under fixed names in its record directory
     (``spectre.log``, ``input.scs`` in the record directory): what reads the log of a result keeps reading it there.
-    A link into the point cache of the entry (a copy where links fail)."""
+    A link into the point cache (a copy where links fail)."""
     entry = result.get('entry') or {}
     for name, src in (('spectre.log', entry.get('log')), ('input.scs', entry.get('netlist'))):
         dst = Path(out_dir) / name
@@ -188,7 +182,7 @@ def _receipt(req, result, timeout_s, out_dir):
 
 def write_record(req, result, timeout_s=None, out_dir=None):
     """Write the record directory of one measured state: ``<generated>/simulation-<time>/`` (or ``out_dir``) with
-    result.json, receipt.json (the same receipt as in the result) and the links to the log and netlist of the entry.
+    result.json, receipt.json (the same receipt as in the result) and the links to the log and netlist.
     Sets ``path`` and ``receipt`` of the result and returns the path of result.json."""
     out_dir = Path(out_dir) if out_dir is not None else _record_dir(req['generated'])
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -210,7 +204,7 @@ def _single(out, record):
 
 def run_requests(reqs, *, lock=None, parallel=None, timeout_s=None, before_run=None, after_run=None, cancel_event=None,
                  log=None, runner=None, tb_request=None, cache=True):
-    """The entry results of several requests (``request``): one ``run_tests`` call per design directory, test and
+    """The results of several requests (``request``): one ``run_tests`` call per design directory, test and
     analysis settings with all its points (they run in parallel there), returned per request in the order given as
     ``{'rows', 'points': [record], ...}``."""
     groups = {}
@@ -225,7 +219,7 @@ def run_requests(reqs, *, lock=None, parallel=None, timeout_s=None, before_run=N
                            fidelity=first['fidelity'], analysis=first['analysis'], lock=lock, parallel=parallel,
                            timeout_s=timeout_s, keep_raw=first['keep_raw'], cancel_event=cancel_event, before_run=before_run,
                            after_run=after_run, log=log, runner=runner, cache=cache, **extra)
-        MC.ended(out)
+        FR.ended(out)
         for i, record in zip(members, out['points']):
             outs[i] = _single(out, record)
     return outs
@@ -237,13 +231,13 @@ def run_states(design_dir, states, *, qualify_steady=False, lock=None, parallel=
     """Measure the states of several generated directories as points of the design ``design_dir`` (module docstring).
 
     states: generated directories (each netlists one state: codes, bias, supplies, temperature, analysis settings).
-    qualify_steady: the delivery rule for SPCRTRF-15311 (``compat.osc_result``).
+    qualify_steady: the delivery rule for SPCRTRF-15311 (``flow_records.osc_result``).
     lock, parallel, timeout_s, before_run, after_run, cancel_event, runner: as ``measure.tb.run_tests``.
     recheck: apply the phase-noise plausibility policy (``pn_recheck``: one more point of the design when a curve is
         not consistent).
     on_rows(rows, out, req): called with the rows of every entry result (the long table of the caller).
     record_name: a fixed name of the record directory below each state (default: ``simulation-<time>``, a new one for
-        every measurement of the state, as `launch simulate` names its run directory).
+        every measurement of the state).
 
     Returns ([result, ...], [request, ...]) in the order of ``states``; every result is written to its record
     directory (``result['path']``)."""
@@ -255,7 +249,7 @@ def run_states(design_dir, states, *, qualify_steady=False, lock=None, parallel=
     for req, out in zip(reqs, outs):
         if on_rows is not None:
             on_rows(out['rows'], out, req)
-        result = MC.osc_result(out, req['generated'], noise=req['noise'], timeout_s=timeout_s, qualify_steady=qualify_steady)
+        result = FR.osc_result(out, req['generated'], noise=req['noise'], timeout_s=timeout_s, qualify_steady=qualify_steady)
         out_dir = _record_dir(req['generated']) if record_name is None else Path(req['generated']) / record_name
         result['path'] = str(out_dir)
         result['receipt'] = _receipt(req, result, timeout_s, out_dir)
@@ -265,7 +259,7 @@ def run_states(design_dir, states, *, qualify_steady=False, lock=None, parallel=
                 out2 = run_requests([second], **dict(control, parallel=1))[0]
                 if on_rows is not None:
                     on_rows(out2['rows'], out2, second)
-                return (MC.osc_result(out2, _req['generated'], noise=True, timeout_s=timeout_s, qualify_steady=qualify_steady),
+                return (FR.osc_result(out2, _req['generated'], noise=True, timeout_s=timeout_s, qualify_steady=qualify_steady),
                         out2['points'][0].get('run_dir'))
             pn_recheck(result, again, log=log)
         write_record(req, result, timeout_s, out_dir)
@@ -276,8 +270,7 @@ def run_states(design_dir, states, *, qualify_steady=False, lock=None, parallel=
 # ------------------------------------------------------------------------------------------------- policies
 
 def pn_recheck(result, rerun, log=None):
-    """The phase-noise plausibility policy of the earlier measurement (kernel.simulator._pn_plausible, pn_check) on a
-    result of the entry: an inconsistent curve is measured once more with the frequency guess at the measured
+    """The phase-noise plausibility policy (kernel.pn_check; kernel.simulator applies the same): an inconsistent curve is measured once more with the frequency guess at the measured
     carrier (``rerun(f_hz)`` -> (result, run directory): another point of the same design, one more hb_pn process).
     A consistent recheck replaces the measurement (its ``entry`` and ``evidence`` with it); else, per offset, the
     consistent value of either run when the merged curve is consistent; else the result fails with failure_class
@@ -341,23 +334,22 @@ def pn_recheck(result, rerun, log=None):
 
 def probe(generated_dir, out_dir=None, *, lock=None, before_run=None, after_run=None, cancel_event=None, runner=None,
           tb_request=None, stop_ns=PROBE_STOP_NS, timeout_s=PROBE_TIMEOUT_S, on_rows=None):
-    """The start-up probe through the entry: the OSC_START test of a generated design at its own state (the transient
-    of the earlier probe: 30 ns), one ``probe`` process; the record of ``simulator.probe_frequency``
-    (``compat.probe_record``), also written to ``<out_dir>/probe.json`` (default ``<generated>/probe``).  A probe
-    of the same directory asked again comes from the cache of the entry."""
+    """The start-up probe: the OSC_START test of a generated design at its own state (a 30 ns transient), one ``probe``
+    process; its record (``flow_records.probe_record``), also written to ``<out_dir>/probe.json`` (default ``<generated>/probe``).  A probe
+    of the same directory asked again comes from the point cache."""
     gen = Path(generated_dir)
     out_dir = Path(out_dir) if out_dir is not None else gen / 'probe'
-    fidelity, analysis = MC.osc_settings(read_json(gen / 'project.json'))
+    fidelity, analysis = FR.osc_settings(read_json(gen / 'project.json'))
     analysis = dict(analysis, start_stop_ns=stop_ns)
     extra = {} if tb_request is None else {'request': tb_request}
     try:
         out = MT.run_tests(gen, 'OSC_START', [{}], out_dir=out_dir / ENTRY_DIR, fidelity=fidelity, analysis=analysis, lock=lock,
                            timeout_s=timeout_s, before_run=before_run, after_run=after_run, cancel_event=cancel_event,
                            runner=runner, **extra)
-        MC.ended(out)
+        FR.ended(out)
         if on_rows is not None:
             on_rows(out['rows'], out, {'test': 'OSC_START', 'design': str(gen), 'generated': str(gen)})
-        record = MC.probe_record(out)
+        record = FR.probe_record(out)
     except MT.MeasureError as exc:
         record = {'status': 'failed', 'error': 'probe produced no result (%s)' % str(exc)[:160]}
     try:

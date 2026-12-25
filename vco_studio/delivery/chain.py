@@ -468,36 +468,14 @@ def _child_error(r):
         return tail[-300:]
 
 
-def measure_entry(flow):
-    """The names of the cell option measure_entry of this flow (autodesign/flowopts.py; set with `launch run --set
-    cell.measure_entry=...`): all of them by default, () when the value is not valid. Every delivery step reads the option
-    here: regress, calibrate, converge and the model check follow the name `chain` (their HB/PN measurements become
-    points of the measure-layer entry on the candidate directory, flow.by_entry); calibrate also follows `cm` for
-    its CM table; verify hands all the names to `launch verify` (pvt, gain, bias)."""
-    cell = flow.st.get('cell') or {}
-    try:
-        from ..autodesign import flowopts
-        return flowopts.measure_entry(cell)
-    except ValueError:
-        return ()
-
-
-def _entry_args(flow):
-    """(the `--measure-entry` arguments of a `launch flow-*` child, does the step measure through the entry)."""
-    names = measure_entry(flow)
-    on = 'chain' in names
-    return ['--measure-entry', ','.join(names) or 'none'], on
-
-
-def _run_flow(flow, cmd_tail, d, name, timeout_s, attempts, lock=True):
+def _run_flow(flow, cmd_tail, d, name, timeout_s, attempts):
     """One `launch flow-*` child under the sim lock. Refusals (exit 2: frozen task, budget, invalid) block the step;
     a missing answer twice in a row (lock or launch failure) raises (retryable: the state keeps the progress).
-    lock=False: the child takes the sim lock itself for every solver process (a command that measures through the
-    measure-layer entry runs its points in parallel, each under the lock)."""
+    The child takes the sim lock itself for every solver process (its points run in parallel, each under the lock)."""
     from ..autodesign.cellflow import StepBlocked
     for attempt in range(2):
         _disk_gate(flow)
-        r = _call((_lock() if lock else []) + [_launch()] + [str(x) for x in cmd_tail], d, timeout_s + 7200, name + ('-retry' if attempt else ''))
+        r = _call([_launch()] + [str(x) for x in cmd_tail], d, timeout_s + 7200, name + ('-retry' if attempt else ''))
         if r['returncode'] == 2 and not r['data']:
             raise StepBlocked('%s refused: %s' % (cmd_tail[0], _child_error(r)), verdict='blocked', diagnosis=['FLOW_REFUSED'],
                               output={'command': r['cmd'], 'stderr': r['stderr']})
@@ -559,34 +537,19 @@ def regress(flow, codes=None, evidence=None, timeout_s=300):
     rg = cs.setdefault('regress_progress', {'results': {}, 'calls': []})
     d = _chain_dir(flow, 'regress')
     attempts = {}
-    entry_args, by_entry = _entry_args(flow)
     todo = [code for code in code_map if _key(code) not in rg['results']]
-    if by_entry and todo:
-        # measure_entry `chain`: every code that has no result yet is a point of one flow-sweep call (one run_tests of
-        # the measure-layer entry on the candidate directory, the points in parallel). A step that was stopped while
-        # the call ran resumes with the same call: the points that finished are in the cache of the entry and are not
-        # simulated again
+    if todo:
+        # every code that has no result yet is a point of one flow-sweep call (one run_tests on the candidate directory,
+        # the points in parallel). A step that was stopped while the call ran resumes with the same call: the points
+        # that finished are in the point cache and are not simulated again
         f = d / ('codes-%s.json' % ('all' if len(todo) == len(code_map) else 'rest-%d' % len(rg['calls'])))
         write_json(f, todo)
-        r = _run_flow(flow, ['flow-sweep', tdir, cand, '--codes', f, '--timeout', timeout_s] + entry_args, d,
-                      'sweep-entry-%d' % len(rg['calls']), timeout_s * len(todo), attempts, lock=False)
+        r = _run_flow(flow, ['flow-sweep', tdir, cand, '--codes', f, '--timeout', timeout_s], d,
+                      'sweep-%d' % len(rg['calls']), timeout_s * len(todo), attempts)
         found = r['data'].get('results') or []
         for code, res in zip(todo, found):
             rg['results'][_key(code)] = res
-        rg['calls'].append({'codes': todo, 'results': found, 'returncode': r['returncode'], 'elapsed_s': r['elapsed_s'],
-                            'entry': 'measure.tb.run_tests OSC_PN'})
-        flow.save()
-    for code in ([] if by_entry else code_map):
-        k = _key(code)
-        if k in rg['results']:
-            continue
-        f = d / ('codes-%s.json' % _tag(code))
-        write_json(f, [code])
-        r = _run_flow(flow, ['flow-sweep', tdir, cand, '--codes', f, '--timeout', timeout_s] + entry_args, d, 'sweep-' + _tag(code),
-                      timeout_s, attempts)
-        res = (r['data'].get('results') or [None])[0]
-        rg['results'][k] = res
-        rg['calls'].append({'code': code, 'result': res, 'returncode': r['returncode'], 'elapsed_s': r['elapsed_s']})
+        rg['calls'].append({'codes': todo, 'results': found, 'returncode': r['returncode'], 'elapsed_s': r['elapsed_s']})
         flow.save()
     files = [rg['results'][_key(c)] for c in code_map if rg['results'].get(_key(c))]
     rows = [_row(f) for f in files]
@@ -604,8 +567,7 @@ def regress(flow, codes=None, evidence=None, timeout_s=300):
                                     'harmonics': int((proj.get('simulation') or {}).get('harmonics', 15)),
                                     'harmonics_raised': cs.get('harmonics_raised'),
                                     'failed_codes': failed, 'point_violations': point_viol,
-                                    'solver_calls': len(rg['calls']),
-                                    **({'measure_entry': 'chain: OSC_PN points of measure.tb.run_tests'} if by_entry else {})},
+                                    'solver_calls': len(rg['calls'])},
          diag, _delta(s0, _flow_solvers(flow)))
     return _verdict(flow, 'regress')
 
@@ -713,7 +675,6 @@ def calibrate(flow, timeout_s=300, max_joint_states=200000):
     cp = cs.setdefault('calibrate_progress', {'per_code': {}, 'calls': 0})
     d = _chain_dir(flow, 'calibrate')
     attempts = {}
-    entry_args, by_entry = _entry_args(flow)
     if aux_cal:
         done = _calibrated_mains(cdir)
         for m in mains:
@@ -725,8 +686,8 @@ def calibrate(flow, timeout_s=300, max_joint_states=200000):
                 continue
             f = d / ('main-%d.json' % m)
             write_json(f, [m])
-            r = _run_flow(flow, ['flow-calibrate', tdir, cand, '--codes', f, '--timeout', timeout_s] + entry_args, d, 'cal-m%d' % m,
-                          timeout_s * 20, attempts, lock=not by_entry)
+            r = _run_flow(flow, ['flow-calibrate', tdir, cand, '--codes', f, '--timeout', timeout_s], d, 'cal-m%d' % m,
+                          timeout_s * 20, attempts)
             data = r['data']
             rep = (data.get('per_code') or {}).get(str(m)) or {}
             cp['per_code'][str(m)] = {
@@ -835,7 +796,7 @@ def convergence_picks(points, spec):
 
 def _measured_harmonics(result_file):
     """HB harmonics a result was measured with: maxharms of its testbench (a result of `launch simulate`), or the
-    analysis settings in its receipt (a result of the measure-layer entry, whose netlist states the harmonics as a
+    analysis settings in its receipt (a result of the measure layer, whose netlist states the harmonics as a
     testbench parameter); None when unreadable."""
     import re
     try:
@@ -868,35 +829,20 @@ def converge(flow, harmonics=None, tstab_ns=120, timeout_s=300, picks=None):
     cv = cs.setdefault('converge_progress', {'pairs': {}})
     d = _chain_dir(flow, 'converge')
     attempts = {}
-    entry_args, by_entry = _entry_args(flow)
     todo = [p for p in chosen if p['_result_file'] not in cv['pairs']]
-    if by_entry and todo:
-        # measure_entry `chain`: the checks that are still missing are the points of one flow-converge call
+    if todo:
+        # the checks that are still missing are the points of one flow-converge call
         f = d / ('picks-%d.json' % len(cv['pairs']))
         write_json(f, [p['_result_file'] for p in todo])
         r = _run_flow(flow, ['flow-converge', tdir, cand, '--results', f] + (['--harmonics', harmonics] if harmonics else [])
-                      + ['--tstab-ns', tstab_ns, '--timeout', timeout_s] + entry_args, d, 'conv-entry-%d' % len(cv['pairs']),
-                      timeout_s * 2 * len(todo), attempts, lock=False)
+                      + ['--tstab-ns', tstab_ns, '--timeout', timeout_s], d, 'conv-%d' % len(cv['pairs']),
+                      timeout_s * 2 * len(todo), attempts)
         pairs, table = r['data'].get('pairs') or [], r['data'].get('table') or []
         for i, p in enumerate(todo):
             pair = pairs[i] if i < len(pairs) else {}
             row = table[i] if i < len(table) else {}
             cv['pairs'][p['_result_file']] = {'check': pair.get('check'), 'status': row.get('status'), 'delta': row.get('delta'),
                                               'code': _code_of(p), 'harmonics': row.get('harmonics')}
-        flow.save()
-    for p in ([] if by_entry else chosen):
-        f0 = p['_result_file']
-        if f0 in cv['pairs']:
-            continue
-        tag = _tag(_code_of(p))
-        f = d / ('pick-%s.json' % tag)
-        write_json(f, [f0])
-        r = _run_flow(flow, ['flow-converge', tdir, cand, '--results', f] + (['--harmonics', harmonics] if harmonics else [])
-                      + ['--tstab-ns', tstab_ns, '--timeout', timeout_s] + entry_args, d, 'conv-' + tag, timeout_s * 2, attempts)
-        pair = (r['data'].get('pairs') or [{}])[0]
-        row = (r['data'].get('table') or [{}])[0]
-        cv['pairs'][f0] = {'check': pair.get('check'), 'status': row.get('status'), 'delta': row.get('delta'), 'code': _code_of(p),
-                           'harmonics': row.get('harmonics')}
         flow.save()
     tol = dict(F.CONVERGENCE_DEFAULTS)
     tol.update(spec.get('convergence_tolerances') or {})
@@ -1352,7 +1298,7 @@ def _spectre_power(result):
 
 def _is_supply(name):
     """Is a key of a result's supply_power_mw a supply source (VDD, VDDB)? The CLI netlist names the saved currents
-    (VDD_SRC:p, VDDB_SRC:p); a result of the measure-layer entry names the sources of the fixture (VDD, VDDB)."""
+    (VDD_SRC:p, VDDB_SRC:p); a result of the measure layer names the sources of the fixture (VDD, VDDB)."""
     return str(name).startswith(('VDD_SRC', 'VDDB_SRC')) or str(name) in ('VDD', 'VDDB')
 
 
@@ -1366,7 +1312,7 @@ BIAS_VARIABLES = ('VDD', 'VDC', 'VDDB')
 
 def _cli_parameters(result):
     """Supply/bias parameters of a CLI result's netlist (its tb.scs `parameters` lines; for a result of the
-    measure-layer entry the netlist the entry ran, input.scs in the record directory): {name: float}."""
+    measure layer the netlist it ran, input.scs in the record directory): {name: float}."""
     text = None
     for name in ('tb.scs', 'input.scs'):
         try:
@@ -1469,7 +1415,7 @@ def compare(points, corner_codes, offsets, tol_f_rel=0.01, tol_p_rel=0.05, tol_p
 def tb_differences(cdir, spec_tb, overrides=None, netlist=None):
     """What differs between the CLI testbench (generated tb.scs, the netlist results) and the delivery testbench (tbgen
     spec on the native schematic): listed with the comparison, so a deviation is never silently attributed.
-    netlist: the netlist of a Spectre result that was measured through the measure-layer entry (input.scs of its
+    netlist: the netlist of a Spectre result that was measured through the measure layer (input.scs of its
     record: the suite testbench of the TB Generator on the generated circuit); the Spectre side is then read from it."""
     import re
     tbs = (Path(cdir) / 'tb.scs').read_text()
@@ -1485,11 +1431,11 @@ def tb_differences(cdir, spec_tb, overrides=None, netlist=None):
     maestro_reg = ('Verilog-A decimal register per register: (((CODE >> i) & 1) ^ invert) * V(%s, vss), invert %s'
                    % ('/'.join(str(x) for x in rails), sorted({r.get('invert', 0) for r in regs})))
     if entry is not None:
-        # the Spectre results came through the measure entry: the testbench of both sides is built by the TB Generator
+        # the Spectre results came from the measure layer: the testbench of both sides is built by the TB Generator
         names = re.findall(r'^(REG_\w+) \(.*\) (\S+) .*DEC_CODE=(\w+)', entry, re.M)
         params = dict(re.findall(r'(\w+)=(\S+)', ' '.join(re.findall(r'^parameters (.*)$', entry, re.M))))
         out.append({'item': 'register drive',
-                    'spectre': 'Verilog-A decimal register per register (the suite testbench of the measure entry): %s'
+                    'spectre': 'Verilog-A decimal register per register (the suite testbench of the TB Generator): %s'
                     % ', '.join('%s DEC_CODE=%s' % (n, v) for n, _m, v in names),
                     'maestro': maestro_reg,
                     'effect': 'the same register model on both sides; the Spectre power_mw counts the supply current of the '
@@ -1529,52 +1475,20 @@ def tb_differences(cdir, spec_tb, overrides=None, netlist=None):
 
 
 def model_check(flow, cdir, codes, timeout_s=300):
-    """Spectre CLI runs of the candidate with the native schematic's device models (bank_switch_lvt=0: the PDK RF switch
-    instead of the program-built low-Vt one) at the compared codes: a diagnostic outside the flow task, one locked
-    `launch simulate` per code. Returns {code json: result}."""
+    """The compared codes measured with the native schematic's device models (bank_switch_lvt=0: the PDK RF switch instead
+    of the program-built low-Vt one): a diagnostic outside the flow task, points of one OSC_PN call (delivery fidelity,
+    the candidate's HB settings) on the first generated directory with those models; the record of a code is
+    <code>/sim/result.json. Returns {code json: result}."""
+    from ..kernel.bank_device import LEGACY, RF
     from ..kernel.generator import generate, set_codes
+    from ..measure import osc as MO, tb as MT
     d = _chain_dir(flow, 'maestro') / 'model-check'
     base = read_json(Path(cdir) / 'project.json')
-    from ..kernel.bank_device import LEGACY, RF
     if base.get('switch_device') not in (None, LEGACY):
         return {}
     if 'bank_switch_lvt' not in (base.get('parameters') or {}) and not (read_json(Path(cdir) / 'binding.json').get('bank_switch')):
         return {}
-    out = {}
     flow._model_check_runs = 0
-    if 'chain' in measure_entry(flow):
-        return _model_check_entry(flow, d, base, codes, timeout_s)
-    for code in codes:
-        tag = _tag(code)
-        res = d / tag / 'sim' / 'result.json'
-        if not res.is_file():
-            flow._model_check_runs += 1
-            p = copy.deepcopy(base)
-            if p.get('switch_device') == LEGACY:
-                p['switch_device'] = RF
-            else:
-                p['parameters']['bank_switch_lvt'] = 0
-            # The generated tail array derives its code from main when it is absent from project.registers.
-            set_codes(p, {k: v for k, v in code.items() if k != 'tail' or k in p['registers']})
-            if not (d / tag).is_dir():
-                generate(p, d / tag)
-            _disk_gate(flow)
-            _call(_lock() + [_launch(), 'simulate', str(d / tag), '--output', str(d / tag / 'sim'), '--timeout', str(timeout_s)],
-                  d, timeout_s + 7200, 'simulate-' + tag)
-        try:
-            out[json.dumps(code, sort_keys=True)] = read_json(res)
-        except (OSError, ValueError):
-            out[json.dumps(code, sort_keys=True)] = {'status': 'failed', 'error': 'no result (%s)' % res}
-    return out
-
-
-def _model_check_entry(flow, d, base, codes, timeout_s):
-    """model_check with the cell option measure_entry naming `chain`: the compared codes are points of one OSC_PN
-    call of the measure-layer entry (delivery fidelity, the candidate's HB settings) on the first generated directory
-    with the native device models; the record of each code is <code>/sim/result.json as before."""
-    from ..kernel.bank_device import LEGACY, RF
-    from ..kernel.generator import generate, set_codes
-    from ..measure import osc as MO, tb as MT
     out, todo = {}, []
     for code in codes:
         tag = _tag(code)
@@ -1584,6 +1498,7 @@ def _model_check_entry(flow, d, base, codes, timeout_s):
                 p['switch_device'] = RF
             else:
                 p['parameters']['bank_switch_lvt'] = 0
+            # the generated tail array derives its code from main when it is absent from project.registers
             set_codes(p, {k: v for k, v in code.items() if k != 'tail' or k in p['registers']})
             if not (d / tag).is_dir():
                 generate(p, d / tag)
@@ -1598,7 +1513,7 @@ def _model_check_entry(flow, d, base, codes, timeout_s):
                           after_run=hooks['after_run'], record_name='sim')
         except MT.MeasureError as exc:
             for t in todo:
-                write_json(t / 'sim' / 'result.json', {'status': 'failed', 'error': 'measure entry: %s' % str(exc)[:300],
+                write_json(t / 'sim' / 'result.json', {'status': 'failed', 'error': 'measurement refused: %s' % str(exc)[:300],
                                                       'failure_class': 'infrastructure'})
         flow._model_check_runs = len(counted)
     for code in codes:
@@ -2055,7 +1970,7 @@ def maestro(flow, skip=False, tol_f_rel=0.005, tol_p_rel=0.05, tol_pn_db=1.0, mo
         except (OSError, ValueError):
             continue
         if (first.get('entry') or {}).get('schema'):
-            entry_netlist = Path(first['path']) / 'input.scs'       # the Spectre side came through the measure entry
+            entry_netlist = Path(first['path']) / 'input.scs'       # the netlist the TB Generator ran
         break
     diffs = tb_differences(cdir, read_json(tr['spec']), sr.get('model_overrides'), netlist=entry_netlist)
     causes = _attribution(rows, tol)
@@ -2159,12 +2074,8 @@ def verify(flow, stage='pvt', codes='representative', gain='h1', timeout_s=300, 
     d = _chain_dir(flow, 'verify')
     cmd = [_launch(), 'verify', str(tdir), '--stage', 'pvt', '--max-runs', int(max_runs), '--timeout', int(timeout_s),
            '--gain', gain, '--resume']
-    # the cell option measure_entry of the design (flowopts): the grid is measured the way the design steps measured
-    # (stages._pvt: pvt, gain, bias)
     cell = flow.st.get('cell') or {}
-    names = measure_entry(flow)
-    cmd += ['--measure-entry', ','.join(names) or 'none']
-    if names and cell.get('h1_no_osc_gain'):
+    if cell.get('h1_no_osc_gain'):          # the H1 points are read as the design read them
         cmd += ['--h1-no-osc-gain', str(cell['h1_no_osc_gain'])]
     frozen = (tdir / 'freeze.json').is_file()
     if isinstance(codes, (list, tuple)):

@@ -1,11 +1,9 @@
-"""Flow option measure_entry, names `osc` and `pvt` (T5b-2b): autosize.Executor.measure / prefetch / the start-up probe
-through measure.tb.run_tests (OSC_PN, OSC_HB, OSC_START), and a PVT point as a condition point of its design.
+"""The measurements of the design steps (autosize.Executor.measure / prefetch / the start-up probe) and of the PVT grid as
+points of the OSC tests (measure.tb.run_tests), with the policies the executor adds to them.
 
-The real entry runs (plan, keys, cache, ledger callbacks, rows) on real generated directories of a bundled structure;
+The real run_tests (plan, keys, cache, ledger callbacks, rows) on real generated directories of a bundled structure;
 only the TB Generator is replaced: its request builder, and its Spectre back end by one that reads the numbers of a
-fictional circuit (measure_fakes.OscBackend).  The earlier path is the real Executor code with the `launch simulate`
-child replaced by one that reads the same numbers (measure_fakes.simulate_result).  With the same numbers both paths
-must give the flow the same record."""
+fictional circuit (measure_fakes.OscBackend).  Nothing here is measured evidence."""
 import fixture_env  # noqa: F401 - test bindings, no user site
 import copy
 import csv
@@ -27,23 +25,12 @@ from vco_studio import autosize as A, pvtdesign as PV  # noqa: E402
 from vco_studio.catalog import default_project  # noqa: E402
 from vco_studio.common import read_json  # noqa: E402
 from vco_studio.kernel.solver_budget import BudgetExhausted  # noqa: E402
-from vco_studio.measure import compat as MC, points as P, tb as MT  # noqa: E402
+from vco_studio.measure import flow_records as FR, points as P, tb as MT  # noqa: E402
 
 TBGEN = {'tool': 'vco-tb-generator', 'version': '1.5.8', 'commit': 'abc', 'root': '/nonexistent/tbgen'}
 TSL = {'tool': 'tank-scan-lab', 'version': '1.3', 'entry_sha256': 'e' * 64, 'root': '/nonexistent/tsl', 'commit': None}
 FLOW_KEYS = ('status', 'error', 'failure_class', 'registers', 'warnings', 'graph_hash', 'physical_identity', 'conditions',
              'balance_1f', 'noise_contributors_1m', 'qualification', 'guess_failure')
-
-# these tests cover the earlier measurement code (measure_entry: none)
-def setUpModule():
-    from vco_studio.autodesign import flowopts
-    flowopts.MEASURE_DEFAULT = ()
-
-
-def tearDownModule():
-    from vco_studio.autodesign import flowopts
-    flowopts.MEASURE_DEFAULT = flowopts.MEASURE_NAMES
-
 
 
 class Harness(unittest.TestCase):
@@ -55,7 +42,6 @@ class Harness(unittest.TestCase):
         self.plan = {}                 # main code -> what the successive solver runs at that code do (measure_fakes.LOGS)
         self.seen = {}
         self.backend = F.OscBackend(behave=lambda test, variables, request, n: self.what(variables))
-        self.old_runs = []
         fake = types.SimpleNamespace(to_spec=F.to_spec, run=self.backend)
         for target, value in (('vco_studio.measure.tb.base_request', lambda design_dir, workspace, **k: F.request_of(P.design_facts(design_dir))),
                               ('vco_studio.measure.tools.identity', lambda tool: dict(TBGEN if tool == 'tbgen' else TSL)),
@@ -63,9 +49,6 @@ class Harness(unittest.TestCase):
             patcher = mock.patch(target, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = mock.patch.object(A.Executor, '_solve', lambda ex, project, dest, cancel=None: self.solve_old(ex, project, dest))
-        patcher.start()
-        self.addCleanup(patcher.stop)
         env = mock.patch.dict(os.environ, {'VCO_SIM_PARALLEL': '3'})
         env.start()
         self.addCleanup(env.stop)
@@ -79,24 +62,10 @@ class Harness(unittest.TestCase):
         steps = self.plan.get(main) or ['ok']
         return steps[min(k, len(steps)) - 1]
 
-    def solve_old(self, ex, project, dest):
-        """The `launch simulate` child of the earlier path: admitted by the cell ledger, then the result of the same
-        numbers."""
-        out = Path(dest) / 'sim'
-        out.mkdir(parents=True, exist_ok=True)
-        try:
-            ex.solver_budget.reserve('hb_pn', out, ['spectre'])
-        except BudgetExhausted:
-            return {'status': 'failed', 'error': 'denied', 'path': str(out)}, True
-        facts = P.design_facts(dest)
-        variables = {row['variable']: facts['parameters'].get(row['variable'], row['default']) for row in facts['registers'].values()}
-        self.old_runs.append(Path(dest).name)
-        return F.simulate_result(dest, read_json(Path(dest) / 'project.json'), self.what(variables)), False
-
-    def executor(self, names='osc', budget=16, **kw):
+    def executor(self, budget=16, **kw):
         self.n += 1
         ex = A.Executor(self.root / ('w%d' % self.n), budget, lock_command=[], **kw)
-        ex.cell = {'measure_entry': names} if names else {}
+        ex.cell = {}
         self.log = []
         ex.log = self.log.append
         self.seen = {}
@@ -113,11 +82,6 @@ class Harness(unittest.TestCase):
         out['label'], out['generated'] = r.get('_label'), Path(r['_generated']).name
         return out
 
-    def history_view(self, h):
-        out = {k: (round(v, 9) if isinstance(v, float) else v) for k, v in h.items() if k != 'result'}
-        out['error'] = (out.get('error') or '').split('; see ')[0] or None
-        return out
-
     def hb_rows(self, ex):
         with open(ex.workdir / 'evidence' / 'hb.csv') as f:
             rows = list(csv.DictReader(f))
@@ -125,76 +89,73 @@ class Harness(unittest.TestCase):
         return [{k: (v.split('; see ')[0] if k == 'error' else v) for k, v in row.items() if k not in drop} for row in rows]
 
 
-class SameRecord(Harness):
-    def both(self, requests, **plan):
-        views = {}
-        for names in ('', 'osc'):
-            self.plan = {int(k[1:]): v for k, v in plan.items()}
-            ex = self.executor(names)
-            got = [ex.measure(p, label, noise=noise) for p, label, noise in requests]
-            views[names] = ([self.flow_view(r) for r in got], [self.history_view(h) for h in ex.history], self.hb_rows(ex), ex, got)
-        return views[''], views['osc']
+class Record(Harness):
+    """The record of a measured state: result.json with the metrics, the failure class and the words the flow reads."""
 
-    def test_measured_states_read_the_same_on_both_paths(self):
-        reqs = [(self.at(0, guess=7.0e9), 'code0', True), (self.at(15, aux=3, guess=12.1e9), 'code15', True),
-                (self.at(8), 'base-i0', False)]
-        old, new = self.both(reqs)
-        self.assertEqual(new[0], old[0])
-        self.assertEqual(new[1], old[1])                    # the history the step records read
-        self.assertEqual(new[2], old[2])                    # evidence/hb.csv
-        first = new[0][0]
-        self.assertEqual(first['status'], 'measured')
-        self.assertEqual(sorted(first['metrics'])[:3], ['amplitude_diff_peak_v', 'fom_10000000_db', 'fom_1000000_db'])
-        self.assertEqual(new[0][2]['metrics']['noise_simulated'], False)
-        self.assertNotIn('pn_1000000_dbc_hz', new[0][2]['metrics'])
-        self.assertEqual(first['registers']['main']['value'], 0)
-        self.assertEqual(new[0][1]['registers']['aux']['value'], 3)
-        self.assertIn('core', first['noise_contributors_1m']['classes'])
-        # the earlier path: one `launch simulate` child per request, the entry untouched; with `osc` the other way round
-        self.assertEqual((len(self.old_runs), [c['test'] for c in self.backend.calls]), (3, ['OSC_PN', 'OSC_PN', 'OSC_HB']))
-        # the record on disk is the one the flow got, where the earlier child wrote it
-        r = new[4][0]
-        disk = read_json(Path(r['_generated']) / 'sim' / 'result.json')
-        self.assertEqual(disk['metrics'], r['metrics'])
+    def one(self, project, label='m', noise=True, **plan):
+        self.plan = {int(k[1:]): v for k, v in plan.items()}
+        ex = self.executor()
+        return ex, ex.measure(project, label, noise=noise)
+
+    def test_the_metrics_of_a_measured_state(self):
+        ex = self.executor()
+        reqs = [(self.at(0, guess=7.0e9), 'code0', True), (self.at(15, aux=3, guess=12.1e9), 'code15', True), (self.at(8), 'base-i0', False)]
+        res = [ex.measure(p, label, noise=noise) for p, label, noise in reqs]
+        self.assertEqual([c['test'] for c in self.backend.calls], ['OSC_PN', 'OSC_PN', 'OSC_HB'])
+        for r, call in zip(res, self.backend.calls):
+            num = F.osc_numbers(call['variables'], temp_c=call['temperature_c'])
+            m = r['metrics']
+            self.assertEqual((r['status'], r['warnings']), ('measured', []))
+            self.assertAlmostEqual(m['frequency_hz'], num['f0'])
+            self.assertAlmostEqual(m['amplitude_diff_peak_v'], num['amp'])
+            # the power of the design rule: core supply, bias source and register bits, not the array logic supply
+            self.assertAlmostEqual(m['power_mw'], 1e3 * sum(v for k, v in num['power'].items() if k != 'VDDB'))
+            if call['test'] == 'OSC_PN':
+                self.assertAlmostEqual(m['pn_1000000_dbc_hz'], num['pn'][1000000])
+                self.assertIn('fom_10000_db', m)
+        self.assertEqual(res[2]['metrics']['noise_simulated'], False)
+        self.assertNotIn('pn_1000000_dbc_hz', res[2]['metrics'])
+        self.assertEqual((res[0]['registers']['main']['value'], res[1]['registers']['aux']['value']), (0, 3))
+        self.assertIn('core', res[0]['noise_contributors_1m']['classes'])
+        self.assertEqual([h['label'] for h in ex.history], ['code0', 'code15', 'base-i0'])
+        rows = self.hb_rows(ex)                                                   # evidence/hb.csv
+        self.assertEqual([r['label'] for r in rows], ['code0', 'code15', 'base-i0'])
+        self.assertAlmostEqual(float(rows[0]['f_hz']), res[0]['metrics']['frequency_hz'], delta=10.0)
+        # the record on disk is the one the flow got
+        r = res[0]
         self.assertEqual(Path(r['path']), Path(r['_generated']) / 'sim')
+        self.assertEqual(read_json(Path(r['path']) / 'result.json')['metrics'], r['metrics'])
         self.assertEqual(r['receipt']['generated_dir'], r['_generated'])
-        self.assertTrue((Path(r['path']) / 'spectre.log').is_file())             # the solver log under its earlier name
-        self.assertEqual(r['entry']['test'], 'OSC_PN')
-        self.assertEqual(sorted(r['harmonics']), ['h2_ratio', 'h3_ratio'])
+        self.assertTrue((Path(r['path']) / 'spectre.log').is_file())
+        self.assertEqual((r['entry']['test'], sorted(r['harmonics'])), ('OSC_PN', ['h2_ratio', 'h3_ratio']))
 
-    def test_failures_carry_the_earlier_classes_and_words(self):
-        cases = (('no_osc', 'no_oscillation'), ('no_growing', 'no_growing_mode'), ('model_range', 'model_range'),
-                 ('error', 'solver_error'), ('guess', 'solver_error'), ('timeout', 'timeout'), ('small', 'no_oscillation'))
-        for what, cls in cases:
-            old, new = self.both([(self.at(4), 'm4', True)], m4=[what])
-            self.assertEqual(new[0], old[0], what)
-            self.assertEqual(new[1], old[1], what)
-            self.assertEqual(new[2], old[2], what)
-            self.assertEqual((new[0][0]['status'], new[0][0]['failure_class']), ('failed', cls), what)
-            self.assertEqual(new[0][0]['guess_failure'], what == 'guess', what)
-            ex, r = new[3], new[4][0]
+    def test_failure_classes_and_words(self):
+        cases = (('no_osc', 'no_oscillation', 'No oscillation: linear IC found no growing mode and tstab saw no onset'),
+                 ('no_growing', 'no_growing_mode', 'No growing mode at the DC point'),
+                 ('model_range', 'model_range', 'outside the PDK model range'), ('error', 'solver_error', 'Solver exited 1'),
+                 ('guess', 'solver_error', 'Solver exited 1'), ('timeout', 'timeout', 'Solver timeout after 300 s'),
+                 # completed with a differential fundamental below 50 mV
+                 ('small', 'no_oscillation', 'No qualified nonzero oscillation'))
+        for what, cls, words in cases:
+            ex, r = self.one(self.at(4), m4=[what])
+            self.assertEqual((r['status'], r['failure_class'], r['guess_failure']), ('failed', cls, what == 'guess'), what)
+            self.assertIn(words, r['error'], what)
             self.assertFalse(ex._reusable(read_json(Path(r['_generated']) / A.MEASURE_KEY)['key']))      # a failure is never reused
-        # a point the test completed with a differential fundamental below 50 mV is no oscillation, as before
-        self.assertIn('No qualified nonzero oscillation', new[0][0]['error'])
+            self.assertEqual([x['status'] for x in self.hb_rows(ex)], ['failed'])
 
-    def test_a_steady_state_warning_is_counted_as_before(self):
-        old, new = self.both([(self.at(2), 'm2', True)], m2=['steady'])
-        self.assertEqual(new[0], old[0])
-        self.assertEqual(new[0][0]['warnings'], [MT.STEADY_WARNING])
+    def test_a_steady_state_warning_is_counted(self):
+        _ex, r = self.one(self.at(2), m2=['steady'])
+        self.assertEqual((r['status'], r['warnings']), ('measured', [MT.STEADY_WARNING]))
 
-    def test_a_converged_hb_without_steady_state_in_tstab_is_measured_as_before(self):
-        # SPCRTRF-15311: the TB Generator fails the point (the rule of the delivery measurements); the earlier design
-        # measurement read the converged HB, and so does the record (with and without noise)
+    def test_a_converged_hb_without_steady_state_in_tstab_is_measured(self):
+        # SPCRTRF-15311: the TB Generator fails the point (the rule of the delivery measurements); the design steps read the
+        # converged HB (with and without noise)
         for noise in (True, False):
-            old, new = self.both([(self.at(6), 'm6', noise)], m6=['unsteady'])
-            self.assertEqual(new[0], old[0])
-            self.assertEqual(new[1], old[1])
-            self.assertEqual(new[2], old[2])
-            r = new[4][0]
+            ex, r = self.one(self.at(6), noise=noise, m6=['unsteady'])
             self.assertEqual((r['status'], r['warnings'], r['entry']['entry_failure_class']), ('measured', [], 'steady_state'))
             self.assertIn('SPCRTRF-15311', r['entry_warnings'][-1])
             self.assertEqual('pn_1000000_dbc_hz' in r['metrics'], noise)
-            self.assertTrue(new[3]._reusable(read_json(Path(r['_generated']) / A.MEASURE_KEY)['key']))     # a measured result
+            self.assertTrue(ex._reusable(read_json(Path(r['_generated']) / A.MEASURE_KEY)['key']))     # a measured result
 
 
 class OneDesignPerSizing(Harness):
@@ -238,22 +199,19 @@ class OneDesignPerSizing(Harness):
         self.assertEqual(Path(r['_generated']).name, 'd004-c8-table')
 
     def test_a_tail_table_that_gives_the_same_code_is_the_same_measurement(self):
-        # the tail-resistor table enters the netlist only as the code at the generated main code (_measure_key): the
+        # the tail-resistor table enters the netlist only as the code at the generated main code: the
         # point states that code, the design directory does not depend on the table
         guo = default_project('guo', 'wideband')
         guo['simulation'] = dict(guo.get('simulation') or {}, harmonics=7, tstab_ns=60)
         guo['tail_r'] = {'r_lsb_ohm': 8.0, 'table': {'0': 3, '8': 3, '15': 5}}
-        results = {}
-        for names in ('', 'osc'):
-            ex = self.executor(names)
-            first = ex.measure(self.at(0, project=guo), 'c0', noise=False)
-            other = copy.deepcopy(guo)
-            other['tail_r']['table'] = {'0': 3, '8': 4, '15': 6}
-            same = ex.measure(self.at(0, project=other), 'c0-other-table', noise=False)
-            moved = ex.measure(self.at(8, project=other), 'c8-other-table', noise=False)
-            results[names] = (same['_generated'] == first['_generated'], Path(moved['_generated']).name, ex.used)
-        self.assertEqual(results['osc'], results[''])
-        self.assertEqual(results['osc'], (True, 'd002-c8-other-table', 2))
+        ex = self.executor()
+        first = ex.measure(self.at(0, project=guo), 'c0', noise=False)
+        other = copy.deepcopy(guo)
+        other['tail_r']['table'] = {'0': 3, '8': 4, '15': 6}
+        same = ex.measure(self.at(0, project=other), 'c0-other-table', noise=False)
+        moved = ex.measure(self.at(8, project=other), 'c8-other-table', noise=False)
+        self.assertEqual((same['_generated'] == first['_generated'], Path(moved['_generated']).name, ex.used),
+                         (True, 'd002-c8-other-table', 2))
         tails = [c['variables'].get('TAIL_CODE') for c in self.backend.calls]
         self.assertEqual(tails, [3, 4])
         self.assertEqual(len({Path(c['output']).relative_to(ex.workdir).parts[0] for c in self.backend.calls}), 1)
@@ -267,7 +225,7 @@ class OneDesignPerSizing(Harness):
                             ({'harmonics': 7, 'oversample': 2},
                              ('design', {'profiles': {'design': {'harmonics': 7, 'tstab_ns': 60, 'oversample': 2}}})),
                             ({}, ('design', {'profiles': {'design': {'harmonics': 15, 'tstab_ns': 60}}}))):
-            self.assertEqual(MC.osc_settings({'simulation': sim}), expect)
+            self.assertEqual(FR.osc_settings({'simulation': sim}), expect)
         ex = self.executor(timeout_s=450)
         p = self.at(3)
         p['simulation'] = dict(p['simulation'], harmonics=21)
@@ -294,7 +252,7 @@ class OneDesignPerSizing(Harness):
         self.assertEqual(len(self.backend.calls), 2)
         # a new process on the same work directory: the index and the design directory come from disk
         resumed = A.Executor(ex.workdir, 16, lock_command=[])
-        resumed.cell = {'measure_entry': 'osc'}
+        resumed.cell = {}
         r = resumed.measure(self.at(5, guess=8.6e9), 'd')
         self.assertEqual(r['_generated'], first['_generated'])
         r = resumed.measure(self.at(9), 'e')
@@ -303,10 +261,24 @@ class OneDesignPerSizing(Harness):
         # the point cache of the entry serves a request whose record directory is gone (no solver run)
         shutil.rmtree(Path(r['_generated']) / 'sim')
         resumed2 = A.Executor(ex.workdir, 16, lock_command=[])
-        resumed2.cell = {'measure_entry': 'osc'}
+        resumed2.cell = {}
         r2 = resumed2.measure(self.at(9), 'f')
         self.assertEqual((len(self.backend.calls), r2['metrics']), (3, r['metrics']))
         self.assertTrue(r2['entry']['cached'])
+
+    def test_a_cell_of_the_earlier_measurement_code_resumes_and_says_what_is_measured_again(self):
+        ex = self.executor()
+        old = ex.workdir / 'd001-base-i0'
+        (old / 'sim').mkdir(parents=True)
+        (old / A.MEASURE_KEY).write_text('{"key": "0f", "label": "base-i0"}')                     # what the earlier code wrote
+        (old / 'sim' / 'result.json').write_text('{"status": "measured", "metrics": {"frequency_hz": 9e9}}')
+        r = ex.measure(self.at(5), 'code5', noise=False)
+        self.assertEqual((r['status'], Path(r['_generated']).name, len(self.backend.calls)), ('measured', 'd002-code5', 1))
+        ex.measure(self.at(8), 'code8', noise=False)
+        notes = [line for line in self.log if 'before the measure layer' in line]
+        self.assertEqual(len(notes), 1)
+        self.assertIn('1 measured states (d001-base-i0 ... d001-base-i0)', notes[0])
+        self.assertIn('every step from here on measures again', notes[0])
 
 
 class Prefetch(Harness):
@@ -427,18 +399,15 @@ class Budget(Harness):
         self.assertFalse((ex.workdir / 'd003-c').exists())
 
     def test_a_spent_cell_ledger_refuses_the_process_and_leaves_no_result(self):
-        for names in ('', 'osc'):
-            ex = self.executor(names, budget=8, solver_budget=2)
-            ex.measure(self.at(0), 'a')
-            ex.measure(self.at(1), 'b')
-            before = (len(self.backend.calls), len(self.old_runs))
-            with self.assertRaises(BudgetExhausted):
-                ex.measure(self.at(2), 'c')
-            self.assertEqual((len(self.backend.calls), len(self.old_runs)), before, names)       # nothing ran
-            self.assertEqual(ex.solver_budget.snapshot()['denied'], 1, names)
-            self.assertFalse((ex.workdir / 'd003-c' / 'sim' / 'result.json').exists(), names)
-            self.assertEqual(len(ex.history), 2, names)
-            self.assertEqual(ex.used, 2, names)
+        ex = self.executor(budget=8, solver_budget=2)
+        ex.measure(self.at(0), 'a')
+        ex.measure(self.at(1), 'b')
+        with self.assertRaises(BudgetExhausted):
+            ex.measure(self.at(2), 'c')
+        self.assertEqual(len(self.backend.calls), 2)                              # nothing ran
+        self.assertEqual(ex.solver_budget.snapshot()['denied'], 1)
+        self.assertFalse((ex.workdir / 'd003-c' / 'sim' / 'result.json').exists())
+        self.assertEqual((len(ex.history), ex.used), (2, 2))
 
     def test_a_point_refused_in_a_group_started_ahead_is_refused_when_it_is_taken(self):
         ex = self.executor(budget=8, solver_budget=3)
@@ -451,20 +420,6 @@ class Budget(Harness):
         with self.assertRaises(BudgetExhausted):
             ex.measure(self.at(2), 'c2')
         self.assertEqual(len(self.backend.calls), 2)
-
-    def test_both_paths_end_at_the_same_request(self):
-        ends = {}
-        for names in ('', 'osc'):
-            ex = self.executor(names, budget=3)
-            n = 0
-            try:
-                for c in range(8):
-                    ex.measure(self.at(c), 'c%d' % c)
-                    n += 1
-            except BudgetExhausted as exc:
-                ends[names] = (n, str(exc), ex.used)
-        self.assertEqual(ends['osc'], ends[''])
-        self.assertEqual(ends['osc'][0], 3)
 
     def test_a_failure_asked_again_is_answered_without_a_run(self):
         # the entry keeps a failure of the design (no oscillation) in its point cache: the same request again starts no
@@ -508,7 +463,7 @@ class Budget(Harness):
         r = ex.measure(self.at(3), 'm3')
         self.assertEqual((r['status'], r['entry']['retried'], ex.used), ('measured', True, 2))
         self.assertEqual([x.get('exit_code') for x in ex.solver_budget.snapshot()['reservations']], [139, 0])
-        # twice: a failed measurement in the earlier words (the PVT verification reads them as a crash)
+        # twice: a failed measurement
         self.plan = {4: ['crash', 'crash']}
         r = ex.measure(self.at(4), 'm4')
         self.assertEqual((r['status'], r['failure_class']), ('failed', 'solver_error'))
@@ -517,13 +472,12 @@ class Budget(Harness):
 
 class Policies(Harness):
     def test_linear_ic_start_failure_is_retried_with_the_transient_start(self):
-        for names in ('', 'osc'):
-            self.plan = {6: ['lin_ic', 'ok']}
-            ex = self.executor(names)
-            r = ex.measure(self.at(6), 'm6', noise=False)
-            self.assertEqual((r['status'], r['_label'], ex.used), ('measured', 'm6-tran', 2), names)
-            self.assertIn('linear-IC start failed', '\n'.join(self.log))
-            self.assertEqual(read_json(Path(r['_generated']) / 'project.json')['simulation']['oscic'], 'default')
+        self.plan = {6: ['lin_ic', 'ok']}
+        ex = self.executor()
+        r = ex.measure(self.at(6), 'm6', noise=False)
+        self.assertEqual((r['status'], r['_label'], ex.used), ('measured', 'm6-tran', 2))
+        self.assertIn('linear-IC start failed', '\n'.join(self.log))
+        self.assertEqual(read_json(Path(r['_generated']) / 'project.json')['simulation']['oscic'], 'default')
         calls = self.backend.calls
         self.assertEqual(('oscic' in calls[0]['analysis'], calls[1]['analysis']['oscic']), (False, 'default'))
         self.assertEqual(calls[0]['variables'], calls[1]['variables'])           # the same state, another start
@@ -565,7 +519,7 @@ class Policies(Harness):
         with mock.patch.object(MT, 'run_tests', lambda *a, **k: out):
             pr = A._probe(ex, r['_generated'], 'm5')
         self.assertEqual((pr['status'], pr['error']), ('failed', 'no sustained oscillation in the probe window (amp 3e-12 V)'))
-        self.assertEqual(MC.probe_record({'points': [{'status': 'failed', 'failure_class': 'timeout'}], 'rows': []})['error'],
+        self.assertEqual(FR.probe_record({'points': [{'status': 'failed', 'failure_class': 'timeout'}], 'rows': []})['error'],
                          'probe transient failed (timeout)')
 
     def test_an_inconsistent_phase_noise_curve_is_measured_once_more_at_the_carrier(self):
@@ -602,11 +556,6 @@ class Policies(Harness):
         self.assertIn('budget', r['pn_check']['recheck']['error'])
 
     def test_the_dc_power_of_a_failed_point_is_a_tank_scan_on_request(self):
-        self.plan = {2: ['no_osc']}
-        old = self.executor('')
-        r_old = old.measure(self.at(2), 'm2', noise=False)
-        self.assertIsNotNone(r_old['dc_power_mw'])
-        self.assertEqual(A._failed_dc_power(old, r_old), r_old['dc_power_mw'])      # the earlier run states it itself
         self.plan = {2: ['no_osc']}
         ex = self.executor()
         r = ex.measure(self.at(2), 'm2', noise=False)
@@ -651,8 +600,7 @@ class Policies(Harness):
 
 
 class PvtPoint(Harness):
-    """A PVT condition of a design: with `pvt` a condition point of the design's own directory, else (only `osc`) a
-    design of its own; the record is the same."""
+    """A PVT condition of a design is a condition point of the design's own directory."""
     MODELS = None
 
     def setUp(self):
@@ -670,53 +618,31 @@ class PvtPoint(Harness):
         return base, PV.condition(base, corner, temp, pct)
 
     def test_the_condition_is_a_point_of_the_design_directory(self):
-        records = {}
-        for names in ('', 'osc', 'osc,pvt', 'pvt'):
-            ex = self.executor(names)
-            tt = ex.measure(self.at(0), 'code0')
-            base, p = self.condition(0)
-            kw = {'condition': PV.entry_condition(ex, A, base, 'ss', 'H1')} if PV.entry_condition(ex, A, base, 'ss', 'H1') else {}
-            self.assertEqual(bool(kw), 'pvt' in names)
-            r = ex.measure(p, 'base-pvtH1', noise=False, **kw)
-            records[names] = self.flow_view(r)
-            self.assertEqual(Path(r['_generated']).name, 'd002-base-pvtH1')        # the record directory of the point
-            self.assertEqual(read_json(Path(r['_generated']) / 'project.json')['parameters']['temp_c'], 80)
-            if 'pvt' in names:
-                call = self.backend.calls[-1]
-                # run on the directory of the TT design (with `osc` the one its TT codes were measured on, else one
-                # generated for the entry), the condition as the point
-                design = 'd001-code0' if 'osc' in names else 'd003-H1-design'
-                self.assertEqual(Path(call['output']).relative_to(ex.workdir).parts[:3], (design, 'measure', 'OSC_HB'))
-                self.assertEqual((call['variables']['VDD'], call['temperature_c']), (0.95, 80.0))
-                self.assertEqual([m['section'] for m in call['models']], ['ss'])
-                self.assertEqual(r['entry']['point']['condition']['process'], 'ss')
-                self.assertEqual(r['entry']['point']['condition']['corner'], 'H1')
-            elif names == 'osc':
-                call = self.backend.calls[-1]
-                self.assertEqual(Path(call['output']).relative_to(ex.workdir).parts[:3], ('d002-base-pvtH1', 'measure', 'OSC_HB'))
-            self.assertNotEqual(r['physical_identity'], tt['physical_identity'])
-        self.assertEqual(records['osc'], records[''])
-        self.assertEqual(records['osc,pvt'], records[''])
-        self.assertEqual(records['pvt'], records[''])
-        self.assertEqual(records['']['conditions']['temp_c'], 80)
-        self.assertLess(records['']['metrics']['frequency_hz'], F.osc_numbers({'MAIN_CODE': 0, 'AUX_CODE': 0})['f0'])
-
-    def test_pvt_alone_keeps_the_other_measurements_on_the_earlier_path(self):
-        ex = self.executor('pvt')
-        ex.measure(self.at(0), 'code0')
-        self.assertEqual((len(self.old_runs), len(self.backend.calls)), (1, 0))
-        base, p = self.condition(15)
-        ex.measure(p, 'H2', noise=False, condition={'base': base, 'corner': 'ss', 'name': 'H2'})
-        self.assertEqual((len(self.old_runs), len(self.backend.calls)), (1, 1))
-        # no directory of the design was generated for the entry before: one is, once, and serves the next point too
-        self.assertEqual(sorted(p.name for p in ex.workdir.glob('d0*')), ['d001-code0', 'd002-H2', 'd003-H2-design'])
-        base, p = self.condition(0, 'ff', -40, 5)
-        ex.measure(p, 'H3', noise=False, condition={'base': base, 'corner': 'ff', 'name': 'H3'})
-        self.assertEqual(sorted(p.name for p in ex.workdir.glob('d0*'))[-1], 'd004-H3')
-        self.assertEqual({Path(c['output']).relative_to(ex.workdir).parts[0] for c in self.backend.calls}, {'d003-H2-design'})
+        ex = self.executor()
+        tt = ex.measure(self.at(0), 'code0')
+        base, p = self.condition(0)
+        r = ex.measure(p, 'base-pvtH1', noise=False, condition=PV.entry_condition(base, 'ss', 'H1'))
+        self.assertEqual(Path(r['_generated']).name, 'd002-base-pvtH1')            # the record directory of the point
+        self.assertEqual(read_json(Path(r['_generated']) / 'project.json')['parameters']['temp_c'], 80)
+        call = self.backend.calls[-1]
+        # run on the directory the TT codes of the design were measured on, the condition as the point
+        self.assertEqual(Path(call['output']).relative_to(ex.workdir).parts[:3], ('d001-code0', 'measure', 'OSC_HB'))
+        self.assertEqual((call['variables']['VDD'], call['temperature_c']), (0.95, 80.0))
+        self.assertEqual([m['section'] for m in call['models']], ['ss'])
+        self.assertEqual((r['entry']['point']['condition']['process'], r['entry']['point']['condition']['corner']), ('ss', 'H1'))
+        self.assertNotEqual(r['physical_identity'], tt['physical_identity'])
+        self.assertEqual(r['conditions']['temp_c'], 80)
+        self.assertLess(r['metrics']['frequency_hz'], F.osc_numbers({'MAIN_CODE': 0, 'AUX_CODE': 0})['f0'])
+        # a cell whose TT design was not measured yet: one design directory is generated, once, and serves the next point too
+        ex = self.executor()
+        for name, code, corner, temp, pct in (('H2', 15, 'ss', 80, -5), ('H3', 0, 'ff', -40, 5)):
+            base, p = self.condition(code, corner, temp, pct)
+            ex.measure(p, name, noise=False, condition=PV.entry_condition(base, corner, name))
+        self.assertEqual(sorted(p.name for p in ex.workdir.glob('d0*')), ['d001-H2', 'd002-H2-design', 'd003-H3'])
+        self.assertEqual({Path(c['output']).relative_to(ex.workdir).parts[0] for c in self.backend.calls[-2:]}, {'d002-H2-design'})
 
     def test_the_points_of_a_design_start_ahead_in_one_call_with_their_corners(self):
-        ex = self.executor('osc,pvt')
+        ex = self.executor()
         ex.measure(self.at(0), 'code0')
         reqs = []
         for name, code, corner, temp, pct in (('H1', 0, 'ss', 80, -5), ('H2', 15, 'ss', 80, -5), ('H3', 0, 'ff', -40, 5)):
@@ -736,26 +662,23 @@ class PvtPoint(Harness):
 
     def test_the_design_points_of_the_flow(self):
         cell = {'pdk': 'demo_a', 'family': 'hegazi', 'variant': 'tail', 'f0_hz': 9.5e9, 'tr_min': 0.3, 'tr_min_spec': 0.3, 'p_cap_mw': 9.0}
-        out = {}
-        for names in ('', 'osc,pvt'):
-            ex = self.executor(names)
-            ex.cell = dict(cell, measure_entry=names) if names else dict(cell)
-            cds = {c: ex.measure(self.at(c), 'code%d' % c) for c in (0, 15)}
-            with mock.patch.object(PV, '_h1_gain', lambda *a, **k: None), mock.patch.object(PV, 'mirror_for', lambda *a, **k: None):
-                rec = PV.measure(ex, self.project, cell, {'tr_pct': 50.0, 'gain': {}}, cds, 'base')
-            out[names] = {n: {k: (round(v, 6) if isinstance(v, float) else v) for k, v in row.items() if k not in ('result', 'generated')}
-                          for n, row in rec['points'].items()}
-            self.assertEqual(rec['band']['f_hi_hz'], rec['points']['H2']['f_hz'])
-        self.assertEqual(out['osc,pvt'], out[''])
-        self.assertEqual(sorted(out['']), ['H1', 'H2', 'H3'])
+        ex = self.executor()
+        ex.cell = dict(cell)
+        cds = {c: ex.measure(self.at(c), 'code%d' % c) for c in (0, 15)}
+        with mock.patch.object(PV, '_h1_gain', lambda *a, **k: None), mock.patch.object(PV, 'mirror_for', lambda *a, **k: None):
+            rec = PV.measure(ex, self.project, cell, {'tr_pct': 50.0, 'gain': {}}, cds, 'base')
+        self.assertEqual(sorted(rec['points']), ['H1', 'H2', 'H3'])
+        self.assertEqual(rec['band']['f_hi_hz'], rec['points']['H2']['f_hz'])
+        self.assertEqual({n: (row['status'], row['code'], row['corner'], row['temp_c'], row['vdd']) for n, row in rec['points'].items()},
+                         {'H1': ('measured', 0, 'ss', 80, 0.95), 'H2': ('measured', 15, 'ss', 80, 0.95), 'H3': ('measured', 0, 'ff', -40, 1.05)})
         calls = [c for c in self.backend.calls if c['test'] == 'OSC_HB']
         self.assertEqual(len(calls), 3)
         self.assertEqual({Path(c['output']).relative_to(ex.workdir).parts[0] for c in calls}, {'d001-code0'})
 
 
 class PvtGrid(Harness):
-    """The verification grid (`launch verify --stage pvt`, delivery/stages._pvt) with the measure_entry names of the
-    design handed over: every grid point is a condition point of the candidate design."""
+    """The verification grid (`launch verify --stage pvt`, delivery/stages._pvt): every grid point is a condition point of
+    the candidate design."""
 
     def setUp(self):
         super().setUp()
@@ -790,10 +713,10 @@ class PvtGrid(Harness):
                              vdd_pct=(-5,), gain='none', max_runs=16, **kw)
 
     def test_the_grid_points_are_condition_points_of_the_candidate(self):
-        data = self.verify(measure_entry='pvt')
+        data = self.verify()
         self.assertEqual([p['status'] for p in data['points']], ['measured'] * 8)
         calls = self.backend.calls
-        self.assertEqual((len(calls), len(self.old_runs)), (8, 0))
+        self.assertEqual(len(calls), 8)
         self.assertEqual({c['test'] for c in calls}, {'OSC_PN'})
         work = Path(data['plan']).parent
         self.assertEqual(len({Path(c['output']).relative_to(work).parts[0] for c in calls}), 1)       # one design directory
@@ -807,45 +730,25 @@ class PvtGrid(Harness):
         self.assertEqual(read_json(row['result'])['entry']['point']['condition']['process'], row['corner'])
         self.assertEqual(data['crash_retries'], [])
 
-    def test_default_is_the_earlier_child(self):
-        data = self.verify()
-        self.assertEqual((len(self.backend.calls), len(self.old_runs)), (0, 8))
-        self.assertEqual([p['status'] for p in data['points']], ['measured'] * 8)
-
-    def test_both_paths_give_the_same_grid(self):
-        old = self.verify()
-        self.seen = {}
-        shutil.rmtree(self.task / 'verification')
-        new = self.verify(measure_entry='pvt')
-        view = lambda d: [(p['corner'], p['temp_c'], p['code'], p['status'], {k: round(v, 6) for k, v in p['metrics'].items() if isinstance(v, float)})
-                          for p in d['points']]
-        self.assertEqual(view(new), view(old))
-        self.assertEqual(new['judgement'], old['judgement'])
-
-    def test_a_crash_is_retried_by_the_entry_not_by_the_stage(self):
+    def test_a_crash_is_retried_once(self):
         self.plan = {15: ['crash', 'ok']}                       # the first solver run at code 15 crashes
-        data = self.verify(measure_entry='pvt')
+        data = self.verify()
         self.assertEqual([p['status'] for p in data['points']], ['measured'] * 8)
         self.assertEqual(len(self.backend.calls), 9)            # one point ran twice, inside the entry
         self.assertEqual(len(data['crash_retries']), 1)
         retry = data['crash_retries'][0]
         self.assertEqual((retry['code']['main'], retry['retry']['status'], retry['same_input']), (15, 'measured', True))
-        self.assertEqual(sorted(p.name for p in Path(data['plan']).parent.glob('d0*-retry')), [])
 
-    def test_an_unknown_name_is_refused(self):
-        with self.assertRaisesRegex(ValueError, 'unknown measure_entry name'):
-            self.verify(measure_entry='pvt,tank')
-
-    def test_the_chain_hands_the_option_of_the_cell_to_the_command(self):
+    def test_the_chain_hands_the_no_oscillation_reading_of_the_cell_to_the_command(self):
         from vco_studio import chain
         seen = {}
 
         def call(cmd, d, limit, name):
             seen['cmd'] = [str(c) for c in cmd]
             return {'cmd': seen['cmd'], 'returncode': 1, 'stdout': '', 'stderr_tail': '', 'elapsed_s': 0.0}
-        for cell, expect in (({'family': 'hegazi', 'variant': 'tail', 'f0_hz': 9e9, 'measure_entry': ['gain', 'osc', 'pvt'], 'h1_no_osc_gain': 'z21_peak'},
-                              ['--measure-entry', 'gain,osc,pvt', '--h1-no-osc-gain', 'z21_peak']),
-                             ({'family': 'hegazi', 'variant': 'tail', 'f0_hz': 9e9}, ['--measure-entry', 'none'])):
+        for cell, expect in (({'family': 'hegazi', 'variant': 'tail', 'f0_hz': 9e9, 'h1_no_osc_gain': 'z21_peak'},
+                              ['--h1-no-osc-gain', 'z21_peak']),
+                             ({'family': 'hegazi', 'variant': 'tail', 'f0_hz': 9e9}, [])):
             flow = types.SimpleNamespace(st={'cell': cell, 'task': {'dir': str(self.task), 'chain_state': {'adopted': []}}})
             with mock.patch.object(chain, '_call', call), mock.patch.object(chain, '_disk_gate', lambda f: None), \
                     mock.patch.object(chain, '_task_dir', lambda f: self.task), mock.patch.object(chain, '_cs', lambda f: {'adopted': []}), \
@@ -860,22 +763,22 @@ class PvtGrid(Harness):
             self.assertEqual([x for x in tail if x not in ('--select', 'representative')], expect)
 
 
-class Compat(unittest.TestCase):
+class FlowRecords(unittest.TestCase):
     def test_probe_record_and_guess_failure(self):
-        self.assertTrue(MC.guess_failure({'error': 'Solver exited 1; see x'}, 'the initial frequency is not close to osc frequency'))
-        self.assertFalse(MC.guess_failure({'error': 'No oscillation'}, 'the initial frequency is not close to osc frequency'))
-        self.assertFalse(MC.guess_failure({'error': 'Solver exited 1; see x', 'entry': {'log': '/nonexistent/log'}}))
+        self.assertTrue(FR.guess_failure({'error': 'Solver exited 1; see x'}, 'the initial frequency is not close to osc frequency'))
+        self.assertFalse(FR.guess_failure({'error': 'No oscillation'}, 'the initial frequency is not close to osc frequency'))
+        self.assertFalse(FR.guess_failure({'error': 'Solver exited 1; see x', 'entry': {'log': '/nonexistent/log'}}))
 
     def test_the_large_signal_z2_of_a_point_failed_only_for_steady_state_is_read(self):
         rows = [{'metric': 'f0', 'value': 9.1e9, 'qual': {}}, {'metric': 'amp_diff_peak', 'value': 1.2, 'qual': {}},
                 {'metric': 'z2', 'value': 47.0, 'qual': {'part': 'mag', 'mode': 'cm'}}, {'metric': 'z2', 'value': 12.0, 'qual': {'part': 'phase', 'mode': 'cm'}}]
         late = {'points': [{'status': 'failed', 'failure_class': 'steady_state', 'run_dir': '/r'}], 'rows': rows}
-        self.assertTrue(MC.unsteady(late['points'][0]))
-        z = MC.z2_record(late)
+        self.assertTrue(FR.unsteady(late['points'][0]))
+        z = FR.z2_record(late)
         self.assertEqual((z['f0_hz'], z['z2_ohm'], z['z2_phase_deg'], z['mode']), (9.1e9, 47.0, 12.0, 'cm'))
         for cls in ('no_oscillation', 'timeout', 'solver_error'):
-            with self.assertRaises(MC.CompatError):
-                MC.z2_record({'points': [{'status': 'failed', 'failure_class': cls, 'run_dir': '/r'}], 'rows': rows})
+            with self.assertRaises(FR.RecordError):
+                FR.z2_record({'points': [{'status': 'failed', 'failure_class': cls, 'run_dir': '/r'}], 'rows': rows})
 
     def test_own_point_states_everything_the_directory_netlists(self):
         point = P.own_point(F.facts(f_guess_hz=9.1e9))

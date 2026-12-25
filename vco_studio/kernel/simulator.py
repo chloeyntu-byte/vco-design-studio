@@ -290,68 +290,21 @@ def timeout_info(log_path,timeout_s=None):
     return out
 
 
-def evaluate_candidate(candidate_project,candidate_dir,cancel_event=None,log=None,power_check=True):
-    result=run(candidate_dir,timeout_s=candidate_project.get('simulation',{}).get('timeout_s',180),cancel_event=cancel_event,log=log)
+def score(project,result,power_check=True,scope='single current main/aux sample; not full-band optimization'):
+    """The optimizer record of one measured result: merit (mean FoM at 100 kHz and 1 MHz), objectives and spec violations.
+    power_check=False: a multi-code caller checks the power of the band-center point itself."""
     if result['status']!='measured':return {'status':'failed','merit':1e6,'objectives':[1e6,1e6],'total_violation':1e6,'evidence':result,'feasible':False}
-    m=result['metrics'];objectives=[-m['fom_100000_db'],-m['fom_1000000_db']];spec=candidate_project.get('spec',{})
-    violations=[]
-    # single sample: its power is checked; a multi-code caller checks the band-center point instead (power_check=False)
+    m=result['metrics'];objectives=[-m['fom_100000_db'],-m['fom_1000000_db']];spec=project.get('spec',{});violations=[]
     if power_check and spec.get('power_max_mw') is not None and m['power_mw']>spec['power_max_mw']:violations.append('power')
     if spec.get('frequency_band_hz') and not spec['frequency_band_hz'][0]<=m['frequency_hz']<=spec['frequency_band_hz'][1]:violations.append('frequency')
     for ofs,limit in spec.get('pn_targets_dbc_hz',{}).items():
         if m.get('pn_'+str(int(ofs))+'_dbc_hz',float('inf'))>limit:violations.append('pn_'+str(ofs))
-    return {'status':'completed','merit':sum(objectives)/2+1000*len(violations),'objectives':objectives,'total_violation':float(len(violations)),'evidence':result,'feasible':not violations,'violations':violations,'scope':'single current main/aux sample; not full-band optimization'}
+    return {'status':'completed','merit':sum(objectives)/2+1000*len(violations),'objectives':objectives,'total_violation':float(len(violations)),'evidence':result,'feasible':not violations,'violations':violations,'scope':scope}
 
 
-def _probe_tb(tb_text,stop_ns,maxstep_ps):
-    """Testbench for a short startup transient: same circuit/sources/ic, HB and HB-noise removed."""
-    keep=[]
-    for line in tb_text.splitlines():
-        head=line.split()[0] if line.split() else ''
-        if head in ('hb','hbnoise','dcOpInfo') or line.startswith('save '):continue
-        keep.append(line)
-    keep.append('probe tran stop=%gn maxstep=%gp errpreset=liberal annotate=no'%(stop_ns,maxstep_ps))
-    keep.append('save OUTP OUTN')
-    return '\n'.join(keep)+'\n'
-
-
-def probe_frequency(generated_dir,output_dir,stop_ns=30,timeout_s=120,guess_hz=None,solver=None,env_script=None):
-    """Bounded short transient: estimate the free-running frequency from zero crossings of OUTP-OUTN
-    in the last 40 % of the window. Returns {'frequency_hz','amplitude_v','status',...}."""
-    from . import site
-    from .runner import run_bounded,wrap_env
-    generated=Path(generated_dir).resolve();project=read_json(generated/'project.json')
-    guess=guess_hz or float(project['parameters'].get('frequency_guess_ghz',10))*1e9
-    dest=Path(output_dir).resolve();dest.mkdir(parents=True,exist_ok=False)
-    for fn in ['circuit.scs','models.scs']:shutil.copy2(generated/fn,dest/fn)
-    maxstep_ps=max(0.2,1e12/(guess*25))
-    (dest/'tb.scs').write_text(_probe_tb((generated/'tb.scs').read_text(),stop_ns,maxstep_ps))
-    solver=solver or site.spectre();env_script=env_script or site.cadence_env()
-    argv=[str(solver),'-64','tb.scs','+mt=1','-format','psfascii','-raw','psf','+log','spectre.log']
-    out=run_bounded(wrap_env(argv,env_script,'studio-probe'),dest,timeout_s,dest/'stdout.log',solver_kind='probe')
-    receipt={'schema':'vco.probe.v1','generated_dir':str(generated),'argv':argv,'cwd':str(dest),'stop_ns':stop_ns,'maxstep_ps':maxstep_ps,**out}
-    write_json(dest/'receipt.json',receipt)
-    shutil.rmtree(dest/'tb.ahdlSimDB',ignore_errors=True)
-    res={'status':'failed','receipt':receipt}
-    try:
-        if out['stop_reason'] or out['exit_code']:raise ValueError('probe transient failed (%s)'%(out['stop_reason'] or 'exit %s'%out['exit_code']))
-        pts=psf_values(dest/'psf/probe.tran.tran','time')
-        t=[p['time'] for p in pts if 'OUTP' in p and 'OUTN' in p];v=[p['OUTP']-p['OUTN'] for p in pts if 'OUTP' in p and 'OUTN' in p]
-        if len(t)<50:raise ValueError('too few transient points')
-        start=t[0]+0.6*(t[-1]-t[0]);idx=[i for i in range(len(t)) if t[i]>=start]
-        seg=[v[i] for i in idx];mean=sum(seg)/len(seg)
-        cross=[]
-        for a,b in zip(idx,idx[1:]):
-            va,vb=v[a]-mean,v[b]-mean
-            if va<0<=vb:cross.append(t[a]+(t[b]-t[a])*(-va)/(vb-va))
-        amp=(max(seg)-min(seg))/2
-        if len(cross)<3 or amp<0.02:raise ValueError('no sustained oscillation in the probe window (amp %.3g V)'%amp)
-        period=(cross[-1]-cross[0])/(len(cross)-1)
-        res.update(status='measured',frequency_hz=1/period,amplitude_v=amp,cycles=len(cross)-1)
-    except (ValueError,FileNotFoundError,KeyError,IndexError,ZeroDivisionError) as exc:
-        res['error']=str(exc)
-    write_json(dest/'probe.json',res)
-    return res
+def evaluate_candidate(candidate_project,candidate_dir,cancel_event=None,log=None,power_check=True):
+    result=run(candidate_dir,timeout_s=candidate_project.get('simulation',{}).get('timeout_s',180),cancel_event=cancel_event,log=log)
+    return score(candidate_project,result,power_check)
 
 
 def no_startup(log_path):

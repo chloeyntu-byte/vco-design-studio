@@ -189,13 +189,10 @@ class HandoffTests(unittest.TestCase):
             self.assertIn('ends VCO_BIAS_inv', text)
             self.assertRegex(text, r'(?m)^I0 \(B0 SWG0 VDD VSS\) VCO_BIAS_inv\b')
             self.assertNotRegex(text, r'(?m)\) inv\b')
-            # the same lines as Mirror's replica netlist apart from the instance and net names
+            # the device and the array pvtdesign.Mirror keys its curves by are the ones the testbench carries
             mirror = pvtdesign.Mirror(None, read_json(generated/'project.json'), generated, workdir=Path(tmp)/'w', runner=lambda *_: [])
-            reference = mirror._netlist('tt', 27, 1.0, tail=3)
-            self.assertIn('MREP1 (VR VR RS 0) %s %s' % (replica['model'], replica['parameters']), reference)
-            self.assertIn('XTR (RS 0 TB2 TB1 TB0 VDDL 0) ' + side['cell'], reference)
-            self.assertEqual(['VR' if t in ('drain', 'gate') else 'RS' if t == 'source' else '0' for t in replica['terminals']],
-                             reference.split('MREP (')[1].split(')')[0].split())
+            self.assertEqual((replica['model'], replica['parameters']), (mirror.model, mirror.replica[2]))
+            self.assertEqual((side['cell'], array['devices'], array['style']), tuple(mirror.array[k] for k in ('cell', 'devices', 'style')))
             # without the tail register variable in the testbench the array replica cannot be driven
             structure = tb_launch.structure_section(read_json(generated/'project.json'), graph, generated, cell='DUT',
                                                     variables={'VDD': 1.0, 'VDC': 0.4})

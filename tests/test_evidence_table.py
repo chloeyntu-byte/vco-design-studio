@@ -1,7 +1,6 @@
-"""The evidence pack as a view of the result long table (T5b-2c): a measurement of the measure-layer entries keeps its
-rows in <workdir>/evidence/results.csv, and the seven pack files are formed from those rows and the request log
-(evidence_pack.export_row / export).  With the same numbers the files are the ones the earlier path wrote; the columns
-that differ are named in the tests.  Fake tools only; nothing here is measured evidence."""
+"""The evidence pack as a view of the result long table: a measurement keeps its rows in <workdir>/evidence/results.csv, and
+the seven pack files are formed from those rows and the request log (evidence_pack.export_row / export).  A file
+formed from the table has the numbers the flow recorded.  Fake tools only; nothing here is measured evidence."""
 import fixture_env  # noqa: F401 - test bindings, no user site
 import copy
 import csv
@@ -20,20 +19,9 @@ import measure_fakes as F  # noqa: E402
 from test_measure_osc import Harness  # noqa: E402
 from vco_studio import autosize as A  # noqa: E402
 from vco_studio.autodesign import evidence_pack as E  # noqa: E402
-from vco_studio.measure import compat as MC, points as P, results as R, scan as S  # noqa: E402
+from vco_studio.measure import flow_records as FR, points as P, results as R, scan as S  # noqa: E402
 
 TSL = {'tool': 'tank-scan-lab', 'version': '1.3'}
-
-# these tests cover the earlier measurement code (measure_entry: none)
-def setUpModule():
-    from vco_studio.autodesign import flowopts
-    flowopts.MEASURE_DEFAULT = ()
-
-
-def tearDownModule():
-    from vco_studio.autodesign import flowopts
-    flowopts.MEASURE_DEFAULT = flowopts.MEASURE_NAMES
-
 
 
 def read(directory, name, drop=('time',)):
@@ -64,7 +52,7 @@ def engine(code):
 
 def scan_out(codes, f_eval=None):
     """A result of measure.scan for the fictional design of measure_fakes.facts: the code entries the flow reads
-    (compat.scan_record) and the rows of the long table (scan.rows_of), from the same code records."""
+    (flow_records.scan_record) and the rows of the long table (scan.rows_of), from the same code records."""
     facts = F.facts()
     table = [{'name': 'VDD_SRC', 'nodes': ['VDD', '0'], 'kind': 'vsource'}, {'name': 'VDC_SRC', 'nodes': ['VDC', '0'], 'kind': 'vsource'}]
     entries, rows = [], []
@@ -105,7 +93,7 @@ class Pack(unittest.TestCase):
 class TankScan(Pack):
     def records(self, out):
         roles = {'port': ['OUTP', 'OUTN'], 'ties': [], 'source': {}}
-        recs = MC.scan_records(out, '/runs/scan/design', roles)
+        recs = FR.scan_records(out, '/runs/scan/design', roles)
         return {c: dict(r, _path='/runs/scan/code%d/loopgain.json' % c) for c, r in recs.items()}
 
     def test_the_three_files_are_formed_from_the_rows_of_the_scan(self):
@@ -132,7 +120,7 @@ class TankScan(Pack):
         self.assertFalse(taken & {'margin_f0', 'gds_s', 'gm_f0_s', 'gload_f0_s', 'gain_kind', 'modes', 'bracket_rel', 'samples', 'valid',
                                   'f_hint_hz', 'qsp1_tank_inductor', 'warning', 'design_dir', 'record', 'label'})
         self.assertEqual(row['margin_f0'], '1.604')
-        # the operating points of the core devices: the device rows of the scan (the record of the entry lists none)
+        # the operating points of the core devices: the device rows of the scan (the record lists none)
         self.assertFalse((old / 'tank_scan_devices.csv').exists())
         devices = read(new, 'tank_scan_devices.csv')
         self.assertEqual(len(devices), 6)
@@ -159,7 +147,7 @@ class TankScan(Pack):
         E.export(new, self.root / 'changed')
         self.assertEqual([r['rp_ohm'] for r in read(self.root / 'changed', 'tank_scan.csv')], ['266.7', '300.5'])
 
-    def test_a_scan_of_the_earlier_code_appends_as_before(self):
+    def test_records_without_rows_are_appended(self):
         out = scan_out([0])
         d = self.root / 'old'
         E.add_tank(d, self.project, self.records(out), label='x')
@@ -242,33 +230,31 @@ class PvtPoints(Pack):
         E.export(d, self.root / 'again')
         for name in ('hb.csv', 'loopgain.csv', 'pvt_points.csv'):
             self.assertEqual(read(self.root / 'again', name, drop=()), read(d, name, drop=()), name)
-        # a point measured by the earlier code (no request of that name): the row as the flow recorded it
+        # a point without a request of that name: the row as the flow recorded it
         E.add_pvt(d, self.project, [dict(point, result='/runs/old/sim/result.json', gain_record=None, f_hz=8.0e9)], table_dir=d)
         self.assertEqual(read(d, 'pvt_points.csv')[1]['f_hz'], '8e+09')
         self.assertEqual(len(E.requests(d)), 3)
 
 
 class HbThroughTheExecutor(Harness):
-    """hb.csv of a cell: autosize.Executor on both paths (the harness of test_measure_osc)."""
+    """hb.csv of a cell: autosize.Executor (the harness of test_measure_osc)."""
 
-    def run_both(self, requests, **plan):
-        packs = {}
-        for names in ('', 'osc'):
-            self.plan = {int(k[1:]): v for k, v in plan.items()}
-            ex = self.executor(names)
-            results = [ex.measure(p, label, noise=noise) for p, label, noise in requests]
-            packs[names] = (ex, results)
-        return packs[''], packs['osc']
+    def run_all(self, requests, **plan):
+        self.plan = {int(k[1:]): v for k, v in plan.items()}
+        ex = self.executor()
+        return ex, [ex.measure(p, label, noise=noise) for p, label, noise in requests]
 
-    def test_the_file_of_both_paths_is_the_same_and_is_a_view_of_the_table(self):
+    def test_the_file_is_a_view_of_the_table(self):
         requests = [(self.at(0, guess=7.0e9), 'code0', True), (self.at(15, aux=3, guess=12.1e9), 'code15', True),
                     (self.at(8), 'base-i0', False), (self.at(3), 'base-i1', True), (self.at(4), 'base-i2', True)]
-        (old, _ro), (new, results) = self.run_both(requests, m3=['no_osc'], m4=['steady'])
-        keep = lambda ex: [{k: (v.split('; see ')[0] if k == 'error' else v) for k, v in row.items() if k not in ('result', 'dc_power_mw')}
-                           for row in read(ex.workdir / 'evidence', 'hb.csv')]
-        self.assertEqual(keep(new), keep(old))
-        self.assertFalse((old.workdir / 'evidence' / E.TABLE).exists())                 # the earlier path keeps no table
-        d = new.workdir / 'evidence'
+        ex, results = self.run_all(requests, m3=['no_osc'], m4=['steady'])
+        d = ex.workdir / 'evidence'
+        # the numbers of the file are those of the results the flow read
+        for row, r in zip(read(d, 'hb.csv'), results):
+            m = r.get('metrics') or {}
+            self.assertEqual((row['label'], row['status']), (r['_label'], r['status']))
+            for column, key in (('f_hz', 'frequency_hz'), ('power_mw', 'power_mw'), ('pn_1m', 'pn_1000000_dbc_hz'), ('fom_1m', 'fom_1000000_db')):
+                self.assertEqual(row[column], '' if m.get(key) is None else '%.9g' % m[key])
         table = R.read(d / E.TABLE)
         self.assertEqual({r['test'] for r in table}, {'OSC_PN', 'OSC_HB'})
         log = E.requests(d)
@@ -286,10 +272,9 @@ class HbThroughTheExecutor(Harness):
 
     def test_a_15311_point_is_measured_for_the_flow_and_flagged_in_the_table(self):
         requests = [(self.at(5, guess=8.7e9), 'code5', True), (self.at(6, guess=9.0e9), 'code6', True)]
-        (old, old_results), (new, results) = self.run_both(requests, m5=['unsteady'])
-        self.assertEqual([r['status'] for r in results], ['measured', 'measured'])       # as the earlier design measurement read it
-        self.assertEqual([r['status'] for r in old_results], ['measured', 'measured'])
-        d = new.workdir / 'evidence'
+        ex, results = self.run_all(requests, m5=['unsteady'])
+        self.assertEqual([r['status'] for r in results], ['measured', 'measured'])
+        d = ex.workdir / 'evidence'
         log, table = E.requests(d), R.read(d / E.TABLE)
         late, clean = E.read_slices(d, log[0]['rows'], table), E.read_slices(d, log[1]['rows'], table)
         self.assertEqual({r['flags'] for r in late}, {'warned unsteady'})                # every row of the point, never a clean one
@@ -302,14 +287,12 @@ class HbThroughTheExecutor(Harness):
         m = results[0]['metrics']
         self.assertAlmostEqual(next(r['value'] for r in late if r['metric'] == 'power') * 1e3, m['power_mw'], places=12)
         self.assertAlmostEqual(next(r['value'] for r in late if r['metric'] == 'fom' and r['qual']['offset_hz'] == 1e6), m['fom_1000000_db'], places=9)
-        # hb.csv: the same row on both paths, every number from the table
+        # hb.csv: every number from the table
         self.assertEqual(sorted(log[0]['taken']), ['amp_diff_peak_v', 'f_hz', 'fom_1m', 'pn_100k', 'pn_10k', 'pn_10m', 'pn_1m', 'power_mw'])
-        strip = lambda ex: [{k: v for k, v in row.items() if k not in ('result', 'dc_power_mw')} for row in read(ex.workdir / 'evidence', 'hb.csv')]
-        self.assertEqual(strip(new), strip(old))
         self.assertIn('HB_STEADY_STATE_FAILED', ' '.join(results[0]['entry_warnings']))
 
     def test_the_dc_power_of_a_failed_point_completes_its_row(self):
-        ex = self.executor('osc')
+        ex = self.executor()
         self.plan = {3: ['no_osc']}
         r = ex.measure(self.at(3), 'base-i1', noise=True)
         self.assertEqual(r['status'], 'failed')
@@ -319,7 +302,7 @@ class HbThroughTheExecutor(Harness):
         row = R.row(metric='power_dc', value=1.3927e-3, design_id=facts['design_id'], test='TANK_SCAN', backend='tsl', view='schematic',
                     fidelity='design', state={'main': 3})
         scan = {'rows': [row], 'codes': [{}], 'supply_roles': {}, 'fixtures': {'TANK_SCAN': {'type': 'dut'}}}
-        with mock.patch('vco_studio.measure.scan.scan', lambda *a, **k: scan), mock.patch.object(MC, 'dc_power_mw', lambda entry: 1.3927), \
+        with mock.patch('vco_studio.measure.scan.scan', lambda *a, **k: scan), mock.patch.object(FR, 'dc_power_mw', lambda entry: 1.3927), \
                 mock.patch.object(A, '_entry_tools', lambda name: None):
             self.assertEqual(ex.dc_power(r), 1.3927)
         self.assertEqual(read(d, 'hb.csv')[0]['dc_power_mw'], '1.3927')                   # the power_dc row of the scan

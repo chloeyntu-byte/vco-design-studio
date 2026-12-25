@@ -304,14 +304,6 @@ class NoiseAndSpecModeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'center_hz \\+ tr_min_pct'):
             validate({'pdk': 'demo_b', 'power_max_mw': 10})
 
-    def test_probe_tb_strips_hb(self):
-        from vco_studio.simulator import _probe_tb
-        tb = 'simulator lang=spectre\nhb (OUTP OUTN) hb tstab=60n\nhbnoise (OUTP OUTN) hbnoise\nsave OUTP OUTN VDD_SRC:p\ndcOp dc\n'
-        out = _probe_tb(tb, 30, 4)
-        self.assertNotIn('hbnoise', out)
-        self.assertIn('probe tran stop=30n', out)
-        self.assertIn('save OUTP OUTN', out)
-
 
 class GuessRecoveryTests(unittest.TestCase):
     def test_recover_guess_reruns_with_probed_frequency(self):
@@ -328,31 +320,17 @@ class GuessRecoveryTests(unittest.TestCase):
         failed = {'status': 'failed', 'error': 'Solver exited 1', 'path': str(tmp / 'fake-run')}
         seen = {}
 
-        def fake_run(dest, timeout_s=300):
-            seen['guess'] = json.loads((Path(dest) / 'project.json').read_text())['parameters']['frequency_guess_ghz']
-            out = Path(dest) / 'sim'
+        def fake_run(design, dests, **kw):
+            seen['guess'] = json.loads((Path(dests[0]) / 'project.json').read_text())['parameters']['frequency_guess_ghz']
+            out = Path(dests[0]) / 'sim'
             out.mkdir()
             (out / 'result.json').write_text(json.dumps({'status': 'measured', 'metrics': {}}))
-            return {'status': 'measured', 'path': str(out), 'metrics': {}}
-        with mock.patch('vco_studio.simulator.is_guess_failure', return_value=True), \
-             mock.patch('vco_studio.simulator.dc_power_mw', return_value=4.0), \
-             mock.patch('vco_studio.simulator.probe_frequency', return_value={'status': 'measured', 'frequency_hz': 11.5e9, 'amplitude_v': 0.8}), \
-             mock.patch('vco_studio.simulator.run', side_effect=fake_run):
+            return [{'status': 'measured', 'path': str(out), 'metrics': {}}], []
+        with mock.patch('vco_studio.measure.flow_records.guess_failure', return_value=True), \
+             mock.patch('vco_studio.measure.osc.probe', return_value={'status': 'measured', 'frequency_hz': 11.5e9, 'amplitude_v': 0.8}), \
+             mock.patch('vco_studio.measure.osc.run_states', side_effect=fake_run):
             note = flow._recover_guess(tmp / 'task', state, cand, failed, 300)
         self.assertEqual(note['probe']['status'], 'measured')
         self.assertAlmostEqual(seen['guess'], 11.5)
         self.assertEqual(note['result']['status'], 'measured')
         self.assertTrue(any(e.get('action') == 'probe' for e in state['events']))
-
-    def test_recover_guess_skips_when_current_too_low(self):
-        from unittest import mock
-        from vco_studio import flow
-        state = {'spec': {'power_max_mw': 5}, 'candidates': [], 'events': [], 'budget': {}, 'created': '2026-11-10T00:00:00+00:00'}
-        tmp = Path(tempfile.mkdtemp(prefix='vco-recov2-'))
-        (tmp / 'cand').mkdir()
-        from vco_studio.catalog import default_project
-        (tmp / 'cand' / 'project.json').write_text(json.dumps(default_project('class_b', 'tail', 'demo_a')))
-        with mock.patch('vco_studio.simulator.is_guess_failure', return_value=True), \
-             mock.patch('vco_studio.simulator.dc_power_mw', return_value=0.4):
-            note = flow._recover_guess(tmp, state, {'id': 'c', 'directory': str(tmp / 'cand'), 'results': []}, {'status': 'failed', 'path': str(tmp)}, 300)
-        self.assertIn('far below', note['action'])

@@ -1,26 +1,30 @@
-"""Bounded, actual multi-code HB/PN and optional real-bank AC evaluation."""
+"""Bounded, actual multi-code HB/PN and optional real-bank AC evaluation: the evaluator of the external circuit optimizer
+(`launch optimize --codes`) and `launch representative`. The codes are points of the OSC_PN test on the candidate directory
+(measure.osc.run_states), one solver process at a time; the caller holds the simulation lock, so none is taken here."""
 import copy
 from pathlib import Path
 from ..kernel.common import read_json, write_json
 
 def evaluate(project,candidate_dir,code_map,bank_ac_options=None,cancel_event=None,log=None):
-    from ..kernel.generator import generate
-    from ..kernel.simulator import evaluate_candidate
+    from ..kernel.generator import generate,set_codes
+    from ..kernel.simulator import score
+    from ..measure import osc as MO
     from ..measure.characterize import bank_ac
     if not code_map:raise ValueError('Explicit nonempty representative control map required')
     for codes in code_map:
         if set(codes)!=set(project['registers']):raise ValueError('Every representative point must specify all physical controls')
-    observations=[];results=[]
+    dests=[]
     for i,codes in enumerate(code_map):
-        if cancel_event and cancel_event.is_set():raise InterruptedError('Representative evaluation cancelled')
-        p=copy.deepcopy(project)
-        from ..kernel.generator import set_codes
-        set_codes(p,codes)
+        p=copy.deepcopy(project);set_codes(p,codes)
         dest=Path(candidate_dir)/'representative'/('point_%03d'%i)
-        # power spec at the band-center point of the map (docs/RULES.md Power), per point only with power_scope every_code
-        every=(project.get('spec') or {}).get('power_scope')=='every_code'
-        generate(p,dest);obs=evaluate_candidate(p,dest,cancel_event,log,power_check=every);observations.append(obs)
-        results.append(str(Path(obs['evidence']['path'])/'result.json'))
+        generate(p,dest);dests.append(dest)
+    measured,_=MO.run_states(candidate_dir,dests,lock=False,parallel=1,cancel_event=cancel_event,log=log,
+                             timeout_s=(project.get('simulation') or {}).get('timeout_s',180))
+    if cancel_event and cancel_event.is_set():raise InterruptedError('Representative evaluation cancelled')
+    # power spec at the band-center point of the map (docs/RULES.md Power), per point only with power_scope every_code
+    every=(project.get('spec') or {}).get('power_scope')=='every_code'
+    observations=[score(project,r,every,scope='one control state of the candidate') for r in measured]
+    results=[str(Path(r['path'])/'result.json') for r in measured]
     ac=None
     if bank_ac_options:
         # Caller supplies physical bias and frequency assumptions; do not invent them.

@@ -8,7 +8,7 @@
 The design's testbench netlist (``<design_dir>/tb.scs``) goes to ``caplab.api.scan`` together with role hints
 (``tsl.hints.v1``): the tank port, port 2, common nodes, AC ties, the module of every instance, the testbench
 parameters of every code and the condition.  Where those facts come from is one function (``design_roles``): today
-the netlist analysis of ``tankscan_lab.design_model``; the ``electrical`` section and ``slots[]`` of packaged.json
+the netlist analysis of ``tank_model.design_model``; the ``electrical`` section and ``slots[]`` of packaged.json
 replace it once Design Studio writes them.
 
 A code is given as a main code or as a state ({'main': 0, 'aux': 11, 'bias': {'VDC': 0.61}}); what a state leaves
@@ -19,7 +19,7 @@ Results are reused per code (key: design identity + normalized point + evaluatio
 only the codes without a result are simulated, together in one run.  A run whose solver crashed is repeated once.
 
 Sweep window: ``f_hint`` (default: the frequency guess of the design's testbench) gives the window
-``f_hint / 6 .. f_hint x 6`` (the earlier tank scan: f_hint / 1.5 .. x 1.5, widened four times at each end) with 60
+``f_hint / 6 .. f_hint x 6`` with 60
 points per decade; ``frequency=`` overrides single items.
 
 DC power: with Tank Scan Lab 1.3 every code carries the DC current and power of the testbench sources.  The rows
@@ -27,7 +27,7 @@ hold ``supply_power`` / ``supply_current`` per source and ``power_dc``, the sum 
 (``results.POWER_ROLES``: core supply, bias source, register bit sources; not the array logic supply), with the
 roles of the design (``points.supply_roles``).
 
-Solver processes: ``before_run(kind, cwd)`` before each one (kind ``dc_ac``, as the earlier tank scan charged them),
+Solver processes: ``before_run(kind, cwd)`` before each one (kind ``dc_ac``),
 ``after_run(kind, cwd, record)`` once each when it has ended, ``cancel_event`` and ``timeout_s`` as for ``run_tests``.  What no rule reads stays in the code record
 (``<out_dir>/TANK_SCAN/<key>/code.json``, also ``codes[i]['record']``): the full engine record ``point`` with
 ``modes``, ``margin_f0``, ``gm_f0_S``, ``bracket_rel`` and the single-port Q of the modules.
@@ -50,11 +50,11 @@ TEST = 'TANK_SCAN'
 RECEIPT = 'vco.measure.receipt.v1'
 CACHE_VERSION = 2
 HINTS = 'tsl.hints.v1'
-SOLVER_KIND = 'dc_ac'                 # class of the scan's Spectre processes in the cell ledger (as the earlier tank scan)
+SOLVER_KIND = 'dc_ac'                 # class of the scan's Spectre processes in the cell ledger
 TSL_CONTROL = '1.3'                   # DC of the testbench sources, time limit, admission callback
 WINDOW_SPAN = 6.0                     # the sweep runs from f_hint / 6 to f_hint x 6 ...
-WINDOW_POINTS_PER_DECADE = 60         # ... with this many points per decade (the grid of the earlier tank scan)
-# categories of tankscan_lab.design_model -> categories of the hints
+WINDOW_POINTS_PER_DECADE = 60         # ... with this many points per decade 
+# categories of tank_model.design_model -> categories of the hints
 CATEGORY = {'tank_inductor': 'inductor', 'array_main': 'array_main', 'array_aux': 'array_aux', 'core': 'core',
             'bias': 'bias', 'fixed_cap': 'fixed_cap', 'other': 'other', 'cm_inductor': 'cm_inductor'}
 SCALARS = ('f0_Hz', 'f0_LC_Hz', 'f_eval_Hz', 'Rp_LC_ohm', 'Rp_loaded_ohm', 'G_loss_S', 'G_neg_S', 'G_LC_S', 'G_core_load_S',
@@ -69,9 +69,12 @@ DEVICE_KEYS = ('gm_S', 'gds_S', 'id_A', 'vgs_V', 'vds_V', 'vth_V', 'vdsat_V')
 def design_roles(design_dir):
     """Electrical roles of a generated design for the scan: testbench instance of the DUT, tank port, port 2 (gates
     on another winding), common nodes, AC ties of a multi-core, the gm devices and the module of every top-level
-    instance.  Source today: the netlist analysis ``tankscan_lab.design_model``."""
-    from . import tankscan_lab
-    model = tankscan_lab.design_model(Path(design_dir))
+    instance.  Source today: the netlist analysis ``tank_model.design_model``."""
+    from . import tank_model
+    try:
+        model = tank_model.design_model(Path(design_dir))
+    except tank_model.TankModelError as exc:
+        raise MeasureError('tank scan: %s' % exc) from exc
     nodes = model['port_nodes']
     modules = {}
     for category, names in model['groups'].items():
@@ -83,16 +86,16 @@ def design_roles(design_dir):
             'common': [nodes[label] for label in model.get('extra_nets') or []],
             'ties': [[m['node'], m['to']] for m in model['merges']], 'modules': modules,
             'gm': list(modules.get('core', {}).get('instances', [])),
-            'source': {'facts': 'tankscan_lab.design_model', 'reference_pair': model['reference_pair'],
+            'source': {'facts': 'tank_model.design_model', 'reference_pair': model['reference_pair'],
                        'module_role': {g: r for g, r in model['module_role'].items() if g != 'merge'}}}
 
 
 def code_parameters(project, mains):
-    """{main code: testbench parameters} as the design netlists them (tankscan_lab.code_params); a code that changes
+    """{main code: testbench parameters} as the design netlists them (tank_model.code_params); a code that changes
     the circuit, not only testbench parameters, cannot be scanned on the same netlist."""
-    from . import tankscan_lab
+    from . import tank_model
     mains = sorted(set(int(m) for m in mains))
-    per = tankscan_lab.code_params(project, mains)
+    per = tank_model.code_params(project, mains)
     first = per[mains[0]]
     for main in mains[1:]:
         if per[main]['circuit'] != first['circuit']:

@@ -5,23 +5,23 @@ C, other), the in-circuit Q and C of every part, terminal gm/gds, G_neg, gm*Rp, 
 new simulation. tools/prune_run.py keeps the whole evidence/ directory.
 
 Files (append-only, one header each; columns are fixed by this module, see SCHEMA):
-  tank_scan.csv          one row per scanned code (Tank Scan Lab engine or the legacy loopgain scan)
+  tank_scan.csv          one row per scanned code (Tank Scan Lab)
   tank_scan_modules.csv  one row per code and module (long form of the split, every module the engine reports)
   tank_scan_devices.csv  one row per code and core device: DC operating point (gm, gds, id, vgs, vds, region)
   hb.csv                 one row per HB run (label, codes, parameters, f, P, swing, PN, FoM, status)
-  loopgain.csv           one row per measured loop gain (launch loopgain at the HB f0)
+  loopgain.csv           one row per measured loop gain (the tank scan at the HB f0, or launch loopgain)
   cm.csv                 one row per CM-test aux code (passive Z/phase at 2f, HB check when present)
   pvt_points.csv         one row per PVT design point H1/H2/H3 of a candidate and per verification point
   SCHEMA.json            the column lists, units and definitions
 
-Measurements that go through the entries of the measure layer (cell option measure_entry, flowopts.py) are kept as
-rows of the result long table as well (``results.csv`` with its manifest ``results.manifest.json``, schema
-ic.results.v1, vco_studio/measure/results.py): every row the entry returned, in the order of the measurements.  For
-those measurements the seven files above are a view of the long table: each row of a file is formed by ``export_row``
-from the rows of its measurement (the numbers: the columns of ``table_columns``, by the alias table of the
-vocabulary) and from the request the flow made (``results.requests.jsonl``: label, step, design parameters, the
+The measurements of the flow are kept as rows of the result long table (``results.csv`` with its manifest
+``results.manifest.json``, schema ic.results.v1, vco_studio/measure/results.py): every row the measure layer returned,
+in the order of the measurements.  The seven files above are a view of it: each row of a file is formed by
+``export_row`` from the rows of its measurement (the numbers: the columns of ``table_columns``, by the alias table of
+the vocabulary) and from the request the flow made (``results.requests.jsonl``: label, step, design parameters, the
 status the flow read, texts, and the columns no row of the table holds).  ``export`` forms all seven files again from
-the table and the request log alone.  A measurement of the earlier code appends its row directly, as before.
+the table and the request log alone.  A record without rows (`launch loopgain`, a row of an older pack) is appended
+as it is.
 """
 from __future__ import annotations
 
@@ -232,9 +232,9 @@ def tank_rows(project, records, label=None, iteration=None, step='tank-scan', f_
 
 
 def add_tank(directory, project, records, table=None, **kw):
-    """``table``: the result of the measure-layer scan the records come from (``table_of``): its rows go to the long
-    table and the three files are formed from them (module docstring); the operating points of the core devices are
-    then the device rows of the scan (the record of the entry lists no devices)."""
+    """``table``: the result of the scan the records come from (``table_of``): its rows go to the long table and the three
+    files are formed from them (module docstring); the operating points of the core devices are then the device rows
+    of the scan."""
     rows, mods, devs = tank_rows(project, records, **kw)
     if table and table.get('rows'):
         ref = table_add(directory, table['rows'], table.get('supply_roles'), table.get('fixtures'))
@@ -255,7 +255,7 @@ def add_tank(directory, project, records, table=None, **kw):
         else:
             fill_devices = False
         _entry_rows(directory, 'tank_scan.csv', rows, None, select=by_code(rows), slices=slices,
-                    key=[r.get('record') for r in rows])
+                    key=[r.get('record') for r in rows], fill=True)
         _entry_rows(directory, 'tank_scan_modules.csv', mods, None, select=by_code(mods), slices=slices)
         _entry_rows(directory, 'tank_scan_devices.csv', devs, None, select=by_code(devs), slices=slices, fill=fill_devices)
         return len(rows)
@@ -277,21 +277,20 @@ def add_hb(directory, project, result, label=None, iteration=None, step='hb', ta
                dc_power_mw=result.get('dc_power_mw'), error=(result.get('error') or '')[:300] or None,
                result=str(Path(result['path']) / 'result.json') if result.get('path') else result.get('_generated'))
     if table and table.get('rows'):
-        # a measurement of the measure-layer entry: its rows go to the long table and the row is formed from them
         _entry_rows(directory, 'hb.csv', [row], table, key=[row['result']])
         return
     append(directory, 'hb.csv', [row])
 
 
 def add_hb_dc_power(directory, result_file, value_mw, table=None):
-    """The DC power of a failed HB point that was measured after its row was written (a tank scan of the state through
-    the measure-layer entry, ``table``): the ``power_dc`` row of the scan becomes ``dc_power_mw`` of the row."""
+    """The DC power of a failed HB point that was measured after its row was written (a tank scan of the state,
+    ``table``): the ``power_dc`` row of the scan becomes ``dc_power_mw`` of the row."""
     return update_row(directory, 'hb.csv', 'result', str(result_file), {'dc_power_mw': value_mw}, table)
 
 
 def add_loopgain(directory, project, gain, f_hz=None, label=None, step='loopgain', slices=None):
     """``slices``: where the rows of the scan that measured the gain are in the long table ([[first, count]], kept in
-    the gain record of the measure-layer entry): the row is formed from them."""
+    the gain record): the row is formed from them."""
     if not gain:
         return
     row = dict(context(project, label, None, step, 'legacy'), f_hz=f_hz, gain_label=gain.get('gain_label'),
@@ -308,8 +307,7 @@ def add_loopgain(directory, project, gain, f_hz=None, label=None, step='loopgain
 def add_pvt(directory, project, rows, table_dir=None):
     """Rows of pvt_points.csv (one per PVT point). ``table_dir``: the evidence directory whose long table holds the
     measurements of the points (the HB of a point by its ``result``, its loop gain by its ``gain_record``, as the
-    requests of hb.csv / loopgain.csv name them): a point measured through the measure-layer entry takes its numbers
-    from those rows."""
+    requests of hb.csv / loopgain.csv name them): the numbers of the row are theirs."""
     base = context(project, step='pvt')
     # code_aux: the aux code the point was netlisted with (the TT code table at its main code), not the project's value
     out = [dict(base, code_main=r.get('code'), code_aux=r['aux'] if r.get('aux') is not None else base.get('code_aux'),
@@ -344,8 +342,7 @@ def _pvt_from_table(directory, table_dir, contexts):
 
 
 def add_cm(directory, project, table, label=None, path=None, facts=None):
-    """``facts``: the design facts of the generated directory (measure.points.design_facts) when the table was measured
-    through the measure-layer entry: the values of the table (per aux code: the estimated fundamental and the mode
+    """``facts``: the design facts of the generated directory (measure.points.design_facts): the values of the table (per aux code: the estimated fundamental and the mode
     impedance at twice that frequency, read from the curves of the CM2F_AC test) go to the long table as rows of that
     test and the file is formed from them."""
     rows = []
@@ -366,7 +363,7 @@ def add_cm(directory, project, table, label=None, path=None, facts=None):
 
 
 def cm_rows(project, table, facts, path=None):
-    """Long-table rows of a CM table (cmtest.code_table) measured through the measure-layer entry: per aux code the
+    """Long-table rows of a CM table (cmtest.code_table): per aux code the
     estimated fundamental (``f0_est``) and the passive mode impedance at twice that frequency (``z2f_passive``,
     magnitude and phase; ``params.f_ref_hz``: the estimated fundamental), test CM2F_AC of the design."""
     from ..measure import results as R
@@ -575,7 +572,7 @@ def referenced(directory, keys, log=None, table=None):
 
 def export(directory, dest):
     """Form the pack files again from the long table and the request log of ``directory`` alone, into ``dest``: for a
-    cell whose measurements all went through the entries these are the files of the pack.  Returns {file: rows}."""
+    cell without appended records these are the files of the pack.  Returns {file: rows}."""
     from ..measure import results as R
     directory, dest = Path(directory), Path(dest)
     log = requests(directory)

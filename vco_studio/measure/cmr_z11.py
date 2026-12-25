@@ -1,11 +1,11 @@
 """CMR (2f common-mode return) network design with Z11 Studio for fixed-network families (Guo head).
 
-Flow (no Maestro testbench):
+Flow:
   1. The top-level passive network of a generated design (ideal L with explicit RS/RP, mutual K, C, R) is converted to a
      Z11 Studio document (network_model_v2): the mode nodes are tied to the port (common-mode drive, exact by symmetry),
      supplies/ground become the port return. Devices and banks are not in the passive model; their loading is a fitted
      shunt C_fit + R_fit at the port.
-  2. C_fit/R_fit are fitted to the Spectre passive CM test of the same design (cmtest.scan, VDD = 0 with bank logic kept),
+  2. C_fit/R_fit are fitted to the Spectre passive CM test of the same design (test CM2F_AC, VDD = 0 with bank logic kept),
      i.e. the classic CM test. The HB Z2 of the design is reported against the model as the operating check.
   3. The family's design variables (Guo: LH1, LH2, KH1H2, CH; the loss resistors follow L at constant Q) are optimized
      with the Z11 solver for the classic target: over the 2f band, |Z| with two peaks of about equal height and the phase
@@ -252,29 +252,25 @@ def sweep_range(band_hz):
     return band_hz[0] / 2.5, band_hz[1] * 2
 
 
-def passive_curve(gen, dest, project, spec, lo, hi, lock=None, source=None):
-    """The passive common-mode impedance curve [(f, Z)] of the network's mode nodes between lo and hi: this module's
-    own CM scan, or, with ``source`` (cmtest.EntrySource, whose CM2F_AC request states the same range), the passive
-    curve of the design mode of the testbench. The source is used when that mode is the one the network is designed
-    in (the two mode nodes driven in common against ground); otherwise the scan."""
+def passive_curve(project, spec, source):
+    """The passive common-mode impedance curve [(f, Z)] of the network's mode nodes: the design mode of the testbench
+    (cmtest.CmSource, whose CM2F_AC request states the range ``sweep_range``), which has to be the mode the network is
+    designed in (the two mode nodes driven in common against ground)."""
     from . import cmtest
-    mode = ('cm', {spec['mode_nodes'][0]: .5, spec['mode_nodes'][1]: .5}, None)
-    if source is not None:
-        own = cmtest.modes_of(project)[0]
-        if own[1] == mode[1] and not own[2]:
-            return source.scan('passive', [own], None)[own[0]][None]
-    return cmtest.scan(gen, dest / 'cmt', lo, hi, 'passive', [mode], None, lock=lock)['cm'][None]
+    own = cmtest.modes_of(project)[0]
+    if own[1] != {spec['mode_nodes'][0]: .5, spec['mode_nodes'][1]: .5} or own[2]:
+        raise ValueError('the network is designed on the nodes %s in common against ground, the common-mode test of the '
+                         'structure drives %s' % ('/'.join(spec['mode_nodes']), own[0]))
+    return source.scan('passive', [own], None)[own[0]][None]
 
 
-def design(generated_dir, output_dir, band_hz, lock=None, device_caps=True, two_f=None, source=None):
+def design(generated_dir, output_dir, band_hz, source, device_caps=True, two_f=None):
     """Full CMR design for one generated design (the mid code): fit, optimize, save Z11 documents and a plot.
     band_hz: (2 f_low, 2 f_high) of the evaluated band. Returns {'overrides', 'fit', 'base', 'chosen', ...}.
     device_caps: a design variable that is a PDK fixed capacitor starts from the device's modelled value (var_value;
     flow option cmr_device_caps). two_f: the design variables (cmr_spec); None reads the structure's design recipe.
-    source: who measures the passive CM curve and the HB Z2 (cmtest.EntrySource: the measure-layer entry; default
-    this package's own netlists, cmtest.scan / z2_return)."""
+    source: who measures the passive CM curve and the HB Z2 (cmtest.CmSource with the range ``sweep_range(band_hz)``)."""
     import numpy as np
-    from .cmtest import z2_return
     gen = Path(generated_dir).resolve()
     graph = read_json(gen / 'graph.json')
     project = read_json(gen / 'project.json')
@@ -283,12 +279,11 @@ def design(generated_dir, output_dir, band_hz, lock=None, device_caps=True, two_
         raise ValueError('no CMR design variables for family %s' % project['family'])
     dest = Path(output_dir).resolve()
     dest.mkdir(parents=True, exist_ok=True)
-    lo, hi = sweep_range(band_hz)
-    meas = passive_curve(gen, dest, project, spec, lo, hi, lock=lock, source=source)
+    meas = passive_curve(project, spec, source)
     fit = fit_shunt(graph, spec['mode_nodes'], meas)
     out = {'band_hz': list(band_hz), 'fit': fit}
     try:
-        z2 = source.z2() if source is not None else z2_return(gen, dest / 'z2', lock=lock)
+        z2 = source.z2()
         zm = solve(network(graph, spec['mode_nodes'], None, fit), [2 * z2['f0_hz']])[0]
         out['hb_check'] = {'z2_ohm': z2['z2_ohm'], 'z2_phase_deg': z2['z2_phase_deg'], 'model_ohm': float(abs(zm)),
                            'model_phase_deg': float(np.degrees(np.angle(zm))), 'f2_hz': 2 * z2['f0_hz']}
@@ -357,10 +352,15 @@ def cli_dispatch(args):
     from ..kernel.cliutil import EXIT_OK
     if args.command != 'cmr-design':
         return None
-    from ..kernel import site
-    lo, hi = [float(x) * 1e9 for x in args.band_ghz.split(',')]
-    r = design(args.generated, args.output, (lo, hi), lock=site.load().get('sim_lock_command'),
-               two_f=read_json(args.spec) if args.spec else None)
+    from . import tb as MT, tools
+    from .cmtest import CmSource
+    tools.require_command('cmr-design', tbgen=MT.version_for(read_json(Path(args.generated) / 'project.json')))
+    band = tuple(float(x) * 1e9 for x in args.band_ghz.split(','))
+    f0 = sum(band) / 4                         # the band is the second harmonic of the measured tuning range
+    lo, hi = sweep_range(band)
+    source = CmSource(args.generated, args.output, f0, analysis={'cm2f_lo': lo / f0, 'cm2f_hi': hi / f0},
+                      parallel=1)              # the caller holds the simulation lock: one solver process at a time
+    r = design(args.generated, args.output, band, source, two_f=read_json(args.spec) if args.spec else None)
     if args.project_output:
         p = read_json(Path(args.generated) / 'project.json')
         p.setdefault('overrides', {}).update(r['overrides'])

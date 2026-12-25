@@ -75,7 +75,7 @@ def _code_identity(registers):
 
 def _solver_settings(tb):
     """Only actual numerical HB/PN settings count, not comments or code changes.  A setting given as a testbench
-    parameter (the netlist of the measure entry: ``maxharms=[VCO_HB_HARMS]`` with ``parameters VCO_HB_HARMS=21``) counts
+    parameter (the netlist of the measure layer: ``maxharms=[VCO_HB_HARMS]`` with ``parameters VCO_HB_HARMS=21``) counts
     with the value of the parameter; the options statement may be named ``opts`` or ``simulatorOptions``.  An hb line
     without ``oversample`` counts as 1, the default of Spectre."""
     settings={}
@@ -100,11 +100,11 @@ def _solver_settings(tb):
     return settings
 
 
-ENTRY_RECORD='vco.measure.run.v1'      # receipt of a result measured through the measure entry (measure.osc.write_record)
+ENTRY_RECORD='vco.measure.run.v1'      # receipt of a result measured through the measure layer (measure.osc.write_record)
 
 
 def _verify_entry_result(file,r,run,receipt,physical,circuit_hash,checked_hash):
-    """The audit of a result the measure entry produced (measure.osc: receipt schema vco.measure.run.v1), with the
+    """The audit of a result of the measure layer (measure.osc: receipt schema vco.measure.run.v1), with the
     same guarantees as for a result of `launch simulate`; never runs a solver.
 
     What is checked, and so where a change after the measurement is found:
@@ -119,9 +119,9 @@ def _verify_entry_result(file,r,run,receipt,physical,circuit_hash,checked_hash):
     * the netlist the solver read states the point of the record (its codes, bias, supplies and frequency guess are
       the parameters of the netlist);
     * the metrics of the result are read again from the run file (``measure.tb.load_point`` +
-      ``compat.osc_result``) and must equal the recorded ones: a number edited in result.json fails here (and its
+      ``flow_records.osc_result``) and must equal the recorded ones: a number edited in result.json fails here (and its
       file hash no longer matches the one a freeze recorded)."""
-    from . import compat as MC, tb as MT
+    from . import flow_records as FR, tb as MT
     generated=Path(receipt['generated_dir']);manifest=read_json(generated/'manifest.json');project=read_json(generated/'project.json')
     if Path(receipt.get('cwd') or '').resolve()!=run:raise ValueError('Run directory differs from receipt')
     if r.get('physical_identity')!=manifest.get('physical_identity') or r.get('graph_hash')!=manifest['graph_hash'] or receipt.get('graph_hash')!=manifest['graph_hash']:
@@ -153,14 +153,14 @@ def _verify_entry_result(file,r,run,receipt,physical,circuit_hash,checked_hash):
     entry=r.get('entry') or {};evidence=r.get('evidence') or {}
     folder=Path(entry.get('run_dir') or '').resolve()
     own=read_json(folder/'receipt.json') if (folder/'receipt.json').is_file() else None
-    if own is None or not own.get('run'):raise ValueError('Missing receipt of the measure entry')
+    if own is None or not own.get('run'):raise ValueError('Missing receipt of the measure layer')
     names=[n for n in evidence if n.endswith('input.scs')];logs=[n for n in evidence if n.endswith('spectre.out')]
     if 'receipt.json' not in evidence or own['run'] not in evidence or len(names)!=1 or len(logs)!=1:raise ValueError('Missing raw HB/PN evidence hashes')
     for name,expected in evidence.items():
         path=(folder/name).resolve()
         if not path.is_relative_to(folder) or not path.is_file() or checked_hash(path)!=expected:raise ValueError('Raw evidence hash changed: '+name)
     if evidence['receipt.json']!=entry.get('receipt_sha256') or evidence['receipt.json']!=receipt.get('entry_receipt_sha256'):
-        raise ValueError('Result receipt differs from the receipt of the measure entry')
+        raise ValueError('Result receipt differs from the receipt of the measure layer')
     if own.get('run_sha256')!=evidence[own['run']]:raise ValueError('Raw evidence hash changed: '+own['run'])
     if own.get('status')!='measured' or own.get('failure_class') or own.get('key')!=entry.get('key'):
         raise ValueError('Missing successful completed solver receipt')
@@ -184,7 +184,7 @@ def _verify_entry_result(file,r,run,receipt,physical,circuit_hash,checked_hash):
         if name in have and int(have[name])!=int(config['value']):raise ValueError('Result register code differs from generated project')
     # the numbers, read again from the run file of the entry
     try:
-        again=MC.osc_result(MT.load_point(folder,design),generated,noise='pn_1000000_dbc_hz' in (r.get('metrics') or {}),qualify_steady=True)
+        again=FR.osc_result(MT.load_point(folder,design),generated,noise='pn_1000000_dbc_hz' in (r.get('metrics') or {}),qualify_steady=True)
     except MT.MeasureError as exc:
         raise ValueError('Raw evidence hash changed: '+str(exc)) from exc
     if again.get('status')!='measured':raise ValueError('Recorded metric does not match raw evidence: the run file holds no measured point')
@@ -193,7 +193,7 @@ def _verify_entry_result(file,r,run,receipt,physical,circuit_hash,checked_hash):
     if check.get('resolution')=='merged':
         # single offsets of the curve come from the recheck (measure.osc.pn_recheck): read from its own point directory
         try:
-            other=MC.osc_result(MT.load_point(check['recheck']['path'],design),generated,noise=True,qualify_steady=True)['metrics']
+            other=FR.osc_result(MT.load_point(check['recheck']['path'],design),generated,noise=True,qualify_steady=True)['metrics']
         except (MT.MeasureError,KeyError,TypeError,OSError) as exc:
             raise ValueError('Recorded metric does not match raw evidence: no recheck run ('+str(exc)[:120]+')') from exc
         for ofs in check.get('replaced_offsets') or []:

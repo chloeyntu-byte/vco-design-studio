@@ -73,6 +73,7 @@ SOLVER_KINDS = {'OSC_HB': 'hb_pn', 'OSC_PN': 'hb_pn', 'OSC_START': 'probe'}
 LOCK_WAIT_S = 3600                 # a lock prefix may queue this long on top of the time limit of the solver
 TBGEN_POWER = '1.5.2'              # outputs of the bias sources and registers (power, fom)
 TBGEN_CONTROL = '1.5.4'            # cancellable runs, the admission callback, log codes and all noise rows
+TBGEN_DM = '1.5.6'                 # analysis.cm2f_dm
 TBGEN_OVERSAMPLE = '1.5.8'         # analysis.profiles.<name>.oversample
 NOISE_TOP = 20
 MODEL_WARNING = 'Model warning: inspect iterative recovery and final device stress'
@@ -325,7 +326,7 @@ def noise_summary(table, top=NOISE_TOP):
 
 def diagnostics(item):
     """What a result point of the TB Generator says beyond its outputs, for diagnosis (no rule reads it): the
-    warnings of the solver log in the words of the earlier result file (a model warning for a CMI message, steady
+    warnings of the solver log in the words of the result files (a model warning for a CMI message, steady
     state not confirmed for SPCRTRF-15310) followed by the warnings of the TB Generator, the message codes of the log
     with their counts (TB Generator 1.5.4) and the balance of the fundamental at the two outputs."""
     out = {'point_id': item.get('point_id'), 'warnings': []}
@@ -568,6 +569,11 @@ def site_parallel():
         return 1
 
 
+def version_for(project):
+    """The VCO TB Generator version the measurements of a project need."""
+    return TBGEN_OVERSAMPLE if (project.get('simulation') or {}).get('oversample', 1) != 1 else TBGEN_CONTROL
+
+
 def _wrapper(lock):
     """``lock`` as the wrapper of the TB Generator's Spectre runs: None = the site ``sim_lock_command`` (when the
     site has none: the TB Generator's own default prefix), False or an empty list = no prefix (the caller holds the
@@ -799,6 +805,8 @@ def _prepare(design_dir, test, points, *, backend, fidelity, lock, parallel, out
                           found=identity)
         if before_run is not None or cancel_event is not None or after_run is not None:
             tools.require('tbgen', TBGEN_CONTROL, 'the admission callback and the cancellation of solver runs', found=identity)
+        if (analysis or {}).get('cm2f_dm'):
+            tools.require('tbgen', TBGEN_DM, 'the differential excitation of CM2F_AC', found=identity)
         if any('oversample' in row for row in ((analysis or {}).get('profiles') or {}).values()):
             tools.require('tbgen', TBGEN_OVERSAMPLE, 'the HB oversampling of a profile (simulation.oversample)', found=identity)
     except tools.ToolTooOld as exc:
@@ -866,9 +874,9 @@ def load_point(folder, design_dir=None):
     try:
         receipt = read_json(folder / 'receipt.json')
     except (OSError, ValueError) as exc:
-        raise MeasureError('no receipt of the measure entry in %s: %s' % (folder, exc)) from exc
+        raise MeasureError('no receipt of the measure layer in %s: %s' % (folder, exc)) from exc
     if receipt.get('schema') != RECEIPT or not receipt.get('run') or not isinstance(receipt.get('meta'), dict):
-        raise MeasureError('%s is not a receipt of the measure entry' % (folder / 'receipt.json'))
+        raise MeasureError('%s is not a receipt of the measure layer' % (folder / 'receipt.json'))
     run = folder / receipt['run']
     if not run.is_file() or _sha256(run) != receipt.get('run_sha256'):
         raise MeasureError('the run file of %s is not the one its receipt names (hash)' % folder)
@@ -898,9 +906,8 @@ def load_point(folder, design_dir=None):
 def solver_files(record):
     """The solver processes of the attempt a point record rests on (the last one), in the order of their run
     directories: [{'cwd', 'log', 'netlist', 'returncode', 'timeout', 'cancelled'}] (``log``: the Spectre log
-    ``psf/spectre.out``, ``netlist``: ``input.scs``; a path is None when the file does not exist).  What the earlier
-    measurement code read from the log of its own run (why a run did not start, a device outside the model range, a
-    wrong frequency guess) is read from here."""
+    ``psf/spectre.out``, ``netlist``: ``input.scs``; a path is None when the file does not exist).  Why a run did not start, a device
+    outside the model range or a wrong frequency guess is read from these logs."""
     folder = Path(record.get('run_dir') or '')
     attempts = ((record.get('receipt') or {}).get('attempts') or [])
     if not attempts or not folder.is_dir():

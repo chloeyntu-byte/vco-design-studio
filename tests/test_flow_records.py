@@ -1,6 +1,6 @@
-"""The earlier records built from the results of the measure-layer entries (vco_studio/measure/compat.py): bank rows for
-bankpre.summarize, the replica curve of the PVT bias mirror, the vco.loopgain.v3 record of a scanned code.  The scan
-record is held against ``tankscan_lab.compat``, the function that built it before, on the same engine numbers."""
+"""The records the flow reads from the results of the measure layer (vco_studio/measure/flow_records.py): bank rows for
+bankpre.summarize, the replica curve of the PVT bias mirror, the vco.loopgain.v3 record of a scanned code and of a
+loop gain, the curves of the CM table."""
 import fixture_env  # noqa: F401
 import json
 import sys
@@ -12,11 +12,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import measure_fakes as F  # noqa: E402
-from vco_studio.measure import bankpre, compat as C, points as P, results as R, scan as S, tankscan_lab  # noqa: E402
+from vco_studio.measure import bankpre, flow_records as C, points as P, results as R, scan as S  # noqa: E402
 
 
 def bank_out(freqs, codes=range(16), failed=False):
-    """A run_tests(BANK_AC) result as far as compat reads it: per frequency one point and per code C / G / Q rows."""
+    """A run_tests(BANK_AC) result as far as the records read it: per frequency one point and per code C / G / Q rows."""
     rows, points = [], []
     for f in freqs:
         points.append({'status': 'failed' if failed else 'measured', 'failure_class': 'solver_error' if failed else None, 'run_dir': '/r'})
@@ -48,27 +48,27 @@ class Bank(unittest.TestCase):
         self.assertEqual(len(C.bank_rows(out, 'main')), 48)                  # every code measured
 
     def test_failures_are_errors(self):
-        with self.assertRaisesRegex(C.CompatError, 'BANK_AC failed'):
+        with self.assertRaisesRegex(C.RecordError, 'BANK_AC failed'):
             C.bank_rows(bank_out([1e10], failed=True), 'main', (0, 15))
-        with self.assertRaisesRegex(C.CompatError, r'no result for code\(s\) \[15\]'):
+        with self.assertRaisesRegex(C.RecordError, r'no result for code\(s\) \[15\]'):
             C.bank_rows(bank_out([1e10], codes=range(8)), 'main', (0, 15))
-        with self.assertRaisesRegex(C.CompatError, 'no per-code rows'):
+        with self.assertRaisesRegex(C.RecordError, 'no per-code rows'):
             C.bank_rows({'rows': [], 'points': [{'status': 'measured'}]}, 'main')
 
 
 class Bias(unittest.TestCase):
     def test_the_curve_of_the_attachment(self):
-        folder = Path(tempfile.mkdtemp(prefix='measure-compat-'))
+        folder = Path(tempfile.mkdtemp(prefix='flow-records-'))
         path = folder / 'VCO_BIAS_IV_A_000.json'
         path.write_text(json.dumps({'output': 'VCO_BIAS_IV_A', 'columns': ['x', 'real', 'imag'],
                                     'samples': [[0.0, 0.0, 0.0], [0.002, -1e-9, 0.0], [0.004, -4e-9, 0.0]]}))
         out = {'points': [{'status': 'measured', 'run_dir': str(folder)}],
                'rows': [R.row(design_id='a' * 64, test='BIAS_DC', metric='bias_iref', value=1e-3),
                         R.row(design_id='a' * 64, test='BIAS_DC', metric='bias_iv', attachment=str(path))]}
-        self.assertEqual(C.bias_curve(out), [(0.0, 0.0), (0.002, 1e-9), (0.004, 4e-9)])       # |current|, as the mirror sweep
-        with self.assertRaisesRegex(C.CompatError, 'BIAS_DC failed'):
+        self.assertEqual(C.bias_curve(out), [(0.0, 0.0), (0.002, 1e-9), (0.004, 4e-9)])       # |current|
+        with self.assertRaisesRegex(C.RecordError, 'BIAS_DC failed'):
             C.bias_curve({'points': [{'status': 'failed', 'failure_class': 'solver_error', 'run_dir': '/r'}], 'rows': []})
-        with self.assertRaisesRegex(C.CompatError, 'no bias_iv curve'):
+        with self.assertRaisesRegex(C.RecordError, 'no bias_iv curve'):
             C.bias_curve({'points': [{'status': 'measured', 'run_dir': '/r'}], 'rows': out['rows'][:1]})
 
 
@@ -106,42 +106,41 @@ def entry_of(res, port2=False, code=0):
 
 
 class ScanRecord(unittest.TestCase):
-    MODEL = {'gen': '/design', 'port': ['OUTP', 'OUTN'], 'reference_pair': ['MN1', 'MN2'], 'merges': [], 'devices': {}}
     ROLES = {'port': ['OUTP', 'OUTN'], 'ties': [], 'source': {'reference_pair': ['MN1', 'MN2']}}
-    # what both records hold; the others are stated one by one below
-    SAME = ('schema', 'engine', 'generated_dir', 'f_hz', 'port', 'reference_pair', 'merged', 'valid', 'warning', 'Rp_diff_ohm', 'Zoff_at_f',
-            'Zon_at_f', 'G_loss_S', 'G_neg_S', 'margin', 'evaluated_at', 'modes', 'terminal_gm', 'gate_drain_ratio', 'gm_sum_ext_S',
-            'gm_sum_op_S', 'gm_Rp_ext', 'Z21_ohm', 'gm_Z21_ext', 'gm_Z21_op', 'devices')
 
-    def both(self, port2):
+    def record(self, port2):
         res = engine_point(port2=port2)
-        mrec = {c['module']: dict(c, Q_single_port1=69.4 if c['module'] == 'array_main' else None, Q_single_port2=None)
-                for c in res['contributions']}
-        old = tankscan_lab.compat(res, dict(self.MODEL, port2=['GP', 'GN'] if port2 else None), 2.6534, {}, mrec)
         for c in res['contributions']:
-            c.update(Q_single_port1=mrec[c['module']]['Q_single_port1'], Q_single_port2=None)
-        new = C.scan_record(entry_of(res, port2), '/design', self.ROLES)
-        return old, new
+            c.update(Q_single_port1=69.4 if c['module'] == 'array_main' else None, Q_single_port2=None)
+        return res, C.scan_record(entry_of(res, port2), '/design', self.ROLES)
+
+    def common(self, res, rec):
+        """What the record says of any scanned code with a resonance."""
+        self.assertEqual((rec['schema'], rec['engine'], rec['generated_dir']), ('vco.loopgain.v3', 'tank-scan-lab', '/design'))
+        self.assertEqual((rec['f_hz'], rec['Rp_diff_ohm'], rec['G_loss_S'], rec['G_neg_S'], rec['margin'], rec['gm_sum_ext_S']),
+                         tuple(res[k] for k in ('f0_Hz', 'Rp_loaded_ohm', 'G_loss_S', 'G_neg_S', 'margin', 'gm_ref_S')))
+        self.assertEqual((rec['valid'], rec['warning'], rec['port'], rec['reference_pair'], rec['merged']),
+                         (True, None, ['OUTP', 'OUTN'], ['MN1', 'MN2'], []))
+        self.assertAlmostEqual(rec['gm_Rp_ext'], 0.01203 * 266.7)
+        self.assertEqual(rec['terminal_gm'], {'core': {'gm_ext': 0.01203, 'gmb_ext': 0.0}})
+        self.assertEqual(rec['modes'], [{'f_hz': 8.6e9, 'margin': 1.6}, {'f_hz': 2.9e10, 'margin': 0.2}])
 
     def test_the_record_of_a_plain_core(self):
-        old, new = self.both(False)
-        for key in self.SAME:
-            self.assertEqual(new[key], old[key], key)
+        res, new = self.record(False)
+        self.common(res, new)
         self.assertEqual((new['Z21_ohm'], new['gate_drain_ratio'], new['gm_Z21_ext']), (266.7, 1.0, 3.2069))
         for key in ('G_core_load_S', 'G_loss_S', 'C_eff_F', 'L_eff_H', 'f0_LC_Hz', 'Rp_LC_ohm', 'margin_f0', 'gds_ref_S', 'gm_f0_S',
                     'gload_f0_S', 'gain_kind', 'Q_LC', 'Q_loaded', 'module_sum_error', 'bracket_rel'):       # read by the flow / evidence
-            self.assertEqual(new['tsl'][key], old['tsl'][key], key)
-        self.assertEqual(sorted(new['breakdown']), sorted(old['breakdown']))
-        for name, item in old['breakdown'].items():
-            for key, value in item.items():
-                if key == 'gm_S':
-                    self.assertEqual(new['breakdown'][name][key], abs(value))      # the API reports gm positive
-                else:
-                    self.assertEqual(new['breakdown'][name][key], value, (name, key))
+            self.assertEqual(new['tsl'][key], res[key], key)
+        self.assertEqual(sorted(new['breakdown']), sorted(c['module'] for c in res['contributions']))
+        for c in res['contributions']:
+            item = new['breakdown'][c['module']]
+            self.assertEqual([item[k] for k in ('role', 'G_S', 'B_S', 'share_pct')], [c[k] for k in ('role', 'G_S', 'B_S', 'share_pct')])
+        self.assertEqual({k: new['breakdown']['core'][k] for k in ('G_neg_S', 'gm_S', 'gload_S')}, {'G_neg_S': 6.0e-3, 'gm_S': 0.01201, 'gload_S': 1.70e-3})
         self.assertIsNone(new['breakdown']['fixed_cap']['Q'])                      # a lossless part has no Q
+        self.assertAlmostEqual(new['breakdown']['array_main']['Q'], 0.04006 / 5.77e-4)
         self.assertAlmostEqual(new['breakdown']['array_main']['C_F'], 0.04006 / (2 * 3.141592653589793 * 8.6e9), places=20)
         self.assertEqual(new['breakdown']['array_main']['Q_single_port1'], 69.4)
-        # what the entry adds or states differently
         self.assertEqual((new['entry'], new['code'], new['codes'], new['samples']), ('measure.scan', 0, {'main': 0, 'aux': 3}, None))
         self.assertEqual(new['bias'], {'vdc': 0.5, 'vdd': 1.0})
         values = F.dc_source_values(0)
@@ -149,9 +148,8 @@ class ScanRecord(unittest.TestCase):
         self.assertAlmostEqual(new['dc_power_mw'], rule * 1e3, places=12)
 
     def test_the_record_of_a_core_with_gates_on_port_2(self):
-        old, new = self.both(True)
-        for key in self.SAME:
-            self.assertEqual(new[key], old[key], key)
+        res, new = self.record(True)
+        self.common(res, new)
         self.assertEqual((new['Z21_ohm'], new['gate_drain_ratio'], new['gm_Z21_ext']), (365.8, 1.31, 4.4))
 
     def test_a_code_without_resonance(self):
@@ -182,7 +180,7 @@ class GainRecord(unittest.TestCase):
         self.assertEqual((rec['gm_Z21_ext'], rec['Z21_ohm'], rec['gate_drain_ratio'], rec['valid']), (4.4, 365.8, 1.31, True))
         self.assertAlmostEqual(rec['gm_Rp_ext'], 0.01203 * 266.7)
         self.assertEqual((rec['margin'], rec['Rp_diff_ohm'], rec['port'], rec['merged']), (1.6, 266.7, ['OUTP', 'OUTN'], []))
-        self.assertNotIn('gm_Rp_op', rec)                                  # the operating-point gm of the earlier loopgain
+        self.assertNotIn('gm_Rp_op', rec)                                
 
     def test_at_the_resonance(self):
         rec = C.gain_record(entry_of(engine_point()), '/design', self.ROLES)
@@ -195,7 +193,7 @@ class TwoF(unittest.TestCase):
     """CM2F_AC and OSC_HB results as the CM table code reads its measurements."""
 
     def setUp(self):
-        self.folder = Path(tempfile.mkdtemp(prefix='measure-compat-2f-'))
+        self.folder = Path(tempfile.mkdtemp(prefix='flow-records-2f-'))
         self.n = 0
 
     def curve(self, values):
@@ -223,7 +221,7 @@ class TwoF(unittest.TestCase):
     def test_the_curves_of_a_swept_register(self):
         res = C.cm_curves(self.cm_out([0, 3]))
         self.assertEqual(sorted(res), ['active', 'passive'])
-        self.assertEqual(sorted(res['passive']), ['cm', 'dm', 'out_cm'])              # the shape of cmtest.scan with the DM mode
+        self.assertEqual(sorted(res['passive']), ['cm', 'dm', 'out_cm'])            
         self.assertEqual(sorted(res['active']), ['cm'])
         self.assertEqual(sorted(res['passive']['cm']), [0, 3])
         self.assertEqual(res['passive']['cm'][3], [(1e9, 4 + 1j), (2e9, 8 + 0j)])
@@ -233,15 +231,15 @@ class TwoF(unittest.TestCase):
     def test_the_curves_without_a_sweep(self):
         res = C.cm_curves(self.cm_out(None))
         self.assertEqual(sorted(res['passive']), ['cm', 'out_cm'])
-        self.assertEqual(list(res['passive']['cm']), [None])                           # cmtest.scan keys the curve by None
+        self.assertEqual(list(res['passive']['cm']), [None])                           # one curve without an aux code
         self.assertEqual(list(res['active']['cm']), [None])
 
     def test_failures_are_errors(self):
-        with self.assertRaisesRegex(C.CompatError, 'CM2F_AC failed \\(solver_error\\)'):
+        with self.assertRaisesRegex(C.RecordError, 'CM2F_AC failed \\(solver_error\\)'):
             C.cm_curves({'points': [{'status': 'failed', 'failure_class': 'solver_error', 'run_dir': '/r', 'point': {'state': {}}}], 'rows': []})
-        with self.assertRaisesRegex(C.CompatError, 'no impedance curve'):
+        with self.assertRaisesRegex(C.RecordError, 'no impedance curve'):
             C.cm_curves({'points': [{'status': 'measured', 'run_dir': '/r', 'point': {'state': {}}}], 'rows': []})
-        with self.assertRaisesRegex(C.CompatError, 'OSC_HB failed \\(no_oscillation\\)'):
+        with self.assertRaisesRegex(C.RecordError, 'OSC_HB failed \\(no_oscillation\\)'):
             C.z2_record({'points': [{'status': 'failed', 'failure_class': 'no_oscillation', 'run_dir': '/r'}], 'rows': []})
 
     def test_the_large_signal_impedance(self):
@@ -256,7 +254,7 @@ class TwoF(unittest.TestCase):
         self.assertAlmostEqual(z['z2'][0], 25.0)
         self.assertAlmostEqual(z['z2'][1], -43.30127018922193)
         for key in ('mode', 'f0_hz', 'v1_dm_v', 'v2_mode_v', 'i2_core_a', 'z2_ohm', 'z2_phase_deg', 'z2'):
-            self.assertIn(key, z)                                           # the keys of cmtest.z2_return
+            self.assertIn(key, z)                                         
         # a test without the impedance output (no core current saved): the record says so, as z2_return does
         none = C.z2_record({'points': out['points'], 'rows': rows[:2]})
         self.assertEqual((none['z2'], none['z2_ohm'], none['z2_phase_deg'], none['f0_hz']), (None, None, None, 9.2e9))

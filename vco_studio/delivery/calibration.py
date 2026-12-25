@@ -270,16 +270,15 @@ class CalibrationBudget(ValueError):
 
 
 @flow._locked_mutation()
-def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_states=200000, design=None, measure_entry=None):
+def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_states=200000, design=None):
     """Per main code: the CM-test bracket of aux candidates, each measured (HB/PN), then the joint table.
-    ``measure_entry`` (names of the cell option, flowopts): with `chain` every (main, aux) state is a point of the
-    OSC_PN test of the measure-layer entry on the candidate directory (measure.osc; the candidates of one bracket
-    are one call and run in parallel), and with `cm` as well the CM table is measured through the entry
-    (cmtest.EntrySource: CM2F_AC + OSC_HB at the candidate's HB settings)."""
+    Every (main, aux) state is a point of the OSC_PN test on the candidate directory (measure.osc; the candidates of
+    one bracket are one call and run in parallel); the CM table is the CM2F_AC and OSC_HB tests at the candidate's HB
+    settings (cmtest.CmSource)."""
     from ..autodesign.recipes import recipe
     from ..kernel.generator import generate
-    from ..kernel.simulator import run
-    from ..measure.cmtest import code_table
+    from ..measure import osc as MO, tb as MT
+    from ..measure.cmtest import CmSource, code_table
     from ..autodesign.autosize import _aux_bracket
 
     root = Path(workspace).resolve()
@@ -337,9 +336,6 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
         except (OSError, ValueError, KeyError):
             continue
 
-    from ..autodesign import flowopts
-    names = flowopts.measure_names(measure_entry)
-    entry = flow.by_entry(names)
     ahead = {}
 
     def state_dir(main, aux):
@@ -350,7 +346,7 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
         generate(p, dest)
         return dest
 
-    def by_entry(dests):
+    def measured(dests):
         try:
             return flow._entry_states(state, c, dests, timeout_s)
         except ValueError as exc:
@@ -359,13 +355,13 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
             raise
 
     def together(main, auxes):
-        """measure_entry `chain`: the candidates the search is about to measure one after the other, as one call of
-        the entry (its points run in parallel); measure() then takes each where the search asks for it."""
+        """The candidates the search is about to measure one after the other, as one call (its points run in parallel);
+        measure() then takes each where the search asks for it."""
         todo = [a for a in dict.fromkeys(auxes) if 0 <= a <= amax and (main, a) not in cache and (main, a) not in ahead]
-        if not entry or len(todo) < 2:
+        if len(todo) < 2:
             return
         guard()
-        for a, r in zip(todo, by_entry([state_dir(main, a) for a in todo])):
+        for a, r in zip(todo, measured([state_dir(main, a) for a in todo])):
             ahead[(main, a)] = r
 
     def measure(main, aux):
@@ -377,10 +373,8 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
         guard()
         if key in ahead:
             r = ahead.pop(key)
-        elif entry:
-            r = by_entry([state_dir(main, aux)])[0]
         else:
-            r = run(state_dir(main, aux), timeout_s=timeout_s)
+            r = measured([state_dir(main, aux)])[0]
         file = str(Path(r['path']) / 'result.json')
         c['results'].append(file)
         all_results.append(file)
@@ -415,15 +409,10 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
                 if anchor_result.get('status') != 'measured':
                     raise ValueError('anchor HB/PN failed')
                 g = Path(anchor_result['receipt']['generated_dir'])
-                source = {}
-                if entry and 'cm' in names:
-                    from ..measure import osc as MO, tb as MT
-                    from ..measure.cmtest import EntrySource
-                    source = {'source': EntrySource(g, outdir / ('main_%d' % main), anchor_result['metrics']['frequency_hz'],
-                                                    lock=MT.site_lock(), hooks=MO.process_hooks(lambda kind, cwd: guard()),
-                                                    timeout_s=timeout_s)}
-                cm = code_table(g, outdir / ('main_%d' % main), anchor_result['metrics']['frequency_hz'],
-                                hb=True, before_run=guard, timeout_s=timeout_s, **source)
+                f0 = anchor_result['metrics']['frequency_hz']
+                source = CmSource(g, outdir / ('main_%d' % main), f0, lock=MT.site_lock(),
+                                  hooks=MO.process_hooks(lambda kind, cwd: guard()), timeout_s=timeout_s)
+                cm = code_table(g, outdir / ('main_%d' % main), f0, source, hb=True)
                 # Require both the classic and HB-verified views; incomplete CM => PN fallback.
                 if not (cm.get('recommend', {}).get('passive') and cm.get('recommend', {}).get('selected')):
                     raise ValueError('CM table lacks HB-verified calibrated view')
@@ -522,10 +511,6 @@ def cli_register(sub):
     c.add_argument('--max-joint-states', type=int, default=200000, help='bounded joint search; incomplete optimality is reported')
     c.add_argument('--design-ref', default=None, help='JSON file of the design code-rule reference (calibration.design_reference; '
                    'launch run writes it from the regress step); default: the tracked aux rule of the project when measured')
-    c.add_argument('--measure-entry', default=None,
-                   help='names of the cell option measure_entry (autodesign/flowopts.py): chain = the (main, aux) states as '
-                        'points of the measure-layer entry (OSC_PN) on the candidate directory; with cm as well the CM table '
-                        'through the entry (CM2F_AC + OSC_HB); default: all; none: the earlier code')
 
 
 def cli_dispatch(args):
@@ -539,5 +524,5 @@ def cli_dispatch(args):
     project = read_json(Path(flow._candidate(state, args.candidate)['directory']) / 'project.json')
     recipes.require(project['family'], project.get('variant'))
     out = calibrate(args.workspace, args.candidate, codes, args.timeout, args.max_joint_states,
-                    read_json(args.design_ref) if args.design_ref else None, measure_entry=args.measure_entry)
+                    read_json(args.design_ref) if args.design_ref else None)
     return out, (EXIT_OK if out.get('spec_pass') else EXIT_MEASURE_FAILED)

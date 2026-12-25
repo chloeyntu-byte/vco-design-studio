@@ -11,27 +11,19 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
+import measure_fakes as F
 from vco_studio import flow, site, stages
-from vco_studio.autosize import Executor
 from vco_studio.catalog import default_project
 from vco_studio.common import ROOT, read_json, write_json, sha256
 from vco_studio.generator import generate
+from vco_studio.kernel import simulator
+from vco_studio.measure import points as P
 
 FIXTURES = Path(__file__).parent / 'fixtures/stages_psf'
-
-# these tests cover the earlier measurement code (measure_entry: none)
-def setUpModule():
-    from vco_studio.autodesign import flowopts
-    flowopts.MEASURE_DEFAULT = ()
-
-
-def tearDownModule():
-    from vco_studio.autodesign import flowopts
-    flowopts.MEASURE_DEFAULT = flowopts.MEASURE_NAMES
-
 
 
 class StageTests(unittest.TestCase):
@@ -64,6 +56,16 @@ Path('spectre.log').write_text('Offline PSF replay stub; no circuit was solved.\
                                           'VCO_TEST_PSF': str(FIXTURES.resolve()), 'VCO_TEST_CALLS': str(self.root / 'calls'),
                                           'PYTHONDONTWRITEBYTECODE': '1'})
         self.env.start(); site.reset_cache()
+        # the PVT grid measures through the TB Generator: a back end with one oscillation at every state and condition
+        self.behave = 'ok'
+        self.backend = F.OscBackend(behave=lambda *a: self.behave, numbers=lambda variables, **k: F.osc_numbers({'MAIN_CODE': 0}))
+        fake = types.SimpleNamespace(to_spec=F.to_spec, run=self.backend)
+        for target, value in (('vco_studio.measure.tb.base_request', lambda design_dir, workspace, **k: F.request_of(P.design_facts(design_dir))),
+                              ('vco_studio.measure.tools.identity', lambda tool: {'tool': tool, 'version': '9.9', 'commit': 'abc', 'root': '/nonexistent'}),
+                              ('vco_studio.measure.tools.module', lambda tool, name=None: fake)):
+            patcher = patch(target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.project = default_project('class_b', 'nmos')
         self.project['bank_style'] = 'replicate'          # unit-cell bank (matching rule CT_R3U_*)
         binding = read_json(ROOT / 'data/pdk_bindings/demo_a.json')
@@ -89,11 +91,11 @@ Path('spectre.log').write_text('Offline PSF replay stub; no circuit was solved.\
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
 
     def frozen(self):
-        ex = Executor(self.root / 'nominal', 2, lock_command=[])
         results = []
         for code in (0, 15):
-            p = stages._with_code(self.project, {'main': code})
-            r = ex.measure(p, 'nominal')
+            state = self.root / 'nominal' / ('code%d' % code)
+            generate(stages._with_code(self.project, {'main': code}), state)
+            r = simulator.run(state, state / 'sim')           # a task frozen on results of `launch simulate`
             self.assertEqual(r['status'], 'measured', r.get('error'))
             results.append(str(Path(r['path']) / 'result.json'))
         directory = Path(self.candidate['directory'])
@@ -197,7 +199,7 @@ Path('spectre.log').write_text('Offline PSF replay stub; no circuit was solved.\
         self.assertTrue(all(not g['covers_spec_band'] for g in stages._aggregate(rows, self.spec)))
 
     def test_failed_solver_and_unsupported_corner_do_not_claim_done(self):
-        self.solver.write_text('#!' + sys.executable + '\nraise SystemExit(7)\n')
+        self.behave = 'error'
         data = stages.verify(self.task, 'pvt', candidate=self.cid, codes=self.codes, corners=('tt',), temps=(27,), vdd_pct=(0,))
         self.assertFalse(data['pass'])
         self.assertEqual(read_json(self.task / 'verification/status.json')['pvt']['status'], 'failed')
@@ -324,10 +326,11 @@ Path('spectre.log').write_text('Offline PSF replay stub; no circuit was solved.\
         wrapper.chmod(0o700)
         data = read_json(self.sitefile); data['sim_lock_command'] = [str(wrapper)]; write_json(self.sitefile, data); site.reset_cache()
         stages.verify(self.task, 'pvt', candidate=self.cid, codes=self.codes, corners=('tt',), temps=(27,), vdd_pct=(0,))
-        self.assertTrue((self.root / 'lock-used').is_file())
+        self.assertEqual({tuple(c['wrapper']) for c in self.backend.calls}, {(str(wrapper),)})      # each process of the grid
         self.assertEqual(read_json(self.task / 'verification/status.json')['pvt']['status'], 'done')
         circuit = Path(self.candidate['directory']) / 'circuit.scs'
         stages.verify(self.task, 'postsim', candidate=self.cid, codes=self.codes, netlist=circuit)
+        self.assertTrue((self.root / 'lock-used').is_file())
         self.assertEqual(read_json(self.task / 'verification/status.json')['postsim']['status'], 'done')
         data = stages.verify(self.task, 'mc', candidate=self.cid, codes=self.codes, runs=2, max_runs=4, run=True)
         self.assertEqual(read_json(self.task / 'verification/status.json')['mc']['status'], 'done', data)

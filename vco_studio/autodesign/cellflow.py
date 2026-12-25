@@ -716,6 +716,9 @@ class CellFlow:
             if k.startswith('cell.'):
                 if name in TASK_STEPS:
                     raise StepRefused('cell.* options apply to the cell steps, not %s' % name)
+                from .flowopts import REMOVED
+                if k[5:] in REMOVED:
+                    raise StepRefused('%s: %s' % (k, REMOVED[k[5:]]))
                 continue
             if k.startswith('param.'):
                 if name in TASK_STEPS:

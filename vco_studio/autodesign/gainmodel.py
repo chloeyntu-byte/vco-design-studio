@@ -36,7 +36,7 @@ INFEASIBLE_MEASURED_RATIO = 1.05   # measured gain stop: best measured H1 after 
                                    # acceptance (tunable method threshold, cell infeasible_measured_ratio; 0 disables)
 
 # scan -> HB calibration of the predicted acceptance gain:
-# (1) the same design: HB loop gain / tank-scan gm*Z21 of the lowest code: no scan correction by default
+# (1) the same design: loop gain at the HB frequency / at the tank resonance of the lowest code: no correction by default
 #     (SCAN_HB_RATIO = 1, the neutral assumption); a structure pack may state its own ratio (key `scan_hb`).
 # (2) what the plan cannot see: its scans are of the presize tank at the round-0 TR target, but the PVT TR rounds raise
 #     the TT TR by the corner shrink of the bank and the H1 gain falls with the smaller L. The round-1 / round-0 H1 gain
@@ -47,8 +47,6 @@ INFEASIBLE_MEASURED_RATIO = 1.05   # measured gain stop: best measured H1 after 
 #     installed packs).
 SCAN_HB_RATIO = 1.0
 SCAN_HB_BY_STRUCTURE = CoefficientTable('scan_hb')
-SCAN_HB_TSL_BY_STRUCTURE = CoefficientTable('scan_hb_tsl')     # the same ratio with the loop gain measured by the tank scan
-GAIN_MEASURE_BY_STRUCTURE = CoefficientTable('gain_measure')   # structures whose loop gain keeps the earlier loopgain
 PVT_TR_RAISE_GAIN = CoefficientTable('pvt_tr_raise_gain')
 
 
@@ -56,34 +54,10 @@ def _structure(cell):
     return '%s/%s' % ((cell or {}).get('family'), (cell or {}).get('variant'))
 
 
-def gain_measure(cell):
-    """How the loop gain of the structure is measured when the flow option measure_entry names `gain`: 'tsl' (the
-    measure-layer entry, measure.scan at the HB frequency; the default) or 'loopgain' (the structure keeps the earlier
-    two-step loopgain: its gm definition differs from the tank scan's). Per-structure data: coefficient `gain_measure`
-    ({pdk | "*": {structure: 'tsl' | 'loopgain'}}); `cell` is a cell or a project (family, variant, pdk)."""
-    struct, family = _structure(cell), str((cell or {}).get('family'))
-    for pdk in (str((cell or {}).get('pdk')), '*'):
-        by = GAIN_MEASURE_BY_STRUCTURE.get(pdk) or {}
-        for key in (struct, family):
-            if key in by:
-                return str(by[key])
-    return 'tsl'
-
-
-def gain_by_scan(cell):
-    """Is the loop gain of this cell the tank scan's (flow option measure_entry `gain`, structure not kept on the
-    earlier loopgain)? Then the same-design HB / scan ratio is the coefficient `scan_hb_tsl`."""
-    from . import flowopts
-    return flowopts.measure_on(cell or {}, 'gain') and gain_measure(cell) == 'tsl'
-
-
 def scan_hb(cell):
-    """Same-design HB-frequency loop gain / tank-scan loop gain (at the resonance) of the structure. The ratio depends
-    on how the loop gain is measured, so the table is keyed by the measurement: `scan_hb` for the earlier loopgain
-    (SCAN_HB_BY_STRUCTURE, default SCAN_HB_RATIO), `scan_hb_tsl` when the loop gain is the tank scan evaluated at the
-    HB frequency (SCAN_HB_TSL_BY_STRUCTURE, same default; gain_by_scan)."""
-    table = SCAN_HB_TSL_BY_STRUCTURE if gain_by_scan(cell) else SCAN_HB_BY_STRUCTURE
-    return float((table.get(str((cell or {}).get('pdk'))) or {}).get(_structure(cell), SCAN_HB_RATIO))
+    """Same-design loop gain at the HB frequency / at the tank resonance, both read by the tank scan (coefficient
+    `scan_hb`, default SCAN_HB_RATIO)."""
+    return float((SCAN_HB_BY_STRUCTURE.get(str((cell or {}).get('pdk'))) or {}).get(_structure(cell), SCAN_HB_RATIO))
 
 
 def tr_raise_gain(cell):

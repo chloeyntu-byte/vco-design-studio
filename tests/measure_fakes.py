@@ -285,8 +285,7 @@ ROLES = {'dut': 'DUT', 'port': ['OUTP', 'OUTN'], 'port2': None, 'common': ['SN']
 
 
 # ------------------------------------------------------------------------------------------------- oscillator tests on generated designs
-# A fake TB Generator back end and a fake `launch simulate` child that read the same numbers, for the tests of the flow
-# option measure_entry osc / pvt on real generated directories (tests/test_measure_osc.py and the private switch tests).
+# A fake TB Generator back end that reads the numbers of a fictional circuit, for tests on real generated directories.
 
 LOGS = {'ok': GOOD_LOG,
         'no_osc': 'Linear IC: Fail to find out initial frequency\nWarning: onset of oscillations has not been detected\nspectre completes with 1 error\n',
@@ -325,7 +324,7 @@ def request_of(facts):
 
 def osc_numbers(variables, temp_c=27.0, models=None, shift=0.0):
     """The oscillation of a fictional circuit at a testbench state: frequency, swing, the DC power of every source and
-    the phase noise.  Both fake solvers (the entry's and the earlier child's) read it."""
+    the phase noise."""
     import math
     main, aux = float(variables.get('MAIN_CODE', 0)), float(variables.get('AUX_CODE', 0))
     vdd, vdc = float(variables.get('VDD', 1.0)), float(variables.get('VDC', 0.5))
@@ -448,74 +447,6 @@ def output_value(value):
     return {'type': 'expr', 'value': value}
 
 
-def simulate_result(dest, project, what='ok', numbers=osc_numbers, bad_pn=False):
-    """What the `launch simulate` child leaves for a generated directory when its solver reads ``osc_numbers``: the
-    result of kernel.simulator.run (its fields and failure words) with spectre.log and, for a failed run, the DC
-    operating point file in <dest>/sim."""
-    import math
-    from vco_studio.kernel import noise
-    from vco_studio.measure import points as P
-    from vco_studio.simulator import fom_db
-    dest = Path(dest)
-    out = dest / 'sim'
-    (out / 'psf').mkdir(parents=True, exist_ok=True)
-    (out / 'spectre.log').write_text(LOGS[what])
-    facts = P.design_facts(dest)
-    variables = dict(facts['supplies'])
-    variables.update(facts['bias'])
-    variables.update({row['variable']: facts['parameters'].get(row['variable'], row['default']) for row in facts['registers'].values()})
-    binding = json.loads((dest / 'binding.json').read_text())
-    num = numbers(variables, temp_c=facts['temp_c'], models=[m for m in binding.get('model_includes', []) if isinstance(m, dict)])
-    manifest = json.loads((dest / 'manifest.json').read_text())
-    result = {'status': 'failed', 'receipt': {'schema': 'vco.run.v1', 'generated_dir': str(dest), 'timeout_s': 300.0}, 'path': str(out)}
-    noise_on = (project.get('simulation') or {}).get('noise') is not False
-    code = EXIT.get(what, 1)
-    if what == 'timeout':
-        result.update(failure_class='timeout', error='Solver timeout after 300 s (raise --timeout or simplify the analysis)')
-    elif what == 'model_range':
-        result.update(failure_class='model_range', error='Device geometry outside the PDK model range (CMI-2440); see %s' % (out / 'spectre.log'))
-    elif what == 'no_osc':
-        result.update(failure_class='no_oscillation', error='No oscillation: linear IC found no growing mode and tstab saw no onset '
-                                                           '(startup gain too low); see %s' % (out / 'spectre.log'))
-    elif what == 'no_growing':
-        result.update(failure_class='no_growing_mode', error='No growing mode at the DC point (linear IC) and HB failed: likely no '
-                                                            'oscillation (startup gain too low); see %s' % (out / 'spectre.log'))
-    elif code:
-        result.update(failure_class='solver_error', error='Solver exited %s; see %s' % (code, out / 'spectre.log'))
-    elif what == 'small':
-        result.update(failure_class='no_oscillation', error='No qualified nonzero oscillation or positive total power')
-    else:
-        power = sum(v for k, v in num['power'].items() if k != 'VDDB') * 1e3
-        metrics = {'frequency_hz': num['f0'], 'power_mw': power, 'amplitude_diff_peak_v': num['amp']}
-        if 'VDDB' in num['power']:
-            metrics['power_bank_logic_mw'] = num['power']['VDDB'] * 1e3
-        if not noise_on:
-            metrics['noise_simulated'] = False
-        for offset in (PN_OFFSETS if noise_on else ()):
-            pn = num['pn'][offset] + (30.0 if bad_pn and offset == 100000 else 0.0)
-            metrics['pn_%d_dbc_hz' % offset] = pn
-            metrics['fom_%d_db' % offset] = fom_db(pn, num['f0'], offset, power)
-        vp, vn = num['vp'], num['vn']
-        result.update(status='measured', qualification='periodic_sample_not_full_band', metrics=metrics,
-                      supply_power_mw={k: v * 1e3 for k, v in num['power'].items()}, registers=project['registers'],
-                      warnings=['Transient steady state not detected; HB alone does not prove startup'] if what == 'steady' else [],
-                      balance_1f={'v1_pos': abs(vp), 'v1_neg': abs(vn), 'imbalance_pct': 200 * (abs(vp) - abs(vn)) / (abs(vp) + abs(vn)),
-                                  'cm1_v': abs(vp - vn) / 2})
-        if noise_on:
-            c = noise.summarize([(str(r[0]), float(r[1]), float(r[2])) for r in NOISE_ROWS], 1e6, 20)
-            result['noise_contributors_1m'] = {'classes': c['classes'], 'groups': c['groups'][:6], 'top_instances': c['top_instances'],
-                                               'offset_hz': c['offset_hz']}
-    if result['status'] != 'measured' and what != 'model_range':
-        # the DC operating point of the failed run (kernel.simulator.dc_power_mw reads the source currents)
-        amps = {'VDD_SRC:p': -num['power']['VDD'] / float(variables.get('VDD', 1.0)) * 0.3}
-        (out / 'psf' / 'dcOp.dc').write_text(''.join('"%s" "I" %r\n' % (k, v) for k, v in amps.items()))
-    par = project['parameters']
-    result.update(graph_hash=manifest['graph_hash'], physical_identity=manifest.get('physical_identity'),
-                  conditions={'vdd': par['vdd'], 'vdc': par['vdc'], 'temp_c': par['temp_c']})
-    (out / 'result.json').write_text(json.dumps(result))
-    return result
-
-
 # ------------------------------------------------------------------------------------------------- the delivery flow on both paths
 def write_old_solver(path, plan_file=None):
     """A file-copy stand-in for the Spectre of `launch simulate` (kernel.simulator.run) that solves nothing: it writes
@@ -582,3 +513,27 @@ if (project.get('simulation') or {}).get('noise') is not False:
 ''' % (here, root, str(plan_file or ''), bool(plan_file)))
     Path(path).chmod(0o700)
     return str(path)
+
+
+def bank_run_tests(numbers, calls=None):
+    """measure.tb.run_tests for BANK_AC on a synthetic bank: numbers(switch scale, bias R scale, code) -> (C in F, Q).
+    Every code of every point, as the test sweeps them; calls gets (switch scale, bias R scale) of every request."""
+    import json
+    from vco_studio.measure import results as R
+
+    def run_tests(design_dir, test, points, **kw):
+        assert test == 'BANK_AC', test
+        p = json.loads((Path(design_dir) / 'project.json').read_text())
+        s, r = (float(p['parameters'].get(k, 1)) for k in ('bank_switch_scale', 'bank_bias_r_scale'))
+        if calls is not None:
+            calls.append((round(s, 6), round(r, 6)))
+        rows = []
+        for point in points:
+            f = point['f_hz']
+            for code in range(2 ** int(p['registers']['main']['bits'])):
+                c, q = numbers(s, r, code)
+                common = dict(design_id='a' * 64, test='BANK_AC', state={'main': code}, params={'freq_hz': f}, module='main')
+                rows += [R.row(metric='bank_c', value=c, **common), R.row(metric='bank_q', value=q, **common),
+                         R.row(metric='bank_g', value=6.283185307179586 * f * c / q, **common)]
+        return {'rows': rows, 'points': [{'status': 'measured', 'failure_class': None, 'run_dir': str(kw['out_dir'])} for _ in points]}
+    return run_tests

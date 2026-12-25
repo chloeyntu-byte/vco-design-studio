@@ -191,8 +191,8 @@ def _depends(commit):
                       'full chain; without it they block', studio_version(), commit),
             row('tb-gen', 'testbench of the delivery chain and the named tests of the measure layer; structures with '
                           'common-mode modes need 1.5.1 for the second-harmonic tests', '>=1.5.1'),
-            row('tank-scan', 'tank scan of the presize step (legacy engine without it); a core common node needs API 1.1',
-                '>=1.0')]
+            row('tank-scan', 'tank scan of the presize step and every loop gain of the flow; the time limit and the solver ledger need API 1.3',
+                '>=1.3')]
 
 
 def _has(name):

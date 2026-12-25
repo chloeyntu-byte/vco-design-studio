@@ -26,7 +26,6 @@ def _mkdtemp(**kw):
     return d
 
 
-
 def synthetic(project):
     p = project['parameters']
     regs = project['registers']
@@ -255,7 +254,7 @@ class PresizeSolver(unittest.TestCase):
         p['parameters']['L_scale'] = 1.0
         p['parameters']['bank_cap_scale'] = 0.4
 
-        def fake_scan(ex, project, code, f_hint, label, gm_given=None, off_only=False):
+        def fake_scan(ex, project, code, f_hint, label):
             L = project['parameters']['L_scale']
             s = project['parameters']['bank_cap_scale']
             c = 1.0 + s * (3.0 if code == 0 else 0.8)            # fixed C + bank (on/off states)
@@ -406,7 +405,7 @@ class GainRecovery(unittest.TestCase):
             return e, p, cds, {'step': rec['two_f']['step'], 'budget_limited': limited_2f}
         screen = lambda ex, pr, cl, knob=None, **kw: [{'margin_governing': 2.0, 'tr_pct': 33.0, 'f_lo_ghz': 8.4, 'f_hi_ghz': 11.6, 'dc_power_mw': 4.6}]
         with mock.patch.object(autosize, '_gain', lambda ex, r, label: {'gm_loop': r['_gain'], 'valid': True}), \
-                mock.patch.object(autosize, '_presize', screen), \
+                mock.patch.object(autosize, '_presize', screen), mock.patch.object(autosize, '_scan', lambda *a, **k: None), \
                 mock.patch.object(autosize, '_design_2f', side_effect=two_f) as design_2f:
             result = autosize._gain_recover(ex, project, cell, ev, base_codes, rec)
         return result, ex, labels, design_2f
@@ -558,45 +557,46 @@ class GainRecovery(unittest.TestCase):
         self.assertFalse(any(s.startswith('gain-recover') for s in calls))
 
 
-class GainCacheCompatibility(unittest.TestCase):
+class GainRecordOnDisk(unittest.TestCase):
+    """autosize._gain and the record <generated>/gain/loopgain.json of the tank scan at the HB frequency."""
+
     def measure_cached(self, cached, replacement=None):
         import json
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as directory:
             generated = Path(directory)
-            output = generated / 'loopgain'
-            output.mkdir()
-            path = output / 'loopgain.json'
-            path.write_text(json.dumps(cached))
-            ex = SimpleNamespace(lock_command=None, lg_used=0, log=lambda message: None)
+            (generated / 'project.json').write_text(json.dumps({'registers': {'main': {'bits': 4, 'value': 0}}}))
+            path = generated / autosize.GAIN_DIR / 'loopgain.json'
+            if cached is not None:
+                path.parent.mkdir()
+                path.write_text(json.dumps(cached))
+            ex = SimpleNamespace(lock_command=None, lg_used=0, log=lambda message: None, workdir=generated)
             result = {'status': 'measured', '_generated': str(generated), 'metrics': {'frequency_hz': 10e9}}
-            def solve(*args, **kwargs):
-                if replacement is not None:
-                    path.write_text(json.dumps(replacement))
-            with mock.patch('vco_studio.runner.run_bounded', side_effect=solve) as runner:
+            entry = {'status': 'measured' if replacement else 'failed', 'failure_class': None if replacement else 'no_oscillation'}
+            with mock.patch('vco_studio.measure.scan.scan', return_value={'codes': [entry], 'rows': []}) as scan, \
+                    mock.patch('vco_studio.measure.flow_records.gain_record', return_value=dict(replacement or {})):
                 gain = autosize._gain(ex, result, 'cache')
-            return gain, ex.lg_used, runner.call_count
+                again = autosize._gain(ex, result, 'again')
+            return gain, again, ex.lg_used, scan.call_count
 
-    def test_legacy_rp_cache_is_refreshed_for_loop_gain(self):
-        old = {'gm_Rp_ext': 8.0, 'valid': True}
-        updated = dict(old, gm_Z21_ext=2.5)
-        gain, runs, calls = self.measure_cached(old, updated)
-        self.assertEqual(gain['gm_loop'], 2.5)
-        self.assertEqual((runs, calls), (1, 1))
+    def test_a_record_is_measured_once(self):
+        gain, again, runs, calls = self.measure_cached(None, {'gm_Rp_ext': 8.0, 'gm_Z21_ext': 2.5, 'valid': True})
+        self.assertEqual((gain['gm_loop'], again['gm_loop'], runs, calls), (2.5, 2.5, 1, 1))
         ev = {'status': 'pass', 'checks': {'power': True}, 'gain': gain}
         autosize._gain_check(ev, {})
         self.assertEqual(ev['status'], 'constraint_fail')
 
-    def test_cache_without_z21_after_refresh_fails_closed(self):
-        gain, runs, calls = self.measure_cached({'gm_Rp_ext': 8.0, 'valid': True})
-        self.assertFalse(gain['valid'])
-        self.assertIn('gm_Z21_ext', gain['error'])
-        self.assertEqual((runs, calls), (1, 1))
+    def test_a_scan_without_a_loop_gain_fails_closed(self):
+        gain, _again, runs, _calls = self.measure_cached({'gm_Rp_ext': 8.0, 'valid': True})
+        self.assertIn('the tank scan gave no loop gain', gain['error'])
+        self.assertFalse(gain.get('valid'))
+        ev = {'status': 'pass', 'checks': {'power': True}, 'gain': gain}
+        autosize._gain_check(ev, {})
+        self.assertEqual((ev['status'], ev['gain_unchecked']), ('constraint_fail', True))
 
-    def test_current_cache_is_reused(self):
-        gain, runs, calls = self.measure_cached({'gm_Rp_ext': 8.0, 'gm_Z21_ext': 4.2, 'valid': True})
-        self.assertEqual(gain['gm_loop'], 4.2)
-        self.assertEqual((runs, calls), (0, 0))
+    def test_a_record_with_a_loop_gain_is_reused(self):
+        gain, _again, runs, calls = self.measure_cached({'gm_Rp_ext': 8.0, 'gm_Z21_ext': 4.2, 'valid': True})
+        self.assertEqual((gain['gm_loop'], runs, calls), (4.2, 0, 0))
 
 
 class PowerKnobRegression(unittest.TestCase):
@@ -667,11 +667,7 @@ _TROFS = mock.patch.object(autosize, '_tr_scan_offset', lambda *a, **k: 0.0)
 
 def setUpModule():
     _TROFS.start()
-    from vco_studio.autodesign import flowopts
-    flowopts.MEASURE_DEFAULT = ()            # these tests cover the earlier measurement code
 
 
 def tearDownModule():
     _TROFS.stop()
-    from vco_studio.autodesign import flowopts
-    flowopts.MEASURE_DEFAULT = flowopts.MEASURE_NAMES

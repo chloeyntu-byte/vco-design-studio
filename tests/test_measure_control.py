@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 import measure_fakes as F  # noqa: E402
 from vco_studio.kernel.solver_budget import BudgetExhausted, SolverBudget  # noqa: E402
-from vco_studio.measure import compat, points as P, results as R, scan as S, tb, tools  # noqa: E402
+from vco_studio.measure import flow_records, points as P, results as R, scan as S, tb, tools  # noqa: E402
 
 TBGEN = {'tool': 'vco-tb-generator', 'version': '1.5.4', 'commit': 'abc', 'root': '/nonexistent/tbgen'}
 TSL = {'tool': 'tank-scan-lab', 'version': '1.3', 'entry_sha256': 'e' * 64, 'root': '/nonexistent/tsl', 'commit': None}
@@ -209,8 +209,8 @@ class Cancel(Harness):
         self.assertEqual({r['state']['main'] for r in out['rows']}, {0})
         self.assertEqual(len(self.receipts()), 1)
         self.assertEqual(scanner.calls[1]['control_keys'], ['stop_event'])
-        with self.assertRaisesRegex(compat.CompatError, 'cancelled'):
-            compat.scan_records(out, '/nonexistent/design')
+        with self.assertRaisesRegex(flow_records.RecordError, 'cancelled'):
+            flow_records.scan_records(out, '/nonexistent/design')
         # set before the call: Tank Scan Lab is not started at all
         calls = len(scanner.calls)
         out = self.scan(scanner, [8], cancel_event=cancel)
@@ -279,7 +279,7 @@ class DcPower(Harness):
         self.assertEqual(entry['dc']['roles_source'], 'request rule')
         self.assertEqual(entry['dc']['unmapped'], ['V_probe'])
         self.assertEqual(entry['dc']['missing'], [])
-        self.assertAlmostEqual(compat.dc_power_mw(entry), 1e3 * R.metrics(
+        self.assertAlmostEqual(flow_records.dc_power_mw(entry), 1e3 * R.metrics(
             out['rows'], design_id='a' * 64, test='TANK_SCAN', state=entry['point']['state'])['power_dc'], places=12)
         self.assertEqual(out['supply_roles'], {'VDD': 'core', 'VDDB': 'array_logic', 'VDC': 'bias', 'REG_main': 'register_bit',
                                                'REG_aux': 'register_bit'})
@@ -307,7 +307,7 @@ class DcPower(Harness):
         self.assertIn('supply_power', metrics)
         self.assertNotIn('power_dc', metrics)
         self.assertEqual(out['codes'][0]['dc']['missing'], ['VDC'])
-        self.assertIsNone(compat.dc_power_mw(out['codes'][0]))
+        self.assertIsNone(flow_records.dc_power_mw(out['codes'][0]))
 
     def test_an_older_tank_scan_lab_is_not_asked_and_gives_no_dc_rows(self):
         self.tsl['version'] = '1.2'

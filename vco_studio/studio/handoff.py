@@ -704,7 +704,7 @@ COMMANDS = {
     'loopgain': {'usage': 'launch loopgain GENERATED --output O', 'inputs': ['generated design directory'],
                  'outputs': ['O/loopgain.json']},
     'tank_scan': {'usage': 'launch tank-scan --project J --output O', 'inputs': ['project.json'],
-                  'outputs': ['O/tankscan_lab.json (legacy engine: O/tankscan.json)']},
+                  'outputs': ['O/tankscan.json']},
     'cm_test': {'usage': 'launch cm-test --project J --output O --codes C --f-ghz F', 'inputs': ['project.json'],
                 'outputs': ['O/cmtest.json']},
     'autosize': {'usage': 'launch autosize --pdk P --family F --f0-ghz F0 --power-mw P --output O [--skip STEP,...] [...]',
@@ -759,9 +759,9 @@ COMMANDS = {
 # contract v1.5 items 1 and 4: the lock resource of the external tool a command runs, and who applies the command
 # wrapper: 'tool' = the command puts it in front of each external process; 'caller' = one bounded solver command that
 # never locks by itself (the caller runs the whole command under its lock; autosize and verify do so internally).
-_RESOURCES = {'spectre': {'tool': ('postcal', 'cm_test', 'autosize', 'campaign', 'verify', 'run', 'step_run'),
-                          'caller': ('simulate', 'bank_ac', 'representative', 'optimize', 'flow_measure', 'flow_sweep',
-                                     'flow_converge', 'flow_calibrate', 'loopgain', 'tank_scan')},
+_RESOURCES = {'spectre': {'tool': ('postcal', 'autosize', 'campaign', 'verify', 'run', 'step_run', 'flow_measure', 'flow_sweep',
+                                   'flow_converge', 'flow_calibrate'),
+                          'caller': ('simulate', 'bank_ac', 'representative', 'optimize', 'loopgain', 'tank_scan', 'cm_test')},
               'virtuoso': {'tool': ('native_export', 'native_netlist_post', 'pdk_onboard', 'worklib_set', 'tb', 'isf', 'tool_run'),
                            'caller': ()}}
 for _entry in COMMANDS.values():

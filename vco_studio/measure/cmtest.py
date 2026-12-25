@@ -1,14 +1,14 @@
 """CM test: impedance of the second-harmonic (2f) return path, per code and per aux code.
 
-A flow tool built on the generated netlist only (no Maestro testbench). For one generated design it measures, in one
-Spectre AC run per mode with the aux code swept inside the run (`sweep param=AUX_CODE`):
-  passive  VDD = 0 (devices off, bank switches kept at their logic state): the classic CM test / CM_Z11.
-  active   VDD on, small signal at the DC operating point (devices biased).
+Measured with two tests of the design's testbench (``CmSource``, measure.tb.run_tests): CM2F_AC sweeps the impedance of
+the return path with the aux code swept inside the run
+  passive  all core supplies at 0 V (devices off, bank switches kept at their logic state): the classic CM test / CM_Z11.
+  active   supply on, small signal at the DC operating point (devices biased).
   dm       the passive differential tank resonance, used to follow the fundamental when the aux bank loads it.
-and, with HB, the large-signal return impedance at 2 f0 (`z2_return`, Z2 = -V2_mode / I2_core) for the design's own
-aux code. The HB point calibrates the AC curves: Y_hb(2f0) - Y_ac(2f0) = dG + j w dC is the operating-state shunt the
-small-signal test misses (dC changes between VDD=0 and operation). Calibrated curves predict the operating 2f phase
-for every aux code from the cheap AC sweeps.
+and OSC_HB gives the large-signal return impedance at 2 f0 (Z2 = -V2_mode / I2_core) for the design's own aux code. The HB
+point calibrates the AC curves: Y_hb(2f0) - Y_ac(2f0) = dG + j w dC is the operating-state shunt the small-signal test
+misses (dC changes between VDD=0 and operation). Calibrated curves predict the operating 2f phase for every aux code
+from the cheap AC sweeps.
 
 Mode ports (harmonic-playbook):
   hegazi, class_b : drains CM (OUTP, OUTN) against the source node S       -- tail / source 2f filter
@@ -23,9 +23,6 @@ from __future__ import annotations
 import cmath
 import copy
 import math
-import re
-import shutil
-import time
 from pathlib import Path
 
 from ..kernel.common import read_json, write_json
@@ -59,27 +56,6 @@ def aux_tuned_per_code(project):
 ALIGN_TOL_DEG = 15.0      # |phase| at 2 f0 beyond this at the end of the aux range = range short (reported, not a law)
 
 
-def _strip(tb_text, passive):
-    out = []
-    for l in tb_text.splitlines():
-        h = l.split()[0] if l.split() else ''
-        if h in ('hb', 'hbnoise', 'ic', 'dcOpInfo', 'dcOp') or l.startswith('save '):
-            continue
-        if passive:
-            # the code sources keep 'VDD*(...)': the parameter VDD is unchanged, only the supply source is zeroed, so
-            # the logic levels stay at the real supply voltage (1.0 or 1.8 V); the switch drivers get vlogic (scan)
-            if l.startswith('VDD_SRC'):
-                l = 'VDD_SRC (VDD 0) vsource dc=0'
-            if l.startswith('VBIAS_SRC'):
-                l = 'VBIAS_SRC (VDC 0) vsource dc=0'
-        out.append(l)
-    return out
-
-
-def _tb_passive(tb_text):
-    return _strip(tb_text, True)
-
-
 def _fresh(path):
     """Never overwrite a previous solver view, including failed receipts."""
     path = Path(path)
@@ -87,84 +63,6 @@ def _fresh(path):
     i = 1
     while path.with_name(path.name + '-%03d' % i).exists(): i += 1
     return path.with_name(path.name + '-%03d' % i)
-
-
-def _spectre(dest, lock, timeout_s, tag, before_run=None):
-    from ..kernel import site
-    from ..kernel.runner import run_bounded, wrap_env
-    argv = wrap_env([site.spectre(), '-64', 'tb.scs', '-format', 'psfascii', '-raw', 'psf', '+log', 'spectre.log'], site.cadence_env(), tag)
-    if lock:
-        argv = list(lock) + argv
-    if before_run:
-        before_run()
-    receipt = {'schema': 'vco.cm.run.v1', 'cwd': str(dest.resolve()), 'argv': argv, 'tag': tag}
-    def started(pid):
-        receipt.update(pid=pid, start_epoch=time.time())
-        write_json(dest / 'receipt.json', receipt)
-    try:
-        out = run_bounded(argv, dest, timeout_s, dest / 'stdout.log', on_start=started, solver_kind='hb_z2' if tag == 'z2' else 'dc_ac')
-    except BaseException:
-        receipt.update(stop_reason='interrupted')
-        write_json(dest / 'receipt.json', receipt)
-        raise
-    receipt.update(out)
-    write_json(dest / 'receipt.json', receipt)
-    if out['exit_code'] or out['stop_reason']:
-        raise RuntimeError('spectre failed in %s (%s)' % (dest, out.get('stop_reason') or out['exit_code']))
-
-
-def scan(generated_dir, output_dir, f_lo_hz, f_hi_hz, bias='passive', modes=None, aux_values=None, points_per_dec=200,
-         lock=None, timeout_s=600, before_run=None):
-    """AC sweep of mode impedances. Returns {mode: {aux: [(f_hz, Z complex)]}}; aux is None without an aux sweep.
-    bias: 'passive' (VDD = 0) or 'active' (VDD on, DC operating point)."""
-    from .loopgain import _dut_map
-    from ..kernel.simulator import psf_values
-    gen = Path(generated_dir).resolve()
-    graph = read_json(gen / 'graph.json')
-    project = read_json(gen / 'project.json')
-    modes = modes or modes_of(project)
-    tb = _strip((gen / 'tb.scs').read_text(), bias == 'passive')
-    circuit = (gen / 'circuit.scs').read_text()
-    inst, ports = _dut_map(tb, circuit, graph['name'])
-    lines = circuit.splitlines()
-    if bias == 'passive':
-        # VDD = 0 also unpowers the bank switch drivers (inverters on VDD), which would turn every switch off whatever
-        # the code: keep the drivers on a separate logic supply so main/aux codes keep their state
-        vdd = float(project['parameters'].get('vdd_bank') or project['parameters']['vdd'])
-        lines = [re.sub(r'^(\S+\s+\(\S+\s+\S+\s+)VDD(\s+\S+\)\s+inv\b)', r'\1vlogic\2', l) for l in lines]
-        tb = [('global 0 vlogic' if l.strip() == 'global 0' else l) for l in tb]
-        tb.insert(next(i for i, l in enumerate(tb) if l.startswith('VDD_SRC')) + 1, 'VLOGIC_SRC (vlogic 0) vsource dc=%g' % vdd)
-    top = next(i for i, l in enumerate(lines) if l.startswith('subckt ' + graph['name'] + ' '))
-    end = next(i for i in range(top + 1, len(lines)) if lines[i].startswith('ends'))
-
-    def sname(node):
-        return ports.get(node) or '%s.%s' % (inst, node)
-    dest = Path(output_dir).resolve()
-    res = {}
-    for name, vec, ref in modes:
-        refn = ref or 'VSS'
-        force = ['CMF_%d (%s %s) isource dc=0 mag=%.6g' % (k, refn, n, w) for k, (n, w) in enumerate(vec.items())]
-        nodes = list(vec) + ([ref] if ref else [])
-        ana = 'cmt ac start=%g stop=%g dec=%d' % (f_lo_hz, f_hi_hz, points_per_dec)
-        body = (['swp sweep param=AUX_CODE values=[%s] {' % ' '.join(str(int(a)) for a in aux_values), ana, '}']
-                if aux_values else [ana])
-        d = dest / ('%s_%s' % (name, bias))
-        d = _fresh(d)
-        d.mkdir(parents=True)
-        (d / 'circuit.scs').write_text('\n'.join(lines[:end] + force + lines[end:]) + '\n')
-        (d / 'tb.scs').write_text('\n'.join(tb + body + ['save ' + ' '.join(sname(n) for n in nodes)]) + '\n')
-        shutil.copy2(gen / 'models.scs', d / 'models.scs')
-        _spectre(d, lock, timeout_s, 'cmtest', before_run)
-        files = ([(a, d / 'psf' / ('swp-%03d_cmt.ac' % i)) for i, a in enumerate(aux_values)] if aux_values
-                 else [(None, d / 'psf' / 'cmt.ac')])
-        res[name] = {}
-        for a, fn in files:
-            curve = []
-            for p in psf_values(fn):
-                vref = complex(p[sname(ref)]) if ref else 0
-                curve.append((p['freq'], sum(w * (complex(p[sname(n)]) - vref) for n, w in vec.items())))
-            res[name][a] = curve
-    return res
 
 
 def at(curve, f):
@@ -195,108 +93,61 @@ def _ph(z):
     return math.degrees(cmath.phase(z))
 
 
-def z2_return(generated_dir, output_dir, timeout_s=400, lock=None, before_run=None):
-    """Run HB (no hbnoise) saving the core drain currents and the mode nodes; Z2 = -v2_mode / i2_core at 2 f0.
-    The large-signal (operating) truth for the design's own codes; used to calibrate the AC curves."""
-    from .loopgain import _dut_map
-    from ..kernel.simulator import psf_values
-    gen = Path(generated_dir).resolve()
+def with_logic_rail(gen, dest):
+    """The directory the CM tests of a generated design run on. The passive curves have the core supply at 0 V and the bank
+    switches at their logic state, so the bank logic needs a net of its own (VDDB). A design whose banks sit on VDD is
+    generated once more below `dest` with that net at the same voltage (bank_supply_separate): the same circuit in operation."""
+    gen = Path(gen)
     project = read_json(gen / 'project.json')
-    graph = read_json(gen / 'graph.json')
-    name, vec, ref = modes_of(project)[0]
-    tb = (gen / 'tb.scs').read_text().splitlines()
-    circuit = (gen / 'circuit.scs').read_text()
-    inst, ports = _dut_map(tb, circuit, graph['name'])
-
-    def sn(node):
-        return ports.get(node) or '%s.%s' % (inst, node)
-    core = [i['name'] for i in graph['instances'] if i['role'] in ('nmos', 'pmos') and not i['name'].startswith('MB')]
-    drains = {i['name']: (i.get('nodes') or i.get('terminals') or {}).get('d') for i in graph['instances'] if i['name'] in core}
-    keep = [l for l in tb if not (l.split() and l.split()[0] == 'hbnoise') and not l.startswith('save ')]
-    nodes = sorted(set(vec) | ({ref} if ref else set()) | {'OUTP', 'OUTN'})
-    keep.append('save ' + ' '.join([sn(n) for n in nodes] + ['%s.%s:1' % (inst, d) for d in core]))
-    dest = Path(output_dir).resolve()
-    dest = _fresh(dest)
-    dest.mkdir(parents=True)
-    (dest / 'tb.scs').write_text('\n'.join(keep) + '\n')
-    shutil.copy2(gen / 'circuit.scs', dest / 'circuit.scs')
-    shutil.copy2(gen / 'models.scs', dest / 'models.scs')
-    _spectre(dest, lock, timeout_s, 'z2', before_run)
-    pos = sorted([q for q in psf_values(dest / 'psf' / 'hb.fd.pss_hb') if q['freq'] > 0], key=lambda q: q['freq'])
-    h1, h2 = pos[0], pos[1]
-    vref2 = complex(h2[sn(ref)]) if ref else 0
-    v2 = sum(w * (complex(h2[sn(n)]) - vref2) for n, w in vec.items())
-    # core drain current per mode node, projected on the mode vector with the AC drive's normalization: the AC test
-    # injects i = w (s = 1) and reads w.v, so the HB drive scalar is s = (w . i) / (w . w)
-    inode = {}
-    for d in core:
-        dn = drains.get(d)
-        key = '%s.%s:1' % (inst, d)
-        if dn in vec and key in h2:
-            inode[dn] = inode.get(dn, 0) + complex(h2[key])
-    ww = sum(w * w for w in vec.values())
-    i2 = sum(w * inode.get(n, 0) for n, w in vec.items()) / ww if ww else 0
-    z = -v2 / i2 if i2 else None
-    v1 = complex(h1[sn('OUTP')]) - complex(h1[sn('OUTN')])
-    return {'mode': name, 'f0_hz': h1['freq'], 'v1_dm_v': abs(v1), 'v2_mode_v': abs(v2), 'i2_core_a': abs(i2),
-            'z2_ohm': abs(z) if z else None, 'z2_phase_deg': _ph(z) if z else None, 'z2': [z.real, z.imag] if z else None}
+    if not project.get('registers') or any(p.get('name') == 'VDDB' for p in read_json(gen / 'graph.json').get('ports', [])):
+        return gen
+    from ..kernel.common import sha256
+    from ..kernel.generator import generate
+    files = read_json(gen / 'manifest.json').get('files') or {}
+    if any(sha256(gen / name) != files.get(name) for name in ('circuit.scs', 'models.scs')):
+        raise ValueError('the bank logic of %s has no net of its own and its netlist was edited: the common-mode test cannot '
+                         'switch the core supply off' % gen)
+    project['parameters']['bank_supply_separate'] = 1
+    rail = _fresh(Path(dest) / 'rail')
+    generate(project, rail)
+    return rail
 
 
-class SpectreSource:
-    """The measurements of code_table by this module's own netlists (one Spectre AC run per mode and bias, one HB
-    for Z2): the path before the measure-layer entry."""
-
-    def __init__(self, gen, dest, f_lo, f_hi, lock=None, before_run=None, timeout_s=600):
-        self.gen, self.dest, self.f_lo, self.f_hi = gen, dest, f_lo, f_hi
-        self.lock, self.before_run, self.timeout_s = lock, before_run, timeout_s
-
-    def scan(self, bias, modes, auxv):
-        return scan(self.gen, self.dest, self.f_lo, self.f_hi, bias, modes, auxv, lock=self.lock, before_run=self.before_run,
-                    timeout_s=self.timeout_s)
-
-    def z2(self):
-        return z2_return(self.gen, self.dest / 'z2', lock=self.lock, before_run=self.before_run, timeout_s=self.timeout_s)
-
-    def z2_at(self, aux):
-        return _hb_at_aux(self.gen, self.dest, aux, self.lock, self.before_run, self.timeout_s)
-
-
-class EntrySource:
-    """The measurements of code_table through the measure-layer entry (measure.tb.run_tests on the design's own
-    testbench): one CM2F_AC point gives the passive curves of every mode, the differential tank mode and the active
-    curve of the design mode with the aux register swept inside the run (0.3 .. 4 x f0, 200 points per decade, the
-    sweep of the earlier scans); OSC_HB gives the large-signal Z2 of the design's own aux code, and of another aux
-    code as one more point of the same design.  ``hooks``: before_run / after_run of the calls (the cell ledger);
-    ``dm``: ask for the differential mode also without a swept register (TB Generator 1.5.6 ``analysis.cm2f_dm``);
+class CmSource:
+    """The measurements of code_table on the design's own testbench (measure.tb.run_tests): one CM2F_AC point gives the
+    passive curves of every mode, the differential tank mode and the active curve of the design mode with the aux
+    register swept inside the run (0.3 .. 4 x f0, 200 points per decade); OSC_HB gives the large-signal Z2 of the design's own aux code, and of another aux
+    code as one more point of the same design (``with_logic_rail``).  ``hooks``: before_run / after_run of the calls (the cell ledger);
+    ``dm``: ask for the differential mode also without a swept register (``analysis.cm2f_dm``);
     ``analysis``: further fields of the CM2F_AC request (``cm2f_lo`` / ``cm2f_hi``: another sweep range)."""
 
-    DM_WITHOUT_SWEEP = '1.5.6'           # TB Generator version with analysis.cm2f_dm
-
-    def __init__(self, gen, dest, f0_hz, lock=None, hooks=None, timeout_s=600, log=None, dm=False, analysis=None):
+    def __init__(self, gen, dest, f0_hz, lock=None, hooks=None, timeout_s=600, log=None, dm=False, analysis=None, parallel=None):
         import threading
         self.gen, self.dest, self.f0 = Path(gen).resolve(), Path(dest).resolve(), float(f0_hz)
-        self.lock, self.hooks, self.timeout_s, self.log, self.dm = lock, dict(hooks or {}), timeout_s, log, dm
-        self.outs = []                       # every result of the entry this source asked for (the rows for a long table)
+        self.lock, self.hooks, self.timeout_s, self.log, self.dm, self.parallel = lock, dict(hooks or {}), timeout_s, log, dm, parallel
+        self.outs = []                       # every result this source asked for (the rows for a long table)
         self.analysis = dict(analysis or {})         # further analysis fields of the CM2F_AC request (cm2f_lo, cm2f_hi)
         project = read_json(self.gen / 'project.json')
         self.main = int(project['registers']['main']['value'])
         # the OSC_HB runs (the Z2 of the design) take the HB settings the design states
-        from .compat import osc_settings
+        from .flow_records import osc_settings
         self.osc = dict(zip(('fidelity', 'analysis'), osc_settings(project)))
-        self._mutex = threading.Lock()
-        self._curves = None
-        self.entry = 'measure.tb CM2F_AC + OSC_HB'
+        self._mutex, self._design_mutex = threading.Lock(), threading.Lock()
+        self._curves = self._design = None
 
     def _run(self, test, point, **kw):
-        from . import compat as MC, tb as MT
-        out = MT.run_tests(self.gen, test, [point], out_dir=self.dest / 'measure', lock=self.lock or False,
+        from . import flow_records as FR, tb as MT
+        with self._design_mutex:             # the curves and the Z2 may be asked for side by side
+            if self._design is None:
+                self._design = with_logic_rail(self.gen, self.dest)
+        out = MT.run_tests(self._design, test, [point], out_dir=self.dest / 'measure', lock=self.lock or False, parallel=self.parallel,
                            timeout_s=self.timeout_s, log=self.log, **dict(self.hooks, **kw))
-        MC.ended(out)
+        FR.ended(out)
         self.outs.append(out)
         return out
 
     def curves(self, auxv):
-        from . import compat as MC
+        from . import flow_records as FR
         with self._mutex:                    # the passive and the active curves are one run
             if self._curves is None:
                 state = {'main': self.main}
@@ -304,7 +155,7 @@ class EntrySource:
                     state['aux'] = [int(a) for a in auxv]
                 analysis = dict(self.analysis, **({'cm2f_dm': True} if (self.dm and not auxv) else {}))
                 extra = {'analysis': analysis} if analysis else {}
-                self._curves = MC.cm_curves(self._run('CM2F_AC', {'state': state, 'f_hz': self.f0}, **extra))
+                self._curves = FR.cm_curves(self._run('CM2F_AC', {'state': state, 'f_hz': self.f0}, **extra))
             return self._curves
 
     def scan(self, bias, modes, auxv):
@@ -317,30 +168,28 @@ class EntrySource:
         return res
 
     def z2(self):
-        from . import compat as MC
-        return MC.z2_record(self._run('OSC_HB', {'state': {'main': self.main}}, **self.osc))
+        from . import flow_records as FR
+        return FR.z2_record(self._run('OSC_HB', {'state': {'main': self.main}}, **self.osc))
 
     def z2_at(self, aux):
-        from . import compat as MC
+        from . import flow_records as FR
         try:
-            r = MC.z2_record(self._run('OSC_HB', {'state': {'main': self.main, 'aux': int(aux)}}, **self.osc))
+            r = FR.z2_record(self._run('OSC_HB', {'state': {'main': self.main, 'aux': int(aux)}}, **self.osc))
         except SolverInterrupted:
             raise
         except RuntimeError as exc:
-            # as _hb_at_aux: the check at another aux code is optional; whatever keeps it from being measured (a failed
+            # the check at another aux code is optional; whatever keeps it from being measured (a failed
             # HB, and also a refused process: the HB budget of the cell is spent) leaves the table without the check
             return {'aux': aux, 'error': str(exc)[:200]}
         r['aux'] = aux
         return r
 
 
-def code_table(generated_dir, output_dir, f0_hz, aux_values=None, hb=True, lock=None, lo=0.3, hi=4.0, cal=None, before_run=None, timeout_s=600, passive_only=False,
-               source=None):
+def code_table(generated_dir, output_dir, f0_hz, source, aux_values=None, hb=True, cal=None, passive_only=False):
     """CM test of one generated design (one main code): passive and active AC (aux swept), DM resonance, and the HB
     Z2 of the design's own aux. Per aux: estimated f0, raw/calibrated phase and |Z| at 2 f0 for both biases.
     Returns a dict with 'rows' (per aux), 'cal', 'hb' and the recommended aux codes.
-    source: who measures (default SpectreSource: this module's own netlists; EntrySource: the measure-layer entry).
-    The table is formed from the curves the same way for both."""
+    source: who measures (CmSource)."""
     if passive_only and hb: raise ValueError('passive_only requires hb=False')
     gen = Path(generated_dir).resolve()
     project = read_json(gen / 'project.json')
@@ -353,19 +202,17 @@ def code_table(generated_dir, output_dir, f0_hz, aux_values=None, hb=True, lock=
     auxv = (list(range(2 ** int(regs['aux']['bits']))) if aux_values in (None, 'all') else list(aux_values)) if has_aux else None
     if auxv is not None and a0 not in auxv:
         auxv = sorted(set(auxv) | {a0})
-    f_lo, f_hi = f0_hz * lo, f0_hz * hi
     mode = modes_of(project)[0]
     cal_in = cal
     out = {'family': fam, 'mode': mode[0], 'f0_hz': f0_hz, 'aux_current': a0}
     allm = modes_of(project)
-    # the passive scan, the active scan and the HB Z2 are independent solver runs: in parallel when the process runs
-    # solver children in parallel (runner.set_parallel); results and failures are taken in this order
-    src = source or SpectreSource(gen, dest, f_lo, f_hi, lock, before_run, timeout_s)
-    jobs = [lambda: src.scan('passive', allm + ([DM_MODE] if has_aux else []), auxv)]
+    # the curves (one run) and the HB Z2 are independent solver runs: in parallel when the process runs solver children in
+    # parallel (runner.set_parallel); results and failures are taken in this order
+    jobs = [lambda: source.scan('passive', allm + ([DM_MODE] if has_aux else []), auxv)]
     if not passive_only:
-        jobs.append(lambda: src.scan('active', [mode], auxv))
+        jobs.append(lambda: source.scan('active', [mode], auxv))
     if hb:
-        jobs.append(lambda: src.z2())
+        jobs.append(lambda: source.z2())
     done = _together(jobs)
     pas = done.pop(0)
     act = None if passive_only else done.pop(0)
@@ -409,7 +256,7 @@ def code_table(generated_dir, output_dir, f0_hz, aux_values=None, hb=True, lock=
         rec0 = recommend(rows, keys)
         others = [r['aux'] for v, r in rec0.items() if v.endswith('_cal') and r['aux'] != k0]
         av = others[0] if others else (min(keys) if abs(k0 - min(keys)) > abs(k0 - max(keys)) else max(keys))
-        out['hb_check'] = src.z2_at(av)
+        out['hb_check'] = source.z2_at(av)
         zc = out['hb_check'].get('z2')
         if zc:
             zc = complex(*zc)
@@ -425,8 +272,6 @@ def code_table(generated_dir, output_dir, f0_hz, aux_values=None, hb=True, lock=
         out['recommend'] = recommend(rows, keys)
         if out.get('view') and out['view'] in out['recommend']:
             out['recommend']['selected'] = dict(out['recommend'][out['view']], view=out['view'])
-    if source is not None and getattr(source, 'entry', None):
-        out['entry'] = source.entry              # which measurement gave the curves (absent: this module's netlists)
     write_json(dest / 'cmtable.json', out)
     try:
         plot_code(pas, act, mode[0], keys, f0a, cal, dest / 'cmtest.png', k0)
@@ -479,25 +324,6 @@ def _track_f0(dm, keys, k0, f0_hz):
             fdm[a] = near(dm[a], prev)
             prev = fdm[a]
     return {a: f0_hz * fdm[a] / fdm[k0] for a in keys}
-
-
-def _hb_at_aux(gen, dest, aux, lock, before_run=None, timeout_s=400):
-    """HB Z2 of the same design with another aux code (regenerated sibling)."""
-    from ..kernel.generator import generate
-    p = read_json(gen / 'project.json')
-    from ..kernel.generator import set_codes
-    set_codes(p, {'aux': int(aux)})
-    g = dest / ('aux%d' % aux)
-    g = _fresh(g)
-    generate(p, g)
-    try:
-        r = z2_return(g, g / 'z2', lock=lock, before_run=before_run, timeout_s=timeout_s)
-    except SolverInterrupted:
-        raise
-    except RuntimeError as exc:
-        return {'aux': aux, 'error': str(exc)[:200]}
-    r['aux'] = aux
-    return r
 
 
 def recommend(rows, keys):
@@ -558,26 +384,9 @@ def _plot_code_axes(plt, ax, pas, act, mname, keys, f0a, cal, k0):
     ax[0, 0].legend(fontsize=7)
 
 
-def measure(generated_dir, output_dir, f0_hz, timeout_s=300, lo=0.5, hi=4.0, points=400, lock=None):
-    """Passive (VDD=0) sweep summary of the design's own codes: {mode: {f_peak_hz, z_peak_ohm, z_2f_ohm, phase_2f_deg,
-    ratio_2f_to_peak, detune, curve}} (kept for scripts)."""
-    gen = Path(generated_dir).resolve()
-    fam = read_json(gen / 'project.json')['family']
-    res = scan(gen, output_dir, f0_hz * lo, f0_hz * hi, 'passive', modes_of(read_json(gen / 'project.json')), None, lock=lock, timeout_s=timeout_s)
-    out = {}
-    for name, d in res.items():
-        curve = d[None]
-        pk = max(curve, key=lambda t: abs(t[1]))
-        f2 = 2 * f0_hz
-        z2 = at(curve, f2)
-        out[name] = {'f_peak_hz': pk[0], 'z_peak_ohm': abs(pk[1]), 'z_2f_ohm': abs(z2), 'phase_2f_deg': _ph(z2),
-                     'ratio_2f_to_peak': abs(z2) / abs(pk[1]) if abs(pk[1]) else None, 'detune': pk[0] / f2 - 1,
-                     'curve': [(round(f, 1), round(abs(z), 4), round(_ph(z), 2)) for f, z in curve[::4]]}
-    return out
-
-
-def cm_test(project, output_dir, codes, f_by_code, aux_values=None, hb=True, lock=None):
-    """Generate the design at each main code (its own aux) and run code_table; writes cmtest.json."""
+def cm_test(project, output_dir, codes, f_by_code, aux_values=None, hb=True):
+    """Generate the design at each main code (its own aux) and run code_table; writes cmtest.json. The caller holds the
+    simulation lock (one solver process at a time)."""
     from ..kernel.generator import generate
     dest = Path(output_dir).resolve()
     dest.mkdir(parents=True, exist_ok=True)
@@ -589,7 +398,7 @@ def cm_test(project, output_dir, codes, f_by_code, aux_values=None, hb=True, loc
         g = dest / ('m%d' % code)
         g = _fresh(g)
         generate(p, g)
-        t = code_table(g, g / 'cm', f_by_code[code], aux_values, hb=hb, lock=lock)
+        t = code_table(g, g / 'cm', f_by_code[code], CmSource(g, g / 'cm', f_by_code[code], parallel=1), aux_values, hb=hb)
         rows.append({'code': code, **{k: v for k, v in t.items() if k != 'family'}})
     out = {'schema': 'vco.cmtest.v2', 'family': project['family'], 'rows': rows}
     write_json(dest / 'cmtest.json', out)
@@ -598,7 +407,7 @@ def cm_test(project, output_dir, codes, f_by_code, aux_values=None, hb=True, loc
 
 def cli_register(sub):
     h = ('CM test of the 2f return path per main code: passive (VDD=0) and active (DC op) AC with the aux code swept, '
-         'the DM resonance, and the HB Z2 that calibrates them (no Maestro testbench)')
+         'the DM resonance, and the HB Z2 that calibrates them (tests CM2F_AC and OSC_HB of the VCO TB Generator)')
     c = sub.add_parser('cm-test', help=h, description=h)
     c.add_argument('--project', required=True)
     c.add_argument('--output', required=True)
@@ -612,9 +421,10 @@ def cli_dispatch(args):
     from ..kernel.cliutil import EXIT_OK
     if args.command != 'cm-test':
         return None
-    from ..kernel import site
+    from . import tb as MT, tools
+    project = read_json(args.project)
+    tools.require_command('cm-test', tbgen=MT.version_for(project))
     codes = [int(x) for x in args.codes.split(',')]
     fs = [float(x) * 1e9 for x in args.f_ghz.split(',')]
     aux = None if args.aux == 'none' else ('all' if args.aux == 'all' else [int(x) for x in args.aux.split(',')])
-    lock = site.load().get('sim_lock_command')
-    return cm_test(read_json(args.project), args.output, codes, dict(zip(codes, fs)), aux, hb=not args.no_hb, lock=lock), EXIT_OK
+    return cm_test(project, args.output, codes, dict(zip(codes, fs)), aux, hb=not args.no_hb), EXIT_OK

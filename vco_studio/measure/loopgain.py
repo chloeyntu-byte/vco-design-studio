@@ -443,79 +443,6 @@ def run(generated_dir, output_dir, f_hz=None, timeout_s=300, span=0.4, points=40
     return res
 
 
-def tank_scan(project, output_dir, codes=None, f_hint=None, timeout_s=300, engine=None):
-    """Small-signal tank scan of a project: for the given main codes (default: lowest and highest;
-    'all' = every code), resonance, Rp, gm, margin and gm*Z21 at the DC operating point. No HB, no oscillation needed.
-
-    engine 'tank-scan-lab' (default): Tank Scan Lab analysis of native Spectre AC, all codes in one process, with the
-    per-module loss/Q/C split; 'legacy': this module's gm-cancelled AC per code. Both write tankscan.json (schema
-    vco.tankscan.v1) and, when the automatic design system is installed, the evidence pack
-    <output>/evidence/tank_scan*.csv."""
-    import copy
-    from ..kernel.generator import generate
-    # the evidence CSV is an extra of automatic design; without it the scan writes tankscan.json only
-    evidence_pack = optional('autodesign.evidence_pack')
-    dest = Path(output_dir).resolve()
-    dest.mkdir(parents=True, exist_ok=True)
-    bits = project['registers']['main']['bits']
-    top = 2 ** bits - 1
-    codes = list(range(top + 1)) if codes == 'all' else (codes or [0, top])
-    f_hint = f_hint or float(project['parameters']['frequency_guess_ghz']) * 1e9
-    if engine is None:
-        from .tankscan_lab import scan_engine
-        engine = scan_engine()
-    out = {}
-    fallback = None
-    if engine == 'tank-scan-lab':
-        from . import tankscan_lab
-        tankscan_lab.LOCK = LOCK
-        try:
-            r = tankscan_lab.scan(project, dest / 'tsl', codes, f_hint / 1.5, f_hint * 1.5, timeout_s=timeout_s)
-        except tankscan_lab.ScanError as exc:
-            if 'legacy' not in str(exc) and 'changes the circuit' not in str(exc):
-                raise
-            # structure outside the engine's scope (e.g. a common source node with Tank Scan Lab API 1.0)
-            fallback, engine = str(exc), 'legacy'
-        finally:
-            tankscan_lab.LOCK = None
-    if engine == 'tank-scan-lab':
-        for c, v in r['codes'].items():
-            out[c] = dict(v, _path=str(dest / 'tsl' / ('code%d' % c) / 'loopgain.json'))
-        meta = {'engine': 'tank-scan-lab', 'processes': r['processes'], 'runtime_s': r['runtime_s'], 'detail': r['path']}
-    else:
-        tg = None
-        for code in codes:
-            p = copy.deepcopy(project)
-            p['registers']['main']['value'] = int(code)
-            gdir = dest / ('code%d' % code)
-            generate(p, gdir)
-            r = run(gdir, gdir / 'scan', f_hz=f_hint, timeout_s=timeout_s, span=4.0, points=300, at_peak=True, merge_rule=True,
-                    gm_given=tg)
-            tg = tg or r.get('terminal_gm')
-            out[int(code)] = dict(r, engine='legacy', _path=str(gdir / 'scan' / 'loopgain.json'))
-        meta = {'engine': 'legacy', **({'fallback_reason': fallback} if fallback else {})}
-    if evidence_pack:
-        evidence_pack.add_tank(dest / 'evidence', project, out, label='tank-scan', step='tank-scan', f_hint=f_hint)
-    ok = {c: v for c, v in out.items() if v and v.get('f_hz')}
-    fs = [v['f_hz'] for v in ok.values()]
-    lo, hi = (min(fs), max(fs)) if fs else (None, None)
-    low_code = min(ok, key=lambda c: ok[c]['f_hz']) if ok else None
-    keys = ('f_hz', 'Rp_diff_ohm', 'margin', 'gm_Rp_ext', 'gm_Z21_ext', 'Z21_ohm', 'gm_sum_ext_S', 'merged', 'dc_power_mw',
-            'valid', 'warning', 'breakdown')
-    res = {'schema': 'vco.tankscan.v1', 'codes': {c: {k: v.get(k) for k in keys} for c, v in out.items()},
-           'f_lo_hz': lo, 'f_hi_hz': hi, 'center_hz': (lo + hi) / 2 if fs else None,
-           'tr_pct': 100 * (hi - lo) / ((hi + lo) / 2) if fs else None,
-           'margin_lowest_code': ok[low_code]['margin'] if ok else None,
-           'gm_rp_lowest_code': ok[low_code]['gm_Rp_ext'] if ok else None,
-           'gm_z21_min': min((v['gm_Z21_ext'] for v in ok.values() if v.get('gm_Z21_ext') is not None), default=None),
-           'evidence': str(dest / 'evidence') if evidence_pack else None, **meta,
-           'note': 'small-signal at the DC point: resonance within a few % of HB for tail-biased cores, further off on self-biased '
-                   'CMOS cores; accepted as the frequency estimate (band-center tolerance 15 %). The DC power '
-                   'is the DC-point power, not the oscillating power.'}
-    write_json(dest / 'tankscan.json', res)
-    return res
-
-
 def cli_register(sub):
     c = sub.add_parser('loopgain', help='startup margin at the DC OP: Rp_diff (gm-cancelled DM AC), G_neg, gm*Rp (reference DM method)',
                        description='startup margin at the DC OP: Rp_diff (gm-cancelled DM AC), G_neg, gm*Rp (reference DM method)')
@@ -525,21 +452,21 @@ def cli_register(sub):
     c.add_argument('--timeout', type=float, default=300)
     c.add_argument('--at-z21-peak', action='store_true',
                    help='--f-ghz is an estimate: evaluate at the Re Z21 peak of the gm-cancelled sweep around it')
-    h = ('small-signal tank scan of a project (Tank Scan Lab engine): per code f0, Rp, gm, margin, gm*Z21, loss split and Q; '
+    h = ('small-signal tank scan of a project (Tank Scan Lab): per code f0, Rp, gm, margin, gm*Z21, loss split and Q; '
          'band and TR; CSV evidence pack in <output>/evidence')
     c = sub.add_parser('tank-scan', help=h, description=h)
     c.add_argument('--project', required=True)
     c.add_argument('--output', required=True)
     c.add_argument('--codes', help="comma list of main codes, or 'all' (default: lowest,highest)")
     c.add_argument('--f-ghz', type=float, help='frequency hint (default: project guess)')
-    c.add_argument('--engine', choices=('tank-scan-lab', 'legacy'),
-                   help='scan engine (default: tank-scan-lab when Tank Scan Lab is installed; $VCO_SCAN_ENGINE)')
+    c.add_argument('--engine', help='tank-scan-lab, the only engine (the legacy one was removed)')
 
 
 def cli_dispatch(args):
     from ..kernel.cliutil import EXIT_OK
     if args.command == 'tank-scan':
         codes = 'all' if args.codes == 'all' else ([int(c) for c in args.codes.split(',')] if args.codes else None)
+        from .tank_command import tank_scan
         return tank_scan(read_json(args.project), args.output, codes=codes, f_hint=args.f_ghz * 1e9 if args.f_ghz else None,
                          engine=args.engine), EXIT_OK
     if args.command != 'loopgain':

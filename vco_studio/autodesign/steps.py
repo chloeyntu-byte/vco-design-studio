@@ -371,7 +371,7 @@ for _steps, _name, _text in (
                                         'acceptance), model predictions drop hopeless values before the tank scan, the first HB '
                                         'of the two verified probes starts together (default on; off: every knob screened)'),
         (('bank', 'presize', 'pvt', 'twof'), 'redesign_warm',
-         'a PVT TR redesign round starts from the current design, reuses bank-ac measurements and the earlier aux codes '
+         'a PVT TR redesign round starts from the current design, reuses BANK_AC measurements and the earlier aux codes '
          '(default on; off: restart from the candidate\'s starting project)'),
         (('realize', 'codes'), 'hb_dedupe', 'the realize HB that can be the last one runs with noise, so codes does not repeat '
                                             'the mid code (width-knob structures; default on)'),
@@ -384,43 +384,6 @@ for _steps, _name, _text in (
                                            'factors while its own detune stays within the bound (ratio: no grid search; default on)')):
     for _s in _steps:
         CONTRACTS[_s]['options']['cell.' + _name] = _text
-# which measurements go through the entries of the measure layer (flowopts.measure_entry; all of them by default)
-_OSC = ('osc: every HB / PN measurement is the OSC_PN (with noise) / OSC_HB test of the testbench (measure.tb.run_tests), '
-        'the states of one sizing point as points of one design directory; the start-up probe is OSC_START')
-for _s, _text in (('bank', 'bank: the bank pre-tune measures with the BANK_AC test of the testbench (measure.tb.run_tests)'),
-                  ('presize', 'scan: the tank scan runs through measure.scan.scan'),
-                  ('realize', _OSC), ('codes', _OSC), ('multistart', _OSC),
-                  ('pvt', 'bias: the bias replica of the PVT conditions is the BIAS_DC test (measure.tb.run_tests); '
-                          'scan: the tank scans of a redesign round; gain: the H1 loop gain is measure.scan at the H1 HB '
-                          'frequency, at the tank resonance when the point does not oscillate; pvt: H1 / H2 / H3 are '
-                          'condition points of the TT design in the OSC_HB test (the model sections of the corner, '
-                          'temperature, supplies and the mirrored bias as the point); osc without pvt: each point is '
-                          'generated and measured as a design of its own through the same test'),
-                  ('gain', 'gain: the loop gain of every evaluated code is measure.scan.scan evaluated at the HB frequency '
-                           '(a structure whose coefficient gain_measure says loopgain keeps the earlier loopgain)'),
-                  ('twof', 'cm: the CM tables measure with the CM2F_AC test (the AC curves of every aux code in one run) and '
-                           'the OSC_HB test (large-signal Z2) of the testbench (measure.tb.run_tests); gain: the loop gain '
-                           'of the designs the step compares; ' + _OSC),
-                  ('recover', 'gain: the loop gain of the recovery probes; scan: their tank scans; pvt: the H1 points of '
-                              'the probes and of the tail stage; ' + _OSC),
-                  ('explore', 'cm, gain, scan: the measurements of the variants; ' + _OSC),
-                  ('verify', 'pvt: every point of the PVT grid is a condition point of the candidate design in the OSC_PN '
-                             'test (a crashed solver run is repeated once by the entry); gain, bias: as in the pvt step'),
-                  ('regress', 'chain: every main code is a point of one OSC_PN call (delivery fidelity, 21 harmonics) on the '
-                              'candidate directory, one `launch flow-sweep --measure-entry` child; a stopped step resumes '
-                              'from the point cache of the entry'),
-                  ('calibrate', 'chain: every (main, aux) state the per-code search measures is a point of OSC_PN on the '
-                                'candidate directory (the candidates of one bracket in one call); with cm as well the CM '
-                                'table of a code is CM2F_AC + OSC_HB at the candidate HB settings'),
-                  ('converge', 'chain: the independent checks are points of one OSC_PN call at the converge fidelity '
-                               'restated with the harmonics and tstab of the check (32 harmonics for a 21-harmonic result)'),
-                  ('maestro', 'chain: the Spectre side of the model check is OSC_PN (delivery) on a directory generated '
-                              'with the native device models; the Maestro run itself is the TB Generator, as before')):
-    if _s not in CONTRACTS:
-        continue
-    CONTRACTS[_s]['options']['cell.measure_entry'] = (
-        'names of the measurements that go through the measure-layer entries instead of the earlier measurement code, '
-        'comma separated (default: all; `none`: the earlier code). Here: ' + _text)
 DELIVERY = ['launch flow-add <task> --project <task>/design/chosen_project.json --reason "design flow (launch run)" --evidence <id>',
             '<site sim_lock_command> launch flow-sweep / flow-calibrate <task> <cand> --codes all ... (regress)',
             'launch flow-converge / flow-freeze / verify / deliver (see the flow table)']
@@ -793,16 +756,13 @@ def tool(task, name, argv=None, timeout_s=7200, why=None):
 def cell_settings(items):
     """`launch run --set cell.<key>=<value>` -> {key: value}; only cell settings are accepted there (step options and
     design parameters belong to `launch step run` in managed mode)."""
+    from . import flowopts
     out = {}
     for k, v in _parse_set(items).items():
         if not k.startswith('cell.') or not k[5:]:
             raise StepRefused('launch run --set takes cell settings only (cell.<key>=<value>), got %r' % k)
-        if k[5:] == 'measure_entry':
-            from . import flowopts
-            try:
-                v = list(flowopts.measure_names(v))
-            except ValueError as exc:
-                raise StepRefused(str(exc))
+        if k[5:] in flowopts.REMOVED:
+            raise StepRefused('cell.%s: %s' % (k[5:], flowopts.REMOVED[k[5:]]))
         out[k[5:]] = v
     return out
 
@@ -1113,9 +1073,7 @@ def cli_register(sub):
     c.add_argument('--set', action='append', default=[], metavar='cell.KEY=VALUE',
                    help='cell setting of the design, e.g. a flow option: cell.pvt_prior=false, cell.checks_first=false, '
                         'cell.recover_prune=false, cell.redesign_warm=false, cell.hb_dedupe=false, cell.cmr_device_caps=false, '
-                        'cell.variant_power_keep=false, cell.variant_2f_quick=false (all on by default); '
-                        'cell.measure_entry=bank,bias,scan,cm,gain sends these measurements through the measure-layer entries '
-                        '(default: all of them; none = the earlier measurement code)')
+                        'cell.variant_power_keep=false, cell.variant_2f_quick=false (all on by default)')
     c.add_argument('--skip', metavar='STEP[,STEP...]',
                    help='steps the flow skips from now on (kept in the design state; `none` clears the list): skippable '
                         'steps only (launch step list), e.g. --skip twof,multistart. A skipped step is recorded (status '

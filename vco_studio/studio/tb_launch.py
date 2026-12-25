@@ -327,7 +327,7 @@ def native_node(names, node, mode, split=None, prefer=()):
 
 
 def core_devices(graph, generated=None, mode='flat'):
-    """Core devices and their drain nets (cmtest.z2_return: MOS of the top graph except the bias devices MB*).  The
+    """Core devices and their drain nets (for the large-signal Z2: MOS of the top graph except the bias devices MB*).  The
     instance path below the DUT differs between the reference netlist (flat) and the native export, where the device
     is a member of a packaged module (names table of packaged.json; flat: <module>.<device>, split:
     Active_TOP.<module>.<device>)."""

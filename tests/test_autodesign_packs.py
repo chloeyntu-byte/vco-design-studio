@@ -143,29 +143,34 @@ class WithoutAutodesignPacks(Roots):
             self.assertEqual(then[0]['native/build.il'], now[0]['native/build.il'])
 
     def test_the_tank_scan_does_not_depend_on_them(self):
-        """A measurement command with the solver stubbed (the legacy engine, as tests/test_layers.py runs it): the same
-        result and the same files with and without the autodesign packs."""
-        from vco_studio.measure import loopgain
+        """A measurement command with the engine stubbed (as tests/test_layers.py runs it): the same result and the same
+        files with and without the autodesign packs."""
+        import test_evidence_table as TE
+        from vco_studio.measure import scan as MS, tank_command, tools
 
-        def run(gdir, out, **kw):
-            return {'f_hz': 5e9 + 1e8 * len(Path(gdir).name), 'margin': 1.0, 'gm_Rp_ext': 4.0, 'gm_Z21_ext': 4.0, 'valid': True}
+        def run(design, codes, **kw):
+            return dict(TE.scan_out(codes), processes=2, run_dir=None)
 
         def scan(root, family, variant):
             target = self.work / 'scan'
-            with self.installed(root), mock.patch.object(loopgain, 'run', run):
-                result = loopgain.tank_scan(catalog.default_project(family, variant), str(target), engine='legacy')
+            with self.installed(root), mock.patch.object(MS, 'scan', run), mock.patch.object(tools, 'require_command', lambda *a, **k: None):
+                result = tank_command.tank_scan(catalog.default_project(family, variant), str(target))
+            result.pop('runtime_s')
             files = {f.relative_to(target).as_posix(): f.read_bytes() for f in sorted(target.rglob('*')) if f.is_file()}
             for name in [n for n in files if n.endswith('.csv')]:            # the evidence table: every column but the clock
                 rows = list(csv.DictReader(io.StringIO(files[name].decode())))
                 self.assertIn('time', rows[0])
                 files[name] = [{k: v for k, v in row.items() if k != 'time'} for row in rows]
+            files['tankscan.json'] = dict(json.loads(files['tankscan.json']), runtime_s=None)
             shutil.rmtree(target)
             return json.dumps(result, sort_keys=True, default=str), files
         for family, variant in (('hegazi', 'tail'), ('du', 'autotracking'), ('class_b', 'nmos')):
             with_packs, without = scan(self.full, family, variant), scan(self.bare, family, variant)
             self.assertEqual(with_packs[0], without[0], (family, variant))
             self.assertEqual(sorted(with_packs[1]), sorted(without[1]))
-            differing = [n for n in with_packs[1] if with_packs[1][n] != without[1][n]]
+            # (the manifest of the long table and the request log state the time)
+            differing = [n for n in with_packs[1] if with_packs[1][n] != without[1][n]
+                         and not n.endswith(('results.manifest.json', 'results.requests.jsonl'))]
             self.assertEqual(differing, [], (family, variant))
             self.assertTrue(json.loads(without[0])['codes'])
 

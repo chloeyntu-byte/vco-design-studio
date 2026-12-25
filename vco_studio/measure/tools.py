@@ -56,6 +56,21 @@ def require(tool, minimum, what, found=None):
                          % (TITLES[tool], found.get('version'), found.get('root'), what, minimum, tool))
 
 
+def require_command(command, hint='', **minimum):
+    """Refuse a command before it writes a file or starts a solver when a tool it runs is missing or too old
+    (``minimum``: tool -> version). The refusal is a missing dependency of the command line (exit code 2)."""
+    from ..kernel.exttools import ToolMissing as Missing
+    for tool, version in minimum.items():
+        need = 'launch %s runs %s %s or newer (site profile tools.%s)' % (command, TITLES[tool], version, tool)
+        tail = '; ' + hint if hint else ''
+        try:
+            found = identity(tool)
+        except (ToolMissing, ImportError) as exc:
+            raise Missing('%s: not found (%s)%s' % (need, str(exc)[:200], tail)) from exc
+        if not at_least(found.get('version'), version):
+            raise Missing('%s: %s is installed at %s%s' % (need, found.get('version'), found.get('root'), tail))
+
+
 def root(tool):
     """Folder of a tool: ``tools.<tool>`` of the site profile."""
     if tool not in PACKAGES:

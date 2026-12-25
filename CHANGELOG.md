@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- The earlier measurement code is gone (`cell.measure_entry` and `--measure-entry` with it: setting them is refused). The
+  design steps and the delivery chain measure through `measure.tb.run_tests` and `measure.scan.scan` only; `docs/METHODS.md`
+  §10 of an installation lists what does not and why, and `tests/test_layers.py` keeps that list.
+  - `launch tank-scan`, `launch cm-test` and `launch cmr-design` are thin commands on the same entries. They need Tank Scan
+    Lab API 1.3 or VCO TB Generator 1.5.4 (1.5.8 for a project with HB oversampling)
+    and stop with exit code 2 and the missing tool or version before they write a file or start a solver. They take no
+    simulation lock of their own, as before. `tankscan.json` keeps its schema `vco.tankscan.v1`; `--engine legacy` is
+    refused. Without Tank Scan Lab `launch loopgain --f-ghz F --at-z21-peak` estimates the startup margin of one code.
+  - The passive curve of the CM test needs the bank logic on a net of its own. A design whose banks sit on VDD (the default of
+    `launch project`) is generated once more with that net for the test; before, `launch cm-test` powered only the
+    switch driver of the lowest bit for such a design, so its passive curve hardly followed the aux code.
+  - `measure.PUBLIC` lists the names of the measure layer other layers and tools may call.
+  - `launch bank-ac`, `launch loopgain` and `launch simulate` are unchanged. `launch representative` and the evaluator of
+    `launch optimize --codes` measure their codes as points of one design.
+  - Moved: `measure/compat.py` is `measure/flow_records.py`; the netlist analysis of `measure/tankscan_lab.py` is
+    `measure/tank_model.py`; its own scan is removed. Results and freezes of the earlier code are read as before.
+  - **Release note:** the next public release of Design Studio has to come with the new versions of both tools (public
+    today: Tank Scan Lab API 1.1, VCO TB Generator 1.5.0).
 - Passive preview: an empty PGS or ring extent is drawn 10 um or 30 um outside the winding, as Flux builds it.
 - Measure layer: a design with a register the testbench would drive with the wrong bits (a thermometer-coded tail array) is
   refused by `measure.tb.run_tests` instead of being simulated at another state.
@@ -53,21 +71,10 @@
 - Measure layer: `measure.tb.plan(...)` names the cache key and directory of every point of a `run_tests` call without
   running it; `measure.tb.solver_files(record)` lists the solver processes of a point (log, netlist, exit status);
   `measure.points.own_point(facts)` is the point a generated directory netlists by itself, stated in full.
-  `measure.compat` gives the earlier records for the oscillator tests: `osc_result` (the `result.json` of
-  `launch simulate` from an OSC_PN / OSC_HB point, with the earlier failure classes read from the solver log),
+  `measure.flow_records` gives the records of the flow for the oscillator tests: `osc_result` (the `result.json` of
+  `launch simulate` from an OSC_PN / OSC_HB point, with the failure classes read from the solver log),
   `probe_record` (OSC_START as the start-up probe) and `osc_settings` (harmonics, tstab and oscic of a project as
   fidelity and `analysis`).
-- `launch verify --stage pvt --measure-entry NAMES [--h1-no-osc-gain resonance|z21_peak]`: the measurements of the PVT
-  grid that go through the measure-layer entries (`pvt`: every grid point is a condition point of the candidate design
-  in the OSC_PN test, a crashed solver run is repeated once by the entry; `gain`, `bias` as in the design steps). The
-  verify step of the delivery chain passes the `measure_entry` of the design; without it the grid is measured as
-  before.
-- Delivery commands through the measure entry: `launch flow-measure`, `flow-sweep`, `flow-converge` and
-  `flow-calibrate` take `--measure-entry NAMES`; with the name `chain` their HB/PN measurements are points of the
-  `OSC_PN` test of `measure.tb.run_tests` on the candidate directory instead of one `launch simulate` per state (the
-  delivery chain of `launch run` passes the cell option of the design). Without it nothing changes. The audit of a
-  result (`flow-freeze`, `deliver`) verifies both forms. A flow task counts a solver process by "started" (a pid, or
-  a terminal state of its receipt), the same count as before.
 - Measure layer: `measure/osc.py` (states of a design measured as points of the entry with the record directory of
   `launch simulate`, the phase-noise recheck policy, the start-up probe, solver receipts for entry processes);
   `measure.tb.load_point` (a finished point read back from its directory, for the audit); `measure.results.append`
@@ -86,21 +93,11 @@
   - Fixture types of the table manifest: `dut`, `component`, `aux` (`BIAS_DC`: the bias replica).
   - A result point carries `diagnostics` (warnings of the solver log, message codes, balance of the fundamental); the
     noise attachment holds the groups and classes of `kernel/noise.py`.
-  - `measure/compat.py`: the earlier records (bank rows, replica curve, `vco.loopgain.v3`) from entry results, for the
-    flow code that switches one measurement at a time (cell option `measure_entry`, automatic design changelog).
   - `measure/pvtcond.py` holds the verification grid `GRID` beside the design points.
   - `after_run(kind, cwd, record)` (T5b-2a): called once for every solver process that started, when its run has
     ended or the call was interrupted; `record` = state, exit status, stop reason, start and elapsed time
     (`tb.process_record`, `scan.process_record`). The pair of `before_run`: a caller that keeps a ledger closes the
     entry it opened. `pid` is stated when the tool gives it (VCO TB Generator 1.5.6).
-  - `measure/cmtest.py`: `code_table(source=)`: who measures the curves and the large-signal Z2 of a CM table.
-    `SpectreSource` (default) is the module's own netlists as before; `EntrySource` reads `CM2F_AC` and `OSC_HB` of the
-    design's testbench through `run_tests` (`dm=True` asks for the differential excitation without a swept register,
-    VCO TB Generator 1.5.6 `analysis.cm2f_dm`). `dm_resonance(curve, f0)`. `cmr_z11.design(source=)`,
-    `cmr_z11.passive_curve`, `cmr_z11.sweep_range`: the CMR network design reads the same source.
-  - `measure/compat.py`: `cm_curves` (CM2F_AC → the curves of `cmtest.scan`), `z2_record` (OSC_HB → the record of
-    `cmtest.z2_return`), `gain_record` (a scan at a given frequency or at the resonance → the `vco.loopgain.v3` record
-    of `launch loopgain`).
   - `tb.noise_summary` calls `kernel.noise.summarize` (the public grouping); same output.
 - Delivery: the PVT grid rows, `pvt_grid.csv` and the H1 judgement carry `gain_method` (how the loop gain was
   measured: the two-step loopgain at the HB frequency or at its Re Z21 peak, Tank Scan Lab at a given frequency or at

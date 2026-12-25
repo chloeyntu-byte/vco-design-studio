@@ -390,7 +390,7 @@ class CrashRetry(Harness):
 
 class Boundary(unittest.TestCase):
     """The measure layer imports the kernel, the measurement modules and the standard library only."""
-    ALLOWED = {'common', 'site', 'generator', 'schematic_bus', 'tankscan_lab', 'vendored', 'noise'}
+    ALLOWED = {'common', 'site', 'generator', 'schematic_bus', 'exttools', 'tank_model', 'vendored', 'noise'}
     FORBIDDEN = {'autosize', 'cellflow', 'steps', 'gainmodel', 'pvtdesign', 'chain', 'integrations', 'flow', 'stages', 'strategies',
                  'postcal', 'multistart', 'tailres', 'ui', 'cli', 'tb_launch'}
 

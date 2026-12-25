@@ -106,6 +106,11 @@ class DescribeTests(unittest.TestCase):
             self.assertEqual(d['commands'][name]['resources'], ['virtuoso'], name)
         self.assertEqual(d['commands']['generate']['resources'], [])
         self.assertEqual(d['commands']['simulate']['wrapped_by'], 'caller')      # never locks by itself
+        # the lock is not reentrant: a command that locks each solver process must not be wrapped again
+        self.assertEqual({k: d['commands'][k]['wrapped_by'] for k in ('cm_test', 'flow_measure', 'flow_sweep', 'flow_converge',
+                                                                      'flow_calibrate')},
+                         {'cm_test': 'caller', 'flow_measure': 'tool', 'flow_sweep': 'tool', 'flow_converge': 'tool',
+                          'flow_calibrate': 'tool'})
         self.assertEqual(d['commands']['native_export']['wrapped_by'], 'tool')
         self.assertEqual(sorted(d['capabilities']['status_file']), ['autosize', 'native_export', 'native_netlist_post', 'postcal', 'run',
                                                                     'step_run'])

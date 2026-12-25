@@ -1,21 +1,18 @@
-"""Results of the two measure-layer entries in the form the design flow read before them.
+"""Results of the measure layer as the records the design flow and the delivery chain work with.
 
-The flow code switches to the entries one measurement at a time (flow option ``measure_entry``,
-autodesign/flowopts.py); while both paths exist, the code after a measurement keeps reading the record of the earlier
-measurement.  These functions build that record from an entry result, with the definitions of the earlier code:
+``run_tests`` and ``scan`` return rows and point records; the code of the flow reads one record per measured thing.  These
+functions form it:
 
-    bank_rows(out, bank, codes)     run_tests(BANK_AC)  -> the rows of ``characterize.bank_ac`` that bankpre.summarize reads
-    bias_curve(out)                 run_tests(BIAS_DC)  -> [(gate voltage, |current|)] of ``pvtdesign.Mirror``
-    scan_records(out, design_dir)   scan()              -> {main code: the vco.loopgain.v3 record of ``tankscan_lab.scan``}
-    gain_record(entry, design_dir)  scan(f_eval=...)    -> the vco.loopgain.v3 record of ``launch loopgain`` (loop gain at the HB frequency)
-    cm_curves(out)                  run_tests(CM2F_AC)  -> the impedance curves of ``cmtest.scan`` per excitation, mode and aux code
-    z2_record(out)                  run_tests(OSC_HB)   -> the large-signal 2f impedance record of ``cmtest.z2_return``
-    osc_result(out, generated_dir)  run_tests(OSC_HB / OSC_PN) -> the result.json record of ``launch simulate``
-    probe_record(out)               run_tests(OSC_START) -> the record of ``simulator.probe_frequency``
+    bank_rows(out, bank, codes)     run_tests(BANK_AC)  -> per code and frequency C, G, Q (bankpre.summarize reads them)
+    bias_curve(out)                 run_tests(BIAS_DC)  -> [(gate voltage, |current|)] of the bias replica (pvtdesign.Mirror)
+    scan_records(out, design_dir)   scan()              -> {main code: vco.loopgain.v3 record} of a tank scan
+    gain_record(entry, design_dir)  scan(f_eval=...)    -> the vco.loopgain.v3 record of one loop gain
+    cm_curves(out)                  run_tests(CM2F_AC)  -> the impedance curves per excitation, mode and aux code (cmtest)
+    z2_record(out)                  run_tests(OSC_HB)   -> the large-signal 2f impedance (cmtest)
+    osc_result(out, generated_dir)  run_tests(OSC_HB / OSC_PN) -> the result.json record of a measured state
+    probe_record(out)               run_tests(OSC_START) -> the record of the start-up probe
     osc_settings(project)           the analysis settings of a project (harmonics, tstab, oversample, oscic) as
-                                    ``fidelity`` / ``analysis``
-
-They go when the flow reads the rows themselves.
+                                    ``fidelity`` / ``analysis`` of a request
 """
 import math
 from pathlib import Path
@@ -27,8 +24,8 @@ from . import results as R
 LOOPGAIN = 'vco.loopgain.v3'
 
 
-class CompatError(RuntimeError):
-    """An entry result does not hold what the earlier record needs."""
+class RecordError(RuntimeError):
+    """A result does not hold what the record needs."""
 
 
 def ended(out):
@@ -46,7 +43,7 @@ def bank_rows(out, bank='main', codes=None):
     then code.  A point that failed, or a requested code without a value, is an error."""
     failed = [p for p in out['points'] if p['status'] != 'measured']
     if failed:
-        raise CompatError('BANK_AC failed (%s): %s' % (failed[0].get('failure_class'), failed[0].get('run_dir')))
+        raise RecordError('BANK_AC failed (%s): %s' % (failed[0].get('failure_class'), failed[0].get('run_dir')))
     table = {}
     for row in out['rows']:
         if row['metric'] not in ('bank_c', 'bank_g', 'bank_q') or row['value'] is None or bank not in (row['state'] or {}):
@@ -61,16 +58,16 @@ def bank_rows(out, bank='main', codes=None):
         if wanted is not None and code not in wanted:
             continue
         if not all(k in item for k in ('bank_c', 'bank_g', 'bank_q')):
-            raise CompatError('BANK_AC: code %d at %g Hz has no C / G / Q' % (code, freq))
+            raise RecordError('BANK_AC: code %d at %g Hz has no C / G / Q' % (code, freq))
         rows.append({'point': code, bank + '_code': code, 'frequency_Hz': freq, 'C_F': item['bank_c'], 'G_S': item['bank_g'],
                      'Q': item['bank_q']})
     if wanted is not None:
         for freq in sorted({f for f, _c in table}):
             missing = sorted(wanted - {c for f, c in table if f == freq})
             if missing:
-                raise CompatError('BANK_AC: no result for code(s) %s at %g Hz' % (missing, freq))
+                raise RecordError('BANK_AC: no result for code(s) %s at %g Hz' % (missing, freq))
     if not rows:
-        raise CompatError('BANK_AC: no per-code rows of the bank %s' % bank)
+        raise RecordError('BANK_AC: no per-code rows of the bank %s' % bank)
     return rows
 
 
@@ -80,10 +77,10 @@ def bias_curve(out):
     """The replica curve [(gate voltage, |current|)] of a BIAS_DC result of one point (``bias_iv`` attachment)."""
     point = out['points'][0]
     if point['status'] != 'measured':
-        raise CompatError('BIAS_DC failed (%s): %s' % (point.get('failure_class'), point.get('run_dir')))
+        raise RecordError('BIAS_DC failed (%s): %s' % (point.get('failure_class'), point.get('run_dir')))
     row = next((r for r in out['rows'] if r['metric'] == 'bias_iv' and r.get('attachment')), None)
     if row is None:
-        raise CompatError('BIAS_DC: no bias_iv curve in %s' % point.get('run_dir'))
+        raise RecordError('BIAS_DC: no bias_iv curve in %s' % point.get('run_dir'))
     samples = read_json(Path(row['attachment']))['samples']
     return [(float(x), abs(complex(re, im))) for x, re, im in samples]
 
@@ -101,7 +98,7 @@ def cm_curves(out):
     failed point is an error."""
     point = out['points'][0]
     if point['status'] != 'measured':
-        raise CompatError('CM2F_AC failed (%s): %s' % (point.get('failure_class'), point.get('run_dir')))
+        raise RecordError('CM2F_AC failed (%s): %s' % (point.get('failure_class'), point.get('run_dir')))
     swept = isinstance((point['point']['state'] or {}).get('aux'), list)
     res = {'passive': {}, 'active': {}}
     for row in out['rows']:
@@ -115,18 +112,17 @@ def cm_curves(out):
         else:
             res[metric[len('zcurve_'):]].setdefault((row.get('qual') or {}).get('mode'), {})[aux] = curve
     if not res['passive'] and not res['active']:
-        raise CompatError('CM2F_AC: no impedance curve in %s' % point.get('run_dir'))
+        raise RecordError('CM2F_AC: no impedance curve in %s' % point.get('run_dir'))
     return res
 
 
 def z2_record(out, mode=None):
-    """The large-signal 2f return impedance of an OSC_HB result (one point) as ``cmtest.z2_return`` returns it:
-    {'mode', 'f0_hz', 'v1_dm_v', 'z2_ohm', 'z2_phase_deg', 'z2': [re, im]} (``z2`` None when the test has no value;
-    the 2f voltage and current the earlier record also listed are not outputs of the test).  A failed point is an
-    error."""
+    """The large-signal 2f return impedance of an OSC_HB result (one point):
+    {'mode', 'f0_hz', 'v1_dm_v', 'z2_ohm', 'z2_phase_deg', 'z2': [re, im]} (``z2`` None when the test has no value).
+    A failed point is an error."""
     point = out['points'][0]
     if point['status'] != 'measured' and not unsteady(point):
-        raise CompatError('OSC_HB failed (%s): %s' % (point.get('failure_class'), point.get('run_dir')))
+        raise RecordError('OSC_HB failed (%s): %s' % (point.get('failure_class'), point.get('run_dir')))
     values = {}
     for row in out['rows']:
         if row['value'] is None:
@@ -138,7 +134,7 @@ def z2_record(out, mode=None):
         elif row['metric'] in ('f0', 'amp_diff_peak') and not qual:
             values[row['metric']] = float(row['value'])
     if 'f0' not in values:
-        raise CompatError('OSC_HB: no oscillation frequency in %s' % point.get('run_dir'))
+        raise RecordError('OSC_HB: no oscillation frequency in %s' % point.get('run_dir'))
     mag, phase = values.get('z2_mag'), values.get('z2_phase')
     z = None
     if mag is not None and phase is not None:
@@ -151,7 +147,7 @@ def z2_record(out, mode=None):
 # ------------------------------------------------------------------------------------------------- oscillator (HB, PN, start)
 
 OSC_OFFSETS = (10000, 100000, 1000000, 10000000)
-OSC_MIN_AMP_V = 0.05               # the earlier measurement took a smaller differential fundamental for no oscillation
+OSC_MIN_AMP_V = 0.05               # a smaller differential fundamental is no oscillation
 OSC_RESULT = 'vco.measure.run.v1'
 MODEL_RANGE_CODE = 'CMI-2440'
 GUESS_SIGN = 'initial frequency is not close to osc frequency'
@@ -160,8 +156,8 @@ PROFILE_HARMONICS = {'design': 7, 'delivery': 21, 'converge': 31}     # the anal
 
 def osc_settings(project):
     """(fidelity, analysis) of ``run_tests(OSC_HB / OSC_PN / OSC_START)`` for the analysis settings a project states
-    (``simulation``: harmonics, tstab_ns, oversample, oscic), so the entry simulates with the numerics `launch simulate` netlists
-    for it.  The fidelity is the profile of the suite with that number of harmonics (7 design, 21 delivery, 31
+    (``simulation``: harmonics, tstab_ns, oversample, oscic), so the test runs with the numerics of the design's own testbench.
+    The fidelity is the profile of the suite with that number of harmonics (7 design, 21 delivery, 31
     converge; another number: the next profile below it), restated with the project's harmonics, tstab and,
     from 2 on, its HB oversampling (the generated testbench writes it from 2 on too); ``oscic``
     is passed when it is not the default ``lin``."""
@@ -183,9 +179,8 @@ def osc_settings(project):
 def unsteady(point):
     """Did the test fail the point only because the tstab transient ended without a detected steady state
     (SPCRTRF-15311, failure class ``steady_state``) while the HB itself converged?  The TB Generator fails such a
-    point (the rule of the delivery measurements); the earlier design measurements (`launch simulate`, the CM test)
-    did not look for the message and read the converged HB, and so do the records built here: the outputs of the
-    point are there, only not qualified."""
+    point (the rule of the delivery measurements).  The design steps read its converged HB: the outputs of the point are
+    there, only not qualified, and its rows carry the flags ``warned unsteady``."""
     return point.get('status') == 'failed' and point.get('failure_class') == 'steady_state'
 
 
@@ -208,9 +203,9 @@ def _log_text(files):
 
 
 def _osc_failure(point, files, timeout_s):
-    """(failure_class, error) of a failed OSC_HB / OSC_PN point in the words of `launch simulate` (simulator.run): a
+    """(failure_class, error) of a failed OSC_HB / OSC_PN point in the words of kernel.simulator.run: a
     time limit, a device outside the model range (CMI-2440), no start (the linear IC found no growing mode, with or
-    without an onset in tstab), a solver that ended with an error, else what the entry says."""
+    without an onset in tstab), a solver that ended with an error, else what the test says."""
     from . import tb as MT
     own = point.get('failure_class')
     text = _log_text(files)
@@ -226,9 +221,9 @@ def _osc_failure(point, files, timeout_s):
     if MODEL_RANGE_CODE in text:
         return 'model_range', 'Device geometry outside the PDK model range (CMI-2440); see %s' % log
     if own == 'solver_crash':
-        # the entry ran the point once more in a fresh directory and it crashed again
+        # run_tests ran the point once more in a fresh directory and it crashed again
         signs = [s for s in MT.CRASH_SIGNS if s in text]
-        return 'solver_error', 'Solver exited %s (solver crash, also in the retry of the measure entry: %s); see %s' % (
+        return 'solver_error', 'Solver exited %s (solver crash, also in its retry: %s); see %s' % (
             code, '; '.join(signs) or 'exit status', log)
     lin = 'Linear IC: Fail to find out initial frequency' in text
     if code:
@@ -248,7 +243,7 @@ def _osc_failure(point, files, timeout_s):
 
 
 def osc_evidence(point, files=None):
-    """Hashes of what a result record of ``osc_result`` rests on in the point directory of the entry, by path
+    """Hashes of what a result record of ``osc_result`` rests on in its point directory, by path
     relative to that directory (``entry.run_dir``): the receipt of the point (``receipt.json``; it names the hash of
     the run file), the run file with the outputs of the TB Generator (``attempt<n>/run.json``), and the Spectre log
     and netlist of the last solver process (``.../psf/spectre.out``, ``.../input.scs``).  The audit of a stored result
@@ -275,21 +270,20 @@ def osc_evidence(point, files=None):
 
 
 def osc_result(out, generated_dir, *, noise=True, timeout_s=None, qualify_steady=False):
-    """The result record `launch simulate` wrote for one measurement (result.json of ``simulator.run``), from an
-    OSC_PN (noise) or OSC_HB (no noise) result of one point; ``generated_dir`` is the generated directory of the
+    """The result record of one measured state (result.json; the keys of ``kernel.simulator.run``), from an OSC_PN (noise)
+    or OSC_HB (no noise) result of one point; ``generated_dir`` is the generated directory of the
     measured state (its project gives the registers and the conditions of the record, its manifest the identity).
 
     The flow reads: status, error, failure_class; metrics frequency_hz, power_mw (the power of the design rule),
     amplitude_diff_peak_v, power_bank_logic_mw, pn_<offset>_dbc_hz and fom_<offset>_db at 10 k / 100 k / 1 M / 10 MHz
-    (noise_simulated False without noise); registers; warnings (model warning, steady state not confirmed, in the
-    earlier words); balance_1f; noise_contributors_1m (classes, groups, top instances); graph_hash,
+    (noise_simulated False without noise); registers; warnings (model warning, steady state not confirmed); balance_1f; noise_contributors_1m (classes, groups, top instances); graph_hash,
     physical_identity, conditions.  A point the test completed is still `failed` / `no_oscillation` when its
-    differential fundamental is below 50 mV or its power is not positive, as before; a point the test failed only
-    for SPCRTRF-15311 (``unsteady``) is measured, as before, with the note in ``entry_warnings``; with
+    differential fundamental is below 50 mV or its power is not positive; a point the test failed only
+    for SPCRTRF-15311 (``unsteady``) is measured, with the note in ``entry_warnings``; with
     ``qualify_steady`` (the delivery chain: docs/RULES.md Delivery testbench, chain._steady_of) such a point is a
-    failed record of failure class ``steady_state``, as the test says.  ``evidence``: the hashes of the entry's files
+    failed record of failure class ``steady_state``, as the test says.  ``evidence``: the hashes of the files
     the record rests on (``osc_evidence``).  Also kept: supply_power_mw per
-    source of the fixture (the names of the entry), ``harmonics`` (h2_ratio, h3_ratio, se_h2_ratio, cm_h2_v) and
+    source of the fixture (its names), ``harmonics`` (h2_ratio, h3_ratio, se_h2_ratio, cm_h2_v) and
     ``z2`` of the test, ``entry`` (test, key, receipt, run directory, flags) and ``entry_warnings`` (what the TB
     Generator itself warned).  ``path`` and ``receipt`` are set by the caller that owns the record directory."""
     from . import tb as MT
@@ -368,7 +362,7 @@ def osc_result(out, generated_dir, *, noise=True, timeout_s=None, qualify_steady
     extra = [w for w in diag.get('warnings') or [] if w not in (MT.MODEL_WARNING, MT.STEADY_WARNING)]
     if late:
         extra.append('HB_STEADY_STATE_FAILED: no steady state within tstab (SPCRTRF-15311), the HB converged; the test does not '
-                     'qualify the point, the record reads it as the earlier measurement did')
+                     'qualify the point, the design steps read its HB')
     if extra:
         result['entry_warnings'] = extra
     par = project['parameters']
@@ -403,9 +397,8 @@ def guess_failure(result, log_text=None):
 
 
 def probe_record(out):
-    """The record of ``simulator.probe_frequency`` (the short start-up transient) from an OSC_START result of one
-    point: {'status': measured | failed, 'frequency_hz', 'amplitude_v', 'error'}; measured when the test says the
-    late window oscillates (``start_osc``; the earlier probe: at least three crossings and 20 mV)."""
+    """The record of the start-up probe from an OSC_START result of one point: {'status': measured | failed, 'frequency_hz', 'amplitude_v', 'error'}; measured when the test says the
+    late window oscillates (``start_osc``: at least three crossings and 20 mV)."""
     point, rows = out['points'][0], out['rows']
     if point['status'] != 'measured':
         return {'status': 'failed', 'error': 'probe transient failed (%s)' % (point.get('failure_class') or 'failed'),
@@ -421,7 +414,7 @@ def probe_record(out):
 # ------------------------------------------------------------------------------------------------- tank scan
 
 def _breakdown(modules, f0):
-    """Per module at f0 as ``tankscan_lab._breakdown``: G, B, share, the in-circuit Q = |B|/G, C (B > 0) or L (B < 0)."""
+    """Per module at f0: G, B, share, the in-circuit Q = |B|/G, C (B > 0) or L (B < 0)."""
     w = 2 * math.pi * f0 if f0 else None
     out = {}
     for name, c in (modules or {}).items():
@@ -451,8 +444,7 @@ def dc_power_mw(entry):
 
 
 def scan_record(entry, design_dir, roles=None):
-    """The vco.loopgain.v3 record ``tankscan_lab.scan`` gave for one code, from one entry of ``scan()['codes']``
-    (keys and definitions of ``tankscan_lab.compat``).  ``roles``: the electrical roles of the scan (the port and
+    """The vco.loopgain.v3 record of one scanned code, from one entry of ``scan()['codes']``.  ``roles``: the electrical roles of the scan (the port and
     the AC ties; default: read from the hints of the run)."""
     record = entry.get('record') or {}
     res = dict(record.get('point') or {})
@@ -489,7 +481,7 @@ def scan_record(entry, design_dir, roles=None):
             'gm_Rp_ext': (gm * rp) if (gm is not None and rp) else None,
             'Z21_ohm': z21, 'gm_Z21_ext': res.get('gain'), 'gm_Z21_op': None,
             'devices': {}, 'tsl': res, 'breakdown': _breakdown(record.get('modules'), res.get('f0_Hz')),
-            'note': 'Tank Scan Lab through the measure-layer entry (measure.scan.scan) on the design testbench; '
+            'note': 'Tank Scan Lab (measure.scan.scan) on the design testbench; '
                     'definitions in the Tank Scan Lab documentation.',
             'dc_sources': record.get('dc_sources'), 'tsl_api_version': (entry.get('scan') or {}).get('api_version'),
             'code': state.get('main'), 'codes': {k: v for k, v in state.items() if k != 'bias'},
@@ -498,12 +490,10 @@ def scan_record(entry, design_dir, roles=None):
 
 
 def gain_record(entry, design_dir, roles=None):
-    """The vco.loopgain.v3 record ``launch loopgain`` gave for one design state, from one entry of ``scan()['codes']``
-    evaluated at a given frequency (``f_eval``) or at the resonance: ``scan_record`` with where it was evaluated
-    (``evaluated_at``: 'given f' as the earlier loopgain says it, or the tank resonance) and the frequency of the
+    """The vco.loopgain.v3 record of the loop gain of one design state, from one entry of ``scan()['codes']`` evaluated at a given frequency (``f_eval``) or at the resonance: ``scan_record`` with where it was evaluated
+    (``evaluated_at``: 'given f', or the tank resonance) and the frequency of the
     evaluation as ``f_hz``.  The flow reads gm_Z21_ext, Z21_ohm, gate_drain_ratio, gm_Rp_ext, margin, Rp_diff_ohm,
-    valid, port and merged of it (autosize._gain_record); ``gm_Rp_op`` (the operating-point gm of the earlier
-    loopgain) has no counterpart and is absent."""
+    valid, port and merged of it (autosize._gain_record)."""
     record = scan_record(entry, design_dir, roles)
     given = (entry.get('point') or {}).get('f_hz')
     if given is not None:
@@ -516,5 +506,5 @@ def gain_record(entry, design_dir, roles=None):
 def scan_records(out, design_dir, roles=None):
     """{main code: record} of a ``scan()`` result (``scan_record``); a cancelled scan is an error."""
     if out.get('cancelled'):
-        raise CompatError('the tank scan was cancelled')
+        raise RecordError('the tank scan was cancelled')
     return {int(entry['point']['state']['main']): scan_record(entry, design_dir, roles) for entry in out['codes']}

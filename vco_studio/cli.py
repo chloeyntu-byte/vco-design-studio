@@ -26,11 +26,6 @@ from .kernel.common import read_json, write_json, ROOT
 from .kernel.runner import SolverInterrupted
 
 
-MEASURE_ENTRY_HELP = ('names of the cell option measure_entry (autodesign/flowopts.py), default all: with `chain` the HB/PN measurements of this '
-                      'command are points of the measure-layer entry (measure.tb.run_tests, OSC_PN) on the candidate directory '
-                      'instead of one `launch simulate` per state (`none`)')
-
-
 def build_parser():
     from .kernel.site import version
     p = argparse.ArgumentParser(
@@ -152,13 +147,11 @@ def build_parser():
     c.add_argument('workspace')
     c.add_argument('candidate')
     c.add_argument('--timeout', type=_positive_float, default=300)
-    c.add_argument('--measure-entry', default=None, help=MEASURE_ENTRY_HELP)
     c = cmd('flow-sweep', 'simulate the candidate at several control states; prints a summary table')
     c.add_argument('workspace')
     c.add_argument('candidate')
     c.add_argument('--codes', required=True, help='JSON file: [{"main":0}, {"main":15}, ...]')
     c.add_argument('--timeout', type=_positive_float, default=300)
-    c.add_argument('--measure-entry', default=None, help=MEASURE_ENTRY_HELP)
     c = cmd('flow-converge', 're-run listed results with more HB harmonics (and tstab) to create independent convergence evidence')
     c.add_argument('workspace')
     c.add_argument('candidate')
@@ -167,7 +160,6 @@ def build_parser():
                    help='HB harmonics of the check, more than the original (default max(31, 1.5 x original), flow.converge_harmonics)')
     c.add_argument('--tstab-ns', type=_positive_float, default=120)
     c.add_argument('--timeout', type=_positive_float, default=300)
-    c.add_argument('--measure-entry', default=None, help=MEASURE_ENTRY_HELP)
     c = cmd('flow-freeze', 'qualify the adopted control-state grid (coverage, constraints, independent convergence)')
     c.add_argument('workspace')
     c.add_argument('candidate')
@@ -497,14 +489,13 @@ def dispatch(args):
         if c == 'flow-mark':
             return flow.mark(args.workspace, args.candidate, args.disposition, args.reason), EXIT_OK
         if c == 'flow-measure':
-            out = flow.measure(args.workspace, args.candidate, args.timeout, measure_entry=args.measure_entry)
+            out = flow.measure(args.workspace, args.candidate, args.timeout)
             return out, _measure_code(out)
         if c == 'flow-sweep':
-            out = flow.sweep(args.workspace, args.candidate, read_json(args.codes), args.timeout, measure_entry=args.measure_entry)
+            out = flow.sweep(args.workspace, args.candidate, read_json(args.codes), args.timeout)
             return out, (EXIT_OK if out.get('all_measured') else EXIT_MEASURE_FAILED)
         if c == 'flow-converge':
-            out = flow.converge(args.workspace, args.candidate, read_json(args.results), args.harmonics, args.tstab_ns, args.timeout,
-                                measure_entry=args.measure_entry)
+            out = flow.converge(args.workspace, args.candidate, read_json(args.results), args.harmonics, args.tstab_ns, args.timeout)
             return out, (EXIT_OK if out.get('all_measured') else EXIT_MEASURE_FAILED)
         if c == 'flow-freeze':
             return flow.freeze(args.workspace, args.candidate, read_json(args.results), read_json(args.convergence), partial=args.partial,
