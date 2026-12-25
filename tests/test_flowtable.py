@@ -160,7 +160,7 @@ class Cli(unittest.TestCase):
                          {k: sorted(v) for k, v in PLAN.items()})
         self.assertEqual(out['order'], list(T.ORDER))
         twof = next(x for s in out['stages'] for x in s['steps'] if x['step'] == 'twof')
-        self.assertEqual((twof['stage'], twof['skippable'], twof['slots']), ('harmonic', True, ['harmonic_2f']))
+        self.assertEqual((twof['stage'], twof['skippable'], twof['slots']), ('harmonic', True, ['harmonic_2f', 'component:bank', 'component:aux_bank']))
         self.assertEqual(twof['label'], {'zh': '2f 设计', 'en': '2f step'})
         out = json.loads(subprocess.run([str(ROOT / 'launch'), 'step', 'list', '--chain', 'design'], stdout=subprocess.PIPE,
                                         text=True, check=True).stdout)

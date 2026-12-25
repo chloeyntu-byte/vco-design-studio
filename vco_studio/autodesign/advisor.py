@@ -11,6 +11,7 @@ import math
 from pathlib import Path
 
 from ..kernel.common import optional, read_json, sha256
+from . import components, strategies
 
 OFFSETS = (10000, 100000, 1000000, 10000000)
 AMP_LOW_FRAC = 0.4         # differential peak below 0.4*VDD -> current/loss limited
@@ -269,14 +270,14 @@ def next_action(workspace, state, launch='launch'):
                      [lock + '%s flow-calibrate %s %s --codes all' % (launch, W, cand['id'])],
                      diag, dict(cctx, stage='coverage', symptoms=codes or ['REGRESS_ALL_CODES']), usage)
     if not covers:
-        bits = project['registers'].get('main', {}).get('bits', 4)
-        return _pack(root, 'sweep_endpoints', 'single-point pass; measure the band endpoints (main=0 and main=%d) to check coverage' % (2 ** bits - 1),
-                     ['echo \'[{"main":0},{"main":%d}]\' > %s/ends.json' % (2 ** bits - 1, W),
+        low, _, top = strategies.bank(project).codes(project)
+        return _pack(root, 'sweep_endpoints', 'single-point pass; measure the band endpoints (main=%d and main=%d) to check coverage' % (low, top),
+                     ['echo \'[{"main":%d},{"main":%d}]\' > %s/ends.json' % (low, top, W),
                       lock + '%s flow-sweep %s %s --codes %s/ends.json' % (launch, W, cand['id'], W)],
                      diag, dict(cctx, stage='coverage', symptoms=codes or ['PASS_POINT']), usage)
-    bits = project['registers'].get('main', {}).get('bits', 4)
-    mains = {int(((r.get('registers') or {}).get('main') or {}).get('value', -1)) for r in measured}
-    missing = sorted(set(range(2 ** bits)) - mains)
+    every = components.codes(components.register(project))
+    mains = {int(components.value(r, components.name(project, components.BANK), -1)) for r in measured}
+    missing = sorted(set(every) - mains)
     from .recipes import recipe
     per_code_aux = recipe(project['family'], project.get('variant'))['two_f']['step'] == 'aux_per_code'
     calibrated = calibration and calibration.get('spec_pass') and calibration.get('main_codes_complete')
@@ -285,7 +286,7 @@ def next_action(workspace, state, launch='launch'):
                      [lock + '%s flow-calibrate %s %s --codes all' % (launch, W, cand['id'])],
                      diag, dict(cctx, stage='coverage', symptoms=codes or ['REGRESS_ALL_CODES'], missing_main_codes=missing), usage)
     if missing:
-        return _pack(root, 'regress_all_codes', 'band covered at the representative codes; delivery regresses every main code (missing %d of %d)' % (len(missing), 2 ** bits),
+        return _pack(root, 'regress_all_codes', 'band covered at the representative codes; delivery regresses every main code (missing %d of %d)' % (len(missing), len(every)),
                      ['write [{"main":m} for every missing m] to %s/all.json (tracking registers follow the recipe)' % W,
                       lock + '%s flow-sweep %s %s --codes %s/all.json' % (launch, W, cand['id'], W)],
                      diag, dict(cctx, stage='coverage', symptoms=codes or ['REGRESS_ALL_CODES'], missing_main_codes=missing), usage)

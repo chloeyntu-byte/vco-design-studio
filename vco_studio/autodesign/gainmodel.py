@@ -394,7 +394,7 @@ def plan_supply(ex, project, cell, levels, label='vplan'):
     from . import autosize as A
     from . import oscpower
     from . import pvtdesign as P
-    top = 2 ** int(project['registers']['main']['bits']) - 1
+    _, _, top = A._codes3(project)
     f0, tr_min = float(cell['f0_hz']), float(cell.get('tr_min', 0.30))
     cap = float(cell['p_cap_mw'])
     p_target = float(cell.get('p_target_frac', 0.92)) * cap
@@ -922,7 +922,7 @@ class Knob:
         self._values, self._apply, self.cost = values, apply, cost
         self._predict, self._applicable, self.note = predict, applicable, note
         # 'screen': screened by the tank scan, the best verified by HB (autosize._recover_probes); 'stage': a measured
-        # stage of its own after the screened probes (the tail code: per-main-code H1 measurements, autosize._tail_stage)
+        # stage of its own after the screened probes (the tail code: per-main-code H1 measurements, tail_r_binary.py)
         self.mode = mode
         self.descriptor = descriptor or {}
 
@@ -1050,9 +1050,10 @@ def _apply_tr_margin(trial, pcell, factor, ctx):
 
 
 def _apply_bank_ratio(trial, pcell, factor, ctx):
-    from . import autosize as A
+    from . import autosize as A, components as C
+    key = C.knob(trial, C.BANK, 'switch_width')
     before = A._bank_switch_total(trial)
-    trial['parameters']['bank_switch_scale'] = round(float(trial['parameters'].get('bank_switch_scale', 1.0)) * factor, 6)
+    trial['parameters'][key] = round(float(trial['parameters'].get(key, 1.0)) * factor, 6)
     after = A._bank_switch_total(trial)
     if before is not None and after is not None and abs(after - before) <= 1e-6 * max(before, 1e-9):
         return 'bank switch already at the PDK minimum device (%.3g um)' % before
@@ -1062,12 +1063,14 @@ def _apply_bank_ratio(trial, pcell, factor, ctx):
 
 
 def _apply_aux_q(trial, pcell, factor, ctx):
-    from . import autosize as A
-    if not A._aux_loads_tank(trial):
+    from . import autosize as A, components as C, strategies
+    aux = strategies.component(C.AUX, trial)
+    if aux is None or not aux.loads_tank(trial):
         return 'no aux bank on the differential tank'
-    before = A._bank_switch_total(trial, 'aux')
-    trial['parameters']['aux_switch_scale'] = round(float(trial['parameters'].get('aux_switch_scale', 1.0)) * factor, 6)
-    after = A._bank_switch_total(trial, 'aux')
+    bank, key = C.name(trial, C.AUX), C.knob(trial, C.AUX, 'switch_width')
+    before = A._bank_switch_total(trial, bank)
+    trial['parameters'][key] = round(float(trial['parameters'].get(key, 1.0)) * factor, 6)
+    after = A._bank_switch_total(trial, bank)
     if before is not None and after is not None and abs(after - before) <= 1e-6 * max(before, 1e-9):
         return 'aux switch at a PDK limit (%.3g um)' % before
     ctx['attempt']['aux_switch_w_total_um'] = [before, after]
@@ -1076,15 +1079,14 @@ def _apply_aux_q(trial, pcell, factor, ctx):
 
 
 def _apply_l(trial, pcell, factor, ctx):
-    from . import autosize as A
-    applied = A._scale_param_legal(trial, 'bank_cap_scale', 1 / factor, also=('aux_cap_scale',))
+    from . import strategies
+    bank = strategies.bank(trial)
+    applied = bank.resize(trial, 1 / factor)
     if abs(applied - 1) < 0.02:
-        regs = trial['registers']['main']
-        if regs['bits'] <= 3:
+        bits = bank.coarsen(trial)
+        if bits is None:
             return 'bank at the PDK minimum with 3 bits: L cannot rise at the same f0'
-        regs['bits'] -= 1
-        regs['value'] = 2 ** (regs['bits'] - 1)
-        ctx['attempt']['main_bits'] = regs['bits']
+        ctx['attempt']['main_bits'] = bits
         applied = 1 / factor
     trial['parameters']['L_scale'] = round(float(trial['parameters']['L_scale']) / applied, 6)
     pcell['presize_hold_L'] = True
@@ -1157,9 +1159,8 @@ def from_descriptor(desc, apply=None, values=None, applicable=None, mode='screen
         writer = desc.get('apply')
         if writer is None:
             return 'descriptor without apply'
-        regs = (trial.get('registers') or {}).get('main') or {}
-        top = 2 ** int(regs.get('bits', 4)) - 1
-        writer(trial, {str(c): int(value) for c in (0, (top + 1) // 2, top)})
+        from . import strategies
+        writer(trial, {str(c): int(value) for c in strategies.bank(trial).codes(trial)})
         return None
 
     return Knob(desc['name'], DESCRIPTOR_KINDS.get(desc.get('kind'), 'bias'), desc['name'],
@@ -1170,48 +1171,29 @@ def from_descriptor(desc, apply=None, values=None, applicable=None, mode='screen
 
 # ------------------------------------------------------------------------------------------------ tail-resistor code
 # The tail-code knob (docs/RULES.md "Tail resistor array", docs/METHODS.md): registered from
-# tailsel.knob(); it applies to a structure whose topology declares an attachment (electrical.tail_r, not refused)
-# when the cell lets it (cell option tail_r, default on) and the PVT design points are on (the table is chosen from the
-# H1 loop gain per main code). Applying it writes the project's opt-in key tail_r (absent = the old circuit). It is a
-# 'stage' knob: autosize._tail_stage measures and selects it after the screened probes, on the best verified design
-# (or a wider realization of it), and its verified result is ranked with the other verified probes.
+# tailsel.knob(); it applies to a structure with a tail_r slot (an attachment in electrical.tail_r, not refused) when the
+# strategy of the part (`component:tail_r`, tail_r_binary.py) says so. Applying it writes the project's opt-in key tail_r
+# (absent = the old circuit). It is a 'stage' knob: the strategy measures and selects it after the screened probes, on the
+# best verified design (or a wider realization of it), and its verified result is ranked with the other verified probes.
 TAIL_KNOB = 'tail_r.table'
 
 
 def _tail_applicable(ctx):
     from ..kernel import tailres
-    from . import tailsel, pvtdesign
+    from . import components as C, strategies
     p = ctx.get('project') or {}
     if ctx.get('legacy'):
         return 'gain model off (cell gain_unified=false)'
-    sides_, why = tailres.attachment(p.get('family'), p.get('variant'))
-    if sides_ is None:
-        return 'no tail-resistor attachment (%s)' % why
-    if not tailsel.enabled(ctx.get('cell')):
-        return 'cell option tail_r off'
-    if not tailsel.auto_stage(p.get('family'), p.get('variant')):
-        return 'the structure offers the tail array as a designer option only (design_recipe.tail_r.auto_stage false)'
-    if not pvtdesign.enabled(ctx.get('cell')):
-        return 'the table is chosen from the H1 loop gain per main code: needs the PVT design points'
-    return None
+    if C.find(p, C.TAIL) is None:
+        return 'no tail-resistor attachment (%s)' % tailres.attachment(p.get('family'), p.get('variant'))[1]
+    part = strategies.component(C.TAIL, p, open_slot=True)
+    return part.applicable(ctx) if part else 'the tail array is left as it is (component:tail_r=none)'
 
 
 def _tail_apply(trial, pcell, value, ctx):
-    """Write the array into the trial project (the opt-in key tail_r): value = a table {main: tail} or one tail code
-    for every main code; ctx['tail_cfg'] carries the LSB (and style)."""
-    from ..kernel import tailres
-    from . import tailsel
-    cfg = dict(ctx.get('tail_cfg') or {})
-    if not cfg.get('r_lsb_ohm'):
-        return 'no tail LSB chosen'
-    tr = {k: v for k, v in cfg.items() if k in ('r_lsb_ohm', 'r_lsb_ohm_p', 'style', 'ron_frac', 'link_c_f', 'switch_w_um', 'resistor')}
-    trial['tail_r'] = tr
-    if isinstance(value, dict):
-        tailsel.apply_table(trial, value)
-    else:
-        trial['tail_r'] = dict(tr, code=int(value))
-        tailres.config(trial)
-    return None
+    """The array in the trial project, written by the strategy of the part; ctx['tail_cfg'] carries its settings."""
+    from . import components as C, strategies
+    return strategies.component(C.TAIL, trial, open_slot=True).install(trial, value, dict(ctx.get('tail_cfg') or {}))
 
 
 def tail_knob():

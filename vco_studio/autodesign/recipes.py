@@ -37,6 +37,7 @@ from pathlib import Path
 from ..kernel import catalog, packs
 from ..kernel.common import read_json
 from ..kernel.exttools import ToolMissing
+from . import components
 
 KIND = 'autodesign'
 RECIPE_SCHEMA = 'vco.autodesign.recipe.v1'
@@ -294,8 +295,9 @@ def recipe(family, variant=None, profile=None, naming='v1'):
             raise ValueError('gain probe factors must be positive and finite')
     r['family'], r['variant'] = family, vid
     regs = v.get('defaults', {}).get('registers', {})
-    r['aux_register'] = 'aux' in regs
-    r['aux_tracks'] = (regs.get('aux') or {}).get('track')
+    second = components.template_register(v, components.AUX)
+    r['aux_register'] = second is not None
+    r['aux_tracks'] = (regs.get(second) or {}).get('track')
     return r
 
 

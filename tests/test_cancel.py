@@ -13,7 +13,7 @@ import fixture_env  # noqa: F401
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from vco_studio.autodesign import autosize as A, pvtdesign as P  # noqa: E402
+from vco_studio.autodesign import autosize as A, bank_binary, pvtdesign as P  # noqa: E402
 from vco_studio.catalog import default_project  # noqa: E402
 from vco_studio.kernel.generator import generate  # noqa: E402
 from vco_studio.kernel.runner import SolverInterrupted  # noqa: E402
@@ -57,7 +57,7 @@ class CancelledCalls(unittest.TestCase):
         cell = {'pdk': 'demo_a', 'family': 'hegazi', 'variant': 'tail', 'f0_hz': 10e9, 'p_cap_mw': 5.0, 'tr_min': 0.3, 'main_bits': 4}
         search = lambda measure, s0, r0, *a, **k: (measure(s0, r0), [])                 # one trial at the starting values
         with mock.patch('vco_studio.measure.bankpre.search', search), self.assertRaises(SolverInterrupted):
-            A._bank_pretune(self.ex, copy.deepcopy(self.project), cell, 'base')
+            bank_binary._bank_pretune(self.ex, copy.deepcopy(self.project), cell, 'base')
         self.assertFalse(any('failed' in str(line) for line in self.log))
 
     def test_scan_loop_gain_cm_table_and_dc_power(self):

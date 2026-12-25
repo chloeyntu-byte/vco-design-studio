@@ -332,7 +332,7 @@ def knob():
 
 # ----------------------------------------------------------------------------------------------- gain-recovery stage
 # The tail-code knob in the gain recovery (docs/METHODS.md, rule docs/RULES.md "Tail resistor
-# array"): autosize._tail_stage measures, per evaluated main code, the H1 loop gain at two tail codes (MEASURE_TAILS)
+# array"): tail_r_binary._tail_stage measures, per evaluated main code, the H1 loop gain at two tail codes (MEASURE_TAILS)
 # and the TT band-center power at the same two, fits the model above, chooses the LSB and the table (choose), writes
 # it (apply_table) and verifies the design with HB, loop gain and the PVT design points (H1 at every evaluated code).
 MEASURE_TAILS = (0, 2 ** tailres.BITS - 1)   # the two tail codes measured per main code (interpolation over the whole range)
@@ -581,7 +581,7 @@ def context_record(cell, project):
 
 
 def stage_brief(stage):
-    """Short form of the gain recovery's tail stage record (autosize._tail_stage: info['tail_r'])."""
+    """Short form of the gain recovery's tail stage record (tail_r_binary._tail_stage: info['tail_r'])."""
     if not stage:
         return None
     out = {k: stage.get(k) for k in ('skipped', 'source', 'r_lsb_prior_ohm', 'sims_used') if stage.get(k) is not None}

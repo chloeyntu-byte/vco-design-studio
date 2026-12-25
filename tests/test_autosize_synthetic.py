@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from vco_studio import autosize  # noqa: E402
+from vco_studio.autodesign import aux_bank_binary, bank_binary  # noqa: E402
 from synthetic_topology import use_two_banks  # noqa: E402
 
 import atexit as _atexit, shutil as _shutil
@@ -79,7 +80,7 @@ class SyntheticAutosize(unittest.TestCase):
         def fake_gain(ex, r, label):          # unless a test patches _gain: a valid nominal startup gain
             return {'gm_rp': 4.5, 'valid': True, 'class': 'nominal'}
         patches = [mock.patch.object(autosize.Executor, 'measure', fake_measure2), mock.patch.object(autosize, '_scan', lambda *a, **k: None),
-                   mock.patch.object(autosize, '_bank_pretune', lambda *a, **k: None)]
+                   mock.patch.object(bank_binary, '_bank_pretune', lambda *a, **k: None)]
         if not isinstance(autosize._gain, mock.Mock) and getattr(autosize._gain, '__name__', '') == '_gain':
             patches.append(mock.patch.object(autosize, '_gain', fake_gain))
         for pt in patches:
@@ -135,12 +136,12 @@ class ReviewRegressions(unittest.TestCase):
         self.assertEqual(r['_vdc'], proj['parameters']['vdc'])
 
     def test_budget_exhaustion_keeps_best(self):
-        orig = autosize._aux_calibrate
+        orig = aux_bank_binary._aux_calibrate
 
         def boom(*a, **k):
             raise autosize.BudgetExhausted('budget')
         # the order before the flow option checks_first: the 2f step runs before the loop gain is measured
-        with mock.patch.object(autosize, '_aux_calibrate', boom), mock.patch.object(autosize, '_gain', return_value=None):
+        with mock.patch.object(aux_bank_binary, '_aux_calibrate', boom), mock.patch.object(autosize, '_gain', return_value=None):
             rec, _ = SyntheticAutosize.run_cell(self, 'class_b', 'tail', aux=True, cell_over={'checks_first': False})
         # the base stage stops at its budget (the reserve for the gain recovery stays) and keeps its best design
         self.assertTrue(rec.get('budget_exhausted') or rec.get('base_budget_stopped'))
@@ -149,13 +150,13 @@ class ReviewRegressions(unittest.TestCase):
         self.assertTrue(rec['evaluation']['gain_unchecked'])
         # default order (checks_first): the candidate passes its loop gain, then its 2f step stops at the budget; the
         # design measured before it is kept
-        with mock.patch.object(autosize, '_aux_calibrate', boom):
+        with mock.patch.object(aux_bank_binary, '_aux_calibrate', boom):
             rec, _ = SyntheticAutosize.run_cell(self, 'class_b', 'tail', aux=True)
         self.assertTrue(rec.get('budget_exhausted') or rec.get('base_budget_stopped'))
         self.assertIsNotNone(rec.get('design'))
         self.assertFalse(rec['evaluation'].get('gain_unchecked'))
         # ... and a candidate whose loop gain cannot be measured does not get the 2f step at all
-        with mock.patch.object(autosize, '_aux_calibrate', boom), mock.patch.object(autosize, '_gain', return_value=None):
+        with mock.patch.object(aux_bank_binary, '_aux_calibrate', boom), mock.patch.object(autosize, '_gain', return_value=None):
             rec, _ = SyntheticAutosize.run_cell(self, 'class_b', 'tail', aux=True)
         self.assertFalse(rec.get('budget_exhausted') or rec.get('base_budget_stopped'))
         self.assertEqual(rec['status'], 'constraint_fail')
@@ -300,7 +301,7 @@ class JointAuxAndGainCheck(unittest.TestCase):
                 f = ({0: 8e9, 8: 10e9, 15: 12e9} if a == 0 else {0: 9.5e9, 8: 10e9, 15: 10.5e9})[c]
                 return row(c, a, f, 185 if a else (170 if c == 8 else 180))
         ev = autosize._evaluate(base, cell)
-        got, _, codes, info = autosize._aux_calibrate(Ex(), project, cell, ev, base)
+        got, _, codes, info = aux_bank_binary._aux_calibrate(Ex(), project, cell, ev, base)
         self.assertEqual(got['status'], 'pass')
         self.assertAlmostEqual(got['fom_score_worst'], 180.0)
         self.assertGreater(codes[8]['registers']['aux']['value'], 0)
@@ -326,7 +327,7 @@ class JointAuxAndGainCheck(unittest.TestCase):
         ev = autosize._evaluate(base, cell)
         self.assertFalse(ev['checks']['tr'])
         self.assertAlmostEqual(autosize._tr_floor(ev), ev['tr_pct'] / 100 - autosize.TR_FLOOR_GIVE, 9)
-        got, _, codes, info = autosize._aux_calibrate(Ex(), project, cell, ev, base)
+        got, _, codes, info = aux_bank_binary._aux_calibrate(Ex(), project, cell, ev, base)
         self.assertGreaterEqual(got['tr_pct'], ev['tr_pct'] - 100 * autosize.TR_FLOOR_GIVE - 1e-9)
         self.assertEqual(codes[15]['registers']['aux']['value'], 0)
         self.assertIn('tr_floor_pct', info)
@@ -480,7 +481,7 @@ class GainRecovery(unittest.TestCase):
             class Ex:
                 budget = used = 0
             with mock.patch.object(autosize, '_cm_table', return_value=None):
-                e2, p2, c2, info = autosize._aux_calibrate(Ex(), project, cell, ev, cds)
+                e2, p2, c2, info = aux_bank_binary._aux_calibrate(Ex(), project, cell, ev, cds)
         self.assertTrue(info['budget_limited'])
         self.assertEqual(set(info['budget_skipped']), {'0', '8', '15'})
 

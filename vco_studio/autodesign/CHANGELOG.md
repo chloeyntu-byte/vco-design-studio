@@ -5,6 +5,20 @@ the repository root.
 
 ## Unreleased
 
+- The replaceable parts of a design (`slots[]` of `packaged.json`: main bank, aux bank, tail resistor array) are designed by
+  strategies too: the slots `component:bank`, `component:aux_bank` and `component:tail_r`, one strategy per implementation
+  (`bank.binary`, `aux_bank.binary`, `tail_r.binary`). Another kind of array needs a registered strategy and no change of
+  the flow ([docs/PACKS.md](../../docs/PACKS.md), "Part strategies"). No design result changes.
+  - A part whose implementation has no strategy stops the first step that needs it with exit code 2; nothing is written and the
+    state stays at that step. `tail_r.thermometer` is known and refused: the testbench cannot drive it.
+  - `--use component:tail_r=none` leaves the tail array out of the gain recovery; `--use component:bank=...` names another
+    registered strategy.
+  - The three codes and the code lists of the delivery follow the registers (bits, encoding, polarity) instead of one binary
+    main code.
+  - The cell record has `components` (part: strategy); `step list` shows the parts per step, `describe` lists them in
+    `capabilities.component_slots`.
+  - Moved, unchanged: `autosize._bank_pretune` to `bank_binary.py`, `_aux_*` to `aux_bank_binary.py`, `_tail_*` and `TAIL_*` to
+    `tail_r_binary.py`.
 - Every measurement of the design steps and of the delivery chain goes through the two entries of the measure layer: the
   tests of the VCO TB Generator (`measure.tb.run_tests`) and Tank Scan Lab on the design's testbench
   (`measure.scan.scan`). Tools: VCO TB Generator 1.5.6 (1.5.8 for a project with HB oversampling, which new projects have),

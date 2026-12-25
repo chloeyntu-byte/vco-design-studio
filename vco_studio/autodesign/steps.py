@@ -65,7 +65,7 @@ CONTRACTS = {
         'inputs': ['candidate project'], 'outputs': ['bank_switch_scale, bank_bias_r_scale; evidence/bank_tune.csv'],
         'verdicts': {'meets': 'C ratio and Q flatness met', 'short': 'C ratio or Q flatness short', 'skipped': 'disabled/cached'},
         'failures': ['bank-ac measurement failed (start values kept)', 'logic level of the PDK switch (binding bank_logic_vdd)'],
-        'implementation': 'autosize._bank_pretune (bankpre)', 'doc': _DOC + '03-tank-scan-presize.md',
+        'implementation': 'strategy component:bank (bank_binary, measure/bankpre)', 'doc': _DOC + '03-tank-scan-presize.md',
         'skills': ['eda-vco-cap-array'], 'scripts': ['bank-ac'], 'options': {'skip': 'keep the start values (managed)'}},
     'presize': {
         'does': 'tank scan at the target power (lowest/highest code): band, TR, L and bank by two-point identification, '
@@ -129,7 +129,7 @@ CONTRACTS = {
         'inputs': ['evaluated design'], 'outputs': ['two_f info, possibly a new design'],
         'verdicts': {'adopted': '2f result kept', 'not_adopted': 'design kept', 'skipped': 'budget/none', 'not_applicable': 'no 2f network'},
         'failures': ['CM test unavailable', 'budget limited', '2f result costs gain'],
-        'implementation': 'autosize._design_2f', 'doc': _DOC + '07-2f-return-design.md',
+        'implementation': 'autosize._design_2f (strategies harmonic_2f, component:aux_bank)', 'doc': _DOC + '07-2f-return-design.md',
         'skills': ['eda-vco-cmr'], 'scripts': ['cm-test', 'z11', 'ratio-design'], 'options': {'skip': 'no 2f step (managed)'}},
     'gain': {
         'does': 'startup gain gm*Z21 at every evaluated code, the minimum governs (>= 3 accepted, target 4; with the PVT '
@@ -178,7 +178,7 @@ CONTRACTS = {
                                    'is below the acceptance; the cell ends (status infeasible, needs in diagnosis.json)'},
         'failures': ['probe breaks center/TR/power', 'recovery budget', 'bank at the PDK minimum',
                      'INFEASIBLE_GAIN_MEASURED (docs/RULES.md Stopping rule)'],
-        'implementation': 'autosize._gain_recover; gainmodel.measured_stop', 'doc': _DOC + '09-gain-recovery.md',
+        'implementation': 'autosize._gain_recover (strategy component:tail_r); gainmodel.measured_stop', 'doc': _DOC + '09-gain-recovery.md',
         'skills': ['eda-vco-gm-core', 'eda-vco-cap-array'], 'scripts': ['tank-scan', 'loopgain'],
         'options': {'skip': 'no recovery (managed)',
                     'cell.infeasible_measured_ratio': 'measured gain stop margin (default 1.05; 0 = never stop)'}},
@@ -400,17 +400,17 @@ def _table_row(n, structure=None):
     if d['skippable']:
         row['skip_effect'] = d['skip_effect']
     if structure and d['slots']:
-        row['strategies'] = {slot: _strategy_of(structure, slot) for slot in d['slots']}
+        row['strategies'] = _strategies_of(structure, d['slots'])
     return row
 
 
-def _strategy_of(structure, slot):
-    """The strategy a structure uses in a slot (vco_studio/autodesign/strategies.py), None before the strategies exist."""
-    try:
-        from . import strategies
-    except ImportError:
-        return None
-    return strategies.chosen(structure[0], structure[1], slot, (structure[2] if len(structure) > 2 else None))
+def _strategies_of(structure, slots):
+    """{slot: the strategy a structure uses in it} (vco_studio/autodesign/strategies.py); a part the structure does not
+    have is left out."""
+    from . import strategies
+    use = structure[2] if len(structure) > 2 else None
+    found = {slot: strategies.chosen(structure[0], structure[1], slot, use) for slot in slots}
+    return {slot: s for slot, s in found.items() if s}
 
 
 def list_steps(structure=None):
@@ -450,7 +450,7 @@ def contract(name, structure=None):
     c = dict(CONTRACTS[name], step=name)
     c['flow'] = T.describe(name)           # stage, skippable, strategy slots, decision -> next step
     if structure and c['flow']['slots']:
-        c['strategies'] = {slot: _strategy_of(structure, slot) for slot in c['flow']['slots']}
+        c['strategies'] = _strategies_of(structure, c['flow']['slots'])
     c['order'] = list(ALL_STEPS)
     c['side_steps'] = list(EXTRA_STEPS)
     if name in EXTRA_STEPS:
@@ -1082,7 +1082,8 @@ def cli_register(sub):
     c.add_argument('--use', action='append', default=[], metavar='SLOT=STRATEGY',
                    help="use this strategy in a slot instead of the structure pack's choice, for this design (kept in the "
                         'design state, recorded): harmonic_2f=none|aux_per_code|ratio|cmr_z11, gain_knobs=registry, and '
-                        'before the seed step bias=current_source|self_biased, candidates=recipe_list|none; a pack may '
+                        'before the seed step bias=current_source|self_biased, candidates=recipe_list|none; a part of the '
+                        'design (slots[]): component:tail_r=none, component:bank=<registered implementation>; a pack may '
                         'register more (launch step list --task T shows the choice); SLOT=default returns to the pack')
     _init_args(c, task=False)
 

@@ -26,7 +26,7 @@ def with_two_banks():
         if port['name'].startswith('main_'):
             graph['ports'].append(dict(port, name=port['name'].replace('main_', 'aux_', 1)))
     main_register = graph['registers'][0]
-    graph['registers'].append(dict(main_register, name='aux', role='aux',
+    graph['registers'].append(dict(main_register, name='aux', role='second_harmonic_tuning',
                                    pins_msb_first=[pin.replace('main_', 'aux_', 1)
                                                    for pin in main_register['pins_msb_first']]))
     variant['defaults']['registers']['aux'] = {'bits': 4, 'value': 0}

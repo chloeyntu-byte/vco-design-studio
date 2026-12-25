@@ -39,7 +39,7 @@ import traceback
 from pathlib import Path
 
 from ..kernel.common import ROOT, read_json, write_json
-from .coefficients import ANY_PDK, CoefficientTable
+from . import components as C
 
 def _recipe(family, variant):
     from .recipes import recipe
@@ -616,7 +616,7 @@ class Executor:
             _entry_tools('caplab')
             project = read_json(gen / 'project.json')
             guess = float(project['parameters'].get('frequency_guess_ghz') or 0) * 1e9 or None
-            res = MS.scan(gen, [int(project['registers']['main']['value'])], out_dir=gen / 'dc' / 'measure',
+            res = MS.scan(gen, [int(C.conf(project, C.BANK)['value'])], out_dir=gen / 'dc' / 'measure',
                           lock=self.lock_command or False, f_hint=guess, timeout_s=300, **_entry_hooks(self))
             ended(res)
             value = FR.dc_power_mw(res['codes'][0])
@@ -816,13 +816,26 @@ def _set_code(project, main=None, aux=None, guess_hz=None):
     p = copy.deepcopy(project)
     from ..kernel.generator import set_codes
     if main is not None:
-        p['registers']['main']['value'] = int(main)
-    if aux is not None and 'aux' in p['registers']:
+        C.conf(p, C.BANK)['value'] = int(main)
+    second = C.name(p, C.AUX) if aux is not None else None
+    if second:
         # an explicit aux code detaches a split-tank tracking aux for this measurement (per-code 2f search)
-        set_codes(p, {'aux': int(aux)})
+        set_codes(p, {second: int(aux)})
     if guess_hz:
         p['parameters']['frequency_guess_ghz'] = round(guess_hz / 1e9, 6)
     return p
+
+
+def _codes3(project):
+    """The codes of the three-code evaluation (lowest frequency, middle, highest), by the strategy of the main bank."""
+    from . import strategies
+    return strategies.bank(project).codes(project)
+
+
+def _scale_bank(project, factor):
+    """Capacitance of the main bank x factor as far as it is legal (strategy of the bank); the factor applied."""
+    from . import strategies
+    return strategies.bank(project).resize(project, factor)
 
 
 def _apply_q(project, cell):
@@ -845,7 +858,7 @@ def _lc_scale(project, ratio, split):
     If the bank change would violate PDK geometry limits, the remainder goes to L."""
     p = project['parameters']
     c_factor = ratio ** (1 - split)
-    applied = _scale_param_legal(project, 'bank_cap_scale', c_factor, also=('aux_cap_scale',)) if abs(c_factor - 1) > 1e-9 else 1.0
+    applied = _scale_bank(project, c_factor) if abs(c_factor - 1) > 1e-9 else 1.0
     p['L_scale'] = round(float(p['L_scale']) * ratio / applied, 6)
 
 
@@ -947,9 +960,9 @@ def _ladder_tr_floor(cell):
 def _scan_tr(ex, project, f_hint, label):
     """TR of a design from the tank scans of its lowest and highest main code (served from the all-code Tank Scan Lab run
     of the same design when there is one); None when either is missing."""
-    top = 2 ** int(project['registers']['main']['bits']) - 1
+    low, _, top = _codes3(project)
     try:
-        lo = _scan(ex, project, 0, f_hint, '%s-c0' % label)
+        lo = _scan(ex, project, low, f_hint, '%s-c%d' % (label, low))
         hi = _scan(ex, project, top, f_hint, '%s-c%d' % (label, top))
     except DesignInvalid:
         return None
@@ -996,13 +1009,13 @@ def _ladder_step(project, cell, k=1.5, ex=None, label='ladder'):
     beta = _share_now(project, cell)
     before = copy.deepcopy(par)
     if beta is None:
-        applied = _scale_param_legal(project, 'bank_cap_scale', 1 / k, also=('aux_cap_scale',))
+        applied = _scale_bank(project, 1 / k)
         par['L_scale'] = round(float(par['L_scale']) / applied, 6)
         return {'L': 1 / applied, 'bank': applied, 'share': None, 'source': 'none'}
     c = max((1.0 / k - (1.0 - beta)) / beta, LADDER_BANK_MIN)
     if 1.0 / (1.0 - beta + beta * c) < 1.05:
         return None
-    applied = _scale_param_legal(project, 'bank_cap_scale', c, also=('aux_cap_scale',))
+    applied = _scale_bank(project, c)
     lf = 1.0 / (1.0 - beta + beta * applied)
     if lf < 1.05:
         project['parameters'] = before
@@ -1019,8 +1032,7 @@ def _ladder_measured(ex, project, cell, k, label, f_tol=0.005, max_scans=3):
     the switch parasitics do not scale with bank_cap_scale), until the scan frequency is within f_tol of the state's (at
     most max_scans trials). The presize share can over-estimate the scalable share (switch parasitics). Returns the step record, None (L cannot rise 5 %), or False (a scan
     failed: the caller falls back)."""
-    regs = project['registers']['main']
-    mid = 2 ** (int(regs['bits']) - 1)
+    mid = _codes3(project)[1]
     f0 = float(cell['f0_hz'])
     s0 = _scan(ex, project, mid, f0, '%s-share0' % label)
     if not s0 or not s0.get('f_hz'):
@@ -1034,7 +1046,7 @@ def _ladder_measured(ex, project, cell, k, label, f_tol=0.005, max_scans=3):
     scans = []
     for i in range(max_scans):
         trial = copy.deepcopy(project)
-        a = _scale_param_legal(trial, 'bank_cap_scale', c, also=('aux_cap_scale',))
+        a = _scale_bank(trial, c)
         if abs(a - 1) < 0.02:
             return None
         trial['parameters']['L_scale'] = round(float(trial['parameters']['L_scale']) * k, 6)
@@ -1087,7 +1099,7 @@ def _lc_scale_share(project, ratio, split, beta):
     the bank moving by 1 + (ratio**(1-split) - 1)/beta (bounded 0.3..3); what the PDK limits leave goes to L."""
     want = 1.0 + (ratio ** (1 - split) - 1.0) / max(beta, 0.05)
     want = min(max(want, 0.3), 3.0)
-    applied = _scale_param_legal(project, 'bank_cap_scale', want, also=('aux_cap_scale',)) if abs(want - 1) > 1e-9 else 1.0
+    applied = _scale_bank(project, want) if abs(want - 1) > 1e-9 else 1.0
     c_tot = 1.0 - beta + beta * applied
     p = project['parameters']
     p['L_scale'] = round(float(p['L_scale']) * ratio / c_tot, 6)
@@ -1117,7 +1129,7 @@ def _realize_first(project, cell, knob, label):
     if prj.get('bias_table'):
         prj = copy.deepcopy(prj)
         prj.pop('bias_table')
-    mid = 2 ** (prj['registers']['main']['bits'] - 1)
+    mid = _codes3(prj)[1]
     return _set_code(prj, main=mid, guess_hz=cell['f0_hz']), '%s-i%d' % (label, 0), _realize_noise(cell, knob, None)
 
 
@@ -1130,8 +1142,7 @@ def _realize(ex, project, cell, knob, split=0.5, max_iter=5, label='mid', p_frac
     f0 = cell['f0_hz']
     cap = cell['p_cap_mw'] * p_frac
     target = cell.get('p_target_frac', 0.92) * cap
-    bits = project['registers']['main']['bits']
-    mid = 2 ** (bits - 1)
+    mid = _codes3(project)[1]
     last = None
     last_project = None
     fails = 0
@@ -1374,7 +1385,7 @@ def _run_scan(ex, project, dest, codes, f_hint):
     dest.mkdir(parents=True, exist_ok=True)
     codes = [int(c) for c in codes]
     p0 = copy.deepcopy(project)
-    p0['registers']['main']['value'] = codes[0]
+    C.conf(p0, C.BANK)['value'] = codes[0]
     generate(p0, dest / 'design')
     out = MS.scan(dest / 'design', codes, out_dir=dest / 'measure', lock=ex.lock_command or False, f_hint=f_hint,
                   timeout_s=300, **_entry_hooks(ex))
@@ -1398,7 +1409,7 @@ def _run_scan(ex, project, dest, codes, f_hint):
 
 def _scan_key(project):
     p = copy.deepcopy(project)
-    p['registers']['main'].pop('value', None)
+    C.conf(p, C.BANK).pop('value', None)
     p['parameters'].pop('frequency_guess_ghz', None)
     return json.dumps(p, sort_keys=True, default=str)
 
@@ -1491,12 +1502,12 @@ def _scan(ex, project, code, f_hint, label):
         r = hit['codes'][code]
         ex.log('%s scan: served by %s (same design, one Spectre run for its codes)' % (label, hit['label']))
         return r
-    top = 2 ** int(project['registers']['main']['bits']) - 1
+    low, _, top = _codes3(project)
     cell = getattr(ex, 'cell', None) or {}
     # every main code by default: one process scans all codes (a modest cost over the end codes alone), so a failed design
     # keeps its per-code gm/Rp/loss split
     all_codes = cell.get('scan_all_codes', os.environ.get('VCO_SCAN_ALL_CODES', '1') not in ('0', 'false', 'no'))
-    codes = list(range(top + 1)) if all_codes else sorted({0, top, int(code)})
+    codes = C.codes(C.register(project)) if all_codes else sorted({low, top, int(code)})
     if int(code) != codes[0]:
         codes.remove(int(code))
         codes.insert(0, int(code))
@@ -1575,164 +1586,6 @@ def presize_tr_target(cell):
     return float(cell.get('tr_min', 0.30)) * presize_tr_factor(cell)
 
 
-def _keep_aux_switch(project, s0, a0):
-    """The pre-tune measures and tunes the main bank only; bank_switch_scale also scales the aux bank's switches, so the
-    aux switch is compensated (aux_switch_scale = a0 x s0/s) and keeps its starting width per capacitance (otherwise a
-    narrower main switch also lowers the aux bank's Q and the scan gain at the same TR)."""
-    par = project['parameters']
-    if 'aux' not in project.get('registers', {}):
-        return
-    s = float(par.get('bank_switch_scale', 1.0))
-    if s > 0 and abs(s / float(s0) - 1) > 1e-9:
-        par['aux_switch_scale'] = round(float(a0) * float(s0) / s, 6)
-
-
-@executor_scope
-def _bank_pretune(ex, project, cell, tag):
-    """Bank pre-tune before the tank scan (vco_studio/measure/bankpre.py, docs/METHODS.md): the main bank alone (the
-    BANK_AC test) at f0 over its end codes, searches switch width and bias resistance; sets bank_switch_scale/bank_bias_r_scale of
-    project in place and records every trial in absolute device terms (evidence/bank_tune.csv). Cached per bank logic
-    level and starting point; a failed measurement keeps the starting values."""
-    from ..measure import bankpre
-    from ..kernel.generator import generate, bank_logic_vdd, resolve_project, make_graph
-    if not bankpre.enabled(cell) or 'main' not in project['registers']:
-        return None
-    _entry_tools('tbgen')
-    par = project['parameters']
-    s0, r0 = float(par.get('bank_switch_scale', 1.0)), float(par.get('bank_bias_r_scale', 1.0))
-    a0 = float(par.get('aux_switch_scale', 1.0))
-    try:
-        vb = bank_logic_vdd(resolve_project(copy.deepcopy(project)))
-    except Exception:
-        vb = float(par['vdd'])
-    cache = ex.__dict__.setdefault('_bank_pretune_cache', {})
-    # objective: the tank Rp the bank allows at the TR the tank scan will aim at (presize target) with the
-    # inductor Q of the cell (bankpre.rp_rel)
-    tr_model = presize_tr_target(cell)
-    q_l = float(cell.get('q_target', 20.0))
-    key = json.dumps([round(vb, 4), s0, r0, cell['f0_hz'], round(tr_model, 6), q_l])   # the bank sees only its logic level
-    if key in cache:
-        par['bank_switch_scale'], par['bank_bias_r_scale'] = cache[key]['switch'], cache[key]['r']
-        _keep_aux_switch(project, s0, a0)
-        return dict(cache[key]['info'], cached=True)
-    bits = int(project['registers']['main']['bits'])
-    top = 2 ** bits - 1
-    f0 = float(cell['f0_hz'])
-    target = bankpre.ratio_target(cell.get('tr_min', 0.3))
-    rows, trials_abs = [], []
-    # flow option redesign_warm: one BANK_AC measurement per bank setting (s, r, codes) of the cell. A PVT TR redesign
-    # searches the same bank against another C-ratio window; the settings it visits again are not measured again
-    from . import flowopts
-    mcache = ex.__dict__.setdefault('_bank_ac_cache', {}) if flowopts.on(cell, 'redesign_warm') else None
-
-    def measure(s, r, codes=(0, top)):
-        n = len(list(ex.workdir.glob('b[0-9][0-9][0-9]*'))) + 1
-        d = ex.workdir / ('b%03d-%s-bank-s%.3g-r%.3g' % (n, tag, s, r))
-        prj = copy.deepcopy(project)
-        prj['parameters'].update(bank_switch_scale=round(s, 6), bank_bias_r_scale=round(r, 6))
-        prj['registers']['main']['value'] = top // 2
-        row = {'label': d.name, 'bank': 'main', 'bits': bits, 'f0_hz': f0, 'vdd': par['vdd'], 'vdd_bank': vb,
-               'c_ratio_target': round(target, 3), 'c_ratio_window_max': round(bankpre.window_max(target), 3), 'tr_model': round(tr_model, 4), 'q_inductor_model': q_l,
-               'p_bank_switch_scale': round(s, 6), 'p_bank_bias_r_scale': round(r, 6),
-               'p_bank_cap_scale': par.get('bank_cap_scale'), 'chosen': 0}
-        mkey = None
-        if mcache is not None:
-            import hashlib
-            mkey = hashlib.sha256(json.dumps([_scan_key(prj), list(codes), f0], sort_keys=True, default=str).encode()).hexdigest()
-            hit = mcache.get(mkey)
-            if hit is not None:
-                summ = copy.deepcopy(hit['summ'])
-                row.update(hit['row'], label=hit['label'], reused=1)
-                rel = bankpre.rp_rel(summ, tr_model, q_l)
-                row['rp_rel'] = round(rel, 4) if rel is not None else None
-                rows.append(row)
-                ex.log('%s bank pre-tune s=%.3g r=%.3g: reused %s (C ratio %s, Q %s..%s, Rp/ideal %s at TR %.1f %%)' % (
-                    tag, s, r, hit['label'], row.get('c_ratio'), row.get('q_min'), row.get('q_max'), row.get('rp_rel'), 100 * tr_model))
-                return summ
-        try:
-            generate(prj, d / 'gen')
-            graph = read_json(d / 'gen' / 'graph.json')
-            row.update(bankpre.unit_summary(graph, read_json(d / 'gen' / 'binding.json')))
-            ex.lg_used += 1
-            # the BANK_AC test of the testbench: every code in one AC run per frequency
-            from ..measure import flow_records as FR, tb as MT
-            out = MT.run_tests(d / 'gen', 'BANK_AC', [{'f_hz': f} for f in (0.9 * f0, f0, 1.1 * f0)], out_dir=d / 'measure',
-                               lock=ex.lock_command or False, timeout_s=180, **_entry_hooks(ex))
-            ended(out)
-            _table_keep(ex, out)
-            summ = bankpre.summarize(FR.bank_rows(out, 'main', codes), 'main', bits, f0)
-        except (KeyboardInterrupt, SystemExit, BudgetExhausted, SolverInterrupted):     # a cancel is not a failed trial
-            raise
-        except Exception as exc:
-            row['error'] = str(exc)[:200]
-            rows.append(row)
-            ex.log('%s bank pre-tune s=%.3g r=%.3g failed: %s' % (tag, s, r, str(exc)[:120]))
-            return None
-        if summ:
-            q = summ['q']
-            row.update({k: (round(v, 4) if isinstance(v, float) else v) for k, v in summ.items() if k in (
-                'cmax_ff', 'cmin_ff', 'c_ratio', 'dc_lsb_ff', 'q_min', 'q_max', 'q_ratio')})
-            row.update(q_code0=round(q.get(0), 3) if q.get(0) else None, q_top=round(q.get(top), 3) if q.get(top) else None,
-                       q_mid=round(q.get(top // 2), 3) if q.get(top // 2) else None)
-            rel = bankpre.rp_rel(summ, tr_model, q_l)
-            row['rp_rel'] = round(rel, 4) if rel is not None else None
-            if mkey is not None:
-                # the measured part of the row (unit devices, C, Q); the target columns are those of the asking search
-                keep = {k: v for k, v in row.items() if k not in ('label', 'c_ratio_target', 'c_ratio_window_max', 'tr_model',
-                                                                 'q_inductor_model', 'rp_rel', 'chosen', 'vdd')}
-                mcache[mkey] = {'summ': copy.deepcopy(summ), 'row': keep, 'label': d.name}
-        rows.append(row)
-        ex.log('%s bank pre-tune s=%.3g r=%.3g: C ratio %s, Q %s..%s, Rp/ideal %s at TR %.1f %%' % (
-            tag, s, r, row.get('c_ratio'), row.get('q_min'), row.get('q_max'), row.get('rp_rel'), 100 * tr_model))
-        return summ
-    # the bias resistance is searched in ohm on an absolute grid (bankpre.search_r): the unit's resistance at the
-    # start parameter r0 gives the ohm per unit of bank_bias_r_scale; PDK overrides binding bank_tuning
-    # bias_r_min_ohm / bias_r_max_ohm
-    r_base, r_lim = None, {}
-    try:
-        g0, q0 = make_graph(copy.deepcopy(project))
-        r_now = bankpre.unit_summary(g0, q0['binding']).get('bias_r_ohm')
-        r_base = float(r_now) / r0 if r_now and r0 > 0 else None
-        bt = (q0['binding'].get('bank_tuning') or {}) if isinstance(q0.get('binding'), dict) else {}
-        r_lim = {k: float(bt['bias_' + k]) for k in ('r_min_ohm', 'r_max_ohm') if bt.get('bias_' + k)}
-    except (KeyboardInterrupt, SystemExit):
-        raise
-    except Exception as exc:
-        ex.log('%s bank pre-tune: bias resistance of the unit not resolved (%s); r in units of %.0f ohm' % (
-            tag, str(exc)[:80], bankpre.R_GRID_OHM))
-    try:
-        best, trials = bankpre.search(measure, s0, r0, target, tr=tr_model, q_l=q_l, r_base_ohm=r_base, **r_lim)
-    except BudgetExhausted:
-        raise
-    info = {'target_c_ratio': round(target, 3), 'c_ratio_window_max': round(bankpre.window_max(target), 3), 'tr_model': round(tr_model, 4), 'q_inductor_model': q_l,
-            'start': {'bank_switch_scale': s0, 'bank_bias_r_scale': r0,
-                      'bias_r_ohm': round(r_base * r0, 1) if r_base else None}, 'trials': len(rows)}
-    if best and best[2]:
-        s, r, summ = best
-        # the chosen setting with the mid code too: the Q flatness over the codes is recorded on three codes
-        full = measure(s, r, codes=(0, top // 2, top)) or summ
-        par['bank_switch_scale'], par['bank_bias_r_scale'] = round(s, 6), round(r, 6)
-        _keep_aux_switch(project, s0, a0)
-        rows[-1]['chosen'] = 1
-        info.update(chosen={'bank_switch_scale': par['bank_switch_scale'], 'bank_bias_r_scale': par['bank_bias_r_scale'],
-                            'aux_switch_scale': par.get('aux_switch_scale'), 'bias_r_ohm': rows[-1].get('bias_r_ohm')},
-                    unit={k: rows[-1].get(k) for k in ('switch_model', 'switch_l_um', 'switch_w_finger_um', 'switch_nf',
-                                                         'switch_m', 'switch_w_total_um', 'bias_r_ohm', 'cap_model',
-                                                         'cap_geometry', 'cap_series', 'dc_lsb_ff')},
-                    c_ratio=full.get('c_ratio'), q_min=full.get('q_min'), q_max=full.get('q_max'), q_ratio=full.get('q_ratio'),
-                    rp_rel=bankpre.rp_rel(full, tr_model, q_l),
-                    meets={'c_ratio': bool(full.get('c_ratio') and full['c_ratio'] >= target),
-                           'q_flat': bool(full.get('q_ratio') and full['q_ratio'] <= bankpre.Q_RATIO_MAX)})
-    else:
-        info['error'] = 'no bank measurement; starting values kept'
-    try:
-        bankpre.write_rows(Path(ex.workdir) / 'evidence' / 'bank_tune.csv', rows)
-    except OSError:
-        pass
-    cache[key] = {'switch': par.get('bank_switch_scale', s0), 'r': par.get('bank_bias_r_scale', r0), 'info': info}
-    return info
-
-
 PRESIZE_START_MARGIN = 1.0      # scan margin G_neg/G_loss at which the core starts (oscpower.M_START): below it no HB start
 PRESIZE_TR_NEAR = 0.01          # a TR this close below TR_min (absolute) counts as met in the ranking (TR repair closes it)
 
@@ -1787,7 +1640,7 @@ def _presize(ex, project, cell, max_scans=8, knob=None):
     # design) corrects the target and the feasibility test; 0 before any HB
     tr_off = float(cell.get('tr_scan_offset', 0.0))
     tr_t = max(tr_min * 0.8, tr_min * presize_tr_factor(cell) - tr_off)   # 1.03 in the gain recovery
-    top = 2 ** project['registers']['main']['bits'] - 1
+    low, _, top = _codes3(project)
     steps, pts = [], []
     seen = set()
     snaps = []              # (rank, it, parameters) of every scanned state: the best one is returned
@@ -1810,7 +1663,7 @@ def _presize(ex, project, cell, max_scans=8, knob=None):
             steps.append({'it': it, 'stopped': 'parameters unchanged (legal limit)'})
             break
         seen.add(key)
-        lo = _scan(ex, project, 0, f0 * (1 - tr_min / 2), 'pre%d-lo' % it)
+        lo = _scan(ex, project, low, f0 * (1 - tr_min / 2), 'pre%d-lo' % it)
         if not lo or not lo.get('Rp_diff_ohm'):
             break
         hi = _scan(ex, project, top, f0 * (1 + tr_min / 2), 'pre%d-hi' % it)
@@ -1925,7 +1778,7 @@ def _presize(ex, project, cell, max_scans=8, knob=None):
             # identification step: move the bank alone (towards the TR target); a bank held at the PDK minimum cannot
             # identify b, so then re-center with L alone (keeps the C ratio, hence TR) and try again (a template far
             # below f0 with the bank at its minimum)
-            applied = _scale_param_legal(project, 'bank_cap_scale', min(max(tr_t / max(tr, 1e-3), 0.6), 1.6), also=('aux_cap_scale',))
+            applied = _scale_bank(project, min(max(tr_t / max(tr, 1e-3), 0.6), 1.6))
             if abs(applied - 1) < 0.02 and not c_ok:
                 project['parameters']['L_scale'] = round(float(project['parameters']['L_scale']) * (center / f0) ** 2, 6)
                 pts = []
@@ -1958,7 +1811,7 @@ def _presize(ex, project, cell, max_scans=8, knob=None):
             s_new = (R * c_hi - c_lo) / (b_lo - R * b_hi)
         s_new = min(max(s_new, s * 0.3), s * 3.0)
         s_before = s
-        applied = _scale_param_legal(project, 'bank_cap_scale', s_new / s_before, also=('aux_cap_scale',))
+        applied = _scale_bank(project, s_new / s_before)
         s_eff = s_before * applied
         x_lo = c_lo + s_eff * b_lo                  # 1/(L f^2) at the lowest code
         L_new = 1 / (x_lo * fl_t ** 2)
@@ -2233,8 +2086,7 @@ def _bias_table(ex, project, cell, knob, mid):
     no HB: the mid code at its vdc and at vdc + 0.05 give gm(vdc) (the operating point does not depend on the bank code),
     gm-given scans give Z21 at the end codes; the lowest code is checked once more and corrected by a secant step.
     Returns (project with bias_table, info)."""
-    bits = project['registers']['main']['bits']
-    top, midc = 2 ** bits - 1, 2 ** (bits - 1)
+    low, midc, top = _codes3(project)
     f0, tr = cell['f0_hz'], cell.get('tr_min', 0.30)
     base = copy.deepcopy(project)
     base.pop('bias_table', None)
@@ -2258,14 +2110,14 @@ def _bias_table(ex, project, cell, knob, mid):
         slope = (s2['gm_sum_ext_S'] - gm_mid) / (v2 - v_mid)
         lo_v, hi_v = max(0.2, v_mid - 0.3), min(knob.vmax, v_mid + 0.3)
         points, per = {str(midc): round(v_mid, 6)}, {str(midc): round(g_t, 3)}
-        for code, f_hint in ((0, f0 * (1 - tr / 2)), (top, f0 * (1 + tr / 2))):
+        for code, f_hint in ((low, f0 * (1 - tr / 2)), (top, f0 * (1 + tr / 2))):
             sc = _scan(ex, base, code, f_hint, 'eq-m%d' % code)
             if not sc or not sc.get('Z21_ohm') or sc['Z21_ohm'] <= 0:
                 points[str(code)] = round(v_mid, 6)
                 continue
             g0 = gm_mid * sc['Z21_ohm']
             v = min(max(v_mid + (g_t / sc['Z21_ohm'] - gm_mid) / slope, lo_v), hi_v)
-            if code == 0 and abs(v - v_mid) > 0.01:
+            if code == low and abs(v - v_mid) > 0.01:
                 # the lowest code governs the startup: one measured correction (gm(vdc) is not linear in weak inversion)
                 pc = copy.deepcopy(base)
                 pc['parameters']['vdc'] = round(v, 6)
@@ -2280,7 +2132,7 @@ def _bias_table(ex, project, cell, knob, mid):
         info['skipped'] = str(exc)[:160]
         return project, info
     out = copy.deepcopy(base)
-    out['bias_table'] = {'param': 'vdc', 'register': 'main', 'points': points}
+    out['bias_table'] = {'param': 'vdc', 'register': C.name(project, C.BANK), 'points': points}
     ex.log('equalize: vdc %s for gm*Z21 %.2f' % (points, g_t))
     return out, info
 
@@ -2289,27 +2141,28 @@ def _with_noise(ex, project, r, label):
     """PN is simulated only on the evaluated codes: re-measure an HB-only mid-code result with hbnoise."""
     if not _ok(r) or 'pn_1000000_dbc_hz' in r['metrics']:
         return r
-    bits = project['registers']['main']['bits']
-    r2 = ex.measure(_set_code(project, main=2 ** (bits - 1), guess_hz=r['metrics']['frequency_hz']), label + '-pn')
+    mid = _codes3(project)[1]
+    r2 = ex.measure(_set_code(project, main=mid, guess_hz=r['metrics']['frequency_hz']), label + '-pn')
     if not _ok(r2) and r2.get('failure_class') in ('solver_error', 'infrastructure', None) and ex.budget - ex.used >= 1:
         # one retry after a solver crash
-        r2 = ex.measure(_set_code(project, main=2 ** (bits - 1), guess_hz=r['metrics']['frequency_hz']), label + '-pn2')
+        r2 = ex.measure(_set_code(project, main=mid, guess_hz=r['metrics']['frequency_hz']), label + '-pn2')
     # without PN the code cannot be evaluated: report the failed noise run, never the HB-only result
     return r2
 
 
 def _endpoint_requests(project, cell, aux=None):
     """The end-code measurements of _endpoints: [(code, project, label)]."""
-    top = 2 ** project['registers']['main']['bits'] - 1
+    low, _, top = _codes3(project)
     f0 = cell['f0_hz']
     tr = cell.get('tr_min', 0.30)
     return [(code, _set_code(project, main=code, aux=aux, guess_hz=guess), 'code%d' % code)
-            for code, guess in ((0, f0 * (1 - tr * 0.6)), (top, f0 * (1 + tr * 0.6)))]
+            for code, guess in ((low, f0 * (1 - tr * 0.6)), (top, f0 * (1 + tr * 0.6)))]
 
 
 def _endpoints(ex, project, cell, aux=None, mid_result=None):
-    bits = project['registers']['main']['bits']
-    top = 2 ** bits - 1
+    from . import strategies
+    low, midc, top = _codes3(project)
+    second = strategies.component(C.AUX, project)
     f0 = cell['f0_hz']
     tr = cell.get('tr_min', 0.30)
     guess_lo = f0 * (1 - tr * 0.6)
@@ -2325,14 +2178,12 @@ def _endpoints(ex, project, cell, aux=None, mid_result=None):
                           resolved.get('registers'), resolved.get('simulation')], sort_keys=True)
         if key not in seen: seen[key] = ex.measure(p, label)
         return seen[key]
-    for code, guess in ((0, guess_lo), (top, guess_hi)):
+    for code, guess in ((low, guess_lo), (top, guess_hi)):
         r = measure(_set_code(project, main=code, aux=aux, guess_hz=guess), 'code%d' % code)
-        if (not _ok(r) and r.get('failure_class') in ('no_oscillation', 'no_growing_mode')
-                and 'aux' in project['registers'] and not project['registers']['aux'].get('track') and ex.budget - ex.used >= 3):
-            # Independent aux can recover a failed endpoint; tracking aux is never detached or retried.
-            amax = 2 ** project['registers']['aux']['bits'] - 1
-            cur = aux if aux is not None else project['registers']['aux']['value']
-            for a in [x for x in (0, amax // 2, amax) if x != cur]:
+        if (not _ok(r) and r.get('failure_class') in ('no_oscillation', 'no_growing_mode') and second is not None
+                and ex.budget - ex.used >= 3):
+            # another aux code can recover a failed end code where the bank is independent (its strategy says which)
+            for a in second.other_codes(project, aux):
                 r2 = measure(_set_code(project, main=code, aux=a, guess_hz=guess), 'code%d-aux%d' % (code, a))
                 if _ok(r2):
                     r = r2
@@ -2342,7 +2193,6 @@ def _endpoints(ex, project, cell, aux=None, mid_result=None):
             # the power spec holds at the band center only: an end code that does not start gets more bias in the
             # per-code table (the minimum-power mid bias need not start the end codes); the values to try are the bias
             # strategy's (none when the bias is not per code)
-            from . import strategies
             rec_b = _recipe(project['family'], project['variant'])
             for v in strategies.of('bias', rec_b).end_code_bias(project, code, rec_b['power_knob']):
                 trial = copy.deepcopy(project)
@@ -2356,7 +2206,7 @@ def _endpoints(ex, project, cell, aux=None, mid_result=None):
         out[code] = r
     raised = out.pop('_bias_raised', None)
     if mid_result is not None:
-        out[2 ** (bits - 1)] = mid_result
+        out[midc] = mid_result
     if raised:
         out['_bias_raised'] = raised
     return out
@@ -2366,15 +2216,15 @@ def _retable_endpoints(ex, prj, cds, raised, lab):
     """After an end code's bias was raised in the table, the other end code measured before the raise is on the old
     table (another physical identity): re-measure it on the final table (otherwise: 'codes come from different physical
     designs' and the cell fails)."""
-    bits = prj['registers']['main']['bits']
-    for c in (0, 2 ** bits - 1):
+    low, _, top = _codes3(prj)
+    own, second = C.conf(prj, C.AUX) or {}, C.name(prj, C.AUX)
+    for c in (low, top):
         r = cds.get(c)
         if str(c) in raised or not _ok(r):
             continue
         aux = None
-        ra = ((r.get('registers') or {}).get('aux') or {}).get('value')
-        pa = prj['registers'].get('aux') or {}
-        if ra is not None and pa and not pa.get('track') and ra != pa.get('value'):
+        ra = C.value(r, second)
+        if ra is not None and own and not own.get('track') and ra != own.get('value'):
             aux = ra                                   # the end code's own aux (endpoint aux retry)
         cds[c] = ex.measure(_set_code(prj, main=c, aux=aux, guess_hz=r['metrics']['frequency_hz']), '%s-code%d-table' % (lab, c))
 
@@ -2535,10 +2385,10 @@ def _scale_param_legal(project, key, factor, also=()):
     def apply(k, f):
         project['parameters'][k] = round(base[k] * f, 6)
 
+    cells = _bank_cells(project)
+
     def own_errors(k):
-        sub = _BANK_KEYS.get(k)
-        errs = _errors(project)
-        return [e for e in errs if sub and e.startswith(sub + '/')] if sub else errs
+        return [e for e in _errors(project) if e.startswith(cells[k] + '/')] if k in cells else []
 
     for k in base:
         apply(k, factor)
@@ -2576,7 +2426,9 @@ def _errors(project):
         return [str(exc)]
 
 
-_BANK_KEYS = {'bank_cap_scale': 'CT_R3U_main', 'aux_cap_scale': 'CT_R3U_aux'}
+def _bank_cells(project):
+    """{capacitance parameter: unit cell} of every capacitor array of the design, the main bank first."""
+    return {param: 'CT_R3U_' + reg for reg, param in C.bank_knobs(project).items()}
 
 
 def _legalize(project):
@@ -2584,7 +2436,8 @@ def _legalize(project):
     Each bank scale is raised to the smallest value that clears *its own* subcircuit errors; the main bank's
     change is compensated in L (same L*C). Device-width limits are handled by the generator (nf/m)."""
     notes = []
-    for key, sub in _BANK_KEYS.items():
+    main_knob = C.knob(project, C.BANK, 'capacitance')
+    for key, sub in _bank_cells(project).items():
         if key not in project['parameters']:
             continue
         def bad(value):
@@ -2608,7 +2461,7 @@ def _legalize(project):
             else:
                 hi = mid
         project['parameters'][key] = round(hi, 6)
-        if key == 'bank_cap_scale':
+        if key == main_knob:
             project['parameters']['L_scale'] = round(float(project['parameters']['L_scale']) * before / hi, 6)
         notes.append('%s %.4g -> %.4g (PDK minimum geometry)' % (key, before, hi))
     return notes
@@ -2687,15 +2540,14 @@ def _codes_rest(ex, cell, mid, prj, eq, lab):
     """Three-code evaluation of a realized (and equalized) design: PN on the mid code, end codes, evaluation."""
     if _ok(mid) and 'pn_1000000_dbc_hz' not in mid['metrics']:
         # the mid-code hbnoise run and both end codes are independent: started together
-        bits = prj['registers']['main']['bits']
-        _prefetch(ex, [(_set_code(prj, main=2 ** (bits - 1), guess_hz=mid['metrics']['frequency_hz']), lab + '-pn', True)]
+        _prefetch(ex, [(_set_code(prj, main=_codes3(prj)[1], guess_hz=mid['metrics']['frequency_hz']), lab + '-pn', True)]
                   + [(p, l, True) for _, p, l in _endpoint_requests(prj, cell)], reserve=1)
     mid = _with_noise(ex, prj, mid, lab)
     cds = _endpoints(ex, prj, cell, mid_result=mid)
     raised = cds.pop('_bias_raised', None)
     if raised and _ok(mid):
         # an end-code bias was raised: the mid code is re-measured on the same physical design (same table)
-        midc = 2 ** (prj['registers']['main']['bits'] - 1)
+        midc = _codes3(prj)[1]
         cds[midc] = ex.measure(_set_code(prj, main=midc, guess_hz=mid['metrics']['frequency_hz']), lab + '-mid')
         _retable_endpoints(ex, prj, cds, raised, lab)
         if eq is not None:
@@ -2736,16 +2588,14 @@ def _shape_codes(ex, sh, cell, knob):
         else:
             break
         trial = copy.deepcopy(best[1])
-        applied = _scale_param_legal(trial, 'bank_cap_scale', factor, also=('aux_cap_scale',))
+        applied = _scale_bank(trial, factor)
         if abs(applied - 1.0) < 0.02:
-            regs = trial['registers']['main']
-            if factor < 1 and regs['bits'] > 3 and tr > 2.0 * tr_min:
-                # bank at the PDK minimum and TR far wider than needed: one bit fewer halves the bank
-                regs['bits'] -= 1
-                regs['value'] = 2 ** (regs['bits'] - 1)
-                ex.log('%s: bank at PDK minimum (TR %.1f %%), main bits -> %d' % (label, tr * 100, regs['bits']))
-            else:
+            from . import strategies
+            # bank at the PDK minimum and TR far wider than needed: one bit fewer halves the bank
+            bits = strategies.bank(trial).coarsen(trial) if factor < 1 and tr > 2.0 * tr_min else None
+            if bits is None:
                 break   # keep the current TR
+            ex.log('%s: bank at PDK minimum (TR %.1f %%), main bits -> %d' % (label, tr * 100, bits))
         if not _legal(trial):
             break
         mid, trial = _realize(ex, trial, cell, knob, split=1.0, label='%s-tr%d' % (label, step), p_frac=p_frac)
@@ -2766,12 +2616,12 @@ def _shape_codes(ex, sh, cell, knob):
     if ev['status'] != 'failed' and not ev['checks']['center'] and ex.budget - ex.used >= 3:
         trial = copy.deepcopy(project)
         _lc_scale(trial, (ev['center_hz'] / cell['f0_hz']) ** 2, split)
-        mid = ex.measure(_set_code(trial, main=2 ** (trial['registers']['main']['bits'] - 1)), label + '-recenter')
+        mid = ex.measure(_set_code(trial, main=_codes3(trial)[1]), label + '-recenter')
         if _ok(mid):
             tcodes = _endpoints(ex, trial, cell, mid_result=mid)
             raised_rc = tcodes.pop('_bias_raised', None)
             if raised_rc:
-                midc = 2 ** (trial['registers']['main']['bits'] - 1)
+                midc = _codes3(trial)[1]
                 tcodes[midc] = ex.measure(_set_code(trial, main=midc, guess_hz=mid['metrics']['frequency_hz']), label + '-recenter-mid')
                 _retable_endpoints(ex, trial, tcodes, raised_rc, label + '-recenter')
             tev = _evaluate(tcodes, cell)
@@ -2905,29 +2755,6 @@ def _cm_table(ex, r, label, aux='all', cal=None, hb=True):
 _cm_table._vco_real = True
 
 
-def _aux_bracket(t, amax):
-    """Candidate aux codes from a CM table: between the passive phase-zero code (classic CM test) and the code the
-    HB-verified calibrated view aligns, widened by 1; capped at 7 codes."""
-    rec = (t or {}).get('recommend') or {}
-    if not (rec.get('passive') and rec.get('selected') and (t or {}).get('view')
-            and (t or {}).get('hb_check', {}).get('z2')):
-        return None
-    picks = [rec[v]['aux'] for v in ('passive', 'selected')]
-    if not picks:
-        return None
-    lo, hi = max(0, min(picks) - 1), min(amax, max(picks) + 1)
-    cands = list(range(lo, hi + 1))
-    if len(cands) > 7:
-        cands = sorted({c for p in picks for c in (p - 1, p, p + 1) if 0 <= c <= amax} | {(picks[0] + picks[-1]) // 2})
-    short = [v for v in ('passive', 'selected') if (rec.get(v) or {}).get('range_short')]
-    return {'candidates': cands, 'passive': rec.get('passive', {}).get('aux'), 'selected': (rec.get('selected') or {}).get('aux'),
-            'view': (t or {}).get('view'), 'range_short': short}
-
-
-SIZE_FACTORS = (0.6, 0.75, 0.9, 1.15, 1.35, 1.7)   # aux_cap_scale trials (probes; the CM test decides)
-
-
-
 def _trial_dir(ex, project, tag):
     import hashlib
     digest = hashlib.sha256(json.dumps(project, sort_keys=True).encode()).hexdigest()[:10]
@@ -2948,7 +2775,7 @@ def _trial_table(ex, trial, code, r, tab, tag, aux='all', f0=None, generated=Non
     """CM table of a modified design at one main code (no HB): the base design's HB calibration is reused."""
     from ..measure.cmtest import code_table
     from ..kernel.generator import generate
-    p = _set_code(trial, main=code, aux=((r.get('registers') or {}).get('aux') or {}).get('value'))
+    p = _set_code(trial, main=code, aux=C.value(r, C.name(trial, C.AUX)))
     g = Path(generated) if generated else _trial_dir(ex, p, '%s-m%d' % (tag, code))
     if not generated: generate(p, g)
     cal = dict((tab or {}).get('cal') or {}, view=(tab or {}).get('view'))
@@ -2969,39 +2796,6 @@ def _shortness(tab):
     rec = (tab or {}).get('recommend') or {}
     r = rec.get('selected') or rec.get('passive')       # the view verified by the second HB point governs
     return max(0.0, abs(r['phase_deg']) - ALIGN_TOL_DEG) if (r and r.get('range_short')) else 0.0
-
-
-def _aux_size(ex, project, cell, codes):
-    """Aux bank range check at the band ends by the CM test; when alignment is out of range, try aux_cap_scale
-    factors (AC only, base HB calibration reused) and return the one with the least shortfall."""
-    ends = [c for c in (min(codes), max(codes)) if _ok(codes.get(c))]
-    tabs = {c: _cm_table(ex, codes[c], 'm%d' % c) for c in ends}
-    if not ends or any(_aux_bracket(t, 2 ** project['registers']['aux']['bits'] - 1) is None for t in tabs.values()):
-        return {'skipped': 'cm-test unavailable', 'cm_error': 'passive and HB-verified selected views required'}
-    base = sum(_shortness(tabs[c]) for c in ends)
-    info = {'shortfall_deg': round(base, 1), 'ends': {str(c): (tabs[c].get('recommend') or {}) for c in ends}, 'chosen_factor': 1.0}
-    if base <= 0:
-        return info
-    best = (base, 1.0)
-    trials = {}
-    for f in SIZE_FACTORS:
-        trial = copy.deepcopy(project)
-        applied = _scale_param_legal(trial, 'aux_cap_scale', f)
-        if abs(applied - 1) < 0.02 or str(round(applied, 3)) in trials:
-            continue
-        try:
-            sh = sum(_shortness(_trial_table(ex, trial, c, codes[c], tabs[c], 'aux%.3f' % applied)) for c in ends)
-        except (BudgetExhausted, SolverInterrupted):
-            raise
-        except Exception as exc:
-            ex.log('aux size trial x%.2f failed: %s' % (applied, str(exc)[:120]))
-            continue
-        trials[str(round(applied, 3))] = round(sh, 1)
-        if sh < best[0] - 1:
-            best = (sh, applied)
-    info.update(trials=trials, chosen_factor=best[1], shortfall_after_deg=round(best[0], 1))
-    ex.log('aux size: shortfall %.0f deg at x1 -> %.0f deg at x%.2f' % (base, best[0], best[1]))
-    return info
 
 
 def _detune(tab, f0):
@@ -3168,7 +2962,7 @@ def _cmr(ex, project, cell, knob, ev, codes, judge=None, p_frac=1.0):
     p_frac: the power target fraction the changed design is re-shaped at (an explore variant keeps its own)."""
     from . import flowopts
     from ..measure.cmr_z11 import design, sweep_range
-    mid = 2 ** (project['registers']['main']['bits'] - 1)
+    mid = _codes3(project)[1]
     r = codes.get(mid) if _ok(codes.get(mid)) else next((x for x in codes.values() if _ok(x)), None)
     if not r or not r.get('_generated'):
         return {'skipped': 'no measured design'}
@@ -3291,186 +3085,6 @@ def _design_2f(ex, project, cell, knob, ev, codes, rec, label, prev_aux=None, ga
     return e2, p2, c2, info
 
 
-def _aux_tracks_tank(project):
-    """The structure's aux bank is single-ended on the differential tank (generator.aux_on_tank)."""
-    from ..kernel.generator import make_graph, aux_on_tank
-    try:
-        return 'aux' in project['registers'] and aux_on_tank(make_graph(copy.deepcopy(project))[0])
-    except (ValueError, KeyError, OSError):
-        return False
-
-
-def _tracked_aux(regs, main_code):
-    sb, db = int(regs['main']['bits']), int(regs['aux']['bits'])
-    return main_code if sb == db else int(round(main_code * (2 ** db - 1) / (2 ** sb - 1)))
-
-
-def _aux_calibrate(ex, project, cell, ev, codes, quick=False, prev_aux=None, judge=None):
-    """Per-code aux (2f return) selection by measured PN: for every evaluated main code
-    an independent coarse sweep (0, 1/3, 2/3, max of the aux range, plus the current value) refined to +-1/+-2 around
-    the best, scored by the mean FoM over the four offsets; power must stay within the acceptance. quick=True (variants)
-    searches +-3 around the previous per-code optimum. Returns (ev, project, codes, info)."""
-    regs = project['registers']
-    amax = 2 ** regs['aux']['bits'] - 1
-    cap = cell['p_cap_mw'] * (1 + cell.get('p_tol', 0.10)) + 1e-9
-    prev_map = prev_aux if isinstance(prev_aux, dict) else {}
-    keys = sorted(codes)
-    center_code = keys[len(keys) // 2] if keys else None
-
-    def score(r):
-        # power is a spec at the band center only (docs/RULES.md Power)
-        if not (_ok(r) and 'fom_10000_db' in r['metrics']):
-            return -1e9
-        code = ((r.get('registers') or {}).get('main') or {}).get('value')
-        if code == center_code and r['metrics']['power_mw'] > cap:
-            return -1e9
-        return _fom_score(r)
-    new_codes, search, cands = {}, {}, {}
-    budget_skipped = {}
-    cm_errors = {}
-
-    def first_wave(code, base, cm):
-        """The first aux codes the search below measures at this main code (before any refinement)."""
-        a_cur = ((base or {}).get('registers') or {}).get('aux', {}).get('value', regs['aux']['value']) if _ok(base) else regs['aux']['value']
-        bracket = _aux_bracket(cm, amax) if cm else None
-        if bracket:
-            first = list(bracket['candidates'])
-        elif quick:
-            p0 = prev_map.get(str(code), prev_map.get(code, a_cur))
-            first = [p0 - 3, p0, p0 + 3]
-        else:
-            first = sorted({0, round(amax / 3), round(2 * amax / 3), amax})
-        skip = {a_cur} if _ok(base) else set()
-        out = []
-        for a in first:
-            if a not in skip and 0 <= a <= amax:
-                skip.add(a)
-                out.append(a)
-        return out
-
-    def requests(code, base, auxes):
-        f_guess = base['metrics']['frequency_hz'] if _ok(base) else None
-        return [(_set_code(project, main=code, aux=a, guess_hz=f_guess), 'aux%d-m%d' % (a, code), True) for a in auxes]
-
-    # Parallel plan: with headroom for the whole search (CM tables, first waves and refinements of every
-    # code), the CM tables of all codes run together and then every code's first wave; refinement pairs run together.
-    # The loop below still consumes every result in the sequential order (same decisions).
-    ordered = sorted(codes.items())
-    per_code_max = 2 + max(9, 4 + 4)          # CM HB runs + bracket (<= 7 + 2) or coarse (<= 4 + 2 x 2) runs
-    whole = getattr(ex, 'parallel_ok', lambda: False)() and ex.headroom(per_code_max * len(ordered), reserve=3,
-                                                                          processes=12 * len(ordered))
-    if whole:
-        prefetch_cm(ex, [(base, 'm%d' % code) for code, base in ordered if _ok(base)])
-    waves_started = False
-    waved = set()
-    for code, base in ordered:
-        a_cur = ((base or {}).get('registers') or {}).get('aux', {}).get('value', regs['aux']['value']) if _ok(base) else regs['aux']['value']
-        tried = {a_cur: base} if _ok(base) else {}
-        f_guess = base['metrics']['frequency_hz'] if _ok(base) else None
-
-        def run(a):
-            if a in tried or not 0 <= a <= amax:
-                return
-            if ex.budget - ex.used < 2:
-                budget_skipped.setdefault(str(code), set()).add(a)
-                return
-            tried[a] = ex.measure(_set_code(project, main=code, aux=a, guess_hz=f_guess), 'aux%d-m%d' % (a, code))
-
-        def run_pair(pair):
-            _prefetch(ex, requests(code, base, [a for a in pair if a not in tried and 0 <= a <= amax]), reserve=2)
-            for a in pair:
-                run(a)
-        cm = _cm_table(ex, base, 'm%d' % code) if _ok(base) else None
-        bracket = _aux_bracket(cm, amax) if cm else None
-        if whole and not waves_started:
-            # the CM tables ran together: the first waves of every code whose table is known start together
-            waves_started = True
-            reqs, batch = requests(code, base, first_wave(code, base, cm)), [code]
-            for c2, b2 in ordered:
-                if c2 > code:
-                    known, cm2 = peek_cm(ex, b2) if _ok(b2) else (True, None)
-                    if known:
-                        reqs += requests(c2, b2, first_wave(c2, b2, cm2))
-                        batch.append(c2)
-            if _prefetch(ex, reqs, reserve=3):
-                waved.update(batch)
-        if code not in waved:
-            _prefetch(ex, requests(code, base, first_wave(code, base, cm)), reserve=2)
-        if bracket is None:
-            cm_errors[str(code)] = 'CM needs passive and second-HB-verified selected view; PN fallback'
-        if bracket:
-            # CM test (passive + active AC, HB-calibrated) brackets the optimum: the classic passive phase-zero code and
-            # the operating-calibrated one, +-1; measured PN decides inside
-            for a in bracket['candidates']:
-                run(a)
-            best = max(tried, key=lambda a: score(tried[a])) if tried else None
-            if best is not None and best in (min(bracket['candidates']), max(bracket['candidates'])):
-                run_pair((best - 1, best + 1))
-        else:
-            if quick:
-                p0 = prev_map.get(str(code), prev_map.get(code, a_cur))
-                first = [p0 - 3, p0, p0 + 3]
-            else:
-                first = sorted({0, round(amax / 3), round(2 * amax / 3), amax})
-            for a in first:
-                run(a)
-            for step in (2, 1):
-                if not tried:
-                    break
-                best = max(tried, key=lambda a: score(tried[a]))
-                run_pair((best - step, best + step))
-        if not tried:
-            return ev, project, codes, {'skipped': 'budget', 'budget_limited': True, 'cm_error': cm_errors,
-                                       'budget_skipped': {k: sorted(v) for k,v in budget_skipped.items()}}
-        best = max(tried, key=lambda a: score(tried[a]))
-        new_codes[code] = tried[best]
-        cands[code] = [r for a, r in tried.items() if score(r) > -1e8] or [tried[best]]
-        search[str(code)] = {str(a): (round(score(r), 2) if score(r) > -1e8 else None) for a, r in sorted(tried.items())}
-        if bracket:
-            search[str(code)]['cm'] = dict(bracket, measured_best=best)
-    ev2 = _evaluate(new_codes, cell)
-    floor = _tr_floor(ev)             # the design misses its TR target: the aux choice keeps the TR it has
-    if ev2['status'] != 'pass':
-        # the per-code optima can move the end codes so far that the band no longer meets TR/center (aux shifts f0 in
-        # Lim/Murphy): choose jointly among the measured candidates -- every combination is checked against the band
-        # constraints and ranked like designs (_better); no extra simulation
-        import itertools
-        keys = sorted(cands)
-        n_comb = 1
-        for k in keys:
-            n_comb *= len(cands[k])
-        if n_comb <= 5000:
-            for combo in itertools.product(*(cands[k] for k in keys)):
-                trial = dict(zip(keys, combo))
-                e = _evaluate(trial, cell)
-                if _better_floor(e, ev2, floor):
-                    ev2, new_codes = e, trial
-    info = {'cm_error': cm_errors, 'budget_limited': bool(budget_skipped),
-            'budget_skipped': {code: sorted(values) for code, values in budget_skipped.items()},
-            'search': search, 'score': 'mean FoM over 10k/100k/1M/10M (declared lookup score), chosen jointly under the band constraints',
-            'aux_map': {str(c): (r.get('registers') or {}).get('aux', {}).get('value') for c, r in new_codes.items()}}
-    ev2['aux_map'] = info['aux_map']
-    if floor is not None:
-        info['tr_floor_pct'] = round(100 * floor, 3)
-    if judge and ev2['status'] != 'failed':
-        judge(ev2, new_codes)
-        judge(ev, codes)
-    ok, why = _better_floor_decide(ev2, ev, floor)
-    info['decision'] = _decision(ok, why, 'per-code aux selection', 'design before the 2f step')
-    if ok:
-        p2 = copy.deepcopy(project)
-        mid = 2 ** (regs['main']['bits'] - 1)
-        p2['registers']['aux']['value'] = (new_codes.get(mid, {}).get('registers') or {}).get('aux', {}).get('value', regs['aux']['value'])
-        if regs['aux'].get('track'):
-            # tracking aux (split tank): the per-code optima set one offset to the tracked code (median), kept for every
-            # later re-shape; the measured per-code map stays the evaluation's aux_map
-            d = sorted((((r.get('registers') or {}).get('aux') or {}).get('value', 0) - _tracked_aux(regs, c)) for c, r in new_codes.items())
-            p2['registers']['aux']['offset'] = int(d[len(d) // 2]) if d else int(regs['aux'].get('offset', 0))
-            info['track_offset'] = p2['registers']['aux']['offset']
-        return ev2, p2, new_codes, info
-    return ev, project, codes, info
-
-
 def prefetch_gain(ex, results):
     """Start the loop-gain scan of every measured design without a record, in parallel (each one a tank scan under the
     sim lock); _gain consumes them in the sequential order."""
@@ -3582,7 +3196,7 @@ def _gain_scan(ex, gen, f_hz, hooks, f_hint=None):
     except (OSError, ValueError):
         pass
     project = read_json(gen / 'project.json')
-    code = int(project['registers']['main']['value'])
+    code = int(C.conf(project, C.BANK)['value'])
     out.mkdir(parents=True, exist_ok=True)
     try:
         res = MS.scan(gen, [code], f_eval=f_hz, out_dir=out / 'measure', lock=ex.lock_command or False,
@@ -3731,35 +3345,13 @@ TR_TRIM_ABOVE = 1.08             # TR trim after the probes: HB TR above this x 
 TR_TRIM_CENTER_TOL = 0.03        # ... and a band center more than this above f0 (re-centered with L)
 
 
-def _aux_loads_tank(project):
-    """True when an aux bank loads the differential tank: single-ended on a main-bank node (Murphy: aux_on_tank) or
-    differential between two non-ground nodes (Lim: drain winding DP/DN). False for a bank on a common-mode node only
-    (Hegazi tail S) or without an aux bank."""
-    from ..kernel.generator import make_graph, aux_on_tank
-    if 'aux' not in project.get('registers', {}):
-        return False
-    try:
-        g, _ = make_graph(copy.deepcopy(project))
-    except Exception:
-        return False
-    if aux_on_tank(g):
-        return True
-    gnd = {'VSS', '0', 'GND', 'gnd'}
-    for x in g['instances']:
-        if str(x.get('master', '')).startswith('CT_R3_aux'):
-            p, n = x['nodes'].get('P'), x['nodes'].get('N')
-            if p not in gnd and n not in gnd:
-                return True
-    return False
-
-
-def _bank_switch_total(project, bank='main'):
-    """Total LSB switch width (um) of a bank as generated (no simulation), None if it cannot be built."""
+def _bank_switch_total(project, bank=None):
+    """Total LSB switch width (um) of a bank (its register; default the main one) as generated, None if it cannot be built."""
     from ..kernel.generator import make_graph
     from ..measure import bankpre
     try:
         g, q = make_graph(copy.deepcopy(project))
-        return bankpre.unit_summary(g, q.get('binding'), bank).get('switch_w_total_um')
+        return bankpre.unit_summary(g, q.get('binding'), bank or C.name(project, C.BANK)).get('switch_w_total_um')
     except Exception:
         return None
 
@@ -3862,9 +3454,9 @@ def _tr_scan_offset(ex, project, cell, ev):
     """HB TR minus tank-scan TR of the same design (the end codes scanned once, no HB), bounded to [-5, +8] points:
     the TR-margin probe aims its scan at the HB target (the scan TR can differ from the HB TR by a few points)."""
     try:
-        top = 2 ** project['registers']['main']['bits'] - 1
+        low, _, top = _codes3(project)
         f0, tr_min = cell['f0_hz'], cell.get('tr_min', 0.30)
-        lo = _scan(ex, _set_code(project, main=0), 0, f0 * (1 - tr_min / 2), 'trofs-lo')
+        lo = _scan(ex, _set_code(project, main=low), low, f0 * (1 - tr_min / 2), 'trofs-lo')
         hi = _scan(ex, _set_code(project, main=top), top, f0 * (1 + tr_min / 2), 'trofs-hi')
         if not lo or not hi or not lo.get('f_hz') or not hi.get('f_hz') or ev.get('tr_pct') is None:
             return 0.0
@@ -3960,6 +3552,7 @@ def _recover_probes(ex, project, cell, ev, codes, rec, info, target, failed, bas
     """Screen every probe with the general tank scan (_presize: DC/AC only, no HB), verify the best-screened probes with
     HB+hbnoise and the loop gain, then the structure's 2f step on the chosen one. A probe is a gain repair only if it
     keeps center, TR and band-center power at least as well as the input design (absolute for a no-start input)."""
+    from . import strategies
     from .sizing import GAIN_ACCEPT
     best, best_project, best_codes = ev, project, codes
     off = _tr_scan_offset(ex, project, cell, ev) if not failed else 0.0
@@ -3998,7 +3591,7 @@ def _recover_probes(ex, project, cell, ev, codes, rec, info, target, failed, bas
                 info.setdefault('knobs_not_applicable', []).append({'name': probe['name'], 'reason': probe['skipped']})
                 continue
             if probe.get('mode') == 'stage':
-                # measured as its own stage after the screened probes (_tail_stage)
+                # measured as its own stage after the screened probes (strategy of the part)
                 info.setdefault('stage_knobs', []).append(probe['name'])
                 continue
             for factor in probe['factors']:
@@ -4186,7 +3779,8 @@ def _recover_probes(ex, project, cell, ev, codes, rec, info, target, failed, bas
         if 'stage_knobs' in info and info.get('stopped') != 'budget' and (ti == 0 or again):
             earlier = info.get('tail_r') if ti else None
             src = cand[:4] if cand else (None if failed else (ev, project, codes, 'input design'))
-            tail = _tail_stage(ex, project, cell, ev, codes, rec, info, ctx, src, broken, recovery_cell, failed)
+            part = strategies.component(C.TAIL, project, open_slot=True)
+            tail = part.stage(ex, project, cell, ev, codes, rec, info, ctx, src, broken, recovery_cell, failed)
             if earlier is not None:
                 info['tail_r']['first_tier'] = earlier
             if tail is not None:
@@ -4291,406 +3885,9 @@ def _runner_up(runner, best, best_project, best_codes, info, cell):
     return best, best_project, best_codes
 
 
-# ------------------------------------------------------------------------------------------------ tail-code stage
-# The tail-resistor code as a gain-recovery knob (rule docs/RULES.md "Tail resistor array", method
-# docs/METHODS.md). A 'stage' knob of the registry (gainmodel.tail_knob): after the screened probes
-# are verified, on the best verified design (or a verified probe that bought H1 gain with power beyond the cap):
-#   plan     a wider realization (power target x) when the gain at the worst code is short and the center code has
-#            excess gain the array can trade back for power (a-priori exponents below; x = 1: no re-shape)
-#   measure  per evaluated main code the H1 loop gain (HB + loop gain at the H1 frequency) at the tail codes
-#            tailsel.MEASURE_TAILS, the TT band-center power at the same two (with PN when a PN limit applies)
-#   select   tailsel.fit / choose (every code H1 >= need_at x (1 + RESERVE 5 %), band-center TT
-#            power <= spec x tail_r_p_frac; per code the best predicted FoM, else the largest feasible tail code; LSB:
-#            worst-code FoM, then lower band-center power), apply_table (the project's opt-in key tail_r)
-#   verify   the three codes TT HB + PN, loop gains, PVT design points (H1 at every evaluated code with its tail code);
-#            one correction (tailsel.correct) when a code's H1 stays short
-# The verified result is ranked with the verified probes by _probe_key (status, H1, TT shortfall, loop gain).
-TAIL_X_STEP = 0.05       # grid of the power-target factors x of a wider realization the plan considers (1, 1.05, ...
-                         # up to the calibrated x_max; without calibration only x = 1: no re-shape)
-TAIL_EXP_GENERIC = 0.5   # band-center H1 ~ (TT power)^this along the array when nothing is calibrated: square-law
-                         # gm ~ sqrt(I) at a fixed width (generic textbook form, used for the cut and the balance prior)
-TAIL_EXP_FAMILY = CoefficientTable('tail_exp', pdk=ANY_PDK)   # per family (structure packs, coefficients.json
-                         # `tail_exp`, PDK '*'): {family: {width, array}}; overrides the binding's calibration
-TAIL_CAL_KEYS = ('exp_width', 'exp_array', 'exp_balance', 'x_max', 'p_frac')
-TAIL_CAL_HINT = ('tail stage uncalibrated: no binding calibration.tail_stage {exp_width, x_max} (docs/BINDINGS.md '
-                 '"Calibration"); no wider realization is planned (x = 1), the array exponents use the square-law form '
-                 'and the measured tail points decide')
-TAIL_BUDGET = 32         # HB runs of the stage on top of the recovery pool (the cell's solver-process cap still applies)
-TAIL_P_FRAC = 1.0        # the band-center TT power the selection allows: spec x this (tunable: a calibration p_frac
-                         # below 1 keeps room for your model's prediction error)
-
-
-def _tail_view(e):
-    """Per-code H1 loop gain of a verified design ({code: gain}; measured per code for a table design, else the
-    lowest code's H1 measured and the other codes from the TT loop gains x the H1/TT ratio), its band-center power and
-    power code. None without PVT points."""
-    from . import pvtdesign as P
-    if not e or e.get('status') == 'failed' or not P.valid(e):
-        return None
-    pv = e['pvt']
-    codes = [int(c) for c in e.get('codes_evaluated') or [r['code'] for r in e.get('rows') or []]]
-    if pv.get('gain_h1_codes'):
-        h1 = {int(c): v for c, v in pv['gain_h1_codes'].items() if isinstance(v, (int, float))}
-    else:
-        per = (e.get('gain') or {}).get('per_code') or {}
-        r = pv.get('ratio')
-        h1 = {}
-        for c in codes:
-            t = per.get(str(c), per.get(c))
-            if isinstance(r, (int, float)) and isinstance(t, (int, float)):
-                h1[c] = r * t
-        if isinstance(pv.get('gain_h1'), (int, float)):
-            h1[min(codes) if codes else 0] = pv['gain_h1']
-    if not h1 or e.get('p_center_mw') is None:
-        return None
-    return {'h1': h1, 'p_center_mw': e['p_center_mw'], 'power_code': e.get('power_code'), 'codes': codes}
-
-
-def _tail_calibration(project):
-    """Calibration of the tail-stage plan for a design: binding calibration.tail_stage {exp_width, exp_array,
-    exp_balance, x_max, p_frac}, the family's pack coefficients `tail_exp` {width, array} on top. Returns
-    {'xs', 'exp_width', 'exp_array', 'exp_balance', 'p_frac', 'calibrated'}: without exp_width and x_max only x = 1 is
-    planned; a missing array exponent takes the square-law TAIL_EXP_GENERIC."""
-    from ..kernel.generator import resolve_project
-    try:
-        b = resolve_project(copy.deepcopy(project)).get('binding') or {}
-    except Exception:
-        b = {}
-    raw = dict(((b.get('calibration') or {}).get('tail_stage')) or {})
-    fam = TAIL_EXP_FAMILY.get((project or {}).get('family'), {}) or {}
-    if fam.get('width') is not None:
-        raw['exp_width'] = fam['width']
-    if fam.get('array') is not None:
-        raw['exp_array'] = fam['array']
-    cal = {}
-    for k in TAIL_CAL_KEYS:
-        try:
-            if raw.get(k) is not None:
-                cal[k] = float(raw[k])
-        except (TypeError, ValueError):
-            pass
-    widen = cal.get('exp_width') is not None and cal.get('x_max', 1.0) > 1.0
-    n = int(round((cal.get('x_max', 1.0) - 1.0) / TAIL_X_STEP)) if widen else 0
-    return {'xs': tuple(round(1.0 + TAIL_X_STEP * k, 4) for k in range(n + 1)),
-            'exp_width': cal.get('exp_width', 0.0), 'exp_array': cal.get('exp_array', TAIL_EXP_GENERIC),
-            'exp_balance': cal.get('exp_balance', cal.get('exp_array', TAIL_EXP_GENERIC)),
-            'p_frac': cal.get('p_frac', TAIL_P_FRAC), 'calibrated': widen}
-
-
-def _tail_plan(view, p_spec, need, target, xs=(1.0,), exp_width=0.0, exp_array=TAIL_EXP_GENERIC):
-    """Predicted worst-code H1 after the array returns the band-center power to p_spec, per power-target factor x of a
-    wider realization: the center code's H1 x x^exp_width x (p_spec / (P x))^exp_array (only when P x is over
-    p_spec), the other codes at tail code 0 x x^exp_width (the calibration of _tail_calibration). Chooses the smallest
-    x reaching target, else the x with
-    the best prediction (smaller x on a tie). Returns {'x', 'rows', 'pred', 'base'}."""
-    h1, pc, code = view['h1'], float(view['p_center_mw']), view['power_code']
-    rows = []
-    for x in xs:
-        hw = {c: h * x ** exp_width for c, h in h1.items()}
-        cut = min(1.0, p_spec / (pc * x))
-        center = hw.get(code, min(hw.values())) * cut ** exp_array
-        pred = min([center] + [v for c, v in hw.items() if c != code])
-        rows.append({'x': x, 'h1_min_pred': round(pred, 4), 'center_cut': round(cut, 4), 'p_center_pred_mw': round(pc * x * cut, 4)})
-    reach = [r for r in rows if r['h1_min_pred'] >= target]
-    pick = reach[0] if reach else max(rows, key=lambda r: (round(r['h1_min_pred'], 3), -r['x']))
-    return {'x': pick['x'], 'rows': rows, 'pred': pick['h1_min_pred'], 'base': round(min(h1.values()), 4), 'need': round(need, 4),
-            'target': round(target, 4), 'cut': pick['center_cut'], 'exp_width': exp_width, 'exp_array': exp_array}
-
-
-def _tail_points(ex, proj, e, cds, cell, codes, tails, power_code, label, mirror, pn):
-    """Measure the tail-stage points of one design: H1 at every (code, tail) and TT at the power code for every tail.
-    Returns the rows (tailsel.fit input plus status, frequency, label)."""
-    from . import pvtdesign as P
-    h1c = dict(P.POINTS)['H1']
-    reqs = []
-    aux_map = (e or {}).get('aux_map')
-    for c in codes:
-        for t in tails:
-            pt = copy.deepcopy(proj)
-            pt['tail_r'] = dict({k: v for k, v in pt['tail_r'].items() if k not in ('table', 'code')}, code=int(t))
-            pc, _ = P._code_project(_self(), pt, c, (cds or {}).get(c), aux_map)
-            ph = P.condition(pc, h1c['corner'], h1c['temp_c'], h1c['vdd_pct'], mirror=mirror)
-            # the H1 point as a condition point of the design at this code and tail code
-            reqs.append(('H1', c, t, ph, '%s-c%d-t%d-H1' % (label, c, t), False, P.entry_condition(pc, h1c['corner'], 'H1')))
-            if c == power_code or (pn and c in codes):
-                reqs.append(('TT', c, t, pc, '%s-c%d-t%d-TT' % (label, c, t), bool(pn), None))
-    _prefetch(ex, [(p, lab, noise, at) for _, _, _, p, lab, noise, at in reqs], reserve=0)
-    res = []
-    for cond, c, t, p, lab, noise, at in reqs:
-        res.append((cond, c, t, ex.measure(p, lab, noise=noise, condition=at), lab))
-    # loop gains of the H1 points: the oscillating ones first (their H1 / TT frequency shift centres the Z21 sweep of a
-    # point that does not oscillate)
-    ref = {}
-    for cond, c, t, r, lab in res:
-        if cond == 'H1' and _ok(r):
-            f_tt = (((cds or {}).get(c) or {}).get('metrics') or {}).get('frequency_hz')
-            if f_tt:
-                ref.setdefault(c, (r['metrics']['frequency_hz'], f_tt))
-                ref.setdefault('any', (r['metrics']['frequency_hz'], f_tt))
-    rows = []
-    for cond, c, t, r, lab in sorted(res, key=lambda x: (not _ok(x[3]), x[1], x[2])):
-        row = {'main': c, 'tail': t, 'cond': cond, 'status': r.get('status'), 'label': lab,
-               'f_hz': (r.get('metrics') or {}).get('frequency_hz') if _ok(r) else None,
-               'p_mw': (r.get('metrics') or {}).get('power_mw') if _ok(r) else None,
-               'pn1m': (r.get('metrics') or {}).get('pn_1000000_dbc_hz') if _ok(r) else None}
-        if cond == 'H1':
-            f_tt = (((cds or {}).get(c) or {}).get('metrics') or {}).get('frequency_hz')
-            rf = ref.get(c) or ref.get('any')
-            pt_row = {'f_tt_hz': f_tt}
-            points = {'H1': {'f_hz': rf[0], 'f_tt_hz': rf[1]}} if rf else {}
-            row['gain'] = P._h1_gain(ex, _self(), r, pt_row, points, lab)
-            row['gain_f_source'] = pt_row.get('gain_f_source')
-            if not _ok(r):
-                row['p_mw'] = None
-        rows.append(row)
-    return rows
-
-
 def _self():
     import sys
     return sys.modules[__name__]
-
-
-def _tail_stage(ex, project, cell, ev, codes, rec, info, ctx, src, broken, recovery_cell, failed):
-    """The tail-code stage of the gain recovery (block comment above). src = (e, project, codes, origin) of the best
-    verified design, broken = a verified probe rejected only for its band-center power (or None). Returns the
-    verified (e, project, codes, label, attempt) or None; the record goes to info['tail_r']."""
-    from . import gainmodel as G, tailsel, pvtdesign as P
-    from ..kernel import tailres
-    from .sizing import GAIN_TARGET, GAIN_ACCEPT
-    knob = next((k for k in G.REGISTRY if k.name == G.TAIL_KNOB), None)
-    out = info['tail_r'] = {'knob': G.TAIL_KNOB}
-    if knob is None:
-        out['skipped'] = 'knob not registered'
-        return None
-    why = knob.applicable(ctx)
-    if why:
-        out['skipped'] = why
-        return None
-    if info.get('stopped') == 'budget':
-        out['skipped'] = 'gain recovery budget'
-        return None
-    gmin = float(P.opt(cell, 'pvt_gain_min'))
-    margin = float(cell.get('tail_r_gain_margin', tailsel.GAIN_MARGIN))
-    need = gmin * (1 + margin)
-    target = max(need, gmin * GAIN_TARGET / GAIN_ACCEPT)
-    tcal = _tail_calibration(project)
-    out['calibration'] = dict(tcal, xs=list(tcal['xs']))
-    if not tcal['calibrated']:
-        ex.log('tail: ' + TAIL_CAL_HINT)
-    p_frac = float(cell.get('tail_r_p_frac', tcal['p_frac']))
-    p_spec = float(cell['p_cap_mw']) * p_frac
-    cap = float(cell['p_cap_mw']) * (1 + float(cell.get('p_tol', 0.10)))
-    # the sources: the best verified design, and a verified probe whose H1 gain was bought with power beyond the cap
-    # the input design is a source too when a probe was chosen: a probe that already meets the H1 design target has
-    # nothing to win from the array, the input may
-    sources = [src, broken]
-    if not failed and src is not None and src[0] is not ev:
-        sources.append((ev, project, codes, 'input design'))
-    options = []
-    for item in sources:
-        if not item:
-            continue
-        view = _tail_view(item[0])
-        if view is None:
-            continue
-        over = view['p_center_mw'] > cap + 1e-9
-        ical = _tail_calibration(item[1]) if item[1] is not project else tcal
-        plan = _tail_plan(view, p_spec, need, target, xs=(1.0,) if over else ical['xs'],
-                          exp_width=ical['exp_width'], exp_array=ical['exp_array'])
-        plan['calibrated'] = ical['calibrated']
-        plan['exp_balance'] = ical['exp_balance']
-        # a plan that predicts nothing to win (within the cap and not 3 % above the source's worst-code H1) or stays
-        # below 2.5 x (1 + margin) is not a usable start
-        plan['usable'] = plan['pred'] >= need and (over or plan['pred'] >= plan['base'] * 1.03)
-        options.append((plan, item, view, over))
-    if not options:
-        out['skipped'] = 'no verified design with PVT points to start from'
-        return None
-    out['options'] = [{'origin': it[3], 'p_center_mw': v['p_center_mw'], 'h1': {str(c): round(h, 4) for c, h in v['h1'].items()},
-                       'plan': pl} for pl, it, v, _ in options]
-    plan, item, view, over = max(options, key=lambda o: (o[0]['usable'], round(o[0]['pred'], 3), o[1] is src))
-    out['source'] = item[3]
-    out['plan'] = plan
-    if plan['pred'] < need:
-        out['skipped'] = 'predicted worst-code H1 %.2f below %.2f at every planned width' % (plan['pred'], need)
-        return None
-    if not over and plan['pred'] < plan['base'] * 1.03:
-        out['skipped'] = ('no predicted gain from the array: worst-code H1 %.2f -> %.2f (the band-center code is the '
-                          'worst or has no excess to trade)' % (plan['base'], plan['pred']))
-        return None
-    e0, p0, c0 = item[0], item[1], item[2]
-    sides, _ = tailres.attachment(p0['family'], p0['variant'])
-    vdd = float(p0['parameters']['vdd'])
-    x = plan['x']
-    p_meas = view['p_center_mw'] * x
-    need_cut = max(1.0, p_meas / p_spec)
-    r0 = tailsel.r_lsb_prior(vdd, p_meas, len(sides))
-    # the LSB the cut needs: the a-priori top-code drop gives ~24 % less power; a larger cut is placed near code 5 of 7
-    if math.log(need_cut) > 0.75 * 0.27:
-        r0 = round(r0 * math.log(need_cut) / (0.75 * 0.27) / 0.05) * 0.05
-    # the measured span must reach the balanced table (the code with the most H1 gain at the top
-    # code, tighter codes lower): the a-priori LSB at which the richest code's H1 just reaches 2.5 x (1 + margin) at
-    # code 7, when larger (a small drop-based LSB can leave every code at 7 with its excess untraded)
-    g_rich = max(view['h1'].values()) * (x ** plan.get('exp_width', 0.0) if x > 1.0 else 1.0)
-    # (the richest code at need x (1 + RESERVE): the selection's gain constraint)
-    r_bal = tailsel.r_lsb_balance(vdd, p_meas, len(sides), g_rich,
-                                  need * (1 + float(cell.get('tail_r_reserve', tailsel.RESERVE))),
-                                  exp_array=plan.get('exp_balance', TAIL_EXP_GENERIC))
-    out['r_lsb_balance_ohm'] = r_bal
-    if r_bal is not None and r_bal > r0:
-        r0 = r_bal
-    tail_cfg = {'r_lsb_ohm': r0, 'r_lsb_ohm_p': r0}
-    ctx = dict(ctx, tail_cfg=tail_cfg)
-    out['r_lsb_prior_ohm'] = r0
-    attempt = {'param': knob.param, 'kind': 'tail_r', 'knob': knob.name, 'knob_kind': knob.kind, 'factor': x,
-               'source': item[3], 'adopted': False}
-    info['attempts'].append(attempt)
-    label = 'gain-recover-%d' % len(info['attempts'])
-    old_budget = ex.budget
-    ex.budget = max(ex.budget, ex.used) + int(cell.get('tail_r_budget', TAIL_BUDGET))
-    used = ex.used
-    try:
-        # 1. the design that carries the array: the source at tail code 0, re-shaped at x times the power target when
-        #    the plan widens it
-        base = copy.deepcopy(p0)
-        if x > 1.0:
-            base.pop('bias_table', None)
-        if knob.apply(base, None, 0, ctx):
-            out['skipped'] = 'array not applicable to the design'
-            return None
-        if x > 1.0:
-            pcell = dict(recovery_cell)
-            e_s, p_s, c_s = _shape(ex, base, pcell, PowerKnob(pcell, base), 0.0, label + '-w', p_frac=x, tr_shrink=False)
-            out['widened'] = {'x': x, 'status': e_s.get('status'), 'p_center_mw': e_s.get('p_center_mw'), 'tr_pct': e_s.get('tr_pct'),
-                              'center_hz': e_s.get('center_hz'), 'parameters': {k: p_s['parameters'].get(k) for k in ('core_total_scale', 'core_width_scale', 'vdc', 'L_scale', 'bank_cap_scale')}}
-            if e_s['status'] == 'failed':
-                attempt.update(status='failed', reason='wider realization failed: ' + (e_s.get('reason') or '')[:140])
-                return None
-            src_e, src_p, src_c = e_s, p_s, c_s
-        else:
-            src_e, src_p, src_c = e0, base, c0
-        meas_codes = sorted(int(c) for c in src_c)
-        power_code = src_e.get('power_code', meas_codes[len(meas_codes) // 2])
-        # bias through a current mirror: the mirror of the PVT condition, replica with the array (pvtdesign.Mirror)
-        mirror = None
-        from . import strategies
-        if strategies.bias(src_p).mirror:
-            try:
-                gen = ex._generate(_set_code(src_p, main=0), label + '-mirror')
-                mirror = P.mirror_for(ex, src_p, gen)
-            except (ValueError, OSError, KeyError, DesignInvalid) as exc:
-                out['mirror'] = 'fixed VDC (mirror unavailable: %s)' % str(exc)[:120]
-        pn = cell.get('tail_r_pn_max')
-        # 2. measure: H1 at two tail codes per evaluated main code, TT at the power code
-        rows = _tail_points(ex, src_p, src_e, src_c, cell, meas_codes, tailsel.MEASURE_TAILS, power_code, label, mirror, pn)
-        out['measured'] = rows
-        cfg = dict(tailres.config(src_p), sides=sides, pdk=src_p.get('pdk'))
-        good = [r for r in rows if (r['cond'] == 'H1' and r.get('gain') is not None) or (r['cond'] == 'TT' and r.get('p_mw') is not None)]
-        model = tailsel.fit(good, cfg)
-        h1m = (model['cond'].get('H1') or {})
-        ttm = (model['cond'].get('TT') or {})
-        out['model'] = {'shape': model.get('shape'), 'kG_h1': h1m.get('kG'), 'kP_tt': ttm.get('kP'), 'kPN_tt': ttm.get('kPN'),
-                        'hP_h1': h1m.get('hP'), 'hG_h1': h1m.get('hG'), 'bG_h1': h1m.get('bG'), 'hP_tt': ttm.get('hP'),
-                        'G0_h1': h1m.get('G0'), 'P0_tt': ttm.get('P0'), 'r_span_h1': h1m.get('r_span'),
-                        'r_lsb_ohm': r0, 'sides': sides}
-        if not isinstance(h1m.get('kG'), (int, float)) or not isinstance(ttm.get('kP'), (int, float)):
-            attempt.update(status='skipped', reason='tail model not identified (an H1 gain or the TT power missing)')
-            return None
-        # 3. select: LSB and table
-        # objective (tailsel.choose / select_fom): every code H1 >= need_at x (1 + RESERVE), the
-        # band-center TT power within spec; per code the best predicted FoM, else the largest feasible tail code
-        sel = tailsel.choose(model, meas_codes, cfg, gain_min=gmin, gain_margin=margin, p_spec_mw=p_spec,
-                             power_code=power_code, pn_max=pn,
-                             reserve=float(cell.get('tail_r_reserve', tailsel.RESERVE)))
-        out['selection'] = {k: sel.get(k) for k in ('table', 'conflicts', 'r_lsb_ohm', 'r_lsb_ohm_p', 'factor', 'p_center_pred_mw',
-                                                     'extrapolated', 'clipped', 'gain_min', 'gain_margin', 'p_spec_mw', 'power_code',
-                                                     'margins', 'need', 'reserve', 'fom_pred', 'fom_worst',
-                                                     'objective', 'candidates', 'candidates_evaluated')}
-        out['selection']['h1_pred'] = {str(c): round(tailsel.predict(model, c, int(sel['table'][str(c)]), 'H1',
-                                                                     {'r_lsb_ohm': sel['r_lsb_ohm'], 'r_lsb_ohm_p': sel['r_lsb_ohm_p']})['gain'] or 0, 4)
-                                       for c in meas_codes}
-        ex.log('%s tail: LSB %.2f ohm, table %s, H1 predicted %s (margins %s, reserve %s), band-center TT power %.3g mW '
-               '(spec x %.2f = %.3g)' % (label, sel['r_lsb_ohm'], sel['table'], out['selection']['h1_pred'], sel.get('margins'),
-                                         sel.get('reserve'), sel.get('p_center_pred_mw') or -1,
-                                         p_frac, p_spec))
-        if any(c['main'] == power_code for c in sel['conflicts']) and not over:
-            attempt.update(status='skipped', reason='no tail code meets the H1 gain and the band-center power: %s' % sel['conflicts'][:2])
-            return None
-        ctx['tail_cfg'] = {'r_lsb_ohm': sel['r_lsb_ohm'], 'r_lsb_ohm_p': sel['r_lsb_ohm_p']}
-        table = sel['table']
-        result = None
-        for round_ in range(2):
-            trial = copy.deepcopy(src_p)
-            knob.apply(trial, None, table, ctx)
-            e2, c2 = _tail_verify(ex, trial, cell, src_e, src_c, meas_codes, '%s-v%d' % (label, round_), attempt)
-            vrec = {'table': dict(table), 'status': e2.get('status'), 'p_center_mw': e2.get('p_center_mw'), 'tr_pct': e2.get('tr_pct'),
-                    'fom_score_worst': e2.get('fom_score_worst'), 'gain_min_tt': _valid_loop(e2.get('gain')),
-                    'h1': (e2.get('pvt') or {}).get('gain_h1_codes'), 'pvt_band_ok': ((e2.get('pvt') or {}).get('band') or {}).get('ok')}
-            out.setdefault('verification', []).append(vrec)
-            if e2['status'] == 'failed':
-                attempt.update(status='failed', reason=(e2.get('reason') or '')[:160])
-                break
-            result = (e2, trial, c2)
-            h1 = (e2.get('pvt') or {}).get('gain_h1_codes') or {}
-            short = {c: g for c, g in h1.items() if isinstance(g, (int, float)) and g < gmin - 1e-9}
-            if not short or round_ or ex.budget - ex.used < 6:
-                break
-            table, changes = tailsel.correct(table, h1, model, dict(cfg, **ctx['tail_cfg']), gmin * (1 + margin),
-                                             power_code=power_code, p_spec_mw=p_spec, p_meas_mw=e2.get('p_center_mw'))
-            vrec['correction'] = changes
-            if not any('from' in ch for ch in changes):
-                break
-            ex.log('%s tail: H1 short at %s: table corrected to %s' % (label, sorted(short), table))
-        if result is None:
-            return None
-        e2, trial, c2 = result
-        d2 = _deficits(e2, cell)
-        d0 = None if failed else _deficits(ev, cell)
-        worse = [k for k in d2 if d2[k] > (d0[k] if d0 else 0.0) + 0.01]
-        attempt.update(status=e2['status'], gain_min=_valid_loop(e2.get('gain')), checks=e2.get('checks'), tr_pct=e2.get('tr_pct'),
-                       p_center_mw=e2.get('p_center_mw'), parameters=copy.deepcopy(trial['parameters']),
-                       tail_r=tailres.summary(trial), pvt={k: (e2.get('pvt') or {}).get(k) for k in ('gain_h1', 'gain_h1_codes', 'ratio', 'gain_ok', 'tail_codes')})
-        out['result'] = {'status': e2['status'], 'tail_r': tailres.summary(trial), 'p_center_mw': e2.get('p_center_mw'),
-                         'h1': (e2.get('pvt') or {}).get('gain_h1_codes'), 'worse': worse}
-        if worse:
-            attempt['reason'] = 'breaks %s (not a gain repair)' % ', '.join(worse)
-            return None
-        return e2, trial, c2, label, attempt
-    except BudgetExhausted:
-        attempt.update(status=attempt.get('status', 'skipped'), reason='solver budget exhausted in the tail stage')
-        info['stopped'] = 'budget'
-        return None
-    except DesignInvalid as exc:
-        attempt.update(status='skipped', reason=str(exc)[:200])
-        return None
-    finally:
-        attempt['sims_used'] = ex.used - used
-        out['sims_used'] = ex.used - used
-        # the stage's runs come from its own allowance, not from the recovery pool
-        ex.budget = old_budget + min(ex.used - used, int(cell.get('tail_r_budget', TAIL_BUDGET)))
-
-
-def _tail_verify(ex, trial, cell, src_e, src_c, meas_codes, label, attempt):
-    """The table design as it is (no re-realization: the table is the change): TT HB + PN at the evaluated codes with
-    the TT aux of the source, loop gains, PVT design points (H1 at every evaluated code)."""
-    from . import pvtdesign as P
-    aux_map = src_e.get('aux_map')
-    reqs = []
-    for c in meas_codes:
-        pc, _ = P._code_project(_self(), trial, c, (src_c or {}).get(c), aux_map)
-        reqs.append((c, pc, '%s-c%d' % (label, c)))
-    _prefetch(ex, [(p, lab, True) for _, p, lab in reqs], reserve=0)
-    cds = {c: ex.measure(p, lab) for c, p, lab in reqs}
-    e = _evaluate(cds, cell)
-    if e['status'] == 'failed':
-        return e, cds
-    if aux_map:
-        e['aux_map'] = dict(aux_map)
-    e['gain'] = _gain_min(ex, cds, label)
-    _gain_check(e, cell)
-    _probe_pvt(ex, trial, cell, e, cds, label, attempt)
-    return e, cds
 
 
 def _probe_pvt(ex, project, cell, e, cds, label, attempt):
@@ -4730,15 +3927,15 @@ def _recovery_model(ex, project, cell):
     scans of the input design are usually served from the tank-scan cache. None when a scan is missing."""
     from . import gainmodel as G
     try:
-        top = 2 ** project['registers']['main']['bits'] - 1
+        low, _, top = _codes3(project)
         f0, tr_min = cell['f0_hz'], cell.get('tr_min', 0.30)
         b = copy.deepcopy(project)
         b.pop('bias_table', None)
         a = copy.deepcopy(b)
         b['parameters']['core_total_scale'] = round(2 * float(a['parameters'].get('core_total_scale', 1.0)), 6)
-        lo = _scan(ex, a, 0, f0 * (1 - tr_min / 2), 'gmodel-u1-lo')
+        lo = _scan(ex, a, low, f0 * (1 - tr_min / 2), 'gmodel-u1-lo')
         hi = _scan(ex, a, top, f0 * (1 + tr_min / 2), 'gmodel-u1-hi') if lo else None
-        lo2 = _scan(ex, b, 0, f0 * (1 - tr_min / 2), 'gmodel-u2-lo') if lo else None
+        lo2 = _scan(ex, b, low, f0 * (1 - tr_min / 2), 'gmodel-u2-lo') if lo else None
     except BudgetExhausted:
         raise
     except (DesignInvalid, KeyError, TypeError, ValueError, AttributeError, OSError):
@@ -4762,7 +3959,7 @@ def tr_trim_trial(src_e, src_p, recovery_cell):
     applied = 1.0
     if tr_hb > tr_min * TR_TRIM_ABOVE:
         factor = max(0.4, (tr_min * 1.03 / tr_hb) ** 1.3)
-        applied = _scale_param_legal(trial, 'bank_cap_scale', factor, also=('aux_cap_scale',))
+        applied = _scale_bank(trial, factor)
     high = (src_e.get('center_hz') or recovery_cell['f0_hz']) / float(recovery_cell['f0_hz']) - 1
     if abs(applied - 1) < 0.02 and high <= TR_TRIM_CENTER_TOL:
         return trial, None, applied, 'bank at the PDK minimum'
@@ -4875,7 +4072,8 @@ def _warm_seed(done, cell):
         params[k] = round(params[k] * ratio ** 0.5, 6)
     from . import strategies
     strategies.bias(cell['family'], cell['variant']).rescale_seed(params, cell['p_cap_mw'] / best['cell']['p_cap_mw'])
-    return {'parameters': params, 'registers': {k: {'value': v['value']} for k, v in best['design']['registers'].items() if k == 'aux'},
+    second = C.name(dict(best['design'], family=cell['family'], variant=cell['variant']), C.AUX)
+    return {'parameters': params, 'registers': {k: {'value': v['value']} for k, v in best['design']['registers'].items() if k == second},
             'source': cell_key(best['cell'])}
 
 
@@ -4967,7 +4165,8 @@ def cli_register(sub):
                         'each is recorded (status skipped) and the flow continues as if it had produced nothing')
     c.add_argument('--use', action='append', default=[], metavar='SLOT=STRATEGY',
                    help="use this strategy in a slot instead of the structure pack's choice (vco_studio/autodesign/strategies.py): "
-                        'bias=..., harmonic_2f=none|aux_per_code|ratio|cmr_z11, gain_knobs=..., candidates=recipe_list|none')
+                        'bias=..., harmonic_2f=none|aux_per_code|ratio|cmr_z11, gain_knobs=..., candidates=recipe_list|none, '
+                        'component:<bank|aux_bank|tail_r>=<implementation>|none')
     c.add_argument('--seed-from', help='lookup-table results.jsonl to warm start from (default: shipped table)')
     c.add_argument('--no-seed', action='store_true')
     c.add_argument('--capacitor', help='capacitor kind (docs/SCHEMATIC.md "Capacitor kind"): mom | mim or JSON '
@@ -5090,7 +4289,7 @@ def ratio_design_cli(generated_dirs, output, knobs=None, lock=None, solver_budge
         r = read_json(Path(g) / 'sim' / 'result.json')
         r['_generated'] = str(Path(g).resolve())
         p = read_json(Path(g) / 'project.json')
-        codes[int(p['registers']['main']['value'])] = r
+        codes[int(C.conf(p, C.BANK)['value'])] = r
         project = project or p
     knobs = tuple(knobs or recipe(project['family'], project.get('variant'))['two_f'].get('knobs') or ())
     if len(knobs) != 2:

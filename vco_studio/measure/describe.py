@@ -45,7 +45,7 @@ COMMANDS = {
                 'carry out a measurement plan on a design, with --post on its post-layout netlist as well',
                 [_in(plan.SCHEMA, '--plan', 'measure', 'user', required=True),
                  _in('ds.generated', '--design', 'ds', required=True, note='generated design directory'),
-                 _in(postnet.SCHEMA, '--post', 'ds', note='the folder post_netlist of native netlist-post'),
+                 _in(postnet.SCHEMA, '--post', 'ds', 'lrcopt', note='the folder post_netlist of native netlist-post'),
                  _in(bias.SCHEMA, '--bias', 'measure', note='bias of an earlier run on the design')],
                 [_out('ic.results.v1', 'O/results.csv', 'signoff', 'user', note='with O/results.manifest.json'),
                  _out(bias.SCHEMA, 'O/bias.json', 'measure', 'user'),

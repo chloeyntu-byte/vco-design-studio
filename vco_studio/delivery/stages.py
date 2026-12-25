@@ -133,7 +133,9 @@ def _codes(value, project, freeze, table=None):
             if value != 'endpoints':
                 raise ValueError('Unfrozen task requires explicit --codes (file or endpoints)')
             # the other registers at the end codes come from the TT code table (fill_codes), not the project's value
-            rows = [{'main': 0}, {'main': 2 ** project['registers']['main']['bits'] - 1}]
+            from ..autodesign import components as C
+            low, _, top = C.codes3(project)
+            rows = [{'main': low}, {'main': top}]
         else:
             rows = [{k: v['value'] if isinstance(v, dict) else v for k, v in row.items()}
                     for row in freeze['adopted_control_states']]

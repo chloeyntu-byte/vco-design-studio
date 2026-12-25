@@ -23,7 +23,8 @@ TICK_MS = 1000
 REMIND_S = 20.0                       # a cancelled run that is still going after this gets SIGTERM, and again
 LOG_LINES = 1500
 UNTIL_DESIGN = 'explore'               # the last step of the design; the delivery steps follow it
-SLOT_ZH = {'bias': '偏置', 'harmonic_2f': '2f 设计', 'gain_knobs': '增益恢复旋钮', 'candidates': '基础候选'}
+SLOT_ZH = {'bias': '偏置', 'harmonic_2f': '2f 设计', 'gain_knobs': '增益恢复旋钮', 'candidates': '基础候选',
+           'component:bank': '主阵列', 'component:aux_bank': '辅阵列', 'component:tail_r': '尾电阻阵列'}
 DEFAULT = '按结构默认'
 DELIVERY_ZH = {'freeze': ('冻结码表', '全码回归，校准码表，收敛复测，然后冻结'),
                'verify': ('做 PVT 验证', '导出原理图和测试台，跑 Maestro 对照和 PVT 网格'),

@@ -10,7 +10,8 @@ into its body:
     label       display name (zh, en)
     skippable   may the step be skipped (`launch run --skip`, `launch step run <id> --skip`, a task setting)? The text is
                 what the flow continues with ("the step produced nothing")
-    slots       the strategy slots the step calls (vco_studio/autodesign/strategies.py: bias, harmonic_2f, gain_knobs, candidates)
+    slots       the strategy slots the step calls (vco_studio/autodesign/strategies.py: bias, harmonic_2f, gain_knobs, candidates;
+                component:<role> for the replaceable parts of the design, checked before the step starts)
     budget      'candidate': the step runs under the candidate budget stop of a base design (a stop below the cell's
                 total cap ends this candidate with what it measured)
     next        decision -> target. A step function returns a decision (a word of this row, optionally with data);
@@ -112,6 +113,9 @@ def declared(step, verdict=None, codes=()):
     return bad
 
 
+BANK, AUX, TAIL = COMPONENTS = ('component:bank', 'component:aux_bank', 'component:tail_r')
+ARRAYS = (BANK, AUX, TAIL)       # a step that measures the design needs every array of it to be a supported one
+
 TABLE = (
     # ---- prepare
     _row('spec', 'prepare', '规格检查', 'Spec check', {'*': NEXT}),
@@ -119,40 +123,40 @@ TABLE = (
          skippable='the structure given with the task is taken without the lookup ranking (refused when none is given)'),
     _row('pdk', 'prepare', 'PDK 绑定检查', 'PDK binding', {'*': NEXT},
          skippable='no binding check: a missing model or native mapping shows up in the step that needs it'),
-    _row('seed', 'prepare', '起始设计', 'Starting design', CANDIDATE, slots=('bias', 'harmonic_2f', 'candidates')),
+    _row('seed', 'prepare', '起始设计', 'Starting design', CANDIDATE, slots=('bias', 'harmonic_2f', 'candidates', AUX)),
     # ---- tank
     _row('bank', 'tank', '阵列预调', 'Bank pre-tune', {'tuned': 'presize', 'skipped': 'presize'},
-         skippable='the start values of the bank switch and bias resistance are kept'),
+         skippable='the start values of the bank switch and bias resistance are kept', slots=(BANK, AUX)),
     _row('presize', 'tank', '谐振腔预估', 'Tank presize', {'sized': 'realize', 'skipped': 'realize', 'infeasible': END},
-         skippable='no tank scan: the design goes to HB as it is', slots=('bias',)),
+         skippable='no tank scan: the design goes to HB as it is', slots=('bias',) + ARRAYS),
     # ---- core
-    _row('realize', 'core', '中心码实现', 'Realize', dict(SHAPED, phase='equalize', **BASE_END), slots=('bias',),
+    _row('realize', 'core', '中心码实现', 'Realize', dict(SHAPED, phase='equalize', **BASE_END), slots=('bias',) + ARRAYS,
          budget='candidate'),
     _row('equalize', 'core', '逐码偏置', 'Per-code bias', dict(SHAPED, phase='codes', skipped='codes', **BASE_END),
-         skippable='no per-code bias table', slots=('bias',), budget='candidate'),
-    _row('codes', 'core', '三码评估', 'Three codes', dict(SHAPED, **BASE_END), slots=('bias',), budget='candidate'),
+         skippable='no per-code bias table', slots=('bias', BANK), budget='candidate'),
+    _row('codes', 'core', '三码评估', 'Three codes', dict(SHAPED, **BASE_END), slots=('bias', BANK, AUX), budget='candidate'),
     # ---- qualify
     _row('gain', 'qualify', '起振增益', 'Startup gain', dict(REVIEW, points=CALL + 'pvt', **BASE_END), budget='candidate'),
     _row('pvt', 'qualify', 'PVT 设计点', 'PVT points',
          dict(BASE_END, **{'return': RETURN, 'skipped': RETURN, 'redesign': 'bank', 'redesign_unsized': 'realize'}),
          skippable='no PVT points for this design (with the points on, the final design is then not accepted)',
-         slots=('bias',), budget='candidate'),
+         slots=('bias', BANK, AUX), budget='candidate'),
     # ---- review / harmonic (executed after gain and pvt: flow option checks_first)
     _row('multistart', 'review', '多起点复核', 'Multi-start review', dict(BASE_END, reviewed='twof', skipped='twof'),
-         skippable='no review: the main design continues', budget='candidate'),
+         skippable='no review: the main design continues', slots=(BANK, AUX), budget='candidate'),
     _row('twof', 'harmonic', '2f 设计', '2f step', dict(BASE_END, designed='gain', skipped='gain'),
-         skippable='no 2f design: the design before the step continues (two_f.skipped)', slots=('harmonic_2f',),
+         skippable='no 2f design: the design before the step continues (two_f.skipped)', slots=('harmonic_2f', BANK, AUX),
          budget='candidate'),
     _row('recover', 'qualify', '增益恢复', 'Gain recovery',
          {'recovered': 'alternatives', 'skipped': 'alternatives', 'points': CALL + 'pvt', 'infeasible': END,
           'final': 'explore', 'final_skipped': 'explore'},
-         skippable='no recovery: the design is booked (or explored) as it is', slots=('gain_knobs', 'harmonic_2f', 'bias')),
+         skippable='no recovery: the design is booked (or explored) as it is', slots=('gain_knobs', 'harmonic_2f', 'bias') + ARRAYS),
     _row('alternatives', 'review', '候选登记与选择', 'Candidates', CANDIDATE, slots=('candidates',)),
     _row('explore', 'review', '变体探索', 'Variants', {'finished': NEXT, 'skipped': NEXT},
-         skippable='no variants: the chosen design is the cell result', slots=('bias', 'harmonic_2f'), ends_cell=True),
+         skippable='no variants: the chosen design is the cell result', slots=('bias', 'harmonic_2f', BANK, AUX), ends_cell=True),
     # ---- deliver
     _row('regress', 'deliver', '全码回归', 'All-code regression', {'*': NEXT}),
-    _row('calibrate', 'deliver', '码表校准', 'Code table', {'*': NEXT}, slots=('harmonic_2f',)),
+    _row('calibrate', 'deliver', '码表校准', 'Code table', {'*': NEXT}, slots=('harmonic_2f', AUX)),
     _row('converge', 'deliver', '收敛复测', 'Convergence', {'*': NEXT}),
     _row('freeze', 'deliver', '冻结', 'Freeze', {'*': NEXT}),
     _row('schematic', 'deliver', '原生原理图', 'Native schematic', {'*': NEXT},
@@ -171,7 +175,7 @@ ORDER = tuple(r['id'] for r in TABLE)                                   # execut
 CELL = ORDER[ORDER.index('seed'):ORDER.index('explore') + 1]            # the cell design (autosize)
 DELIVERY = ORDER[ORDER.index('regress'):ORDER.index('deliver') + 1]
 SIDE_STEPS = tuple(r['id'] for r in SIDE)
-SLOTS = ('bias', 'harmonic_2f', 'gain_knobs', 'candidates')
+SLOTS = ('bias', 'harmonic_2f', 'gain_knobs', 'candidates') + COMPONENTS
 # task chains: 'full' (A-G), 'design' (stops after the cell design, then learn), 'cell' (launch autosize: the cell only)
 CHAINS = {'full': ORDER,
           'design': ('spec', 'select') + CELL + ('learn',),

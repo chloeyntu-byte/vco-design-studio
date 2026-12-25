@@ -7,6 +7,9 @@
   `artifacts.json` (docs/MEASURE.md). `measure plan` writes the standard plan of a frozen task. The post-layout part needs
   VCO TB Generator 1.5.9. The tool has its own version and changelog (`vco_studio/measure`).
 - `toolstatus.Run` and `artifacts.write` take the name and version of the tool that runs (default: Design Studio).
+- Automatic design: the capacitor banks and the tail resistor array are designed by strategies chosen from `slots[]` of the
+  design (`component:bank`, `component:aux_bank`, `component:tail_r`; docs/PACKS.md "Part strategies"). An implementation
+  without a strategy is refused by the step that needs it (exit code 2). Design results are unchanged.
 - The earlier measurement code is gone (`cell.measure_entry` and `--measure-entry` with it: setting them is refused). The
   design steps and the delivery chain measure through `measure.tb.run_tests` and `measure.scan.scan` only; `docs/METHODS.md`
   §10 of an installation lists what does not and why, and `tests/test_layers.py` keeps that list.

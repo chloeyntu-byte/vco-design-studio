@@ -2,7 +2,7 @@
 
 The flow table (vco_studio/autodesign/flowtable.py) names, per step, the slots it calls. A slot is filled by a strategy: an
 object registered by name with the slot's fixed method table (METHODS). The steps call the methods and never ask
-which structure they are working on.
+which structure they are working on, nor what kind of array it has.
 
     slot          steps                                             built-in strategies
     bias          seed, presize, realize, equalize, codes, pvt,     current_source (the bias voltage VDC is the power knob;
@@ -13,6 +13,19 @@ which structure they are working on.
     gain_knobs    recover                                           registry (gainmodel.REGISTRY in order, recipe knobs
                                                                     first, two tiers)
     candidates    seed, alternatives                                recipe_list (the pack's ordered base candidates), none
+
+The replaceable parts of the design are slots too, `component:<role>` (COMPONENTS). Their strategy is not chosen by the
+recipe but by the design: the part's implementation in `slots[]` (vco_studio/autodesign/components.py) is the name of
+the strategy, so another kind of array needs a registered strategy and no change of the flow.
+
+    slot                 does                                                     built-in strategies
+    component:bank       pre-tune, resize, representative codes of the main bank  bank.binary
+    component:aux_bank   per-code selection and size of the 2f bank               aux_bank.binary, none
+    component:tail_r     stage of the gain recovery: measure, select the code     tail_r.binary, none;
+                         table, correct                                           tail_r.thermometer (known, not measurable)
+
+A part that is switched off (`impl` null) is skipped. A part whose implementation has no strategy is refused by the
+step that needs it (components.Unsupported, exit code 2); the other parts and steps are not affected.
 
 A structure pack chooses in one line of its topology file:
 
@@ -29,15 +42,22 @@ Replacing a strategy: register a new one (`register(slot, obj)`, e.g. from a pac
 harmonic_2f=none` (`--use bias=...` before the seed step), which is kept in the design state (`use`) and written to
 the cell record (`strategies`, `flow_settings`). The steps and the flow table do not change.
 
-The built-in strategies keep the algorithms where they were (vco_studio/autodesign/autosize.py: _aux_calibrate, _aux_size,
-_ratio_design, _cmr, the bias table of _equalize ...); what moved here is every decision that depended on the kind of
-structure.
+The built-in structure strategies keep their algorithms in vco_studio/autodesign/autosize.py (_ratio_design, _cmr, the bias
+table of _equalize ...); those of the parts are in modules of their own (bank_binary, aux_bank_binary, tail_r_binary).
 """
 from __future__ import annotations
 
 import copy
 
+from . import components as C
+
 SLOTS = ('bias', 'harmonic_2f', 'gain_knobs', 'candidates')
+PART = 'component:'
+COMPONENTS = tuple(PART + role for role in (C.BANK, C.AUX, C.TAIL))
+NONE = 'none'                                       # `--use component:<role>=none`: leave the part as it is
+# the strategy that may fit a part into an open slot (impl null, attach point present): the tail array the gain
+# recovery adds to a structure that offers the place for one
+OPEN = {C.TAIL: 'tail_r.binary'}
 
 # the fixed method table of each slot: what a step may call (attributes are constants of the strategy)
 METHODS = {
@@ -50,9 +70,12 @@ METHODS = {
                     'kind', 'applies', 'min_budget', 'per_code'),
     'gain_knobs': ('probes', 'tiers'),
     'candidates': ('overrides',),
+    'component:bank': ('pretune', 'resize', 'coarsen', 'codes', 'unsupported'),
+    'component:aux_bank': ('track', 'follow_pretune', 'calibrate', 'bracket', 'size', 'resize', 'other_codes', 'loads_tank', 'unsupported'),
+    'component:tail_r': ('applicable', 'install', 'stage', 'select', 'correct', 'unsupported'),
 }
 
-_REG = {slot: {} for slot in SLOTS}
+_REG = {slot: {} for slot in SLOTS + COMPONENTS}
 # process-level overrides of the pack's choice: (family, variant) -> {slot: {'name': ..., <parameters>}} (launch run
 # --use; set by the flow that owns the cell, cellflow / steps.apply_use)
 _USE = {}
@@ -69,8 +92,8 @@ class Strategy:
 
 def register(slot, strategy, name=None):
     """Register a strategy object in a slot (replacing one of the same name). Its method table is checked."""
-    if slot not in SLOTS:
-        raise ValueError('unknown strategy slot %r (slots: %s)' % (slot, ', '.join(SLOTS)))
+    if slot not in _REG:
+        raise ValueError('unknown strategy slot %r (slots: %s)' % (slot, ', '.join(_REG)))
     strategy.name = name or strategy.name
     if not strategy.name:
         raise ValueError('a strategy needs a name')
@@ -130,9 +153,9 @@ def normalize(r, family=None, variant=None):
     their parameters); process overrides (`--use`) win over both. Raises ValueError for an unknown strategy or a
     declaration that contradicts the fields. In place; returns r."""
     decl = r.get('strategies') or {}
-    unknown = [k for k in decl if k not in SLOTS]
+    unknown = [k for k in decl if k not in _REG]
     if unknown:
-        raise ValueError('unknown strategy slot(s) %s for %s/%s (slots: %s)' % (', '.join(unknown), family, variant, ', '.join(SLOTS)))
+        raise ValueError('unknown strategy slot(s) %s for %s/%s (slots: %s)' % (', '.join(unknown), family, variant, ', '.join(_REG)))
     legacy = _legacy(r)
     use = _USE.get((family, variant)) or {}
     if decl or use:
@@ -173,6 +196,12 @@ def normalize(r, family=None, variant=None):
             if source == 'override' and not params:
                 r['base_candidates'] = [dict(c) for c in s.overrides(r)]
         out[slot]['source'] = source
+    # a part follows the design (slots[]); only a declared or overridden choice is kept here
+    for slot in COMPONENTS:
+        if slot in use or slot in decl:
+            name, params = _entry(use[slot] if slot in use else decl[slot])
+            get(slot, name)
+            out[slot] = dict(params, name=name, source='override' if slot in use else 'pack')
     r['strategies'] = out
     return r
 
@@ -227,14 +256,109 @@ def candidates(rec):
     return of('candidates', rec)
 
 
+# ------------------------------------------------------------------------------------------------ parts of the design
+def _declared(project, slot):
+    """The entry of a part's strategy the pack or `--use` states for this structure, None without one."""
+    try:
+        return (recipe(project['family'], project.get('variant')).get('strategies') or {}).get(slot)
+    except (KeyError, ValueError, OSError):       # a project of no known structure
+        return None
+
+
+def _part(role, project, open_slot=False):
+    """(slot of slots[], strategy name, source, parameters) of a part; the name None: no such part or switched off."""
+    entry = C.find(project, role)
+    if entry is None:
+        return None, None, None, {}
+    e = _declared(project, PART + role)
+    if e is not None and (entry['impl'] or open_slot):
+        name, params = _entry({k: v for k, v in e.items() if k != 'source'})
+        return entry, name, e.get('source'), params
+    if entry['impl'] is None and open_slot:
+        return entry, OPEN.get(role), 'open slot', {}
+    return entry, entry['impl'], 'slots[]', {}
+
+
+def component(role, project, open_slot=False):
+    """The strategy of a part of the design: the one registered for its implementation in slots[], or the one the pack or
+    `--use` names. None: the structure has no such part, it is switched off, or `none` was chosen; the caller skips it.
+    open_slot: also the strategy that may fit the part into an empty slot (OPEN). Raises components.Unsupported for an
+    implementation without a strategy."""
+    entry, name, _, _ = _part(role, project, open_slot)
+    if name in (None, NONE):
+        return None
+    why = _missing(role, name, project)
+    if why:
+        raise C.Unsupported('%s %s of %s/%s: %s' % (role, entry['slot'], project.get('family'), project.get('variant'), why))
+    return _REG[PART + role][name]
+
+
+def _missing(role, name, project):
+    """Why no strategy handles the implementation `name` of a role; None when one does."""
+    if name not in _REG[PART + role]:
+        _load_pack_code(project.get('family'))        # a pack may bring the strategy of its own array
+    s = _REG[PART + role].get(name)
+    if s is None:
+        return 'unsupported %s, no %s%s strategy is registered for it (registered: %s)' % (name, PART, role,
+                                                                                          ', '.join(registered(PART + role)))
+    return 'unsupported %s: %s' % (name, s.unsupported) if s.unsupported else None
+
+
+def bank(project):
+    """The strategy of the main bank; every design has one."""
+    s = component(C.BANK, project)
+    if s is None:
+        raise C.Unsupported('%s/%s has no main bank to tune' % (project.get('family'), project.get('variant')))
+    return s
+
+
+def check_parts(project, slots):
+    """Raise components.Unsupported when a part one of these step slots needs has no usable strategy."""
+    for slot in slots:
+        if slot.startswith(PART):
+            component(slot[len(PART):], project, open_slot=True)
+
+
+def describe_parts(slot):
+    """The row of a part slot in `./autodesign describe`: its methods and the implementations with a strategy."""
+    known = [_REG[slot][n] for n in registered(slot) if n != NONE]
+    return {'role': slot[len(PART):], 'methods': [m for m in METHODS[slot] if m != 'unsupported'],
+            'none': NONE in _REG[slot], 'implementations': [{'impl': s.name, 'doc': s.doc, 'unsupported': s.unsupported} for s in known]}
+
+
+def parts(project):
+    """{slot: strategy name or None} of the parts of a design (cell record `components`)."""
+    out = {}
+    for role in (C.BANK, C.AUX, C.TAIL):
+        entry, name, _, _ = _part(role, project, open_slot=True)
+        if entry is not None:
+            out[entry['slot']] = None if name == NONE else name
+    return out
+
+
+def _chosen_part(family, variant, slot):
+    from ..kernel.catalog import default_project
+    role, project = slot[len(PART):], default_project(family, variant)
+    entry, name, source, params = _part(role, project, open_slot=True)
+    if entry is None:
+        return None
+    out = {'name': name, 'source': source, 'parameters': params, 'doc': _REG[slot][name].doc if name in _REG[slot] else '',
+           'registered': registered(slot), 'slot': entry['slot'], 'impl': entry['impl']}
+    why = _missing(role, name, project) if name else None
+    return dict(out, unsupported=why) if why else out
+
+
 def chosen(family, variant, slot, use=None):
-    """For `launch step list / show`: the strategy a structure uses in a slot, with where the choice comes from."""
+    """For `launch step list / show`: the strategy a structure uses in a slot, with where the choice comes from (None:
+    the structure has no such part)."""
     from ..kernel.catalog import get_variant
     vid = get_variant(family, variant)['id']
     old = _USE.get((family, vid))
     try:
         if use is not None:
             _USE[(family, vid)] = {k: ({'name': v} if isinstance(v, str) else v) for k, v in use.items()}
+        if slot in COMPONENTS:
+            return _chosen_part(family, vid, slot)
         e = recipe(family, vid)['strategies'][slot]
     finally:
         if use is not None:
@@ -248,8 +372,9 @@ def chosen(family, variant, slot, use=None):
 
 
 def record(rec):
-    """{slot: name} of a resolved recipe (cell record `strategies`)."""
-    return {slot: _name(rec, slot) for slot in SLOTS}
+    """{slot: name} of a resolved recipe (cell record `strategies`), with the parts whose choice is stated."""
+    stated = [slot for slot in COMPONENTS if slot in (rec.get('strategies') or {})]
+    return {slot: _name(rec, slot) for slot in list(SLOTS) + stated}
 
 
 # ------------------------------------------------------------------------------------------------ overrides (--use)
@@ -262,8 +387,8 @@ def parse_use(items, by='user', source='launch run --use'):
     for item in items or []:
         slot, sep, val = str(item).partition('=')
         slot, val = slot.strip(), val.strip()
-        if slot not in SLOTS or not sep or not val:
-            raise ValueError('--use expects SLOT=STRATEGY with SLOT one of %s, got %r' % (', '.join(SLOTS), item))
+        if slot not in _REG or not sep or not val:
+            raise ValueError('--use expects SLOT=STRATEGY with SLOT one of %s, got %r' % (', '.join(_REG), item))
         name, params = _entry(json.loads(val)) if val.startswith('{') else (val, {})
         out[slot] = dict(params, name=name, by=by, source=source)
     return out
@@ -310,6 +435,8 @@ def validate_use(family, variant, use, project=None):
     try:
         _USE[(family, vid)] = _plain(use)
         rec = recipe(family, vid)             # unknown names are refused here (normalize)
+        from ..kernel.catalog import default_project
+        check_parts(project or default_project(family, vid), [s for s in use if s in COMPONENTS])
         if project is not None and 'bias' in use:
             why = of('bias', rec).check(project)
             if why:
@@ -339,7 +466,7 @@ def apply_use(flow, use, change=None):
             raise ValueError('the %s strategy is chosen before the seed step (the starting design and the candidate list '
                              'follow it); start the task with --use, or restart it with --from seed' % ' / '.join(fixed))
     if family:
-        validate_use(family, variant, use, st.get('project') if 'bias' in use else None)
+        validate_use(family, variant, use, st.get('project') if any(s == 'bias' or s in COMPONENTS for s in use) else None)
     if _plain(use) != before and change is not None:
         change['use'] = {k: v.get('name') for k, v in use.items()}
     st['use'] = dict(use)
@@ -350,6 +477,7 @@ def apply_use(flow, use, change=None):
         st['step2f'] = rec['two_f']['step']
         if isinstance(st.get('record'), dict):
             st['record']['strategies'] = record(rec)
+            st['record']['components'] = parts(st['project'])
 
 
 # ================================================================================================ bias
@@ -575,34 +703,35 @@ class AuxPerCode(Harmonic2f):
     keys = ('aux', 'aux_size')
 
     def seed(self, project, cell, record):
-        from . import autosize as A
-        if 'aux' in project['registers'] and A._aux_tracks_tank(project):
-            # single-ended aux bank on the tank nodes (Murphy): the aux share of the tank C follows the main code (fixed
-            # k fixes the single-ended/differential C ratio that places 2f), so every scan and HB endpoint tunes both
-            # banks together; the 2f step sets the tracking offset and the aux size
-            project['registers']['aux'].update(track='main', offset=int(cell.get('aux_track_offset', 0)), split=True)
-            record['aux_split'] = {'track': 'main', 'offset': project['registers']['aux']['offset']}
+        part = component(C.AUX, project)
+        split = part.track(project, cell) if part else None
+        if split:
+            record['aux_split'] = split
 
     def design(self, ex, project, cell, knob, ev, codes, rec, label, info, judge, prev=None, p_frac=1.0, inherited=False):
         from . import autosize as A
-        ev1, p1, c1, cal = A._aux_calibrate(ex, project, cell, ev, codes, quick=label != 'base', prev_aux=prev,
-                                            judge=lambda e, cds: judge(e, cds, label + '-aux'))
+        part = component(C.AUX, project)
+        if part is None:
+            info['skipped'] = 'no aux bank to design (component:aux_bank)'
+            return ev, project, codes
+        ev1, p1, c1, cal = part.calibrate(ex, project, cell, ev, codes, quick=label != 'base', prev_aux=prev,
+                                          judge=lambda e, cds: judge(e, cds, label + '-aux'))
         info['aux'] = cal
         info['budget_limited'] = cal.get('budget_limited', False)
         if cal.get('skipped'):
             info['skipped'] = cal['skipped']
         if ex.budget - ex.used >= 12:
-            size = A._aux_size(ex, p1, cell, c1)
+            size = part.size(ex, p1, cell, c1)
             info['aux_size'] = size
             f = (size or {}).get('chosen_factor', 1.0)
             if abs(f - 1) > 0.02:
                 trial = copy.deepcopy(p1)
-                trial['parameters']['aux_cap_scale'] = round(float(trial['parameters']['aux_cap_scale']) * f, 6)
+                part.resize(trial, f)
                 knob.points = []
                 try:
                     ev2, p2, c2 = A._shape(ex, trial, cell, knob, 0.0, label + '-auxsize', **self._shape_kw(p_frac))
                     if ev2['status'] != 'failed':
-                        ev2, p2, c2, cal2 = A._aux_calibrate(ex, p2, cell, ev2, c2, judge=lambda e, cds: judge(e, cds, label + '-auxsize-aux'))
+                        ev2, p2, c2, cal2 = part.calibrate(ex, p2, cell, ev2, c2, judge=lambda e, cds: judge(e, cds, label + '-auxsize-aux'))
                         size['calibration'] = cal2
                         judge(ev2, c2, label + '-auxsize')
                         judge(ev1, c1, label + '-aux')
@@ -776,6 +905,108 @@ class NoCandidates(Candidates):
         return []
 
 
+# ================================================================================================ parts of the design
+class Component(Strategy):
+    """The strategy of one kind of part; `name` is its implementation id in slots[] (bank.binary, ...)."""
+    unsupported = None            # why the flow cannot use this known implementation yet (then every use is refused)
+
+
+class Bank(Component):
+    """The main capacitor bank: the band of the tank."""
+    slot = 'component:bank'
+
+    def pretune(self, ex, project, cell, tag):
+        """bank step: design the array on its own; sets its sizing knobs in the project and returns the record (None: the
+        starting values are kept)."""
+        return None
+
+    def resize(self, project, factor):
+        """Scale the capacitance of the bank by `factor` as far as it stays legal, the other arrays of the tank with it;
+        returns the factor applied."""
+        from . import autosize as A
+        return A._scale_param_legal(project, C.knob(project, C.BANK, 'capacitance'), factor,
+                                    also=(C.knob(project, C.AUX, 'capacitance') or C.AUX_CAPACITANCE,))
+
+    def coarsen(self, project):
+        """At the smallest legal unit: give up one bit (half the units). Returns the new number of bits, None when the
+        array cannot get coarser."""
+        return None
+
+    def codes(self, project):
+        """The representative codes (lowest frequency, middle, highest frequency) of the three-code evaluation."""
+        return C.codes3(project, C.BANK)
+
+
+class AuxBank(Component):
+    """The second bank of a structure that tunes its 2f return per main code."""
+    slot = 'component:aux_bank'
+
+    def track(self, project, cell):
+        """seed step: let the aux code follow the main code where the structure needs it; returns the record or None."""
+        return None
+
+    def follow_pretune(self, project, before):
+        """After the main bank's pre-tune (before: the sizing knobs it started from): keep the aux bank's own switches."""
+
+    def calibrate(self, ex, project, cell, ev, codes, quick=False, prev_aux=None, judge=None):
+        """2f step: the aux code of every evaluated main code; returns (evaluation, project, codes, record)."""
+        return ev, project, codes, {'skipped': 'the strategy %s selects no codes' % self.name}
+
+    def bracket(self, project, table):
+        """The aux codes worth measuring at one main code ({'candidates': [...], ...}) from its CM table, None when the
+        table does not say (the per-code search is then a coarse one). The code calibration of the delivery uses it too."""
+        return None
+
+    def size(self, ex, project, cell, codes):
+        """2f step: does the range of the bank reach the alignment; returns the record with `chosen_factor`."""
+        return {'chosen_factor': 1.0}
+
+    def resize(self, project, factor):
+        key = C.knob(project, C.AUX, 'capacitance')
+        project['parameters'][key] = round(float(project['parameters'][key]) * factor, 6)
+
+    def other_codes(self, project, code=None):
+        """Aux codes to try when an end code does not start ([]: the aux code is not free there)."""
+        return []
+
+    def loads_tank(self, project):
+        """Does the bank load the differential tank, so that its switch width is a gain knob?"""
+        return False
+
+
+class TailResistor(Component):
+    """The switched tail resistor: trades excess loop gain for current, code by code."""
+    slot = 'component:tail_r'
+
+    def applicable(self, ctx):
+        """None, or why the gain recovery does not use the array on this design (ctx: project, cell)."""
+        return None
+
+    def install(self, project, value, cfg):
+        """Write the array into a trial project with the settings cfg: value is a code or a table {main code: code}.
+        Returns None or why it cannot."""
+        return 'not implemented'
+
+    def stage(self, ex, project, cell, ev, codes, rec, info, ctx, src, broken, recovery_cell, failed):
+        """recover step: measure, select, verify. Returns the verified (evaluation, project, codes, label, attempt) or
+        None; the record goes to info['tail_r']."""
+        return None
+
+    def select(self, model, codes, cfg, **limits):
+        """The code table and unit resistance from the fitted measurement."""
+        raise NotImplementedError
+
+    def correct(self, table, h1, model, cfg, need, **limits):
+        """(table, changes) after the verification found a code short of gain."""
+        return table, []
+
+
+class NoPart(AuxBank, TailResistor):
+    """The part is left as it is (`--use component:<role>=none`); component() returns None for it."""
+    name = NONE
+    doc = 'no step designs the part; it stays as the design has it and only scales with the main bank'
+
+
 for _s in (CurrentSource(), SelfBiased()):
     register('bias', _s)
 for _s in (No2f(), AuxPerCode(), Ratio(), CmrZ11()):
@@ -783,3 +1014,7 @@ for _s in (No2f(), AuxPerCode(), Ratio(), CmrZ11()):
 register('gain_knobs', GainKnobs())
 for _s in (Candidates(), NoCandidates()):
     register('candidates', _s)
+for _slot in (PART + C.AUX, PART + C.TAIL):
+    register(_slot, NoPart())
+
+from . import bank_binary, aux_bank_binary, tail_r_binary  # noqa: E402,F401 - register the built-in parts

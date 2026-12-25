@@ -94,7 +94,7 @@ supplement of the structure pack (`provides.lookup`, `limits`, `evidence`).
 
 ### Design strategies (`strategies` of a recipe)
 
-The design flow is the same for every structure; what differs is in four slots, each filled by a strategy registered by
+The design flow is the same for every structure; what differs between structures is in four slots, each filled by a strategy registered by
 name (`vco_studio/autodesign/strategies.py`; `launch step list --family F --variant V` shows the choice per step):
 
 | slot | what it decides | built-in strategies |
@@ -118,6 +118,68 @@ a recipe without `strategies` is read from those fields alone. A declaration tha
 `launch pack verify`. To tune a structure another way, register a strategy (a class with the slot's method table,
 `strategies.METHODS`) in the `hooks/__init__.py` of the autodesign pack (or of a structure pack 1.0.0) and name it in
 this line; the steps and the flow table do not change. For one run, `launch run --use harmonic_2f=none` (or another slot) overrides the pack's choice and is recorded.
+
+### Part strategies (`component:<role>`)
+
+The replaceable parts of a design are listed in `slots[]` of its `packaged.json` ([INTERFACE_V1.md](INTERFACE_V1.md), "Electrical facts and
+slots"): `role` says what the part is for, `impl` which kind it is, `params.knobs` which project parameter sizes it and
+`registers` how its code works. The design flow reads them in one place (`vco_studio/autodesign/components.py`) and hands
+each part to the strategy registered under the slot `component:<role>` with the name of the implementation. Another kind
+of array therefore needs a registered strategy; the steps and the flow table do not change.
+
+| slot | method | called by | does |
+|---|---|---|---|
+| `component:bank` | `pretune(ex, project, cell, tag)` | bank | designs the array on its own: sets its sizing knobs in `project`, returns the record (None: start values kept) |
+| | `resize(project, factor)` | presize, realize, codes, recover, explore | scales the capacitance as far as it is legal, the aux bank with it; returns the factor applied |
+| | `coarsen(project)` | codes, recover | at the smallest legal unit: one bit fewer; returns the bits, None when it cannot |
+| | `codes(project)` | every step that measures codes | the representative codes: lowest frequency, middle, highest frequency (default: from `registers`) |
+| `component:aux_bank` | `track(project, cell)` | seed | lets the aux code follow the main code where the structure needs it; returns the record or None |
+| | `follow_pretune(project, before)` | bank | keeps the aux switches when the pre-tune changed the shared switch knob |
+| | `calibrate(ex, project, cell, ev, codes, quick, prev_aux, judge)` | twof, recover, explore | the aux code of every measured main code; returns (evaluation, project, codes, record) |
+| | `bracket(project, table)` | calibrate (delivery) | the aux codes worth measuring at one main code, from its CM table; None: a coarse search |
+| | `size(ex, project, cell, codes)` | twof, recover, explore | does the range reach the 2f alignment; returns the record with `chosen_factor` |
+| | `resize(project, factor)` | twof, recover, explore | applies that factor |
+| | `other_codes(project, code)` | codes | aux codes to try when an end code does not start |
+| | `loads_tank(project)` | recover | is the aux switch width a gain knob |
+| `component:tail_r` | `applicable(ctx)` | recover | None, or why the gain recovery does not use the array on this design |
+| | `install(project, value, cfg)` | recover | writes the array with one code or a table {main code: code} into a trial project |
+| | `stage(ex, project, cell, ev, codes, rec, info, ctx, src, broken, recovery_cell, failed)` | recover | the whole stage: measure, select, verify; returns the verified design or None |
+| | `select(model, codes, cfg, **limits)` | the stage | code table and unit resistance from the fitted measurement |
+| | `correct(table, h1, model, cfg, need, **limits)` | the stage | the table after a verified code came out short of gain |
+
+Every strategy also has `unsupported`: None, or why the flow cannot use this known implementation yet. Built in:
+`bank.binary`, `aux_bank.binary`, `tail_r.binary` (modules `bank_binary.py`, `aux_bank_binary.py`, `tail_r_binary.py`) and
+`tail_r.thermometer`, which is known and refused: the testbench drives a register with the binary digits of its code.
+
+```python
+# hooks/__init__.py of a pack ("provides": {"hooks": "hooks"}, installed with --trust-code)
+from vco_studio.autodesign import components as C, strategies
+
+class FtBank(strategies.Bank):              # AuxBank / TailResistor for the other two roles
+    name = 'bank.ft'                        # the `impl` the generator writes into slots[]
+    doc = 'F-T array: a fixed unit, no switch to tune'
+
+    def pretune(self, ex, project, cell, tag):
+        project['parameters'][C.knob(project, C.BANK, 'switch_width')] = 1.0
+        return {'chosen': {'bank_switch_scale': 1.0}}
+
+strategies.register('component:bank', FtBank())
+```
+
+The base classes bring a default for what an array need not state (`codes` from `registers`: 2^n codes on n binary lines,
+n + 1 on n thermometer lines; `resize` within the PDK limits). What the flow does with a part:
+
+- `impl` with a strategy: that strategy. `launch run --use component:bank=bank.ft`, or a line in the recipe's `strategies`,
+  names another one.
+- `impl` null (switched off): the steps skip the part. An open `tail_r` slot is the one the gain recovery may fill
+  (`tail_r.binary`); `--use component:tail_r=none` or the recipe's `tail_r.auto_stage: false` keeps it empty. `none` is also
+  accepted for `component:aux_bank`: no step designs the bank.
+- `impl` without a strategy: the first step that needs the part stops before it writes anything (exit code 2, "unsupported
+  bank.ft, no component:bank strategy"); the design state stays at that step and goes on once the strategy is there.
+
+`launch step list --family F` shows the parts and their strategies per step, `./autodesign describe --json`
+(`capabilities.component_slots`) the implementations with a strategy, and the cell record says in `components` which
+strategy each part had.
 
 `ui` flags: `independent_aux: false` (no independent aux control in the Studio), `keep_target_cell: true` (keep
 `VCO_<family>_<variant>` as the Virtuoso cell name). `catalog: reference_baseline` lists the pack under

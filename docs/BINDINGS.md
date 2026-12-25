@@ -115,7 +115,7 @@ no measured data, and the demo binding declares none. Fit them on your own PDK a
   oscillating power against the DC tank scan of the same designs. Without all of `beta0`, `beta_p` and `smooth` the
   model is off: the presize steers on the scan DC power, the power/startup conflict and its early stop are not
   predicted, and the log says so. HB measurement decides as usual.
-- `tail_stage`: the tail-resistor stage of the gain recovery (`autosize._tail_calibration`). Without `exp_width` and
+- `tail_stage`: the tail-resistor stage of the gain recovery (`vco_studio/autodesign/tail_r_binary.py`). Without `exp_width` and
   `x_max > 1` no wider realization is planned (power-target factor 1 only); the array exponents fall back to the
   square-law form (H1 ~ P^0.5); `p_frac` defaults to 1 (the spec power). The measured tail points and their fit determine the table.
 - An autodesign pack may override the tail exponents per family (`coefficients.json`, key `tail_exp`, under `"*"`).

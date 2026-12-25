@@ -29,6 +29,7 @@ from pathlib import Path
 from ..kernel.common import read_json, write_json, evaluate_expression
 from ..kernel.runner import SolverInterrupted
 from ..kernel.solver_budget import BudgetExhausted, executor_scope
+from . import components as C
 from .coefficients import CoefficientTable
 from ..measure.bias import (MIRROR_STEP_V, Mirror as _Mirror, _device_line, _interp, _invert, _replica_array,  # noqa: F401
                             bias_device, clip_replica, run_replica)
@@ -440,15 +441,16 @@ def tt_codes(project, code, r=None, aux_map=None):
     project's own rule (tracked code of a split aux, the register value of an independent one). Structural tracking
     registers are left to the structure. Returns ({register: code}, {register: source})."""
     codes, src = {}, {}
+    main, second = C.name(project, C.BANK), C.name(project, C.AUX)
     rr = (r or {}).get('registers') or {}
     for reg, conf in (project.get('registers') or {}).items():
-        if reg == 'main' or structural_track(conf):
+        if reg == main or structural_track(conf):
             continue
         v = (rr.get(reg) or {}).get('value') if isinstance(rr.get(reg), dict) else rr.get(reg)
         if isinstance(v, (int, float)):
             codes[reg], src[reg] = int(v), 'tt_result'
             continue
-        m = aux_map if reg == 'aux' else None
+        m = aux_map if reg == second else None
         v = (m or {}).get(str(code), (m or {}).get(code)) if isinstance(m, dict) else None
         if isinstance(v, (int, float)):
             codes[reg], src[reg] = int(v), 'aux_map'
@@ -469,9 +471,9 @@ def _code_project(A, project, code, r, aux_map=None):
     explicit = {reg: v for reg, v in codes.items() if own.get(reg) != v}
     if explicit:
         set_codes(p, explicit)
-    rec = {}
+    rec, main = {}, C.name(project, C.BANK)
     for reg, conf in (project.get('registers') or {}).items():
-        if reg == 'main':
+        if reg == main:
             continue
         if reg in codes:
             rec[reg] = {'value': codes[reg], 'source': src[reg]}
@@ -552,19 +554,19 @@ def measure(ex, project, cell, e, cds, label, tr_target=None, mirror_runner=None
     Identical solver inputs are reused by the executor (same design and point: no new run). Returns the record kept in
     e['pvt'] and appends evidence/pvt_points.csv."""
     from . import autosize as A
-    bits = project['registers']['main']['bits']
-    top = 2 ** bits - 1
+    from . import strategies
+    low, mid, top = strategies.bank(project).codes(project)
+    second = C.name(project, C.AUX)
     tt = {int(c): r for c, r in (cds or {}).items() if isinstance(r, dict)}
     out = {'design_key': design_key(e), 'label': label, 'tr_target': tr_target if tr_target is not None else cell.get('tr_min'),
            'points': {}, 'tt_tr_pct': (e or {}).get('tr_pct')}
     mirror = None
-    from . import strategies
     by_mirror = strategies.bias(project).mirror        # the bias follows a current mirror over the PVT condition
     if by_mirror:
         gen = next((r.get('_generated') for c, r in sorted(tt.items()) if A._ok(r) and r.get('_generated')), None)
         try:
             if gen is None:
-                gen = ex._generate(A._set_code(project, main=0), 'pvt-mirror-design')
+                gen = ex._generate(A._set_code(project, main=low), 'pvt-mirror-design')
             mirror = mirror_for(ex, project, gen, runner=mirror_runner)
             if mirror is not None:
                 out['mirror'] = {'device': mirror.device, 'model': mirror.model}
@@ -579,11 +581,11 @@ def measure(ex, project, cell, e, cds, label, tr_target=None, mirror_runner=None
     tail = tail_code(project) is not None and bool((project.get('tail_r') or {}).get('table'))
     points = list(POINTS)
     if tail:
-        for c in sorted(tt) or [2 ** (bits - 1)]:
-            if c not in (0, top):
+        for c in sorted(tt) or [mid]:
+            if c not in (low, top):
                 points.append(('H1c%d' % c, dict(dict(POINTS)['H1'], code=c, what='loop gain at code %d (tail table)' % c)))
     for name, pt in points:
-        code = 0 if pt['code'] == 'lowest' else top if pt['code'] == 'highest' else int(pt['code'])
+        code = low if pt['code'] == 'lowest' else top if pt['code'] == 'highest' else int(pt['code'])
         # the TT code table: the other registers at this main code as the TT design adopted them (no re-tuning at a corner)
         pc, regs_rec = _code_project(A, project, code, tt.get(code), aux_map)
         try:
@@ -612,7 +614,7 @@ def measure(ex, project, cell, e, cds, label, tr_target=None, mirror_runner=None
             r = res[name]
             m = r.get('metrics') or {}
             par = p['parameters']
-            aux_rec = regs_rec.get('aux') or {}
+            aux_rec = regs_rec.get(second) or {}
             row = {'point': name, 'code': code, 'aux': aux_rec.get('value'), 'aux_source': aux_rec.get('source'),
                    'tail': tail_code(p, code),
                    'registers': regs_rec, 'corner': pt['corner'], 'temp_c': pt['temp_c'], 'vdd_pct': pt['vdd_pct'],
@@ -636,7 +638,7 @@ def measure(ex, project, cell, e, cds, label, tr_target=None, mirror_runner=None
         ex.budget = old
     tg = (e or {}).get('gain') or {}
     per = tg.get('per_code') or {}
-    g0 = per.get('0', per.get(0))
+    g0 = per.get(str(low), per.get(low))
     if not isinstance(g0, (int, float)):
         g0 = A._valid_loop(tg)
     out['gain_h1'] = out['points']['H1'].get('gain')

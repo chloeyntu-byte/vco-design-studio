@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from vco_studio import autosize, oscpower, tailres
+from vco_studio.autodesign import tail_r_binary
 
 SYNTH = {'calibration': {'osc_power': {'beta0': 1.0, 'beta_p': 1.0, 'smooth': 2.0}}}
 SCAN_LO = {'margin': 2.0, 'Rp_diff_ohm': 400.0, 'dc_power_mw': 1.0, 'gm_sum_ext_S': 0.01}
@@ -44,15 +45,15 @@ class TailCalibration(unittest.TestCase):
 
     def _cal(self, binding):
         with mock.patch('vco_studio.generator.resolve_project', return_value={'binding': binding}):
-            return autosize._tail_calibration({'family': 'none', 'variant': 'x'})
+            return tail_r_binary._tail_calibration({'family': 'none', 'variant': 'x'})
 
     def test_uncalibrated_plans_no_wider_realization(self):
         cal = self._cal({})
         self.assertFalse(cal['calibrated'])
         self.assertEqual(cal['xs'], (1.0,))
-        self.assertEqual(cal['exp_array'], autosize.TAIL_EXP_GENERIC)
-        self.assertEqual(cal['p_frac'], autosize.TAIL_P_FRAC)
-        plan = autosize._tail_plan(self.VIEW, 2.0, 2.575, 3.0, xs=cal['xs'], exp_width=cal['exp_width'],
+        self.assertEqual(cal['exp_array'], tail_r_binary.TAIL_EXP_GENERIC)
+        self.assertEqual(cal['p_frac'], tail_r_binary.TAIL_P_FRAC)
+        plan = tail_r_binary._tail_plan(self.VIEW, 2.0, 2.575, 3.0, xs=cal['xs'], exp_width=cal['exp_width'],
                                    exp_array=cal['exp_array'])
         self.assertEqual(plan['x'], 1.0)
         self.assertEqual(plan['pred'], plan['base'])     # nothing to win at x = 1 within the power
@@ -63,7 +64,7 @@ class TailCalibration(unittest.TestCase):
         self.assertTrue(cal['calibrated'])
         self.assertEqual(cal['xs'], (1.0, 1.05, 1.1, 1.15, 1.2))
         self.assertEqual(cal['p_frac'], 0.9)
-        plan = autosize._tail_plan(self.VIEW, 2.0, 2.575, 2.8, xs=cal['xs'], exp_width=cal['exp_width'],
+        plan = tail_r_binary._tail_plan(self.VIEW, 2.0, 2.575, 2.8, xs=cal['xs'], exp_width=cal['exp_width'],
                                    exp_array=cal['exp_array'])
         self.assertGreater(plan['x'], 1.0)
         self.assertGreaterEqual(plan["pred"], 2.8)

@@ -214,7 +214,9 @@ def _capabilities():
             'design_studio': {'installed': _has('studio.ui')},
             'tools': {name: _probe(lambda name=name: _probe_tool(name)) for name in ('tbgen', 'caplab')},
             # built-in strategies; a structure pack may register more (provides.hooks)
-            'strategy_slots': {slot: strategies.registered(slot) for slot in strategies.SLOTS},
+            'strategy_slots': {slot: strategies.registered(slot) for slot in strategies.SLOTS + strategies.COMPONENTS},
+            # the replaceable parts of a design (slots[] of packaged.json) and the implementations the flow can design
+            'component_slots': {slot: strategies.describe_parts(slot) for slot in strategies.COMPONENTS},
             'status_file': [k for k, v in COMMANDS.items() if v.get('status')]}
 
 

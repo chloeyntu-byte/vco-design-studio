@@ -403,24 +403,24 @@ def regress_codes(project, record=None, mains=None):
     """Every main code (or `mains`); aux structures get the code-table candidate of the design: its per-code 2f map
     (record.evaluation.aux_map) interpolated; without a map the project's own aux rule (tracking / fixed) applies."""
     from ..autodesign.recipes import recipe
-    regs = project['registers']
-    bits = int(regs['main']['bits'])
-    mains = list(range(2 ** bits)) if mains in (None, 'all') else [int(m) for m in mains]
-    from ..autodesign import strategies
+    from ..autodesign import components as C, strategies
+    design = C.slots(project)
+    mains = C.codes(C.register(design)) if mains in (None, 'all') else [int(m) for m in mains]
+    main, second = C.name(design, C.BANK), C.name(design, C.AUX)
     # the code table is per main code when the structure's 2f strategy says so (strategies `per_code`)
     per_code = strategies.harmonic(recipe(project['family'], project.get('variant'))).per_code
     amap = {}
-    if 'aux' in regs and per_code:
+    if second and per_code:
         raw = ((record or {}).get('evaluation') or {}).get('aux_map') or {}
         amap = {int(k): int(v) for k, v in raw.items() if v is not None}
     out = []
     for m in mains:
-        c = {'main': m}
+        c = {main: m}
         if amap:
-            c['aux'] = _interp(amap, m, 2 ** int(regs['aux']['bits']) - 1)
+            c[second] = _interp(amap, m, C.codes(C.register(design, C.AUX))[-1])
         out.append(c)
     return out, {'aux_source': 'design aux_map %s (linear between measured codes)' % {str(k): v for k, v in sorted(amap.items())}
-                 if amap else ('project aux rule' if 'aux' in regs else None)}
+                 if amap else ('project aux rule' if second else None)}
 
 
 def _adopt_supply(tdir, project):
@@ -667,11 +667,11 @@ def calibrate(flow, timeout_s=300, max_joint_states=200000):
     s0 = _flow_solvers(flow)
     base = read_json(cdir / 'project.json')
     spec = _spec(flow)
-    regs = base['registers']
-    mains = list(range(2 ** int(regs['main']['bits'])))
-    from ..autodesign import strategies
+    from ..autodesign import components as C, strategies
+    mains = C.codes(C.register(base))
+    second = C.conf(base, C.AUX)
     per_code = strategies.harmonic(recipe(base['family'], base.get('variant'))).per_code      # 2f strategy: calibrated per code
-    aux_cal = per_code and 'aux' in regs and not (regs['aux'].get('track') and not regs['aux'].get('split'))
+    aux_cal = per_code and second is not None and not (second.get('track') and not second.get('split'))
     cp = cs.setdefault('calibrate_progress', {'per_code': {}, 'calls': 0})
     d = _chain_dir(flow, 'calibrate')
     attempts = {}

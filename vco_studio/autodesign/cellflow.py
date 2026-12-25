@@ -8,7 +8,7 @@ The flow of `launch autosize` (vco_studio/autodesign/autosize.py, `launch recipe
 (flow option checks_first, vco_studio/autodesign/flowopts.py: gain and pvt before multistart and twof, which only a candidate that
 passes gets; off: codes -> [multistart] -> twof -> gain -> pvt, the order before R1 2026-12-22.)
 
-Each step reads the cell state, runs the same algorithm functions as before (autosize._bank_pretune, _presize, the
+Each step reads the cell state, runs the same algorithm functions as before (the bank's strategy, autosize._presize, the
 _shape phases, _design_2f, _gain_min/_gain_check, _gain_recover, the candidate loop, _gain_variants) and returns a
 decision; the next step of the default policy is looked up in the flow table (vco_studio/autodesign/flowtable.py: step -> decision
 -> next step, with an explicit return stack for a step that is called from several places, e.g. pvt). Skipping a step
@@ -34,6 +34,7 @@ import traceback
 from pathlib import Path
 
 from . import autosize as A
+from . import components as C
 from . import flowtable as T
 from . import strategies as X
 from ..kernel.common import optional, read_json, write_json
@@ -464,6 +465,8 @@ class CellFlow:
             raise StepRefused('unmanaged mode runs the default policy: step parameters are not accepted (%s); switch the '
                               'task to managed mode first (launch step mode --task T managed)' % ', '.join(sorted(params)))
         skip = self._skip_request(name, params)
+        if not skip:
+            self._check_parts(name)
         try:
             pre_text = _dumps(self.document())
         except Exception as exc:  # noqa: BLE001 - persistence must not change the design outcome
@@ -482,6 +485,9 @@ class CellFlow:
             raise
         except StepBlocked as exc:
             return self._blocked(exc, name)
+        except C.Unsupported as exc:       # a part the step met on the way (a design made inside it)
+            self._blocked(StepBlocked(str(exc), diagnosis=['PART_UNSUPPORTED']), name)
+            raise StepRefused(str(exc))
         except Exception as exc:  # noqa: BLE001 - mapped like autosize's outer handlers
             return self._fail(exc, name, pre_text)
         st.pop('blocked', None)
@@ -515,6 +521,22 @@ class CellFlow:
         if name == 'deliver':
             self._prune_snapshots()
         return rec
+
+    def _check_parts(self, name):
+        """Refuse the step before it writes anything when a part of the design it works on has an implementation no
+        strategy handles (flow table `slots`, component:<role>)."""
+        project = self._current_project()
+        if project is None and name == 'seed':
+            task = self.st.get('task') or {}
+            cell = self.st.get('cell') or task.get('chosen') or task
+            if cell.get('family'):
+                from ..kernel.catalog import default_project
+                project = default_project(cell['family'], cell.get('variant'))
+        if project is not None:
+            try:
+                X.check_parts(project, T.row(name)['slots'])
+            except C.Unsupported as exc:
+                raise StepRefused('step %s: %s' % (name, exc))
 
     def _prune_snapshots(self):
         """Delivered: drop the step snapshots no rerun needs (steps.prune_snapshots); never changes the outcome."""
@@ -888,6 +910,7 @@ class CellFlow:
             record['strategies'] = X.record(rec)
         knob = bias.knob(cell, project)
         record['power_knob'] = knob.kind
+        record['components'] = X.parts(project)      # the strategy of every replaceable part (slots[] of the design)
         st['keep'] = {}
         # A + B: base L/C split; then aux calibration; then one L/C-split variant (L x1.4, else x0.7)
         record['recipe'] = {'power_knob': rec['power_knob'], 'two_f': rec['two_f']['step'], 'gain_knobs': rec.get('gain_knobs', [])}
@@ -1002,15 +1025,15 @@ class CellFlow:
             # round's pre-tune searched, so its bank-ac measurements are reused) against the new C-ratio window; the
             # result goes to the current design the round starts from
             ref = copy.deepcopy(warm['bank_prj'])
-            info = A._bank_pretune(self.ex, ref, self.st['cell'], cur['tag'])
+            info = X.bank(ref).pretune(self.ex, ref, self.st['cell'], cur['tag'])
             if info is not None:
-                for k in ('bank_switch_scale', 'bank_bias_r_scale', 'aux_switch_scale'):
+                for k in sorted({p for what in ('switch_width', 'bias_resistance') for p in C.bank_knobs(ref, what).values()}):
                     if k in ref['parameters']:
                         cur['prj']['parameters'][k] = ref['parameters'][k]
                 info = dict(info, warm='searched on the starting bank of the candidate, applied to the current design')
             cur['out']['bank_pretune'] = info
         else:
-            cur['out']['bank_pretune'] = A._bank_pretune(self.ex, cur['prj'], self.st['cell'], cur['tag'])
+            cur['out']['bank_pretune'] = X.bank(cur['prj']).pretune(self.ex, cur['prj'], self.st['cell'], cur['tag'])
         return 'tuned'
 
     def _s_presize(self, max_scans=8):
@@ -2021,7 +2044,7 @@ class CellFlow:
             p_frac = 1.0
             split_v = split
             if kind == 'L':
-                applied = A._scale_param_legal(trial, 'bank_cap_scale', 1 / factor, also=('aux_cap_scale',))
+                applied = X.bank(trial).resize(trial, 1 / factor)
                 if abs(applied - 1) < 0.02:
                     tried.append({'variant': variant_name, 'kind': kind, 'factor': factor, 'status': 'skipped',
                                   'reason': 'bank at the PDK minimum: L cannot rise at the same f0'})

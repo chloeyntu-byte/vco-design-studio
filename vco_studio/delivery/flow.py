@@ -492,14 +492,14 @@ def measurement_settings(project):
     return out,{'from':h0,'to':MEASURE_HARMONICS}
 
 
-def missing_main_codes(codes,bits):
-    """Main codes 0..2^bits-1 not present among adopted control codes (_code_identity JSON strings or dicts)."""
+def missing_main_codes(codes,every):
+    """Codes of the main bank (every: their list, or the bits of a binary one) not present among adopted control codes (_code_identity JSON strings or dicts)."""
     have=set()
     for c in codes:
         c=json.loads(c) if isinstance(c,str) else c
         m=c.get('main')
         have.add(int(m['value'] if isinstance(m,dict) else m))
-    return sorted(set(range(2**int(bits)))-have)
+    return sorted(set(range(2**every) if isinstance(every,int) else every)-have)
 
 def _supply_of(state):
     from ..autodesign.gainmodel import spec_supply
@@ -539,8 +539,8 @@ def freeze(workspace,candidate_id,adopted_results,convergence_results=None,parti
     if len(adopted)<2:raise ValueError('Submitted frequency coverage needs more than one point')
     by_code={row['code']:row for row in adopted}
     # delivery regresses every main code (design iterates on three; docs/RULES.md lookup conditions)
-    bits=int(read_json(candidate/'project.json')['registers']['main']['bits'])
-    missing=missing_main_codes([row['code'] for row in adopted],bits)
+    from ..autodesign import components as C
+    missing=missing_main_codes([row['code'] for row in adopted],C.codes(C.register(C.read(candidate))))
     if missing and not partial:raise ValueError('Delivery needs every main code adopted (missing %s); sweep them with flow-sweep, or freeze --partial for a provisional result'%missing)
     if len(by_code)!=len(adopted):raise ValueError('Duplicate adopted control state')
     for row in adopted:

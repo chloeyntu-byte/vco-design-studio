@@ -273,7 +273,7 @@ class Installed(unittest.TestCase):
         doc = jobs.query(C.steps('class_b', 'nmos'))
         self.assertEqual([s for s, _ in M.skippable(doc)], [s for s in T.CHAINS['full'] if T.skippable(s)])
         slots = M.slots(doc)
-        self.assertEqual(set(slots), set(T.SLOTS))
+        self.assertEqual(set(slots), set(T.SLOTS) - {'component:aux_bank'})      # class_b has no aux bank
         self.assertTrue(all(s['name'] in s['registered'] for s in slots.values()))
         self.assertEqual(M.slots(jobs.query(C.steps())), {})                   # no structure chosen yet
 

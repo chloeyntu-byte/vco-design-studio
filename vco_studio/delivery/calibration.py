@@ -279,7 +279,7 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
     from ..kernel.generator import generate
     from ..measure import osc as MO, tb as MT
     from ..measure.cmtest import CmSource, code_table
-    from ..autodesign.autosize import _aux_bracket
+    from ..autodesign import components as C
 
     root = Path(workspace).resolve()
     state = read_json(root / 'task.json')
@@ -290,12 +290,15 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
     if not strategies.harmonic(recipe(base['family'], base.get('variant'))).per_code:
         raise ValueError('flow-calibrate requires design_recipe.two_f.step=aux_per_code; use flow-sweep for this structure')
     regs = base['registers']
-    if 'aux' not in regs or (regs['aux'].get('track') and not regs['aux'].get('split')):
+    second = C.conf(base, C.AUX)
+    if second is None or (second.get('track') and not second.get('split')):
         # a split-tank aux (track + split, autosize) is searched per code like an independent one
         raise ValueError('flow-calibrate requires an independent aux register')
-    mains = list(range(2 ** regs['main']['bits'])) if codes == 'all' else codes
+    part = strategies.component(C.AUX, base)
+    every = C.codes(C.register(base))
+    mains = every if codes == 'all' else codes
     if not isinstance(mains, list) or not mains or any(isinstance(m, bool) or not isinstance(m, int) or
-                not 0 <= m < 2 ** regs['main']['bits'] for m in mains) or len(set(mains)) != len(mains):
+                m not in every for m in mains) or len(set(mains)) != len(mains):
         raise ValueError('codes must be all or a non-empty list of unique in-range main-code integers')
     if not isinstance(max_joint_states, int) or isinstance(max_joint_states, bool) or max_joint_states < 1:
         raise ValueError('max_joint_states must be a positive integer')
@@ -309,7 +312,7 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
     before = flow.budget_usage(state)
     started = time.monotonic()
     spec = state['spec']
-    amax = 2 ** regs['aux']['bits'] - 1
+    amax = C.codes(C.register(base, C.AUX))[-1]
     cache = {}
     reused = set()
     all_results = []
@@ -416,7 +419,7 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
                 # Require both the classic and HB-verified views; incomplete CM => PN fallback.
                 if not (cm.get('recommend', {}).get('passive') and cm.get('recommend', {}).get('selected')):
                     raise ValueError('CM table lacks HB-verified calibrated view')
-                bracket = _aux_bracket(cm, amax)
+                bracket = part.bracket(base, cm)
                 report['cm'] = dict(bracket, table=str(outdir / ('main_%d' % main) / 'cmtable.json'))
             except (CalibrationBudget, SolverInterrupted):
                 raise
@@ -480,7 +483,7 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
         write_json(root / 'adopted.json', adopted)
     after = flow.budget_usage(state)
     out = {'schema': 'vco.calibration.v1', 'candidate': candidate_id, 'directory': str(outdir),
-           'requested_main_codes': mains, 'main_codes_complete': len(mains) == 2 ** regs['main']['bits'] and complete,
+           'requested_main_codes': mains, 'main_codes_complete': len(mains) == len(every) and complete,
            'measurement_complete': complete, 'spec_pass': joint['spec_pass'], 'score': SCORE,
            'joint': joint, 'per_code': reports, 'adopted_results': adopted,
            'adopted_file': str(adopted_file) if adopted else None,

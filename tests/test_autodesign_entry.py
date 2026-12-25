@@ -76,6 +76,11 @@ class Describe(unittest.TestCase):
         self.assertEqual(d['pages'], list(ui.PAGES))
         self.assertEqual(set(cap['strategy_slots']), set(T.SLOTS))
         self.assertIn('cmr_z11', cap['strategy_slots']['harmonic_2f'])
+        self.assertEqual(cap['component_slots']['component:bank']['implementations'][0]['impl'], 'bank.binary')
+        tail = {x['impl']: x['unsupported'] for x in cap['component_slots']['component:tail_r']['implementations']}
+        self.assertEqual(set(tail), {'tail_r.binary', 'tail_r.thermometer'})
+        self.assertIsNone(tail['tail_r.binary'])
+        self.assertIn('binary digits', tail['tail_r.thermometer'])
         self.assertEqual(set(d['exit_codes']), {'0', '1', '2', '3'})
 
     def test_commands_are_those_of_the_parser(self):

@@ -24,18 +24,18 @@ BUILTIN = {('class_b', 'cmos'): ('current_source', 'none'), ('class_b', 'nmos'):
 
 class Registry(unittest.TestCase):
     def test_slots_and_builtin_strategies(self):
-        self.assertEqual(X.SLOTS, T.SLOTS)
+        self.assertEqual(X.SLOTS + X.COMPONENTS, T.SLOTS)
         self.assertEqual(X.registered('bias'), ['current_source', 'self_biased'])
         self.assertEqual(X.registered('harmonic_2f'), ['aux_per_code', 'cmr_z11', 'none', 'ratio'])
         self.assertEqual(X.registered('gain_knobs'), ['registry'])
         self.assertEqual(X.registered('candidates'), ['none', 'recipe_list'])
-        for slot in X.SLOTS:
+        for slot in T.SLOTS:
             for name in X.registered(slot):
                 s = X.get(slot, name)
                 self.assertTrue(all(hasattr(s, m) for m in X.METHODS[slot]), (slot, name))
                 self.assertTrue(s.doc, (slot, name))
         # every slot a step of the flow table names is a slot here
-        self.assertTrue({s for r in T.TABLE for s in r['slots']} <= set(X.SLOTS))
+        self.assertTrue({s for r in T.TABLE for s in r['slots']} <= set(T.SLOTS))
 
     def test_register_checks_the_method_table(self):
         class Half(X.Strategy):
@@ -196,11 +196,14 @@ class Cli(unittest.TestCase):
         self.assertEqual(rows['realize']['strategies']['bias']['name'], 'self_biased')
         self.assertEqual(rows['recover']['strategies']['gain_knobs']['name'], 'registry')
         self.assertEqual(rows['alternatives']['strategies']['candidates']['name'], 'recipe_list')
-        self.assertNotIn('strategies', rows['bank'])
+        self.assertNotIn('strategies', rows['gain'])
+        self.assertEqual({k: v['name'] for k, v in rows['bank']['strategies'].items()},
+                         {'component:bank': 'bank.binary', 'component:aux_bank': 'aux_bank.binary'})
         out = json.loads(subprocess.run([str(ROOT / 'launch'), 'step', 'show', 'twof', '--family', 'guo'], stdout=subprocess.PIPE,
                                         text=True, check=True).stdout)
         self.assertEqual(out['strategies']['harmonic_2f']['name'], 'cmr_z11')
-        self.assertEqual(out['flow']['slots'], ['harmonic_2f'])
+        self.assertEqual(out['flow']['slots'], ['harmonic_2f', 'component:bank', 'component:aux_bank'])
+        self.assertNotIn('component:aux_bank', out['strategies'])            # Guo has no aux bank
 
     def test_run_refuses_a_bad_use(self):
         p = subprocess.run([str(ROOT / 'launch'), 'run', '--design', '/nonexistent', '--use', 'twof=none'],
