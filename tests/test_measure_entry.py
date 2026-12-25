@@ -25,7 +25,7 @@ class Option(unittest.TestCase):
 
     def test_names(self):
         self.assertEqual(O.MEASURE_NAMES, ('bank', 'bias', 'scan', 'cm', 'gain', 'osc', 'pvt', 'chain'))
-        self.assertEqual(O.MEASURE_WIRED, ('bank', 'bias', 'scan', 'cm', 'gain', 'osc', 'pvt'))     # chain: reserved
+        self.assertEqual(O.MEASURE_WIRED, O.MEASURE_NAMES)                  # every name follows the option (chain: T5b-2c)
         for value in ('scan,bank', 'bank scan', 'bank+scan', ['scan', 'bank'], {'bank', 'scan'}, ('bank', 'scan'), ' Bank , SCAN '):
             self.assertEqual(O.measure_names(value), ('bank', 'scan'), value)
         self.assertEqual(O.measure_names('all'), O.MEASURE_NAMES)
@@ -39,12 +39,12 @@ class Option(unittest.TestCase):
         self.assertTrue(O.measure_on(cell, 'bank') and O.measure_on(cell, 'scan') and O.measure_on(cell, 'osc'))
         self.assertFalse(O.measure_on(cell, 'bias'))
         self.assertFalse(O.measure_on(cell, 'pvt'))
-        self.assertFalse(O.measure_on(cell, 'chain'))                 # reserved: accepted, changes nothing yet
+        self.assertTrue(O.measure_on(cell, 'chain'))                  # the delivery chain (T5b-2c)
         with self.assertRaises(KeyError):
             O.measure_on(cell, 'nope')
         rec = O.record(cell)
-        self.assertEqual(rec['measure_entry'], ['bank', 'scan', 'osc'])
-        self.assertEqual(rec['measure_entry_reserved'], ['chain'])
+        self.assertEqual(rec['measure_entry'], ['bank', 'scan', 'osc', 'chain'])
+        self.assertNotIn('measure_entry_reserved', rec)           # no name is reserved any more
         self.assertEqual({k: v for k, v in rec.items() if k in O.NAMES}, dict.fromkeys(O.NAMES, True))
         self.assertNotIn('measure_entry_reserved', O.record({'measure_entry': 'bias'}))
 

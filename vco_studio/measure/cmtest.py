@@ -271,10 +271,15 @@ class EntrySource:
 
     DM_WITHOUT_SWEEP = '1.5.6'           # TB Generator version with analysis.cm2f_dm
 
-    def __init__(self, gen, dest, f0_hz, lock=None, hooks=None, timeout_s=600, log=None, dm=False, analysis=None):
+    def __init__(self, gen, dest, f0_hz, lock=None, hooks=None, timeout_s=600, log=None, dm=False, analysis=None, osc=None):
         import threading
         self.gen, self.dest, self.f0 = Path(gen).resolve(), Path(dest).resolve(), float(f0_hz)
         self.lock, self.hooks, self.timeout_s, self.log, self.dm = lock, dict(hooks or {}), timeout_s, log, dm
+        # fidelity / analysis of the OSC_HB runs (the Z2 of the design): default the design profile of the suite; a
+        # caller whose design states other HB settings (a delivery candidate: 21 harmonics) passes them
+        # ({'fidelity': ..., 'analysis': ...}, compat.osc_settings), as the earlier Z2 run read them from the testbench
+        self.osc = dict(osc or {})
+        self.outs = []                       # every result of the entry this source asked for (the rows for a long table)
         self.analysis = dict(analysis or {})         # further analysis fields of the CM2F_AC request (cm2f_lo, cm2f_hi)
         self.main = int(read_json(self.gen / 'project.json')['registers']['main']['value'])
         self._mutex = threading.Lock()
@@ -285,6 +290,7 @@ class EntrySource:
         from . import tb as MT
         out = MT.run_tests(self.gen, test, [point], out_dir=self.dest / 'measure', lock=self.lock or False,
                            timeout_s=self.timeout_s, log=self.log, **dict(self.hooks, **kw))
+        self.outs.append(out)
         return out
 
     def curves(self, auxv):
@@ -310,12 +316,12 @@ class EntrySource:
 
     def z2(self):
         from . import compat as MC
-        return MC.z2_record(self._run('OSC_HB', {'state': {'main': self.main}}))
+        return MC.z2_record(self._run('OSC_HB', {'state': {'main': self.main}}, **self.osc))
 
     def z2_at(self, aux):
         from . import compat as MC
         try:
-            r = MC.z2_record(self._run('OSC_HB', {'state': {'main': self.main, 'aux': int(aux)}}))
+            r = MC.z2_record(self._run('OSC_HB', {'state': {'main': self.main, 'aux': int(aux)}}, **self.osc))
         except RuntimeError as exc:
             # as _hb_at_aux: the check at another aux code is optional; whatever keeps it from being measured (a failed
             # HB, and also a refused process: the HB budget of the cell is spent) leaves the table without the check

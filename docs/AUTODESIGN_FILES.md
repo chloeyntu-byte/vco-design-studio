@@ -38,3 +38,26 @@ A usual round: write a spec, `launch flow-init` creates the task, `./autodesign 
 <!-- exchange:end -->
 
 The commands that only read and write their own task directory or print to stdout are not in the table.
+
+## Measurements of the delivery steps, by hand
+
+The delivery steps of `./autodesign run` (regress … verify) are `launch flow-*` commands of the task; run by hand they
+measure as the table says. `--measure-entry NAMES` takes the names of the cell option `measure_entry`
+(`launch run --set cell.measure_entry=...`): with `chain` the HB / PN measurements are points of the OSC_PN test of
+the measure-layer entry on the candidate directory; without it each state is one `launch simulate` (default).
+
+| Step | Command | Measured without the option | With `--measure-entry chain` |
+|---|---|---|---|
+| regress | `launch flow-sweep T CAND --codes codes.json` | one HB + noise run per code (21 harmonics), each on its generated directory | the codes as points of one call, side by side; each Spectre process takes the sim lock itself, so the command is not wrapped in it |
+| calibrate | `launch flow-calibrate T CAND --codes mains.json` | per main code: aux candidates one run each, the CM table by the CM test | the aux candidates as points (a bracket in one call); with `chain,cm` the CM table by the CM2F_AC and OSC_HB tests |
+| converge | `launch flow-converge T CAND --results picked.json` | the picked states again with 32 harmonics, tstab 120 ns | the same states as points at the converge fidelity with 32 harmonics, tstab 120 ns |
+| freeze | `launch flow-freeze T CAND --results adopted.json --convergence conv.json` | no solver: the audit of every result against its receipts and raw evidence | the same audit; a result of the entry is checked against the entry receipt, its run file, log and netlist |
+| verify | `launch verify T --stage pvt` | the PVT grid, each point generated and measured | `--measure-entry pvt,gain,bias`: the grid points as condition points of the candidate |
+| one state | `launch flow-measure T CAND` | one run at the candidate's controls; a wrong frequency guess is probed by a short transient | the OSC_PN point; the probe is the OSC_START test |
+
+A state the solver leaves without a detected steady state (SPCRTRF-15311) is a failed point with `chain`. Every state
+keeps its record `…/simulation-<time>/result.json`; with `chain` the solver files are below `CAND/measure/`.
+The Maestro run of the delivery testbench is the VCO TB Generator in both cases.
+
+A cell whose measurements go through the entries keeps their rows in `T/design/work/evidence/results.csv`
+(ic.results.v1, with `results.manifest.json`); the files of the evidence pack beside it are formed from those rows.

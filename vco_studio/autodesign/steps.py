@@ -405,7 +405,17 @@ for _s, _text in (('bank', 'bank: the bank pre-tune measures with the BANK_AC te
                               'the probes and of the tail stage; ' + _OSC),
                   ('explore', 'cm, gain, scan: the measurements of the variants; ' + _OSC),
                   ('verify', 'pvt: every point of the PVT grid is a condition point of the candidate design in the OSC_PN '
-                             'test (a crashed solver run is repeated once by the entry); gain, bias: as in the pvt step')):
+                             'test (a crashed solver run is repeated once by the entry); gain, bias: as in the pvt step'),
+                  ('regress', 'chain: every main code is a point of one OSC_PN call (delivery fidelity, 21 harmonics) on the '
+                              'candidate directory, one `launch flow-sweep --measure-entry` child; a stopped step resumes '
+                              'from the point cache of the entry'),
+                  ('calibrate', 'chain: every (main, aux) state the per-code search measures is a point of OSC_PN on the '
+                                'candidate directory (the candidates of one bracket in one call); with cm as well the CM '
+                                'table of a code is CM2F_AC + OSC_HB at the candidate HB settings'),
+                  ('converge', 'chain: the independent checks are points of one OSC_PN call at the converge fidelity '
+                               'restated with the harmonics and tstab of the check (32 harmonics for a 21-harmonic result)'),
+                  ('maestro', 'chain: the Spectre side of the model check is OSC_PN (delivery) on a directory generated '
+                              'with the native device models; the Maestro run itself is the TB Generator, as before')):
     if _s not in CONTRACTS:
         continue
     CONTRACTS[_s]['options']['cell.measure_entry'] = (

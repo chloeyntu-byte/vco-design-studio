@@ -185,15 +185,53 @@ def _strict_diagnosis_gate(root,state):
         raise ValueError('strict enforcement: run `launch flow-next %s` and act on its diagnosis before the next simulation'%root)
 
 
+def by_entry(measure_entry):
+    """Do the measurements of a delivery command go through the measure-layer entry?  ``measure_entry``: the names of
+    the cell option (autodesign/flowopts.py; a string, a list or None); the delivery chain follows the name `chain`."""
+    from ..autodesign import flowopts
+    return 'chain' in flowopts.measure_names(measure_entry)
+
+
+def _entry_control(state):
+    """Lock, solver receipts and task budget of an entry call of this task (measure.osc.run_states / probe): every
+    Spectre process takes the site sim lock itself, leaves a solver-process.json in its run directory (what
+    budget_usage counts) and is refused once the solver budget of the task is spent, as check_budget refuses the next
+    `launch simulate`."""
+    import threading
+    from ..measure import osc as MO, tb as MT
+    limit=state.get('budget',{}).get('solver_processes');seconds=state.get('budget',{}).get('wall_seconds')
+    used=[budget_usage(state)['solver_processes'] if limit is not None else 0];mutex=threading.Lock()
+    def admit(kind,cwd):
+        with mutex:
+            if limit is not None and used[0]>=limit:raise ValueError('Task solver budget exhausted; retain current evidence and submit gaps')
+            if seconds is not None and time.time()-datetime.datetime.fromisoformat(state['created']).timestamp()>=seconds:raise ValueError('Task wall-time budget exhausted')
+            used[0]+=1
+    return dict(MO.process_hooks(admit),lock=MT.site_lock() or False)
+
+
+def _entry_states(state,c,states,timeout_s):
+    """Measure generated states of candidate `c` through the entry (measure.osc.run_states, the delivery rule for the
+    steady state); a refusal of the entry itself (a tool too old, an unknown test) is a refusal of the command."""
+    from ..measure import osc as MO, tb as MT
+    try:return MO.run_states(c['directory'],states,qualify_steady=True,timeout_s=timeout_s,**_entry_control(state))[0]
+    except MT.MeasureError as exc:raise ValueError('measure entry: '+str(exc)) from exc
+
+
 @_locked_mutation()
-def measure(workspace,candidate_id,timeout_s=180):
+def measure(workspace,candidate_id,timeout_s=180,measure_entry=None):
+    """One HB/PN measurement of the candidate at its own controls. ``measure_entry`` naming `chain`: a point of the
+    OSC_PN test of the measure-layer entry on the candidate directory (measure.osc), the same record."""
     root=Path(workspace);state=read_json(root/'task.json');c=_candidate(state,candidate_id)
     check_budget(state);_strict_diagnosis_gate(root,state)
-    from ..kernel.simulator import run
-    result=run(c['directory'],timeout_s=timeout_s);c['results'].append(str(Path(result['path'])/'result.json'));state['events'].append({'action':'measure','id':candidate_id,'result':c['results'][-1],'time':time.time()});write_json(root/'task.json',state)
+    entry=by_entry(measure_entry)
+    if entry:result=_entry_states(state,c,[c['directory']],timeout_s)[0]
+    else:
+        from ..kernel.simulator import run
+        result=run(c['directory'],timeout_s=timeout_s)
+    c['results'].append(str(Path(result['path'])/'result.json'));state['events'].append({'action':'measure','id':candidate_id,'result':c['results'][-1],'time':time.time()});write_json(root/'task.json',state)
     recovery=None
     if result.get('status')!='measured':
-        recovery=_recover_guess(root,state,c,result,timeout_s)
+        recovery=_recover_guess(root,state,c,result,timeout_s,entry)
         if recovery and recovery.get('result'):
             result=recovery.pop('result')
     summary=_row(c['results'][-1])
@@ -205,15 +243,23 @@ def measure(workspace,candidate_id,timeout_s=180):
     return out
 
 
-def _recover_guess(root,state,c,result,timeout_s):
+def _recover_guess(root,state,c,result,timeout_s,entry=False):
     """HB failed with 'initial frequency is not close to osc frequency': if the DC current is sane, probe the
     free-running frequency with a short transient and re-run HB once with that guess (same physical design:
-    frequency_guess_ghz is not part of the physical identity). Both runs count against the budget."""
-    from ..kernel.simulator import is_guess_failure, dc_power_mw, probe_frequency, run
+    frequency_guess_ghz is not part of the physical identity). Both runs count against the budget.
+    entry: the measurement came through the measure-layer entry: the probe is its OSC_START test and the second
+    measurement the same design at the probed frequency (the candidate directory with another frequency hint); the
+    OSC tests keep no DC operating point, so the DC-current screen is left to the probe (no oscillation: no re-run)."""
     from ..kernel.generator import generate
-    if not is_guess_failure(result):return None
-    project=read_json(Path(c['directory'])/'project.json')
-    pdc=dc_power_mw(result['path'],project)
+    if entry:
+        from ..measure import compat as MC, osc as MO
+        if not MC.guess_failure(result):return None
+        project=read_json(Path(c['directory'])/'project.json');pdc=None
+    else:
+        from ..kernel.simulator import is_guess_failure, dc_power_mw, probe_frequency, run
+        if not is_guess_failure(result):return None
+        project=read_json(Path(c['directory'])/'project.json')
+        pdc=dc_power_mw(result['path'],project)
     note={'trigger':'hb_initial_frequency','dc_power_mw':pdc}
     if pdc is not None and pdc<0.3*state['spec']['power_max_mw']:
         note['action']='skipped: DC current far below the power target, most likely no oscillation -- raise the power knob (vdc or core_width_scale)'
@@ -223,7 +269,10 @@ def _recover_guess(root,state,c,result,timeout_s):
         note['action']='skipped: fewer than 2 solver runs left in the budget';return note
     _,pdir=_allocate_directory(Path(c['directory'])/'probes','probe_',3)
     pdir.rmdir()
-    pr=probe_frequency(c['directory'],pdir)
+    if entry:
+        control=_entry_control(state)
+        pr=MO.probe(c['directory'],pdir,**control)
+    else:pr=probe_frequency(c['directory'],pdir)
     state['events'].append({'action':'probe','id':c['id'],'result':str(pdir/'probe.json'),'time':time.time()})
     note['probe']={k:pr.get(k) for k in ('status','frequency_hz','amplitude_v','error')}
     if pr.get('status')!='measured':
@@ -231,14 +280,23 @@ def _recover_guess(root,state,c,result,timeout_s):
         write_json(root/'task.json',state);return note
     p2=dict(project);p2['parameters']=dict(project['parameters'],frequency_guess_ghz=round(pr['frequency_hz']/1e9,6))
     _,dest=_allocate_directory(Path(c['directory'])/'retries','retry_',3)
-    generate(p2,dest);r2=run(dest,timeout_s=timeout_s);file=str(Path(r2['path'])/'result.json')
+    generate(p2,dest)
+    r2=_entry_states(state,c,[dest],timeout_s)[0] if entry else run(dest,timeout_s=timeout_s)
+    file=str(Path(r2['path'])/'result.json')
     c['results'].append(file);state['events'].append({'action':'measure','id':c['id'],'result':file,'time':time.time(),'recovery':'probe_guess'})
     write_json(root/'task.json',state)
     note['action']='re-ran HB with the probed frequency guess (%.4f GHz)'%(pr['frequency_hz']/1e9);note['result']=r2
     return note
 
+def _process_started(receipt):
+    from ..measure.osc import started
+    return started(receipt)
+
+
 def budget_usage(state):
-    """Count actual solver launches once, excluding aggregate tool receipts."""
+    """Count actual solver launches once, excluding aggregate tool receipts. A solver-process.json counts when its
+    process was started (measure.osc.started: it has a pid, or its terminal state says it ran): the receipts of the
+    runner and those the measure-layer entries leave count by the same rule."""
     files=set()
     for candidate in state['candidates']:
         files.update(path.resolve() for path in Path(candidate['directory']).rglob('receipt.json'))
@@ -254,8 +312,10 @@ def budget_usage(state):
         try:receipt=read_json(file)
         except (OSError,ValueError):unreadable.append(str(file));continue
         if file.name == 'receipt.json' and (file.parent/'solver-process.json').exists():continue
-        if receipt.get('schema') == 'vco.solver.process.v1' and receipt.get('pid') is not None:
-            ident=('solver',str(Path(receipt['cwd']).resolve()),receipt['pid'])
+        if receipt.get('schema') == 'vco.solver.process.v1' and _process_started(receipt):
+            # a started solver process: of the runner (it has a pid) or of a measure-layer entry (terminal state; the
+            # tool may state no pid). One receipt file per run directory, so the directory names the process.
+            ident=('solver',str(Path(receipt['cwd']).resolve()),receipt.get('pid'))
         elif receipt.get('schema') in ('vco.run.v1','vco.cm.run.v1') and receipt.get('pid') is not None:
             ident=('solver',str(Path(receipt['cwd']).resolve()),receipt['pid'])
         elif receipt.get('schema')=='vco.probe.v1':
@@ -305,7 +365,10 @@ def _row(result_file):
 
 
 @_locked_mutation()
-def sweep(workspace,candidate_id,code_map,timeout_s=180):
+def sweep(workspace,candidate_id,code_map,timeout_s=180,measure_entry=None):
+    """Measure the candidate at the submitted control states. ``measure_entry`` naming `chain`: the states are points
+    of one OSC_PN call of the measure-layer entry on the candidate directory (measure.osc.run_states; they run in
+    parallel there, each under the site sim lock); every state still gets its generated directory and its record."""
     root=Path(workspace);state=read_json(root/'task.json');c=_candidate(state,candidate_id)
     from ..kernel.generator import generate
     from ..kernel.simulator import run
@@ -315,9 +378,21 @@ def sweep(workspace,candidate_id,code_map,timeout_s=180):
     remaining=usage.get('solver_processes_remaining')
     if remaining is not None and remaining<len(code_map):
         raise ValueError('Sweep needs %d solver runs but only %d remain in the task budget; submit fewer codes'%(len(code_map),remaining))
+    from ..kernel.generator import set_codes
+    if by_entry(measure_entry):
+        dests=[]
+        for codes in code_map:
+            p=copy.deepcopy(base);set_codes(p,{reg:int(value) for reg,value in codes.items()})
+            _,dest=_allocate_directory(Path(c['directory'])/'code_grid','point_',4)
+            generate(p,dest);dests.append(dest)
+        for codes,r in zip(code_map,_entry_states(state,c,dests,timeout_s)):
+            file=str(Path(r['path'])/'result.json');c['results'].append(file);results.append(file)
+            rows.append(_row(file))
+            state['events'].append({'action':'code_point','id':candidate_id,'codes':codes,'result':file,'time':time.time()})
+        write_json(root/'task.json',state)
+        code_map=[]
     for codes in code_map:
         check_budget(state);p=copy.deepcopy(base)
-        from ..kernel.generator import set_codes
         set_codes(p,{reg:int(value) for reg,value in codes.items()})
         _,dest=_allocate_directory(Path(c['directory'])/'code_grid','point_',4)
         generate(p,dest);r=run(dest,timeout_s=timeout_s);file=str(Path(r['path'])/'result.json');c['results'].append(file);results.append(file)
@@ -344,17 +419,20 @@ def sweep(workspace,candidate_id,code_map,timeout_s=180):
 
 
 @_locked_mutation()
-def converge(workspace,candidate_id,result_files,harmonics=None,tstab_ns=120,timeout_s=300):
+def converge(workspace,candidate_id,result_files,harmonics=None,tstab_ns=120,timeout_s=300,measure_entry=None):
     """Re-simulate the same physical design and controls with different HB numerics (independent convergence): more
-    harmonics than the original (default converge_harmonics of it) and the given tstab."""
+    harmonics than the original (default converge_harmonics of it) and the given tstab.
+    ``measure_entry`` naming `chain`: the checks are points of one OSC_PN call of the measure-layer entry on the
+    candidate directory, at the `converge` fidelity restated with the same harmonics and tstab (measure.osc)."""
     root=Path(workspace);state=read_json(root/'task.json');c=_candidate(state,candidate_id)
     if not isinstance(result_files,list) or not result_files:raise ValueError('results must be a non-empty JSON list of result.json paths')
     from ..kernel.generator import generate
     from ..kernel.simulator import run
     remaining=check_budget(state).get('solver_processes_remaining');_strict_diagnosis_gate(root,state)
     if remaining is not None and remaining<len(result_files):raise ValueError('Convergence needs %d runs but only %d remain'%(len(result_files),remaining))
-    out=[];rows=[]
-    for file in result_files:
+    out=[];rows=[];entry=by_entry(measure_entry)
+    def checks():
+      for file in result_files:
         r=read_json(file)
         if r.get('status')!='measured':raise ValueError('Only measured results can be re-checked: '+str(file))
         generated=Path(r['receipt']['generated_dir'])
@@ -364,8 +442,21 @@ def converge(workspace,candidate_id,result_files,harmonics=None,tstab_ns=120,tim
         if h1<=h0:
             raise ValueError('Convergence check needs more HB harmonics than the original (harmonics=%s; tstab alone does not test the HB/hbnoise truncation): use --harmonics >= %s'%(h0,converge_harmonics(h0)))
         sim['harmonics']=h1;sim['tstab_ns']=float(tstab_ns);p['simulation']=sim
-        _,dest=_allocate_directory(Path(c['directory'])/'convergence','check_',4)
-        generate(p,dest);rr=run(dest,timeout_s=timeout_s);new=str(Path(rr['path'])/'result.json')
+        yield file,r,p,h0,h1
+    ahead=[];plan=checks()
+    if entry:
+        # every check is generated first and all of them are one call of the entry
+        plan=list(plan)
+        for file,r,p,h0,h1 in plan:
+            _,dest=_allocate_directory(Path(c['directory'])/'convergence','check_',4)
+            generate(p,dest);ahead.append(dest)
+        ahead=_entry_states(state,c,ahead,timeout_s)
+    for n,(file,r,p,h0,h1) in enumerate(plan):
+        if entry:rr=ahead[n]
+        else:
+            _,dest=_allocate_directory(Path(c['directory'])/'convergence','check_',4)
+            generate(p,dest);rr=run(dest,timeout_s=timeout_s)
+        new=str(Path(rr['path'])/'result.json')
         c['results'].append(new);out.append({'original':str(file),'check':new})
         row=_row(new);row['original']=str(file);row['harmonics']=[h0,h1]
         if rr.get('status')=='measured':

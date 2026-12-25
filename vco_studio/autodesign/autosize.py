@@ -661,9 +661,11 @@ class Executor:
                 rt.include(job['folder'])
         out_dir = dest / 'sim'
         known = False
+        table = None
         try:
             out = self._osc_run(req)
             result = MC.osc_result(out, dest, noise=noise, timeout_s=self.timeout_s)
+            table = _table(out, result)
             if job is None and req['known'] and out['points'][0].get('cached') and OSC_CHARGE_KNOWN_POINT:
                 # the point cache of the entry had the result before this request and answered without a solver run:
                 # a point that failed before for a reason of the design (the entry keeps such a result; this executor
@@ -683,7 +685,7 @@ class Executor:
                              'entry_receipt': (result.get('entry') or {}).get('receipt')}
         _osc_link(out_dir, result)
         if result.get('status') == 'measured' and noise:
-            self._osc_pn_recheck(result, req, dest, label)
+            self._osc_pn_recheck(result, req, dest, label, table)
         write_json(out_dir / 'result.json', result)
         if self.lock_command:
             if result.get('failure_class') == 'infrastructure':
@@ -705,73 +707,33 @@ class Executor:
         self._remember(key, dest, result)
         result['_generated'] = str(dest)
         result['_label'] = label
-        _evidence(self, 'add_hb', project, result, label=label, iteration=_label_parts(label)[0], step=_label_parts(label)[1])
+        # the rows of the entry go to the long table of the cell (<workdir>/evidence/results.csv); hb.csv is formed from them
+        _evidence(self, 'add_hb', project, result, label=label, iteration=_label_parts(label)[0], step=_label_parts(label)[1],
+                  table=table)
         self.history.append(_summ(result, project))
         self.log('%s %s%s' % (label, _line(result), ' [known to the measure entry: not simulated again]' if known else ''))
         return result
 
-    def _osc_pn_recheck(self, result, req, dest, label):
-        """The phase-noise plausibility policy of the earlier measurement (kernel.simulator._pn_plausible, pn_check) on a
-        result of the entry: an inconsistent curve is measured once more with the frequency guess at the measured
-        carrier (another point of the same design: one more hb_pn process). A consistent recheck replaces the
-        measurement; else, per offset, the consistent value of either run when the merged curve is consistent; else
-        the result fails with failure_class 'pn_anomaly'. The first curve is kept in result['pn_check']."""
-        from ..kernel import pn_check
-        from ..kernel.simulator import PN_OFFSETS, fom_db
-        from ..measure import compat as MC
-        m = result['metrics']
-        pn = pn_check.from_metrics(m)
-        if len(pn) < len(PN_OFFSETS):
-            return
-        first = pn_check.check(pn, m.get('frequency_hz'), m.get('power_mw'))
-        if first['ok']:
-            return
-        info = {'first': {'pn': {str(o): round(v, 3) for o, v in pn.items()}, 'anomalies': first['anomalies']}}
-        result['pn_check'] = info
-        self.log('%s PN anomaly %s: rechecking' % (label, [a['offset'] for a in first['anomalies']]))
-        second = None
-        try:
-            again = dict(req, point=dict(req['point'], f_hz=float('%.6g' % (float(m['frequency_hz']) / 1e9)) * 1e9))
-            out = self._osc_run(again)
+    def _osc_pn_recheck(self, result, req, dest, label, table=None):
+        """The phase-noise plausibility policy of the earlier measurement on a result of the entry
+        (measure.osc.pn_recheck: an inconsistent curve is measured once more with the frequency guess at the measured
+        carrier, another point of the same design: one more hb_pn process). `table`: the long-table rows of the
+        request; the rows of the recheck are added to them."""
+        from ..measure import compat as MC, osc as MO
+
+        def again(f_hz):
+            out = self._osc_run(dict(req, point=dict(req['point'], f_hz=f_hz)))
             if out['points'][0].get('cached') and OSC_CHARGE_KNOWN_POINT:
                 self._used += 1          # the recheck of a request asked again: known to the entry, charged as its run
-            r2 = MC.osc_result(out, dest, noise=True, timeout_s=self.timeout_s)
-            info['recheck'] = {'path': out['points'][0].get('run_dir'), 'status': r2.get('status'), 'error': r2.get('error')}
-            if r2.get('status') == 'measured':
-                second = r2
-        except Exception as exc:  # noqa: BLE001 - a refused or failed recheck leaves the anomaly standing
-            info['recheck'] = dict(info.get('recheck') or {}, error=str(exc)[:200])
-        if second is not None:
-            m2 = second['metrics']
-            pn2 = pn_check.from_metrics(m2)
-            c2 = pn_check.check(pn2, m2.get('frequency_hz'), m2.get('power_mw'))
-            info['recheck'].update(pn={str(o): round(v, 3) for o, v in pn2.items()}, anomalies=c2['anomalies'])
-            if c2['ok']:
-                keep = {k: result[k] for k in ('path', 'receipt', 'pn_check')}
-                result.update({k: v for k, v in second.items() if k != 'status'})
-                result.update(keep)
-                info['resolution'] = 'recheck'
-                result['warnings'] = list(result.get('warnings') or []) + [
-                    'PN anomaly in the first run at %s Hz; recheck used' % [a['offset'] for a in first['anomalies']]]
-                return
-            bad1 = {a['offset'] for a in first['anomalies']}
-            bad2 = {a['offset'] for a in c2['anomalies']}
-            if not bad1 & bad2 and len(bad1) < len(PN_OFFSETS) and len(bad2) < len(PN_OFFSETS):
-                merged = {o: (pn2[o] if o in bad1 else pn[o]) for o in PN_OFFSETS}
-                if pn_check.check(merged, m.get('frequency_hz'), m.get('power_mw'))['ok']:
-                    for o in bad1:
-                        m['pn_%d_dbc_hz' % o] = m2['pn_%d_dbc_hz' % o]
-                        m['fom_%d_db' % o] = fom_db(m2['pn_%d_dbc_hz' % o], m['frequency_hz'], o, m['power_mw'])
-                    info['resolution'] = 'merged'
-                    info['replaced_offsets'] = sorted(bad1)
-                    result['warnings'] = list(result.get('warnings') or []) + ['PN anomaly at %s Hz replaced by the recheck' % sorted(bad1)]
-                    return
-        info['resolution'] = 'failed'
-        result['metrics_suspect'] = {k: m.pop(k) for k in list(m) if k.startswith('pn_') or k.startswith('fom_')}
-        result['failure_class'] = 'pn_anomaly'
-        result['status'] = 'failed'
-        result['error'] = 'PN anomaly at %s Hz in the measurement and its recheck (pn_check); not used' % sorted(
-            a['offset'] for a in first['anomalies'])
+            second = MC.osc_result(out, dest, noise=True, timeout_s=self.timeout_s)
+            if table is not None:
+                extra = _table(out, second)
+                table['rows'] += extra['rows']
+                table['supply_roles'].update(extra['supply_roles'])
+                table['fixtures'].update(extra['fixtures'])
+            return second, out['points'][0].get('run_dir')
+
+        MO.pn_recheck(result, again, log=lambda message: self.log('%s %s' % (label, message)))
 
     def dc_power(self, r):
         """DC power (mW, the design rule) of the state of a failed measurement `r`: what the earlier run read from its
@@ -791,6 +753,10 @@ class Executor:
             res = MS.scan(gen, [int(project['registers']['main']['value'])], out_dir=gen / 'dc' / 'measure',
                           lock=self.lock_command or False, f_hint=guess, timeout_s=300, **_entry_hooks(self))
             value = MC.dc_power_mw(res['codes'][0])
+            if r.get('path'):
+                # the scan goes to the long table; its power_dc row completes the hb.csv row of the failed point
+                from . import evidence_pack
+                _evidence(self, 'add_hb_dc_power', str(Path(r['path']) / 'result.json'), value, table=evidence_pack.table_of(res))
         except BudgetExhausted:
             value = None
         except Exception as exc:  # noqa: BLE001 - as the earlier fallback: no DC power, never a failed measurement
@@ -805,6 +771,34 @@ OSC_ENTRY_DIR = 'measure'          # <design directory>/measure: the point cache
 # to the run budget of the executor as the earlier path charged the run it made for it. The ledger counts solver
 # processes and has none for it.
 OSC_CHARGE_KNOWN_POINT = True
+
+
+def _table(out, result=None):
+    """The rows of an entry result for the long table of the cell (evidence_pack.table_of). For a point the test did
+    not qualify only for SPCRTRF-15311 and the flow reads as measured (compat.unsteady), the power of the design rule
+    and the figures of merit the record computed are added as rows of the same point (the test leaves them out of a
+    failed point), flagged like its other rows (`warned unsteady`): the table then holds every number the flow read."""
+    from . import evidence_pack
+    from ..measure import compat as MC, results as R
+    table = evidence_pack.table_of(out)
+    try:
+        point = out['points'][0]
+        if result is None or result.get('status') != 'measured' or not MC.unsteady(point):
+            return table
+        base = next((r for r in table['rows'] if r['metric'] == 'f0' and r.get('value') is not None), None)
+        have = {(r['metric'], json.dumps(r.get('qual') or {}, sort_keys=True)) for r in table['rows'] if r.get('value') is not None}
+        if base is None:
+            return table
+        keep = {k: base[k] for k in R.COLUMNS if k not in ('metric', 'qual', 'module', 'kind', 'value', 'unit', 'attachment')}
+        m = result['metrics']
+        extra = [('power', {}, m['power_mw'] * 1e-3)]
+        extra += [('fom', {'offset_hz': float(o)}, m.get('fom_%d_db' % o)) for o in MC.OSC_OFFSETS]
+        for metric, qual, value in extra:
+            if value is not None and (metric, json.dumps(qual, sort_keys=True)) not in have:
+                table['rows'].append(R.row(metric=metric, qual=qual, value=value, **keep))
+    except Exception:  # noqa: BLE001 - the table never fails a measurement
+        pass
+    return table
 
 
 def _osc_sizing(project):
@@ -857,24 +851,9 @@ def _pvt_merge(a, b):
 def _osc_link(out_dir, result):
     """The solver log and netlist of an entry measurement under the names the earlier run directory had
     (<generated>/sim/spectre.log, input.scs): what reads the log of a result (the linear-IC retry, the time-limit and
-    crash diagnosis) keeps reading it there. A link into the point cache of the entry (a copy where links fail)."""
-    entry = result.get('entry') or {}
-    for name, src in (('spectre.log', entry.get('log')), ('input.scs', entry.get('netlist'))):
-        dst = Path(out_dir) / name
-        try:
-            if dst.is_symlink() or dst.exists():
-                dst.unlink()
-        except OSError:
-            pass
-        if not src or not Path(src).is_file():
-            continue
-        try:
-            os.symlink(os.path.relpath(src, str(out_dir)), str(dst))
-        except OSError:
-            try:
-                shutil.copy2(src, dst)
-            except OSError:
-                pass
+    crash diagnosis) keeps reading it there (measure.osc.link_files, shared with the delivery chain)."""
+    from ..measure import osc as MO
+    MO.link_files(out_dir, result)
 
 
 def _lin_ic_start_failure(run_dir):
@@ -932,23 +911,12 @@ def _probe_entry(ex, generated_dir):
     """The start-up probe through the measure-layer entry: the OSC_START test of the generated design at its own state
     (the transient of the earlier probe: 30 ns, the time step from the frequency guess), one `probe` process of the
     cell ledger; the record of simulator.probe_frequency (measure.compat.probe_record), also written to
-    <generated>/probe/probe.json. A probe of the same directory asked again comes from the cache of the entry."""
-    from ..measure import compat as MC, tb as MT
+    <generated>/probe/probe.json. A probe of the same directory asked again comes from the cache of the entry.
+    (measure.osc.probe, shared with the recovery of `launch flow-measure`.)"""
+    from ..measure import osc as MO
     _entry_tools('osc')
-    gen = Path(generated_dir)
-    fidelity, analysis = MC.osc_settings(read_json(gen / 'project.json'))
-    analysis = dict(analysis, start_stop_ns=PROBE_STOP_NS)
-    try:
-        out = MT.run_tests(gen, 'OSC_START', [{}], out_dir=gen / 'probe' / 'measure', fidelity=fidelity, analysis=analysis,
-                           lock=ex.lock_command or False, timeout_s=PROBE_TIMEOUT_S, **_entry_hooks(ex))
-        r = MC.probe_record(out)
-    except MT.MeasureError as exc:
-        r = {'status': 'failed', 'error': 'probe produced no result (%s)' % str(exc)[:160]}
-    try:
-        write_json(gen / 'probe' / 'probe.json', r)
-    except OSError:
-        pass
-    return r
+    return MO.probe(generated_dir, lock=ex.lock_command or False, stop_ns=PROBE_STOP_NS, timeout_s=PROBE_TIMEOUT_S,
+                    on_rows=lambda rows, out, req: _table_keep(ex, out), **_entry_hooks(ex))
 
 
 def _failed_dc_power(ex, r):
@@ -1626,7 +1594,9 @@ def _scan_entry(ex, project, dest, codes, f_hint):
         'codes': {str(c): {k: v for k, v in rec.items() if k != 'devices'} for c, rec in records.items()},
         'grid': MS.sweep_options({}, f_hint), 'hints': out.get('hints'), 'run_dir': out.get('run_dir'),
         'measure': str(dest / 'measure'), 'processes': out['processes'], 'runtime_s': runtime})
-    return {'codes': records, 'processes': out['processes'], 'runtime_s': runtime, 'path': str(dest / 'tankscan_lab.json')}
+    from . import evidence_pack
+    return {'codes': records, 'processes': out['processes'], 'runtime_s': runtime, 'path': str(dest / 'tankscan_lab.json'),
+            'table': evidence_pack.table_of(out)}
 
 
 def _scan_key(project):
@@ -1814,7 +1784,8 @@ def _scan_tsl(ex, project, code, f_hint, label):
     cache[key] = {'codes': recs, 'lo': lo / 4 * 1.5, 'hi': hi * 4 / 1.5, 'label': label}
     _tsl_store(ex, dest / 'scan', key, cache[key])
     it, step = _label_parts(label)
-    _evidence(ex, 'add_tank', project, out['codes'], label=label, iteration=it, step=step, f_hint=f_hint)
+    # a scan of the measure-layer entry: its rows go to the long table of the cell and the three files are formed from them
+    _evidence(ex, 'add_tank', project, out['codes'], label=label, iteration=it, step=step, f_hint=f_hint, table=out.get('table'))
     ex.log('%s scan (Tank Scan Lab%s, codes %s, %d process(es), %.0f s)' % (
         label, ' through the measure entry' if _entry_on(ex, 'scan') else '', ','.join(map(str, codes)), out['processes'],
         out['runtime_s']))
@@ -1948,6 +1919,7 @@ def _bank_pretune(ex, project, cell, tag):
                 from ..measure import compat as MC, tb as MT
                 out = MT.run_tests(d / 'gen', 'BANK_AC', [{'f_hz': f} for f in (0.9 * f0, f0, 1.1 * f0)], out_dir=d / 'measure',
                                    lock=ex.lock_command or False, timeout_s=180, **_entry_hooks(ex))
+                _table_keep(ex, out)
                 res = {'rows': MC.bank_rows(out, 'main', codes)}
             else:
                 res = bank_ac(d / 'gen', d / 'bankac', bank='main', codes=list(codes), frequencies_hz=[0.9 * f0, f0, 1.1 * f0],
@@ -3102,8 +3074,21 @@ def _cm_source(ex, gen, out, f_hz, **kw):
 
 def _cm_run(ex, gen, out, f_hz, aux, hb, cal):
     from ..measure.cmtest import code_table
-    return code_table(gen, out, f_hz, aux, hb=hb and cal is None, lock=ex.lock_command, cal=cal,
-                      before_run=ex.before_run, passive_only=not hb, **_cm_source(ex, gen, out, f_hz))
+    source = _cm_source(ex, gen, out, f_hz)
+    try:
+        return code_table(gen, out, f_hz, aux, hb=hb and cal is None, lock=ex.lock_command, cal=cal,
+                          before_run=ex.before_run, passive_only=not hb, **source)
+    finally:
+        for done in (getattr(source.get('source'), 'outs', None) or []):
+            _table_keep(ex, done)          # the rows of the CM2F_AC / OSC_HB runs of the entry
+
+
+def _table_keep(ex, out):
+    """The rows of an entry result into the long table of the cell (<workdir>/evidence/results.csv); a stand-in
+    executor without a work directory keeps none."""
+    if getattr(ex, 'workdir', None) is None or not (out or {}).get('rows'):
+        return
+    _evidence(ex, 'table_add', out.get('rows'), out.get('supply_roles'), out.get('fixtures'))
 
 
 def _dm_resonance(ex, gen, f0):
@@ -3116,7 +3101,11 @@ def _dm_resonance(ex, gen, f0):
         from ..measure import tools
         if tools.at_least(tools.identity('tbgen').get('version'), cmtest.EntrySource.DM_WITHOUT_SWEEP):
             src = _cm_source(ex, gen, Path(gen) / 'dm', f0, dm=True, analysis={'cm2f_lo': 0.5, 'cm2f_hi': 2.0})['source']
-            return cmtest.dm_resonance(src.curves(None)['passive']['dm'][None], f0)
+            try:
+                return cmtest.dm_resonance(src.curves(None)['passive']['dm'][None], f0)
+            finally:
+                for done in src.outs:
+                    _table_keep(ex, done)
         if not getattr(ex, '_dm_fallback_logged', False):
             ex._dm_fallback_logged = True
             ex.log('2f ratio design: VCO TB Generator below %s has no differential excitation without a swept register; '
@@ -3184,7 +3173,11 @@ def _cm_table(ex, r, label, aux='all', cal=None, hb=True):
         ex.log('%s cm-test failed: %s' % (label, str(exc)[:160]))
         return None
     try:
-        _evidence(ex, 'add_cm', read_json(gen / 'project.json'), t, label=label, path=str(out / 'cmtable.json'))
+        facts = None
+        if _entry_on(ex, 'cm'):
+            from ..measure import points as MP
+            facts = MP.design_facts(gen)
+        _evidence(ex, 'add_cm', read_json(gen / 'project.json'), t, label=label, path=str(out / 'cmtable.json'), facts=facts)
     except (OSError, ValueError):
         pass
     rec = t.get('recommend') or {}
@@ -3911,7 +3904,8 @@ def _gain_record(ex, r, gen, lg, out, label, method):
     if loop is None:
         g['error'] = 'loopgain did not measure gm_Z21_ext'
     try:
-        _evidence(ex, 'add_loopgain', read_json(gen / 'project.json'), g, f_hz=r['metrics']['frequency_hz'], label=label)
+        _evidence(ex, 'add_loopgain', read_json(gen / 'project.json'), g, f_hz=r['metrics']['frequency_hz'], label=label,
+                  slices=lg.get('results_rows'))
     except (OSError, ValueError):
         pass
     ex.log('%s gain: %s %.2f margin %.2f Rp %.0f ohm [%s]' % (label, g['gain_label'], g['gm_loop'] or -1, g['margin'] or -1, g['rp_ohm'] or -1, g['class']))
@@ -3955,6 +3949,15 @@ def _gain_entry_run(ex, gen, f_hz, hooks, f_hint=None):
         write_json(out / 'failure.json', {'status': entry['status'], 'failure_class': entry.get('failure_class'),
                                           'run_dir': entry.get('run_dir'), 'warning': lg.get('warning')})
         return None
+    try:
+        # the rows of the scan go to the long table of the cell; the record keeps where they are (loopgain.csv is
+        # formed from them)
+        from . import evidence_pack
+        ref = evidence_pack.table_add(Path(ex.workdir) / 'evidence', res.get('rows'), res.get('supply_roles'), res.get('fixtures'))
+        if ref:
+            lg['results_rows'] = [ref]
+    except Exception as exc:  # noqa: BLE001 - the table never fails a measurement
+        ex.log('evidence pack: long table of the loop gain failed: %s' % str(exc)[:120])
     write_json(out / 'loopgain.json', lg)
     return lg
 

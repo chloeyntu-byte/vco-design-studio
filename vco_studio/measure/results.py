@@ -56,7 +56,18 @@ OBJECTS = ('state', 'params', 'qual', 'supplies')           # the JSON columns
 KEY_COLUMNS = IDENTITY + SOURCE + ('state', 'params') + CONDITION + ('metric', 'qual', 'module')
 STATUSES = ('measured', 'failed', 'skipped')
 KINDS = ('scalar', 'verdict', 'attachment')
-FLAGS = ('retried', 'cached', 'degraded', 'warned')
+FLAGS = ('retried', 'cached', 'degraded', 'warned', 'unsteady')
+# what a flag says about a row that was measured (``flags``: the words that apply, separated by spaces)
+FLAG_WORDS = {
+    'retried': 'the solver crashed in the first attempt of the point; the row is from the second',
+    'cached': 'the result was reused from an earlier request of the same point',
+    'degraded': 'a part of the circuit was not recognized; the split of the row is coarser',
+    'warned': 'the tool or the solver log warned about the run of the point (a steady state that was not confirmed, '
+              'SPCRTRF-15310 / SPCRTRF-15311, among them)',
+    'unsteady': 'the periodic steady state converged, but the tstab transient before it ended without a detected '
+                'steady state (SPCRTRF-15311): the TB Generator does not qualify the point (qualified false, failure '
+                'class steady_state); the design steps read its values as measured, the delivery chain reads it as failed',
+}
 FAILURE_CLASSES = ('solver_crash', 'timeout', 'infrastructure', 'no_oscillation', 'steady_state', 'solver_error',
                    'extract_error', 'no_resonance')
 BACKENDS = ('spectre', 'maestro', 'tsl')
@@ -531,7 +542,15 @@ def _write(path, lines, producer, supply_roles, fixtures):
         writer.writerow(COLUMNS)
         writer.writerows(lines)
     os.replace(tmp, path)
-    manifest = dict(schema=MANIFEST_SCHEMA, table=dict(schema=SCHEMA, file=path.name, rows=len(lines)),
+    return _write_manifest(path, len(lines), producer, supply_roles, fixtures)
+
+
+def _write_manifest(path, count, producer, supply_roles, fixtures):
+    path = Path(path)
+    unknown = sorted(set(supply_roles.values()) - set(SUPPLY_ROLES))
+    if unknown:
+        raise ResultsError('unknown supply role(s) ' + ', '.join(unknown))
+    manifest = dict(schema=MANIFEST_SCHEMA, table=dict(schema=SCHEMA, file=path.name, rows=int(count)),
                     producer=producer or default_producer(), columns=list(COLUMNS), extension_columns=[],
                     vocabulary=dict(VOCABULARY),
                     metrics={name: dict(unit=value[0], qualifier=value[1], meaning=value[2])
@@ -539,6 +558,7 @@ def _write(path, lines, producer, supply_roles, fixtures):
                     complex_metrics=list(COMPLEX), modules=list(MODULES), module_aliases=dict(MODULE_ALIASES),
                     supply_roles=dict(sorted(supply_roles.items())), supply_role_words=dict(SUPPLY_ROLES),
                     power_roles=list(POWER_ROLES), fixtures=dict(sorted(fixtures.items())), units=UNITS,
+                    flags=dict(FLAG_WORDS),
                     conventions=dict(fom='positive, larger is better; with power (fom_supply: with power_supply)',
                                      paths='run_dir and attachment are relative to the directory of the table',
                                      json='state, params, qual, supplies: JSON objects with sorted keys',
@@ -588,21 +608,33 @@ def write(path, rows, *, producer=None, supply_roles=None, fixtures=None):
 
 def append(path, rows, *, producer=None, supply_roles=None, fixtures=None):
     """Append rows (creating the table when it does not exist); the columns are fixed, so the rows already there stay
-    as they are.  A supply role or fixture type that contradicts the manifest is an error. Returns the manifest."""
+    as they are: the new lines are written at the end of the file (a table that many measurements append to is not
+    rewritten each time) and the manifest is updated.  A supply role or fixture type that contradicts the manifest
+    is an error. Returns the manifest (``table.rows``: the number of rows after the append, so the rows of this call
+    are the last ``len(rows)``)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = list(rows)
     with _Locked(path):
-        old_lines, old = [], {}
-        if path.is_file():
-            header, old_lines = _raw(path)
-            if header != list(COLUMNS):
-                raise ResultsError('%s does not have the columns of this %s table' % (path, SCHEMA))
-            if manifest_path(path).is_file():
-                old = json.loads(manifest_path(path).read_text(encoding='utf-8'))
+        if not path.is_file():
+            return _write(path, _lines(rows, path.parent), producer, dict(supply_roles or {}),
+                          dict(_fixtures(rows), **(fixtures or {})))
+        old = {}
+        with open(path, newline='', encoding='utf-8') as stream:
+            header = next(csv.reader(stream), None)
+        if header != list(COLUMNS):
+            raise ResultsError('%s does not have the columns of this %s table' % (path, SCHEMA))
+        if manifest_path(path).is_file():
+            old = json.loads(manifest_path(path).read_text(encoding='utf-8'))
         roles = _merge(old.get('supply_roles'), supply_roles, 'supply')
         kinds = _merge(old.get('fixtures'), dict(_fixtures(rows), **(fixtures or {})), 'test')
-        return _write(path, old_lines + _lines(rows, path.parent), producer, roles, kinds)
+        count = (old.get('table') or {}).get('rows')
+        if not isinstance(count, int) or isinstance(count, bool):
+            count = len(_raw(path)[1])                # no usable manifest: count the rows that are there
+        lines = _lines(rows, path.parent)
+        with open(path, 'a', newline='', encoding='utf-8') as stream:
+            csv.writer(stream).writerows(lines)
+        return _write_manifest(path, count + len(lines), producer, roles, kinds)
 
 
 def _raw(path):

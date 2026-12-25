@@ -42,6 +42,17 @@
   in the OSC_PN test, a crashed solver run is repeated once by the entry; `gain`, `bias` as in the design steps). The
   verify step of the delivery chain passes the `measure_entry` of the design; without it the grid is measured as
   before.
+- Delivery commands through the measure entry: `launch flow-measure`, `flow-sweep`, `flow-converge` and
+  `flow-calibrate` take `--measure-entry NAMES`; with the name `chain` their HB/PN measurements are points of the
+  `OSC_PN` test of `measure.tb.run_tests` on the candidate directory instead of one `launch simulate` per state (the
+  delivery chain of `launch run` passes the cell option of the design). Without it nothing changes. The audit of a
+  result (`flow-freeze`, `deliver`) verifies both forms. A flow task counts a solver process by "started" (a pid, or
+  a terminal state of its receipt), the same count as before.
+- Measure layer: `measure/osc.py` (states of a design measured as points of the entry with the record directory of
+  `launch simulate`, the phase-noise recheck policy, the start-up probe, solver receipts for entry processes);
+  `measure.tb.load_point` (a finished point read back from its directory, for the audit); `measure.results.append`
+  writes at the end of the table; the row flag `unsteady` (SPCRTRF-15311 with a converged HB) and `warned` for an
+  unconfirmed steady state; the manifest of a table lists the flag words.
 - Measure layer, the two entries (`measure.tb.run_tests`, `measure.scan.scan`):
   - `before_run(kind, cwd)` is called before every solver process (kinds of the cell ledger: `hb_pn`, `probe`, `dc_ac`)
     and refuses it by raising; `cancel_event` ends the running processes and returns the points as `cancelled`;

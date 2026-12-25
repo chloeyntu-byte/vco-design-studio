@@ -356,6 +356,7 @@ class Mirror:
         try:
             out = MT.run_tests(self.gen, 'BIAS_DC', [point], out_dir=dest / 'measure', pvt=pvt, lock=lock or False,
                                timeout_s=self.timeout_s, **A._entry_hooks(self.ex))
+            A._table_keep(self.ex, out)
         except MT.MeasureError as exc:
             if 'is not part of the testbench' not in str(exc):
                 raise
@@ -986,7 +987,7 @@ def _evidence(ex, project, out, cell):
                      band_tr_pct=(out.get('band') or {}).get('tr_pct'), band_ok=(out.get('band') or {}).get('ok'),
                      gain_min=opt(cell, 'pvt_gain_min') if name == 'H1' else None)
             rows.append(r)
-        evidence_pack.add_pvt(Path(ex.workdir) / 'evidence', project, rows)
+        evidence_pack.add_pvt(Path(ex.workdir) / 'evidence', project, rows, table_dir=Path(ex.workdir) / 'evidence')
     except Exception as exc:  # noqa: BLE001 - evidence never stops the design
         try:
             ex.log('evidence pack: pvt_points failed: %s' % str(exc)[:160])

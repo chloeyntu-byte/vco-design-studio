@@ -269,7 +269,12 @@ class CalibrationBudget(ValueError):
 
 
 @flow._locked_mutation()
-def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_states=200000, design=None):
+def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_states=200000, design=None, measure_entry=None):
+    """Per main code: the CM-test bracket of aux candidates, each measured (HB/PN), then the joint table.
+    ``measure_entry`` (names of the cell option, flowopts): with `chain` every (main, aux) state is a point of the
+    OSC_PN test of the measure-layer entry on the candidate directory (measure.osc; the candidates of one bracket
+    are one call and run in parallel), and with `cm` as well the CM table is measured through the entry
+    (cmtest.EntrySource: CM2F_AC + OSC_HB at the candidate's HB settings)."""
     from ..autodesign.recipes import recipe
     from ..kernel.generator import generate
     from ..kernel.simulator import run
@@ -331,6 +336,37 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
         except (OSError, ValueError, KeyError):
             continue
 
+    from ..autodesign import flowopts
+    names = flowopts.measure_names(measure_entry)
+    entry = flow.by_entry(names)
+    ahead = {}
+
+    def state_dir(main, aux):
+        p = copy.deepcopy(base)
+        from ..kernel.generator import set_codes
+        set_codes(p, {'main': main, 'aux': aux})
+        _, dest = flow._allocate_directory(base_dir / 'code_grid', 'point_', 4)
+        generate(p, dest)
+        return dest
+
+    def by_entry(dests):
+        try:
+            return flow._entry_states(state, c, dests, timeout_s)
+        except ValueError as exc:
+            if 'budget exhausted' in str(exc):
+                raise CalibrationBudget(str(exc)) from exc
+            raise
+
+    def together(main, auxes):
+        """measure_entry `chain`: the candidates the search is about to measure one after the other, as one call of
+        the entry (its points run in parallel); measure() then takes each where the search asks for it."""
+        todo = [a for a in dict.fromkeys(auxes) if 0 <= a <= amax and (main, a) not in cache and (main, a) not in ahead]
+        if not entry or len(todo) < 2:
+            return
+        guard()
+        for a, r in zip(todo, by_entry([state_dir(main, a) for a in todo])):
+            ahead[(main, a)] = r
+
     def measure(main, aux):
         key = (main, aux)
         if key in cache:
@@ -338,12 +374,12 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
             reused.add(file)
             return file, r
         guard()
-        p = copy.deepcopy(base)
-        from ..kernel.generator import set_codes
-        set_codes(p, {'main': main, 'aux': aux})
-        _, dest = flow._allocate_directory(base_dir / 'code_grid', 'point_', 4)
-        generate(p, dest)
-        r = run(dest, timeout_s=timeout_s)
+        if key in ahead:
+            r = ahead.pop(key)
+        elif entry:
+            r = by_entry([state_dir(main, aux)])[0]
+        else:
+            r = run(state_dir(main, aux), timeout_s=timeout_s)
         file = str(Path(r['path']) / 'result.json')
         c['results'].append(file)
         all_results.append(file)
@@ -378,8 +414,16 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
                 if anchor_result.get('status') != 'measured':
                     raise ValueError('anchor HB/PN failed')
                 g = Path(anchor_result['receipt']['generated_dir'])
+                source = {}
+                if entry and 'cm' in names:
+                    from ..measure import compat as MC, osc as MO, tb as MT
+                    from ..measure.cmtest import EntrySource
+                    fidelity, analysis = MC.osc_settings(read_json(g / 'project.json'))
+                    source = {'source': EntrySource(g, outdir / ('main_%d' % main), anchor_result['metrics']['frequency_hz'],
+                                                    lock=MT.site_lock(), hooks=MO.process_hooks(lambda kind, cwd: guard()),
+                                                    timeout_s=timeout_s, osc={'fidelity': fidelity, 'analysis': analysis})}
                 cm = code_table(g, outdir / ('main_%d' % main), anchor_result['metrics']['frequency_hz'],
-                                hb=True, before_run=guard, timeout_s=timeout_s)
+                                hb=True, before_run=guard, timeout_s=timeout_s, **source)
                 # Require both the classic and HB-verified views; incomplete CM => PN fallback.
                 if not (cm.get('recommend', {}).get('passive') and cm.get('recommend', {}).get('selected')):
                     raise ValueError('CM table lacks HB-verified calibrated view')
@@ -390,19 +434,24 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
             except (RuntimeError, OSError, ValueError, KeyError, ZeroDivisionError) as exc:
                 report['cm_error'] = str(exc)[:400]
             if bracket:
+                together(main, [a for a in bracket['candidates'] if a not in tried])
                 for a in bracket['candidates']:
                     test(a)
                 best = best_aux()
                 if best in (min(bracket['candidates']), max(bracket['candidates'])):
+                    together(main, [a for a in (best - 1, best + 1) if a not in tried])
                     for a in (best - 1, best + 1):
                         test(a)
             else:
                 # Local coarse probe around this code's anchor, then refine; retain endpoints.
                 radius = max(3, round(amax / 3))
-                for a in sorted({0, amax, max(0, anchor - radius), anchor, min(amax, anchor + radius)}):
+                coarse = sorted({0, amax, max(0, anchor - radius), anchor, min(amax, anchor + radius)})
+                together(main, [a for a in coarse if a not in tried])
+                for a in coarse:
                     test(a)
                 for step in (2, 1):
                     best = best_aux()
+                    together(main, [a for a in (best - step, best + step) if a not in tried])
                     for a in (best - step, best + step):
                         test(a)
             best = best_aux()
@@ -473,6 +522,10 @@ def cli_register(sub):
     c.add_argument('--max-joint-states', type=int, default=200000, help='bounded joint search; incomplete optimality is reported')
     c.add_argument('--design-ref', default=None, help='JSON file of the design code-rule reference (calibration.design_reference; '
                    'launch run writes it from the regress step); default: the tracked aux rule of the project when measured')
+    c.add_argument('--measure-entry', default=None,
+                   help='names of the cell option measure_entry (autodesign/flowopts.py): chain = the (main, aux) states as '
+                        'points of the measure-layer entry (OSC_PN) on the candidate directory; with cm as well the CM table '
+                        'through the entry (CM2F_AC + OSC_HB); default: as before')
 
 
 def cli_dispatch(args):
@@ -486,5 +539,5 @@ def cli_dispatch(args):
     project = read_json(Path(flow._candidate(state, args.candidate)['directory']) / 'project.json')
     recipes.require(project['family'], project.get('variant'))
     out = calibrate(args.workspace, args.candidate, codes, args.timeout, args.max_joint_states,
-                    read_json(args.design_ref) if args.design_ref else None)
+                    read_json(args.design_ref) if args.design_ref else None, measure_entry=args.measure_entry)
     return out, (EXIT_OK if out.get('spec_pass') else EXIT_MEASURE_FAILED)

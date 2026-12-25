@@ -321,12 +321,13 @@ class CrashRetry(Harness):
                          [('attempt1', 'failed', True), ('attempt2', 'completed', False)])
         self.assertNotEqual(solver.calls[0]['output'], solver.calls[1]['output'])
         self.assertEqual(record['receipt']['run'], 'attempt2/run.json')
-        self.assertTrue(out['rows'] and all(r['flags'] == 'retried' and r['status'] == 'measured' for r in out['rows']))
+        # (the log of the fictional point holds SPCRTRF-15310: its rows are `warned` as well)
+        self.assertTrue(out['rows'] and all(r['flags'] == 'retried warned' and r['status'] == 'measured' for r in out['rows']))
         # the first crash stays recorded with its log
         self.assertIn('SPECTRE-18', (Path(record['run_dir']) / 'attempt1/nominal/run00/psf/spectre.out').read_text())
         again = self.run_tests(solver, [{'state': {'main': 0}}])
         self.assertEqual(len(solver.calls), 2)
-        self.assertTrue(all(r['flags'] == 'retried cached' for r in again['rows']))
+        self.assertTrue(all(r['flags'] == 'retried cached warned' for r in again['rows']))
 
     def test_two_crashes_fail_the_point_and_are_not_cached(self):
         solver = F.Solver(['crash', 'crash', 'ok'])

@@ -697,7 +697,7 @@ def _pvt(root, state, freeze, candidate, project, codes, corners, temps, vdd_pct
                  'vdd_pct': r['vdd_pct'], 'vdd': r['vdd'], 'vdd_bank': r.get('vdd_bank'), 'vdc': r.get('vdc'),
                  'bias_table': r.get('bias_table'), 'status': r.get('status'), 'f_hz': (r.get('metrics') or {}).get('frequency_hz'),
                  'power_mw': (r.get('metrics') or {}).get('power_mw'), 'amp_diff_peak_v': (r.get('metrics') or {}).get('amplitude_diff_peak_v'),
-                 'gain': r.get('gain'), 'result': r.get('result')} for r in points])
+                 'gain': r.get('gain'), 'result': r.get('result')} for r in points], table_dir=dest / 'evidence')
         except Exception:  # noqa: BLE001 - evidence never fails the verification
             pass
     write_json(dest / 'summary.json', result)

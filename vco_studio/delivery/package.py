@@ -252,7 +252,8 @@ def _codes_csv(path, registers, entries, record):
         row.update(f_hz=m.get('frequency_hz'), power_mw=m.get('power_mw'), gm_z21=gains.get(int(e['main'])),
                    amp_diff_peak_v=m.get('amplitude_diff_peak_v'), step_hz=step,
                    kvco_hz_per_lsb=(step / (e['main'] - prev[0])) if step is not None else None,
-                   power_supply_mw=sum(v for k, v in sp.items() if k.startswith(('VDD_SRC', 'VDDB_SRC'))) if sp else None,
+                   # supply sources: VDD_SRC / VDDB_SRC of the CLI netlist, VDD / VDDB of a measure-entry result
+                   power_supply_mw=sum(v for k, v in sp.items() if k.startswith(('VDD_SRC', 'VDDB_SRC')) or k in ('VDD', 'VDDB')) if sp else None,
                    result=e.get('result'))
         for o in OFFSETS:
             row['pn_%d' % o] = m.get('pn_%d_dbc_hz' % o)

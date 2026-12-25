@@ -74,20 +74,140 @@ def _code_identity(registers):
 
 
 def _solver_settings(tb):
-    """Only actual numerical HB/PN settings count, not comments or code changes."""
+    """Only actual numerical HB/PN settings count, not comments or code changes.  A setting given as a testbench
+    parameter (the netlist of the measure entry: ``maxharms=[VCO_HB_HARMS]`` with ``parameters VCO_HB_HARMS=21``) counts
+    with the value of the parameter; the options statement may be named ``opts`` or ``simulatorOptions``."""
     settings={}
     keys='reltol|vabstol|iabstol|tstab|maxharms|maxsideband|errpreset|oscmethod|autosteady|fundfreqs'
+    variables={}
+    for line in tb.splitlines():
+        if line.startswith('parameters '):
+            variables.update(re.findall(r'(\w+)=(\S+)',line))
     for line in tb.splitlines():
         line=line.split('//',1)[0].strip()
-        if not line or not re.match(r'^(?:hb|hbnoise|opts)\s',line):continue
+        if not line or not re.match(r'^(?:hb|hbnoise|opts|simulatorOptions)\s',line):continue
         analysis=line.split()[0]
+        if analysis=='simulatorOptions':analysis='opts'
         for key,value in re.findall(r'\b('+keys+r')\s*=\s*(\[[^\]]*\]|[^\s]+)',line):
             text=value.strip('[]')
+            text=variables.get(text,text)
             try:normalized=float(evaluate_expression(text))
             except (ValueError,TypeError,SyntaxError):normalized=text
             settings[analysis+'.'+key]=normalized
     if not settings:raise ValueError('No auditable HB/PN numerical settings in testbench')
     return settings
+
+
+ENTRY_RECORD='vco.measure.run.v1'      # receipt of a result measured through the measure entry (measure.osc.write_record)
+
+
+def _verify_entry_result(file,r,run,receipt,physical,circuit_hash,checked_hash):
+    """The audit of a result the measure entry produced (measure.osc: receipt schema vco.measure.run.v1), with the
+    same guarantees as for a result of `launch simulate`; never runs a solver.
+
+    What is checked, and so where a change after the measurement is found:
+    * the result file is in its record directory and its receipt is the receipt.json beside it;
+    * the generated directory of the state (project, manifest, netlists, model files and their include closure) has
+      the hashes of its manifest, the identity of the candidate (``physical``) and the register codes of the result;
+    * the design directory the solver ran on has the circuit and model netlists of its manifest, and they are the
+      candidate's (``circuit_hash``): a circuit or model edited after the measurement fails here;
+    * the point directory of the entry: its receipt, the run file with the outputs of the TB Generator, the Spectre
+      log and the netlist have the hashes recorded in the result (``evidence``; the receipt of the entry also names
+      the hash of the run file), the receipt says the point was measured, for this key, on this design;
+    * the netlist the solver read states the point of the record (its codes, bias, supplies and frequency guess are
+      the parameters of the netlist);
+    * the metrics of the result are read again from the run file (``measure.tb.load_point`` +
+      ``compat.osc_result``) and must equal the recorded ones: a number edited in result.json fails here (and its
+      file hash no longer matches the one a freeze recorded)."""
+    from . import compat as MC, tb as MT
+    generated=Path(receipt['generated_dir']);manifest=read_json(generated/'manifest.json');project=read_json(generated/'project.json')
+    if Path(receipt.get('cwd') or '').resolve()!=run:raise ValueError('Run directory differs from receipt')
+    if r.get('physical_identity')!=manifest.get('physical_identity') or r.get('graph_hash')!=manifest['graph_hash'] or receipt.get('graph_hash')!=manifest['graph_hash']:
+        raise ValueError('Result does not match generated input identity')
+    if not matches_physical(generated, manifest, physical):
+        raise ValueError('Different geometry, binding, supply, temperature or register width')
+    if _code_identity(r.get('registers'))!=_code_identity(project['registers']):raise ValueError('Result register code differs from generated project')
+    for name,expected in manifest.get('files',{}).items():
+        if checked_hash(generated/name)!=expected:raise ValueError('Generated file hash changed: '+name)
+    for name,expected in manifest.get('model_files',{}).items():
+        if checked_hash(name)!=expected:raise ValueError('Model evidence hash changed: '+name)
+    from ..kernel.modeldeps import changed as _closure_changed
+    moved=_closure_changed(manifest.get('model_closure'),project.get('binding'))
+    if moved:raise ValueError('Model evidence include changed: '+', '.join(moved))
+    if manifest.get('passive_nport'):
+        from ..kernel.nport_presim import check_files
+        check_files(manifest['passive_nport'], checked_hash)
+    if manifest.get('passive_model'):
+        from ..kernel.passive_model import check_files as check_model_files
+        check_model_files(manifest['passive_model'], checked_hash)
+    # the design directory the solver ran on
+    design=Path(receipt['design_dir']);dmanifest=read_json(design/'manifest.json')
+    inputs={}
+    for name in ('circuit.scs','models.scs'):
+        inputs[name]=checked_hash(design/name)
+        if inputs[name]!=dmanifest['files'].get(name) or inputs[name]!=manifest['files'].get(name):raise ValueError('Run input hash differs: '+name)
+    if inputs['circuit.scs']!=circuit_hash:raise ValueError('Different circuit in result grid')
+    # the point directory of the entry
+    entry=r.get('entry') or {};evidence=r.get('evidence') or {}
+    folder=Path(entry.get('run_dir') or '').resolve()
+    own=read_json(folder/'receipt.json') if (folder/'receipt.json').is_file() else None
+    if own is None or not own.get('run'):raise ValueError('Missing receipt of the measure entry')
+    names=[n for n in evidence if n.endswith('input.scs')];logs=[n for n in evidence if n.endswith('spectre.out')]
+    if 'receipt.json' not in evidence or own['run'] not in evidence or len(names)!=1 or len(logs)!=1:raise ValueError('Missing raw HB/PN evidence hashes')
+    for name,expected in evidence.items():
+        path=(folder/name).resolve()
+        if not path.is_relative_to(folder) or not path.is_file() or checked_hash(path)!=expected:raise ValueError('Raw evidence hash changed: '+name)
+    if evidence['receipt.json']!=entry.get('receipt_sha256') or evidence['receipt.json']!=receipt.get('entry_receipt_sha256'):
+        raise ValueError('Result receipt differs from the receipt of the measure entry')
+    if own.get('run_sha256')!=evidence[own['run']]:raise ValueError('Raw evidence hash changed: '+own['run'])
+    if own.get('status')!='measured' or own.get('failure_class') or own.get('key')!=entry.get('key'):
+        raise ValueError('Missing successful completed solver receipt')
+    if (own.get('design') or {}).get('graph_hash')!=dmanifest['graph_hash'] or Path((own.get('design') or {}).get('design_dir') or '').resolve()!=design.resolve():
+        raise ValueError('Result does not match generated input identity')
+    netlist=(folder/names[0]).read_text()
+    inputs['input.scs']=evidence[names[0]]
+    # the netlist the solver read is at the point of the record
+    from .points import tb_parameters
+    have=tb_parameters(netlist);point=receipt.get('point') or {}
+    want={}
+    for reg,code in (point.get('state') or {}).items():
+        if reg=='bias':want.update(code or {})
+        else:want[reg.upper()+'_CODE']=code
+    want.update((point.get('condition') or {}).get('supplies') or {})
+    for name,value in want.items():
+        if name in have and isinstance(have[name],(int,float)) and not math.isclose(float(have[name]),float(value),rel_tol=1e-9,abs_tol=1e-12):
+            raise ValueError('Run input differs from the recorded point: '+name)
+    for reg,config in project['registers'].items():
+        name=reg.upper()+'_CODE'
+        if name in have and int(have[name])!=int(config['value']):raise ValueError('Result register code differs from generated project')
+    # the numbers, read again from the run file of the entry
+    try:
+        again=MC.osc_result(MT.load_point(folder,design),generated,noise='pn_1000000_dbc_hz' in (r.get('metrics') or {}),qualify_steady=True)
+    except MT.MeasureError as exc:
+        raise ValueError('Raw evidence hash changed: '+str(exc)) from exc
+    if again.get('status')!='measured':raise ValueError('Recorded metric does not match raw evidence: the run file holds no measured point')
+    skip=set()
+    check=r.get('pn_check') or {}
+    if check.get('resolution')=='merged':
+        # single offsets of the curve come from the recheck (measure.osc.pn_recheck): read from its own point directory
+        try:
+            other=MC.osc_result(MT.load_point(check['recheck']['path'],design),generated,noise=True,qualify_steady=True)['metrics']
+        except (MT.MeasureError,KeyError,TypeError,OSError) as exc:
+            raise ValueError('Recorded metric does not match raw evidence: no recheck run ('+str(exc)[:120]+')') from exc
+        for ofs in check.get('replaced_offsets') or []:
+            key='pn_%d_dbc_hz'%int(ofs);skip.update((key,'fom_%d_db'%int(ofs)))
+            if not math.isclose(float(r['metrics'].get(key,math.nan)),float(other.get(key,math.inf)),rel_tol=1e-10,abs_tol=1e-10):
+                raise ValueError('Recorded metric does not match raw evidence: '+key)
+    for key,value in again['metrics'].items():
+        if key in skip or isinstance(value,bool):continue
+        recorded=r.get('metrics',{}).get(key)
+        if not isinstance(recorded,(int,float)) or not math.isfinite(recorded) or not math.isclose(recorded,value,rel_tol=1e-10,abs_tol=1e-10):
+            raise ValueError('Recorded metric does not match raw evidence: '+key)
+    if set(k for k in r.get('metrics',{}) if not isinstance(r['metrics'][k],bool))-set(again['metrics']):
+        raise ValueError('Recorded metric does not match raw evidence: '+', '.join(sorted(set(r['metrics'])-set(again['metrics']))))
+    return {'result':r,'file':str(file),'result_sha256':sha256(file),'receipt_sha256':sha256(run/'receipt.json'),
+            'code':_code_identity(r['registers']),'settings':_solver_settings(netlist),
+            'input_sha256':inputs,'raw_evidence_sha256':dict(evidence)}
 
 
 def _verify_result(file,physical,circuit_hash,hash_cache=None):
@@ -103,6 +223,7 @@ def _verify_result(file,physical,circuit_hash,hash_cache=None):
     if file.parent!=run:raise ValueError('Result is not in its recorded run directory')
     receipt=read_json(run/'receipt.json')
     if receipt!=r.get('receipt'):raise ValueError('Result receipt differs from original run receipt')
+    if receipt.get('schema')==ENTRY_RECORD:return _verify_entry_result(file,r,run,receipt,physical,circuit_hash,checked_hash)
     if receipt.get('schema')!='vco.run.v1' or receipt.get('exit_code')!=0 or not receipt.get('stopped') or receipt.get('stop_reason'):
         raise ValueError('Missing successful completed solver receipt')
     if Path(receipt['cwd']).resolve()!=run:raise ValueError('Run directory differs from receipt')

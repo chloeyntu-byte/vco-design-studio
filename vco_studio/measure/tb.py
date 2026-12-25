@@ -347,6 +347,24 @@ def diagnostics(item):
     return out
 
 
+STEADY_UNCONFIRMED = 'SPCRTRF-15310'      # tstab ended, steady state not confirmed: a warning of the solver
+STEADY_NOT_DETECTED = 'SPCRTRF-15311'     # no steady state within tstab; the HB goes on and usually converges
+
+
+def steady_flags(item, failure_class=None):
+    """Row flags of one result point for what its solver log says about the steady state (results.FLAG_WORDS):
+    ``warned`` when the tstab transient ended without the confirmation (SPCRTRF-15310) and ``warned unsteady`` when it
+    ended without a detected steady state (SPCRTRF-15311) and the test failed the point for it alone (failure class
+    ``steady_state``: the HB converged, its outputs are in the rows).  Such a point must not look like a clean one in
+    the table, whoever reads its values."""
+    codes = item.get('log_codes') if isinstance(item.get('log_codes'), dict) else {}
+    late = STEADY_NOT_DETECTED in codes or failure_class == 'steady_state'
+    out = ['warned'] if (late or STEADY_UNCONFIRMED in codes) else []
+    if late and failure_class == 'steady_state':
+        out.append('unsteady')
+    return out
+
+
 def rows_of(result, facts, point, meta, *, fidelity, backend='spectre', view='schematic', run_dir=None, tool=None,
             flags=(), failure=None, stamp=None, attach=True):
     """Rows of one run result of the TB Generator (``vco-tbgen.run.v1``) for one normalized point.
@@ -376,6 +394,9 @@ def rows_of(result, facts, point, meta, *, fidelity, backend='spectre', view='sc
         label = point['label'] if not swept else P.state_label(state, facts['registers'])
         base = dict(common, state=state, state_label=label, qualified=not failed, failure_class=fclass,
                     params=_settings(item, meta, point))
+        marks = steady_flags(item, fclass)
+        if marks:
+            base['flags'] = ' '.join(dict.fromkeys(list(flags) + marks))
         produced = len(rows)
         qual = {}
         prefix = None
@@ -824,6 +845,46 @@ def plan(design_dir, test, points, *, backend='spectre', fidelity='design', out_
 
 def _no_runner(*_args, **_kwargs):
     raise MeasureError('plan() runs nothing')
+
+
+def load_point(folder, design_dir=None):
+    """The result of a finished point read back from its directory alone (``<out_dir>/<TEST>/<key>``: receipt.json and
+    the run file it names), as ``{'rows': [...], 'points': [record]}`` in the form of ``run_tests``: nothing runs and
+    no tool is asked.  The audit of a stored result re-reads its numbers this way (metricrules._verify_result).  The
+    rows carry no attachments (nothing is written).  MeasureError when the receipt is missing or is not a receipt of
+    this entry, when the run file is not the file the receipt names (its hash), or when the design directory
+    (``design_dir``, default: the one the receipt names) is not the design of the receipt."""
+    folder = Path(folder)
+    try:
+        receipt = read_json(folder / 'receipt.json')
+    except (OSError, ValueError) as exc:
+        raise MeasureError('no receipt of the measure entry in %s: %s' % (folder, exc)) from exc
+    if receipt.get('schema') != RECEIPT or not receipt.get('run') or not isinstance(receipt.get('meta'), dict):
+        raise MeasureError('%s is not a receipt of the measure entry' % (folder / 'receipt.json'))
+    run = folder / receipt['run']
+    if not run.is_file() or _sha256(run) != receipt.get('run_sha256'):
+        raise MeasureError('the run file of %s is not the one its receipt names (hash)' % folder)
+    result = read_json(run)
+    design = dict(receipt.get('design') or {})
+    facts = P.design_facts(design_dir or design.get('design_dir'))
+    if facts['design_id'] != design.get('design_id') or facts['graph_hash'] != design.get('graph_hash'):
+        raise MeasureError('the design directory %s is not the design of the receipt in %s' % (facts['design_dir'], folder))
+    flags = (['retried'] if receipt.get('retried') else []) + ['cached'] + (['warned'] if receipt.get('warnings') else [])
+    failure = receipt['failure_class'] if receipt.get('failure_class') in NOT_CACHED else None
+    rows, unmapped = rows_of(result, facts, receipt['point'], receipt['meta'], fidelity=receipt['fidelity'],
+                             backend=receipt.get('backend', 'spectre'), view=receipt.get('view', 'schematic'), run_dir=folder,
+                             tool=receipt.get('tool'), flags=flags, failure=failure, stamp=receipt.get('time'), attach=False)
+    digest = _sha256(folder / 'receipt.json')
+    for row in rows:
+        row['receipt_sha256'] = digest
+    meta = receipt['meta']
+    record = {'supply_roles': meta.get('supply_roles') or {}, 'power_missing': False, 'key': receipt.get('key'),
+              'point': receipt['point'], 'run_dir': str(folder), 'receipt': receipt, 'receipt_path': str(folder / 'receipt.json'),
+              'receipt_sha256': digest, 'status': receipt['status'], 'failure_class': receipt.get('failure_class'), 'cached': True,
+              'retried': bool(receipt.get('retried')), 'unmapped_outputs': unmapped,
+              'diagnostics': [diagnostics(item) for item in result.get('points') or []]}
+    return {'rows': rows, 'points': [record], 'supply_roles': record['supply_roles'], 'fixtures': R._fixtures(rows),
+            'cancelled': False}
 
 
 def solver_files(record):

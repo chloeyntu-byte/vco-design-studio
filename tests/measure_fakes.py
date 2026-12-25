@@ -361,7 +361,17 @@ class OscBackend:
         variables.update(overrides or {})
         folder = Path(output) / 'nominal' / 'run00'
         (folder / 'psf').mkdir(parents=True)
-        (folder / 'input.scs').write_text('// netlist of %s\n' % test)
+        # the netlist of the suite testbench as far as an audit reads it: the state as parameters, the HB settings as
+        # parameters of the analysis lines
+        own = ((request.get('analysis') or {}).get('profiles') or {}).get(profile) or {}
+        harms = own.get('harmonics', {'design': 7, 'delivery': 21, 'converge': 31}.get(profile, 7))
+        (folder / 'input.scs').write_text(
+            '// netlist of %s\nparameters %s VCO_F_GUESS=%r VCO_HB_HARMS=%d VCO_HB_TSTAB=%r\n'
+            'simulatorOptions options reltol=1e-4 vabstol=1e-6 iabstol=1e-12\n'
+            'hb (OUTP OUTN) hb tstab=VCO_HB_TSTAB autosteady=yes oscic=lin fundfreqs=[VCO_F_GUESS] maxharms=[VCO_HB_HARMS] '
+            'errpreset=conservative oscmethod=onetier\nhbnoise (OUTP OUTN) hbnoise maxsideband=VCO_HB_HARMS noiseout=[pm]\n'
+            % (test, ' '.join('%s=%r' % kv for kv in sorted(variables.items()) if isinstance(kv[1], (int, float))),
+               float((request.get('analysis') or {}).get('frequency_hz') or 0.0), int(harms), float(own.get('tstab_ns', 60)) * 1e-9))
         cancel = control.get('cancel_event')
         if cancel is not None and cancel.is_set():
             result = {'schema': 'vco-tbgen.run.v1', 'backend': 'spectre', 'status': 'failed', 'test': test, 'profile': profile,
@@ -504,3 +514,71 @@ def simulate_result(dest, project, what='ok', numbers=osc_numbers, bad_pn=False)
                   conditions={'vdd': par['vdd'], 'vdc': par['vdc'], 'temp_c': par['temp_c']})
     (out / 'result.json').write_text(json.dumps(result))
     return result
+
+
+# ------------------------------------------------------------------------------------------------- the delivery flow on both paths
+def write_old_solver(path, plan_file=None):
+    """A file-copy stand-in for the Spectre of `launch simulate` (kernel.simulator.run) that solves nothing: it writes
+    the psf files, the log and the exit status of a run whose numbers are ``osc_numbers`` at the parameters of the
+    tb.scs in its run directory, the numbers ``OscBackend`` gives the measure entry for the same state.  The real
+    simulator code then leaves a real result of the earlier form (receipt, evidence hashes, parsed metrics).
+    ``plan_file``: JSON {main code: key of LOGS} of what a run at that code does (default 'ok')."""
+    import sys
+    here = str(Path(__file__).resolve().parent)
+    root = str(Path(__file__).resolve().parents[1])
+    Path(path).write_text('#!' + sys.executable + '\n' + '''
+import json, math, sys
+from pathlib import Path
+sys.path[:0] = [%r, %r]
+import measure_fakes as F
+from vco_studio.measure import points as P
+text = Path('tb.scs').read_text()
+gen = Path.cwd().parent
+params = P.tb_parameters(text)
+registers = json.loads((gen / 'registers.json').read_text())
+project = json.loads((gen / 'project.json').read_text())
+variables = {k: params[k] for k in ('VDD', 'VDDB', 'VDC') if k in params}
+variables.update({r['name'].upper() + '_CODE': params[r['name'].upper() + '_CODE'] for r in registers})
+binding = json.loads((gen / 'binding.json').read_text())
+models = [m for m in binding.get('model_includes', []) if isinstance(m, dict)]
+num = F.osc_numbers(variables, temp_c=P.tb_temperature(text) or 27.0, models=models)
+plan = json.loads(Path(%r).read_text()) if %r else {}
+what = plan.get(str(int(variables.get('MAIN_CODE', 0))), 'ok')
+bad_pn = what == 'pn_bad'
+if bad_pn:
+    what = 'ok'
+if what == 'guess':
+    # the HB fails only while the frequency guess of the testbench is far from the oscillation
+    guess = P.tb_frequency_guess(text)
+    if guess and abs(guess / num['f0'] - 1) <= 0.02:
+        what = 'ok'
+Path('spectre.log').write_text(F.LOGS[what])
+code = F.EXIT.get(what, 1)
+if code:
+    sys.exit(1 if code is None else (code if 0 < code < 256 else 1))
+Path('psf').mkdir(exist_ok=True)
+amp = 0.01 if what == 'small' else num['amp']
+vdd = float(variables.get('VDD', 1.0))
+level = float(variables['VDDB']) if 'VDDB' in variables else vdd
+dc = ['"OUTP" (0.5 0)', '"OUTN" (0.5 0)', '"VDD_SRC:p" (%%r 0)' %% (-num['power']['VDD'] / vdd)]
+if 'VDC' in variables:
+    dc.append('"VBIAS_SRC:p" (%%r 0)' %% (-num['power']['VDC'] / float(variables['VDC'])))
+if 'VDDB' in variables:
+    dc.append('"VDDB_SRC:p" (%%r 0)' %% (-num['power']['VDDB'] / float(variables['VDDB'])))
+for r in registers:
+    value = int(variables[r['name'].upper() + '_CODE'])
+    for b in range(int(r['bits'])):
+        dc.append('"V_%%s_%%d:p" (%%r 0)' %% (r['name'], b, -1.0e-9 / level if (value >> b) & 1 else 0.0))
+half = 0.5 * amp
+fund = ['"OUTP" (%%r 0)' %% (half * 1.001), '"OUTN" (%%r 0)' %% (-half * 0.999)] + [x.split(' (')[0] + ' (0 0)' for x in dc[2:]]
+Path('psf/hb.fd.pss_hb').write_text('HEADER\\nTYPE\\nSWEEP\\nTRACE\\nVALUE\\n"freq" 0\\n' + '\\n'.join(dc) + '\\n"freq" %%r\\n' %% num['f0'] + '\\n'.join(fund) + '\\n')
+if (project.get('simulation') or {}).get('noise') is not False:
+    lines = []
+    for offset, pn in num['pn'].items():
+        if bad_pn and offset == 100000:
+            pn += 30.0
+        lines += ['"relative frequency" %%r' %% float(offset), '"out" %%r' %% (amp * 10 ** (pn / 20) / math.sqrt(2))]
+    Path('psf/hbnoise.pm.pnoise_hbnoise').write_text('HEADER\\nTYPE\\nSWEEP\\nTRACE\\nVALUE\\n' + '\\n'.join(lines) + '\\n')
+''' % (here, root, str(plan_file or ''), bool(plan_file)))
+    Path(path).chmod(0o700)
+    return str(path)

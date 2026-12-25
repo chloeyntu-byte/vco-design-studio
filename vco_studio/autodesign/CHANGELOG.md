@@ -71,6 +71,46 @@ the repository root.
   measurement code.
 - Bias replica through the entry (`bias`): the curve of a PMOS bias device ends at the supply of the condition, the
   range of the replica sweep it replaces (the `BIAS_DC` test sweeps to the design supply).
+- `measure_entry` name `chain` follows the option (T5b-2c): no name is reserved any more. The cell option of the
+  design reaches every delivery step (`launch run --set cell.measure_entry=...,chain`; `chain.measure_entry`).
+  - regress: one `launch flow-sweep --measure-entry` child measures every main code as points of the `OSC_PN` test on
+    the candidate directory (delivery fidelity, the candidate's 21 harmonics); the child is not wrapped in the sim
+    lock, each Spectre process takes it and the points run side by side. A step that was stopped asks for the missing
+    codes again and the entry answers the finished ones from its point cache. calibrate: every (main, aux) state of
+    the per-code search is such a point (the candidates of one bracket in one call), and with `cm` the CM table of a
+    code is measured through the entry at the candidate's HB settings. converge: the checks are points of one call at
+    the `converge` fidelity restated with the harmonics and tstab of the check (32 harmonics for a 21-harmonic
+    result, as `flow.converge_harmonics` says; not the 31 of the profile). The model check of the maestro step takes
+    its Spectre results from the same test on a directory generated with the native device models. verify already
+    passed the names to `launch verify`. Not changed: the Maestro run and its SPECTRE-18 retry (the TB Generator,
+    directly), `postcal` (a user netlist with its own fixture: the entry cannot take an extracted netlist yet).
+  - Every state keeps its generated directory and its record directory (`<state>/simulation-<time>/result.json`,
+    `receipt.json`, links to the log and netlist of the entry); the solver runs below `<candidate>/measure`.
+  - What differs from the earlier path with `chain`: a converged HB whose tstab ended without a detected steady state
+    (SPCRTRF-15311) is a failed code (failure class `steady_state`), the rule of the delivery measurements that the
+    Maestro side already followed; the earlier Spectre result read such a point. A crashed solver run is repeated
+    once by the entry. The recovery after a wrong frequency guess (`flow-measure`) probes with the `OSC_START` test
+    and has no DC-current screen (the tests keep no DC operating point; a probe without oscillation ends it).
+    `supply_power_mw` of a result is keyed by the sources of the fixture (VDD, VDDB, VDC, REG_main ...).
+  - The audit of a stored result (`flow-freeze`, calibration reuse, `deliver`) accepts the result of an entry: the
+    hashes of the entry receipt, its run file, the Spectre log and the netlist are recorded in the result
+    (`evidence`), checked again, and the metrics are read again from the run file. The earlier form passes as before.
+  - The solver budget of a flow task counts a `solver-process.json` whose process was started (a pid, or a terminal
+    state that says it ran): the same count as before for the earlier receipts, and the processes of the entries
+    count although Tank Scan Lab states no pid.
+- Evidence pack: a measurement that goes through an entry keeps its rows in `<workdir>/evidence/results.csv` (the
+  result long table `ic.results.v1` with `results.manifest.json`; `results.requests.jsonl` logs what the flow asked
+  for), and for it the seven files of the pack are a view of that table: the numeric columns the vocabulary names
+  are read from the rows of the measurement, the rest (label, step, design parameters, the status the flow read,
+  texts, quantities derived by the flow) from the request (`evidence_pack.export_row`; `evidence_pack.export` forms
+  the files again from the table and the log alone). A measurement of the earlier code appends its row as before.
+  `hb.csv` `dc_power_mw` of a point that did not oscillate is the `power_dc` row of the scan that measured it;
+  `tank_scan_devices.csv` of a scan through the entry holds the device rows of the scan (gm, gds, id, vgs, vds; no
+  role, drain, gate, gmbs, vbs, region).
+- Rows of a point whose steady state the solver did not confirm are flagged in the long table: `warned` for
+  SPCRTRF-15310, `warned unsteady` for SPCRTRF-15311 with a converged HB (`unsteady` is a new flag word; the design
+  steps keep reading such a point as measured, the delivery chain reads it as failed). For an `unsteady` point the
+  power of the design rule and the figures of merit the flow read are rows of the point as well.
 
 ## 1.1.0 - 2026-12
 

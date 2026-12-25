@@ -234,7 +234,34 @@ def _osc_failure(point, files, timeout_s):
     return 'parse_error', 'no result of the test (%s): %s' % (own or 'failed', str(issues[0])[:200] if issues else log)
 
 
-def osc_result(out, generated_dir, *, noise=True, timeout_s=None):
+def osc_evidence(point, files=None):
+    """Hashes of what a result record of ``osc_result`` rests on in the point directory of the entry, by path
+    relative to that directory (``entry.run_dir``): the receipt of the point (``receipt.json``; it names the hash of
+    the run file), the run file with the outputs of the TB Generator (``attempt<n>/run.json``), and the Spectre log
+    and netlist of the last solver process (``.../psf/spectre.out``, ``.../input.scs``).  The audit of a stored result
+    (metricrules._verify_result) hashes these files again and re-reads the numbers from the run file.  {} for a point
+    without a result (cancelled, refused)."""
+    from ..kernel.common import sha256
+    from . import tb as MT
+    folder = Path(point.get('run_dir') or '')
+    receipt = point.get('receipt') or {}
+    if not receipt or not (folder / 'receipt.json').is_file():
+        return {}
+    names = ['receipt.json']
+    if receipt.get('run'):
+        names.append(str(receipt['run']))
+    files = MT.solver_files(point) if files is None else files
+    for key in ('log', 'netlist'):
+        path = next((f[key] for f in reversed(files) if f.get(key)), None)
+        if path:
+            try:
+                names.append(str(Path(path).resolve().relative_to(folder.resolve())))
+            except ValueError:
+                pass
+    return {name: sha256(folder / name) for name in names if (folder / name).is_file()}
+
+
+def osc_result(out, generated_dir, *, noise=True, timeout_s=None, qualify_steady=False):
     """The result record `launch simulate` wrote for one measurement (result.json of ``simulator.run``), from an
     OSC_PN (noise) or OSC_HB (no noise) result of one point; ``generated_dir`` is the generated directory of the
     measured state (its project gives the registers and the conditions of the record, its manifest the identity).
@@ -245,7 +272,10 @@ def osc_result(out, generated_dir, *, noise=True, timeout_s=None):
     earlier words); balance_1f; noise_contributors_1m (classes, groups, top instances); graph_hash,
     physical_identity, conditions.  A point the test completed is still `failed` / `no_oscillation` when its
     differential fundamental is below 50 mV or its power is not positive, as before; a point the test failed only
-    for SPCRTRF-15311 (``unsteady``) is measured, as before, with the note in ``entry_warnings``.  Also kept: supply_power_mw per
+    for SPCRTRF-15311 (``unsteady``) is measured, as before, with the note in ``entry_warnings``; with
+    ``qualify_steady`` (the delivery chain: docs/RULES.md Delivery testbench, chain._steady_of) such a point is a
+    failed record of failure class ``steady_state``, as the test says.  ``evidence``: the hashes of the entry's files
+    the record rests on (``osc_evidence``).  Also kept: supply_power_mw per
     source of the fixture (the names of the entry), ``harmonics`` (h2_ratio, h3_ratio, se_h2_ratio, cm_h2_v) and
     ``z2`` of the test, ``entry`` (test, key, receipt, run directory, flags) and ``entry_warnings`` (what the TB
     Generator itself warned).  ``path`` and ``receipt`` are set by the caller that owns the record directory."""
@@ -261,9 +291,17 @@ def osc_result(out, generated_dir, *, noise=True, timeout_s=None):
     supplies = {(r.get('qual') or {}).get('supply'): float(r['value']) for r in rows
                 if r['metric'] == 'supply_power' and r['value'] is not None}
     late = unsteady(point) and f0 is not None and amp is not None
+    refused = late and qualify_steady
+    if refused:
+        late = False
     if late and power is None:
         power = R.design_power(supplies, roles)          # the rows of a point the test failed carry no power / fom
     try:
+        if refused:
+            result['failure_class'] = 'steady_state'
+            raise ValueError('No steady state within tstab (SPCRTRF-15311): the HB converged, the delivery rule does not '
+                             'qualify the point; see %s' % (next((f['log'] for f in reversed(files) if f.get('log')), None)
+                                                            or point.get('run_dir')))
         if point['status'] != 'measured' and not late:
             result['failure_class'], error = _osc_failure(point, files, timeout_s)
             raise ValueError(error)
@@ -333,6 +371,7 @@ def osc_result(out, generated_dir, *, noise=True, timeout_s=None):
                        'processes': [{k: f.get(k) for k in ('cwd', 'returncode', 'timeout', 'cancelled')} for f in files],
                        'log': next((f['log'] for f in reversed(files) if f.get('log')), None),
                        'netlist': next((f['netlist'] for f in reversed(files) if f.get('netlist')), None)}
+    result['evidence'] = osc_evidence(point, files)
     return result
 
 
