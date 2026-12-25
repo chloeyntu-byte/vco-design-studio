@@ -64,9 +64,18 @@ def merge(old, new):
     return list(out.values())
 
 
-def _fail(rows, failure_class, only=None):
+def fail(rows, failure_class, only=None):
     return [dict(row, status='failed', failure_class=row.get('failure_class') or failure_class, qualified=False)
             if row['status'] == 'measured' and (only is None or row['metric'] in only) else row for row in rows]
+
+
+def gain_row(row, value, at, metric='startup_gain', failure=None):
+    """A row of the loop gain at start-up (or the frequency it was read at) from ``row``, one of the same point; ``at``: where
+    the gain was read (``qual.read_at``)."""
+    keep = {k: row.get(k) for k in R.COLUMNS if k not in ('unit', 'kind', 'module', 'attachment')}
+    return R.row(**dict(keep, test=PL.GAIN_TEST, backend='tsl', metric=metric, value=value, params={},
+                        qual={'read_at': at} if at and metric == 'startup_gain' else {},
+                        status='failed' if failure else 'measured', failure_class=failure, qualified=not failure))
 
 
 def read_strictly(rows):
@@ -74,10 +83,10 @@ def read_strictly(rows):
     if not rows or rows[0]['test'] not in OSCILLATOR:
         return rows
     if rows[0]['fidelity'] in STRICT and any(row.get('failure_class') == 'steady_state' for row in rows):
-        return _fail(rows, 'steady_state')
+        return fail(rows, 'steady_state')
     values = {row['metric']: row['value'] for row in rows if not row['qual'] and row['status'] == 'measured'}
     if values.get('amp_diff_peak') is not None and (values['amp_diff_peak'] < FR.OSC_MIN_AMP_V or values.get('power', 1) <= 0):
-        return _fail(rows, 'no_oscillation')
+        return fail(rows, 'no_oscillation')
     return rows
 
 
@@ -262,7 +271,7 @@ class Run:
                                       **dict(control, **self._hooks()))
                 FR.ended(second)
                 for (k, _f0), rows in zip(again, self._by_point(second)):
-                    groups[k] = _fail(rows, 'extract_error', only=('pn', 'fom', 'fom_supply')) if _implausible(rows) else rows
+                    groups[k] = fail(rows, 'extract_error', only=('pn', 'fom', 'fom_supply')) if _implausible(rows) else rows
         return out, [read_strictly(rows) for rows in groups]
 
     @staticmethod
@@ -364,7 +373,7 @@ class Run:
         for k, rows in enumerate(states):
             broken = next((row['failure_class'] for row in rows if row['failure_class'] in tb.NOT_CACHED), None) if rows else 'infrastructure'
             if f0[k] is None and broken:
-                groups[k] = [self._gain_row(dict(rows[0] if rows else self._bare(points[k], fidelity)), None, None, failure=broken)]
+                groups[k] = [gain_row(dict(rows[0] if rows else self._bare(points[k], fidelity)), None, None, failure=broken)]
         reads = [k for k in range(len(points)) if f0[k]]
         if reads:
             for k, rows in zip(reads, self._scans('schematic', fidelity, [points[k] for k in reads], f_eval=[f0[k] for k in reads],
@@ -397,23 +406,16 @@ class Run:
                      pdk=self.facts.get('pdk'), view='schematic', state=point['state'], state_label=point['label'], process=condition['process'],
                      temp_c=condition['temp_c'], supplies=condition['supplies'], corner=condition['corner'] or None, fidelity=fidelity)
 
-    @staticmethod
-    def _gain_row(row, value, at, metric='startup_gain', failure=None):
-        keep = {k: row.get(k) for k in R.COLUMNS if k not in ('unit', 'kind', 'module', 'attachment')}
-        return R.row(**dict(keep, test=PL.GAIN_TEST, backend='tsl', metric=metric, value=value, params={},
-                            qual={'read_at': at} if at and metric == 'startup_gain' else {},
-                            status='failed' if failure else 'measured', failure_class=failure, qualified=not failure))
-
     def _gain_of(self, rows, at):
         """The rows of the loop gain from those of its scan."""
         gain = next((r for r in rows if r['metric'] == 'gm_z21' and not r['module'] and r['value'] is not None), None)
         if gain is None:
             first = rows[0] if rows else {}
-            return [self._gain_row(dict(first), None, at, failure=first.get('failure_class') or 'no_resonance')]
-        out = [self._gain_row(gain, gain['value'], at)]
+            return [gain_row(dict(first), None, at, failure=first.get('failure_class') or 'no_resonance')]
+        out = [gain_row(gain, gain['value'], at)]
         where = gain['params'].get('f_eval_hz') or next((r['value'] for r in rows if r['metric'] in ('f_eval', 'f_res') and not r['module']), None)
         if where:
-            out.append(self._gain_row(gain, where, at, metric='f_eval'))
+            out.append(gain_row(gain, where, at, metric='f_eval'))
         return out
 
     # ---------------------------------------------------------------- what is written
@@ -486,4 +488,4 @@ def run(plan, design_dir, out, **kw):
     return Run(plan, design_dir, out, **kw).run()
 
 
-__all__ = ['ExecuteError', 'Run', 'SolverInterrupted', 'carrier', 'merge', 'read_strictly', 'run']
+__all__ = ['ExecuteError', 'Run', 'SolverInterrupted', 'carrier', 'fail', 'gain_row', 'merge', 'read_strictly', 'run']

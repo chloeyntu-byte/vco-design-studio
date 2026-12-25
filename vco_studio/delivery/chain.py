@@ -2026,11 +2026,20 @@ def deliver(flow, isf=False, ui=False):
         cs.setdefault('superseded_deliveries', []).append(str(old))
     out = delivery.build(_task_dir(flow), flow=flow, isf=bool(isf))
     cs['delivery'] = out['output']
+    if (_task_dir(flow) / 'freeze.json').is_file():
+        # the acceptance table, plan and checks beside the package (accept.py): what the freeze and the grid judged, as files
+        from . import accept
+        try:
+            out['accept'] = accept.write(_task_dir(flow))
+        except (accept.AcceptError, OSError, KeyError, ValueError) as exc:
+            out['accept'] = {'error': '%s: %s' % (type(exc).__name__, str(exc)[:300])}
+            out['missing'].append({'item': 'accept', 'reason': out['accept']['error']})
     # the delivery UI's headless export (report, plots, CSV) next to the package, with the Maestro run attached
     run = Path(out['output']) / 'maestro' / 'run.json'
     out['ui_export'] = delivery.export_ui(out['output'], rdb=run if run.is_file() else None)
     man = read_json(out['manifest'])
     man['ui'] = dict(man.get('ui') or {}, export=out['ui_export'])
+    man['missing'] = out['missing']
     write_json(out['manifest'], man)              # delivery.json is not in its own file hashes
     if ui:
         out['ui'] = delivery.open_ui(out['output'], rdb=run if run.is_file() else None)
@@ -2043,7 +2052,7 @@ VERIFY_COMMANDS = {
     'pvt': 'launch verify <task> --stage pvt --select representative --gain h1 --resume',
     'mc': 'launch verify <task> --stage mc --runs 100 --dry-run',
     'postsim': 'launch verify <task> --stage postsim --netlist <extracted.scs>'}
-VERIFY_DIAG = {'h1': 'PVT_H1_GAIN_LOW', 'band': 'PVT_BAND_SHORT'}
+VERIFY_DIAG = {'h1': 'PVT_H1_GAIN_LOW', 'band': 'PVT_BAND_SHORT', 'start': 'PVT_H1_NO_START'}
 
 
 def verify(flow, stage='pvt', codes='representative', gain='h1', timeout_s=300, max_runs=1000, skip=False):
@@ -2053,7 +2062,8 @@ def verify(flow, stage='pvt', codes='representative', gain='h1', timeout_s=300, 
     the aux and tail codes the TT table gives it, vdc through the current mirror (replica with the tail array), VDD and
     VDDB scaled together; the loop gain at the H1 condition of every measured code. The judgement of the acceptance rule
     (H1 gain at code 0 >= 2.5; guaranteed band [FF/-40/+5 at the table's TT lowest-frequency state, SS/80/-5 at its
-    TT highest-frequency state; both states are always in the grid] meets the spec band rule) is the verdict; every other quantity is data. The child takes the sim lock per solver call itself. Never blocks: a
+    TT highest-frequency state; both states are always in the grid] meets the spec band rule; the lowest code starts at H1, a
+    transient beside the grid) is the verdict; every other quantity is data. The child takes the sim lock per solver call itself. Never blocks: a
     failed or short grid is recorded and the delivery reports it. MC and post-layout stay interfaces (recorded todo)."""
     tdir = _task_dir(flow)
     cs = _cs(flow)
@@ -2120,10 +2130,14 @@ def verify(flow, stage='pvt', codes='representative', gain='h1', timeout_s=300, 
     j = data.get('judgement') or {}
     pts = data.get('points') or []
     failed = [p for p in pts if p.get('status') != 'measured']
-    diag = [VERIFY_DIAG[k] for k in ('h1', 'band') if j.get('applicable') and not (j.get(k) or {}).get('pass')]
+    judged = [k for k in VERIFY_DIAG if j.get('applicable') and k in j]
+    diag = [VERIFY_DIAG[k] for k in judged if j[k].get('pass') is False]
+    unknown = 'start' in judged and j['start'].get('pass') is None
+    if unknown:
+        diag.append('PVT_H1_START_NOT_MEASURED')
     if failed:
         diag.append('PVT_POINT_FAILED')
-    if not j.get('applicable'):
+    if not j.get('applicable') or unknown and j.get('pass'):
         verdict = 'incomplete'
     else:
         verdict = 'pass' if j.get('pass') else 'fail'

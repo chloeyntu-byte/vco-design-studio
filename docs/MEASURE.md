@@ -7,6 +7,7 @@ post-layout netlist. It measures and writes a table; whether the design is good 
 ./measure plan  --task T -o T/plan.json                                    # the standard plan of a frozen task
 ./measure run   --plan T/plan.json --design GEN --out O                    # on the design
 ./measure run   --plan T/plan.json --design GEN --post POST --out O        # on the design and its post-layout netlist
+./measure run   --plan T/accept/plan.json --design GEN --post POST --out O # after layout only: the plan brings its bias record
 ./measure run   --plan P --design GEN --post POST --view extracted --bias O/bias.json --out O2      # after layout only
 ./measure run   ... --dry-run                                              # check everything, list the points, no solver
 ./measure check                                                            # tools, versions, site
@@ -33,6 +34,7 @@ command in it, the lock is not reentrant. A prefix of `""` runs without a lock.
 |---|---|
 | `conditions` | name → process corner, temperature in C, change of every supply relative to the design. The name is the column `corner` of the results |
 | `code_table` | frozen code table (`vco.lut.v1`), relative to the plan file: the codes of the other registers at every main code. `null`: the codes the design itself gives |
+| `bias` | optional: a bias record (`vco.measure.bias.v1`), relative to the plan file, with the values the design was qualified with (the delivery chain writes one beside its plan). `measure run --post` then measures the post-layout netlist only and reads it; `--bias` or `--view both` overrides that |
 | `states` | `all`, or a list of `min` / `mid` / `max` (main code 0, 2^(bits-1), highest), `f_min` / `f_max` (lowest / highest frequency in the code table) and main codes |
 | `views` | `schematic`, `extracted`; without it both. The view `extracted` runs only with `--post` |
 | `fidelity` | `design` (7 harmonics), `delivery` (21), `converge` (32, 120 ns tstab) |
@@ -50,7 +52,8 @@ the lowest code at H1; after layout min, mid and max at TT, the band and the sta
 
 - **Bias.** The plan holds no control value. The bias voltage of a current-source core at a condition is formed by the current
   mirror of the design rule ([RULES.md](RULES.md), PVT design points) and written to `bias.json`. The post-layout run reads
-  it there and has no method of its own: a value it does not find stops the command.
+  it there, in the file of `--bias` or in the one the plan names, and has no method of its own: a value it does not find
+  stops the command.
 - **Post-layout.** Only the netlist and the model sections come from the package; registers, sources and conditions are
   those of the design. OSC_HB, OSC_PN and OSC_START can be measured; the row of any other test has the status `skipped`.
   The parasitics have the one corner of the extraction at every condition: the manifest names it (`not stated` when the

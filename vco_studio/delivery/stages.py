@@ -20,7 +20,7 @@ from ..kernel.common import read_json, write_json, sha256, electrical_hash
 from ..kernel.identities import matches_physical
 from ..kernel.receiptio import qualification
 from ..kernel.runner import SolverInterrupted
-from ..measure.metricrules import band_ok
+from ..measure.metricrules import GAIN_MIN_H1, band_ok
 from ..measure.pvtcond import PASSIVE, derive_corner, model_sections, _section_options
 from ..autodesign.autosize import Executor, BudgetExhausted
 from . import flow
@@ -324,11 +324,12 @@ def _gain_rows(points, gain, h1):
     return [r for r in points if (r['corner'], r['temp_c'], r['vdd_pct']) == h1]
 
 
-def judgement(points, spec, gain_min=2.5, bases=None):
+def judgement(points, spec, gain_min=GAIN_MIN_H1, bases=None, start=None):
     """The acceptance rule on the grid: H1 = lowest code at SS / 80 C / VDD -5 %: loop gain >= gain_min;
     guaranteed band [f(FF / -40 C / +5 %, the table's TT lowest-frequency state), f(SS / 80 C / -5 %, the table's TT
     highest-frequency state)] meets the spec band rule (band_ok: center tolerance and TR for center_tr specs, edge
-    coverage otherwise). The extreme states come from `bases` (code key -> TT result), else the
+    coverage otherwise); the start-up transient at H1 (`start`, accept.measure_start) oscillates, where it was measured
+    (`start.pass` None: it was asked for and not measured). The extreme states come from `bases` (code key -> TT result), else the
     lowest / highest main code; the edge is the lowest (H3) / highest (H2) measured frequency of the grid's states at
     that condition, the extreme state's own point required. Every other quantity is data. A missing point fails closed;
     a grid without these conditions is not judged (applicable False)."""
@@ -401,9 +402,14 @@ def judgement(points, spec, gain_min=2.5, bases=None):
              'gain_min_over_codes': min(vals) if vals else None}
     if not isinstance(g, (int, float)):
         h1rec['reason'] = 'H1 loop gain not measured (%s)' % (h1.get('gain_error') or h1.get('status'))
-    return {'applicable': True, 'pass': bool(g_ok and band['pass']), 'h1': h1rec, 'band': band,
-            'scope': 'acceptance rule: H1 loop gain and the guaranteed band are judged; every other quantity of '
-                     'the grid (PN, FoM, power, swing, other codes) is data'}
+    out = {'applicable': True, 'pass': bool(g_ok and band['pass']), 'h1': h1rec, 'band': band,
+           'scope': 'acceptance rule: H1 loop gain, H1 start-up and the guaranteed band are judged; every other quantity of '
+                    'the grid (PN, FoM, power, swing, other codes) is data'}
+    if start is not None:
+        out['start'] = {'condition': _condition_name(h1), 'code': lo, 'pass': start.get('oscillates'),
+                        **{k: start.get(k) for k in ('frequency_hz', 'amplitude_v', 'run_dir', 'error')}}
+        out['pass'] = out['pass'] and start.get('oscillates') is not False
+    return out
 
 
 PN_KEYS = tuple('pn_%d_dbc_hz' % o for o in OFFSETS)
@@ -486,8 +492,23 @@ def _resume_dir(root, plan):
     return None
 
 
+def _start(root, ex, directory, points, bases, maps, h1_cond):
+    """The start-up transient of the lowest code at H1 (accept.measure_start), at the state of its grid point; None when the
+    grid has no such point that ran."""
+    from ..autodesign import autosize as A
+    from . import accept
+    row = min((r for r in points if (r['corner'], r['temp_c'], r['vdd_pct']) == h1_cond), key=lambda r: int(r['code']['main']), default=None)
+    try:
+        state = read_json(row['result'])['entry']['point']['state']
+    except (TypeError, KeyError, OSError, ValueError):
+        return None
+    f_tt = ((bases.get(_code_key(row['code'])) or {}).get('metrics') or {}).get('frequency_hz')
+    models = next((m['model_includes'] for m in maps if m['corner'] == h1_cond[0]), None)
+    return accept.measure_start(root, directory, state, f_tt, models=models, lock=ex.lock_command or False, log=ex.log, **A._entry_hooks(ex))
+
+
 def _pvt(root, state, freeze, candidate, project, codes, corners, temps, vdd_pct, max_runs, dry_run, timeout,
-         gain='h1', resume=False, gain_min=2.5, h1_no_osc_gain=None):
+         gain='h1', resume=False, gain_min=GAIN_MIN_H1, h1_no_osc_gain=None):
     inventory = {}
     directory = _path(root, candidate['directory']).resolve()
     maps = [derive_corner(project['binding'], corner, inventory) for corner in corners]
@@ -616,6 +637,7 @@ def _pvt(root, state, freeze, candidate, project, codes, corners, temps, vdd_pct
                                               'gain_f_estimate_hz', 'gain_method') if k in h})
             row.setdefault('gain', None)
             _status(root, 'pvt', 'running', str(dest / 'plan.json'), points)
+    start = None if dry_run or gain == 'none' else _start(root, ex, directory, points, bases, maps, h1_cond)
     # Exact same-code nominal TT points take precedence over historic nominal samples.
     for row in points:
         if row.get('status') == 'measured' and row['corner'] == 'tt' and row['temp_c'] == project['parameters']['temp_c'] and row['vdd_pct'] == 0:
@@ -624,7 +646,7 @@ def _pvt(root, state, freeze, candidate, project, codes, corners, temps, vdd_pct
         row['delta_tt'] = _delta(row.get('metrics'), bases.get(_code_key(row['code'])))
     groups = [] if dry_run else _aggregate(points, state['spec'])
     complete = bool(points) and all(r.get('status') == 'measured' for r in points) and len(supported) == len(maps)
-    judged = None if dry_run else judgement(points, state['spec'], gain_min, bases)
+    judged = None if dry_run else judgement(points, state['spec'], gain_min, bases, start)
     conditions_pass = None if dry_run else complete and all(g['pass'] for g in groups)
     result = {'schema': 'vco.verification.pvt.v2', 'candidate': candidate['id'], **qualification(freeze),
               'plan': str(dest / 'plan.json'), 'corners': maps, 'points': points, 'condition_groups': groups,
@@ -899,7 +921,7 @@ def _mc(root, state, freeze, candidate, project, codes, runs, max_runs, dry_run,
 
 def verify(task, stage, candidate=None, corners=('ss', 'tt', 'ff'), temps=(-40, 25, 80),
            vdd_pct=(-5, 0, 5), codes=None, max_runs=1000, dry_run=False, runs=100, run=False,
-           netlist=None, top_subckt=None, timeout=300, select='adopted', gain='h1', resume=False, gain_min=2.5,
+           netlist=None, top_subckt=None, timeout=300, select='adopted', gain='h1', resume=False, gain_min=GAIN_MIN_H1,
            h1_no_osc_gain=None):
     root = Path(task).resolve()
     if stage not in ('pvt', 'mc', 'postsim'):

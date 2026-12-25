@@ -6,7 +6,7 @@ from ..kernel.common import read_json, write_json, sha256, evaluate_expression
 from ..kernel.identities import matches_physical
 from ..kernel.catalog import list_families, default_project
 from ..measure.metricrules import (
-    CONVERGENCE_DEFAULTS, assess_metrics, band_center_hz, center_point, center_power_violation, _code_identity,
+    CONVERGENCE_DEFAULTS, assess_metrics, band_center_hz, band_limits, center_point, center_power_violation, _code_identity,
     _compare_convergence, _solver_settings, _verify_result)
 
 
@@ -552,9 +552,9 @@ def freeze(workspace,candidate_id,adopted_results,convergence_results=None,parti
     for row in adopted:
         qc=check_q(graph,row['result']['metrics']['frequency_hz']);qchecks.append({'file':row['file'],**{k:qc[k] for k in ('q_at_f0','limit','k_max','ok')}})
         if not qc['ok']:raise ValueError('Magnetic mode Q %.2f at f0 exceeds the limit %.2f (30*(1+|k|)): %s'%(qc['q_at_f0'],qc['limit'],row['file']))
-    fs=sorted(row['result']['metrics']['frequency_hz'] for row in adopted);low,high=spec['frequency_band_hz']
-    if spec.get('band_mode')=='center_tr':
-        center=(fs[0]+fs[-1])/2;tr=(fs[-1]-fs[0])/center*100;tol=spec.get('center_tolerance',0.02)
+    fs=sorted(row['result']['metrics']['frequency_hz'] for row in adopted);low,high=spec['frequency_band_hz'];rule=band_limits(spec)
+    if rule['mode']=='center_tr':
+        center=(fs[0]+fs[-1])/2;tr=(fs[-1]-fs[0])/center*100;tol=rule['tolerance']
         if abs(center/spec['center_hz']-1)>tol:raise ValueError('Measured band center %.6g Hz is outside %.6g Hz +- %.1f %%'%(center,spec['center_hz'],tol*100))
         if tr<spec['tr_min_pct']:raise ValueError('Measured TR %.2f %% < tr_min_pct %.2f %%'%(tr,spec['tr_min_pct']))
     elif fs[0]>low or fs[-1]<high:raise ValueError('Measured endpoints do not cover requested band [%.6g, %.6g] Hz: measured [%.6g, %.6g]; if the requirement is center +- tolerance and TR >= x %%, write the spec with center_hz + tr_min_pct'%(low,high,fs[0],fs[-1]))

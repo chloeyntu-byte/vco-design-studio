@@ -48,7 +48,8 @@ class Tracker:
         from ..kernel.toolstatus import Run
         self.flow = flow
         chain = flow._chain_name()
-        self.run = Run(run_dir, command, stages=[(s['id'], s['zh'], 'sim') for s in T.stages(chain)],
+        from .describe import version
+        self.run = Run(run_dir, command, tool='autodesign', tool_version=version(), stages=[(s['id'], s['zh'], 'sim') for s in T.stages(chain)],
                        poll_s=poll_s or POLL_S)
         self.cancel_path = self.run.cancel_path
         for row, s in zip(self.run.doc['stages'], T.stages(chain)):
@@ -121,10 +122,16 @@ class Tracker:
     def finished(self, rec):
         self._apply(rec)
         if rec.get('status') in ('failed', 'blocked'):
-            self._failed = '%s %s: %s' % (rec.get('step'), rec.get('status'), ((rec.get('error') or {}).get('message') or '')[:300])
+            error = rec.get('error') or {}
+            self._failed = '%s %s: %s' % (rec.get('step'), rec.get('status'), (error.get('message') or '')[:300])
+            # kind retryable: the same command continues at this step (a scheduler may run it once more)
+            with self.run._lock:
+                self.run.doc['last_failure'] = {'kind': error.get('kind') or rec['status'], 'step': rec.get('step'), 'error': self._failed}
         else:
             self._failed = None
         with self.run._lock:
+            if not self._failed:
+                self.run.doc.pop('last_failure', None)
             self.run.doc['current'] = None
         self._flow_fields(write=False)
         self._refresh(None)

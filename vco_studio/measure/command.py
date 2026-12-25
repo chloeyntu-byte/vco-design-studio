@@ -17,8 +17,10 @@ def cli_register(sub):
     r.add_argument('--design', required=True, help='generated design directory')
     r.add_argument('--post', help='post-layout netlist package of the design (post_netlist of native netlist-post): measured as well')
     r.add_argument('--out', required=True, help='output folder; a run asked again takes finished points from it')
-    r.add_argument('--view', choices=sorted(VIEWS), help='default: schematic, with --post both')
-    r.add_argument('--bias', help='bias record of an earlier run on the design (its bias.json); default: the one in --out')
+    r.add_argument('--view', choices=sorted(VIEWS), help='default: schematic; with --post both, or extracted when the plan names a '
+                                                         'bias record')
+    r.add_argument('--bias', help='bias record of an earlier run on the design (its bias.json); default: the one the plan names, '
+                                  'then only the post-layout netlist is measured, else the one in --out')
     r.add_argument('--timeout', type=_positive_float, help='limit of one solver process in seconds (default 1800; post-layout 10800)')
     r.add_argument('--parallel', type=int, help='points running at the same time (default: site sim_parallel)')
     r.add_argument('--dry-run', action='store_true', help='check everything and list the points; no solver')
@@ -80,10 +82,15 @@ def _run(args):
     from ..kernel import artifacts
     from ..kernel.toolstatus import Run
     from . import describe, execute, plan
-    options = {'post': args.post, 'views': VIEWS[args.view] if args.view else None, 'bias_file': args.bias, 'timeout_s': args.timeout,
-               'parallel': args.parallel}
+    def start(**more):
+        doc = plan.read(args.plan)
+        view, bias = args.view, args.bias
+        if args.post and doc['bias'] and not bias and view in (None, 'extracted'):
+            view, bias = 'extracted', doc['bias']      # the values the design was qualified with: nothing to measure on it again
+        return execute.Run(doc, args.design, args.out, post=args.post, views=VIEWS[view] if view else None, bias_file=bias,
+                           timeout_s=args.timeout, parallel=args.parallel, **more)
     if args.dry_run:
-        ex = _refused(lambda: execute.Run(plan.read(args.plan), args.design, args.out, **options))
+        ex = _refused(start)
         return {'status': 'ready', 'calls': _listing(ex), 'warnings': ex.warnings()}, EXIT_OK
 
     def log(text):
@@ -91,7 +98,7 @@ def _run(args):
     out = Path(args.out).resolve()
     with artifacts.Recorder(out) as made, Run(out, COMMAND, tool='measure', tool_version=describe.version()) as status:
         made.run = status
-        ex = _refused(lambda: execute.Run(plan.read(args.plan), args.design, out, log=log, status=status, **options))
+        ex = _refused(lambda: start(log=log, status=status))
         made.about = _about(ex)
         status.plan([(sid, label, 'sim') for sid, label in ex.stages()])
         for text in ex.warnings():
@@ -131,6 +138,8 @@ def _artifacts(ex, out):
     sources = [A.design_source(ex.design), A.source('plan', ex.plan['path'])]
     if ex.plan['code_table']:
         sources.append(A.source('lut', ex.plan['code_table']))
+    if ex.bias_file:
+        sources.append(A.source('config', ex.bias_file))
     identity, facts = {'design_id': ex.facts['design_id']}, {}
     if record.is_file():
         rows.append(A.file_row(out, 'bias', 'config', record, made_from=sources, schema=bias.SCHEMA, stage='measure', identity=dict(identity)))

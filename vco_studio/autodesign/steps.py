@@ -19,7 +19,9 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import sys
 import time
+import uuid
 from pathlib import Path
 
 from . import flowtable as T
@@ -197,7 +199,8 @@ CONTRACTS = {
                 '2f step; kept by the ranking. Ends the cell design (autosize.json)',
         'inputs': ['chosen design'], 'outputs': ['record.variants, final evaluation and design'],
         'verdicts': {'pass': 'final design passes', 'constraint_fail': 'final design misses a constraint', 'failed': 'no design'},
-        'failures': ['budget below 9 HB runs', 'core width outside the PDK'],
+        'failures': ['budget below 9 HB runs', 'core width outside the PDK',
+                     'budget used up in a variant: an accepted design is kept and the flow goes on (BUDGET_STOPPED)'],
         'implementation': 'autosize._gain_variants + cellflow._s_explore', 'doc': _DOC + '11-exploration-variants.md',
         'skills': ['eda-vco-noise-isf', 'eda-isf-analysis'], 'scripts': ['isf', 'optimize'],
         'options': {'variants': 'JSON list [[name, kind(width|power|L), factor], ...] (managed)', 'skip': 'no variants (managed)'}},
@@ -431,7 +434,7 @@ def structure_of(task=None, family=None, variant=None):
     """(family, variant, strategy overrides) for the strategy columns of `step list` / `step show`: of a task's design
     state, else the given structure; None when neither is given."""
     if task:
-        st = CellFlow.load(design_root(task)).st
+        st = _state(design_root(task))
         cell, tk = st.get('cell') or {}, st.get('task') or {}
         ch = tk.get('chosen') or {}
         fam = cell.get('family') or ch.get('family') or tk.get('family')
@@ -539,8 +542,22 @@ def init(task, family=None, variant=None, mode='unmanaged', budget=64, solver_bu
     return flow.document()['summary']
 
 
+def _state(root):
+    """The design state alone, without the executor of its cell."""
+    from .cellflow import _decode, _migrate
+    st = _decode(read_state(root)['graph'])
+    _migrate(st)
+    return st
+
+
 def _load(task):
+    """The design flow of a task or design directory. Refused for a copied task: its state and records name the folders of the
+    original, which a step would write to."""
     root = design_root(task)
+    was, here = ((read_state(root).get('summary') or {}).get('task') or {}).get('dir'), root.parent
+    if was and Path(was).resolve() != here:
+        raise StepRefused('%s is a copy of the task %s: its design state writes there. Continue in that folder, or start a new task; '
+                          '`step artifacts` works on a copy' % (here, was))
     return CellFlow.load(root)
 
 
@@ -655,6 +672,28 @@ def _brief_record(r):
                                   'hb_runs', 'elapsed_s', 'decisions')}
 
 
+def artifacts(task, measure=False):
+    """`step artifacts`: <task>/accept and <task>/artifacts.json of a frozen, delivered task, formed again from its records
+    (delivery/accept.py); the design, its freeze and its package stay as they are, and the task may be a copy. measure:
+    simulate what is missing."""
+    accept = optional('delivery.accept')
+    if accept is None:
+        raise StepRefused('the acceptance files need the delivery chain (vco_studio/delivery), which is not installed')
+    from ..kernel import artifacts as files
+    from .describe import version
+    root, st = Path(task).resolve(), _state(design_root(task))
+    try:
+        measured = accept.measure_missing(root, log=lambda text: print(text, file=sys.stderr, flush=True)) if measure else []
+        out = dict(accept.write(root), measured=measured)
+    except accept.AcceptError as exc:
+        raise StepRefused(str(exc))
+    about, rows = _finished(st, root)
+    result = conclusion(st, _started(root))
+    files.write(root / files.NAME, 'step artifacts', uuid.uuid4().hex[:12], 'done', rows, about=about, result=result,
+                tool=('autodesign', version()))
+    return dict(out, artifacts=str(root / files.NAME), result=result)
+
+
 def set_mode(task, mode, why):
     """Switch the task between unmanaged and managed (recorded in the decisions and the state history)."""
     if mode not in MODES:
@@ -715,16 +754,65 @@ def run(task, name=None, rerun=False, managed=False, executor=None, require_deci
 
 
 def _tracked(flow, status_dir, command, body):
-    """Run `body()` with <status_dir>/status.json kept (vco_studio/autodesign/flowstatus.py); without a directory just run it."""
+    """Run `body()` with <status_dir>/status.json kept (vco_studio/autodesign/flowstatus.py); without a directory just run it.
+    A task directory gets its <task>/artifacts.json last, whatever the end of the run (``_artifacts``)."""
     if not status_dir:
         return body()
+    from ..kernel import artifacts
     from .flowstatus import Tracker
-    with Tracker(status_dir, command, flow) as tracker:
-        flow.tracker = tracker
+    with artifacts.Recorder(status_dir) as made:
+        tracker = Tracker(status_dir, command, flow)
         try:
-            return body()
+            with tracker:
+                flow.tracker = tracker
+                try:
+                    return body()
+                finally:
+                    flow.tracker = None
         finally:
-            flow.tracker = None
+            if (Path(status_dir) / 'task.json').is_file():
+                made.run = tracker.run
+                made.result = {'done': conclusion(flow.st, _started(status_dir)), 'failed': 'failed'}.get(made.run.doc['state'])
+                try:
+                    made.about, made.rows = _finished(flow.st, status_dir)
+                except Exception as exc:  # noqa: BLE001 - the list never replaces the outcome of the run
+                    print('the artifacts of the task cannot be listed: %s: %s' % (type(exc).__name__, exc), file=sys.stderr)
+
+
+def _finished(st, folder):
+    """(design record, rows) of <task>/artifacts.json: the finished artifacts as the delivery chain finds them in the task."""
+    task = st.get('task') or {}
+    ch = task.get('chosen') or task
+    about = {'family': ch.get('family'), 'variant': ch.get('variant'), 'pdk': (task.get('spec') or {}).get('pdk')}
+    accept = optional('delivery.accept')
+    if accept is None:
+        return about, []
+    found, rows = accept.artifact_rows(folder)
+    return found or about, rows
+
+
+CONCLUSIONS = {'pass': 'pass', 'constraint_fail': 'constraint_fail', 'infeasible': 'infeasible'}
+
+
+def _started(task):
+    """Does the frozen design start at H1 (delivery/accept.py)? None when that was not measured."""
+    accept = optional('delivery.accept')
+    return accept.started(task) if accept else None
+
+
+def conclusion(st, started=None):
+    """What the design came to, apart from whether the run ended: 'pass', 'constraint_fail', 'infeasible' or 'failed', None
+    while the cell design is not finished. A design that passes the cell but not the freeze, or not the judgement of
+    the PVT grid, or that does not start at H1 (``started``), is constraint_fail; one whose grid could not be judged is failed."""
+    status = st.get('status')
+    if status is None:
+        return None
+    word = CONCLUSIONS.get(status, 'failed')
+    cs = (st.get('task') or {}).get('chain_state') or {}
+    freeze, verify = (cs.get('freeze') or {}).get('verdict'), (cs.get('verify') or {}).get('verdict')
+    if word == 'pass' and (freeze not in (None, 'frozen') or verify == 'fail' or started is False):
+        return 'constraint_fail'
+    return 'failed' if word == 'pass' and verify in ('incomplete', 'failed') else word
 
 
 def _side(flow, name, params, mode, executor, require_decision=True):
@@ -755,16 +843,37 @@ def tool(task, name, argv=None, timeout_s=7200, why=None):
 
 def cell_settings(items):
     """`launch run --set cell.<key>=<value>` -> {key: value}; only cell settings are accepted there (step options and
-    design parameters belong to `launch step run` in managed mode)."""
-    from . import flowopts
+    design parameters belong to `launch step run` in managed mode): a key cellsettings.py lists, with a value it takes."""
+    from . import cellsettings, flowopts
     out = {}
     for k, v in _parse_set(items).items():
         if not k.startswith('cell.') or not k[5:]:
             raise StepRefused('launch run --set takes cell settings only (cell.<key>=<value>), got %r' % k)
         if k[5:] in flowopts.REMOVED:
             raise StepRefused('cell.%s: %s' % (k[5:], flowopts.REMOVED[k[5:]]))
-        out[k[5:]] = v
+        try:
+            out[k[5:]] = cellsettings.check(k[5:], v)
+        except ValueError as exc:
+            raise StepRefused(str(exc))
     return out
+
+
+def reached(flow, until):
+    """Has the flow run the step `until` and does it stand behind it? A run asked to stop there has nothing to do."""
+    st = flow.st
+    if until is None or until == st.get('next'):
+        return False
+    done = [r['step'] for r in (read_json(d / 'step.json') for d in _step_dirs(flow.root) if (d / 'step.json').is_file())
+            if not r.get('superseded') and r.get('status') in ('ok', 'skipped')]
+    order = T.CHAINS[flow._chain_name()]
+    return until in done and bool(st.get('done') or done[-1] == until
+                                  or until in order and st.get('next') in order and order.index(st['next']) > order.index(until))
+
+
+def _cell_change(st, cell_set):
+    """The cell settings that differ from what the design has."""
+    have = st['cell'] if isinstance(st.get('cell'), dict) else (st.get('task') or {}).get('cell_options') or {}
+    return {k: v for k, v in (cell_set or {}).items() if k not in have or have[k] != v}
 
 
 def conduct(task=None, until=None, start=None, design=None, executor='program', cell_set=None, skip=None, use=None,
@@ -775,9 +884,14 @@ def conduct(task=None, until=None, start=None, design=None, executor='program', 
     skip list ({step: {...}} of skip_setting, {} clears it; None keeps what the state has). use: strategy overrides
     ({slot: {...}}; None keeps). status_dir: the directory whose status.json this run keeps."""
     root = Path(design).resolve() if design else design_root(task)
-    flow = CellFlow.load(root)
+    flow = _load(root)
     if start:
         flow = _rollback(flow, start)
+    behind = not start and reached(flow, until)
+    cell_set = _cell_change(flow.st, cell_set)
+    if behind and (cell_set or skip is not None or use is not None):
+        raise StepRefused('the design has already run %s: %s would change nothing (--from STEP starts again from a step)' % (
+            until, ', '.join(['cell.%s' % k for k in cell_set] + ['--skip'] * (skip is not None) + ['--use'] * (use is not None))))
     if skip is not None or use is not None:
         _flow_settings(flow, skip, use)
     if cell_set:
@@ -798,16 +912,24 @@ def conduct(task=None, until=None, start=None, design=None, executor='program', 
     records = []
 
     def loop():
+        if behind:
+            if flow.tracker:
+                flow.tracker.run.finish('done', message='Step %s has already run' % until)
+            return
         while not flow.st.get('done') and flow.st.get('next'):
             name = flow.st['next']
             rec = flow.run_step(name, executor=executor)
             records.append(_brief_record(rec))
+            if rec.get('status') not in ('failed', 'blocked') and flow.st.pop('last_failure', None):
+                flow.save()                # the step that failed before has run
             if rec.get('status') in ('failed', 'blocked') or (until and until in (name, rec.get('step'))):
                 break
     _tracked(flow, status_dir, 'run', loop)
     doc = read_state(root)             # after a retryable failure the state on disk is the start of the failed step
     out = {'design_root': str(root), 'steps': records, 'next': doc['next'], 'done': doc['done'], 'status': doc.get('status'),
            'last_failure': doc.get('last_failure'), 'blocked': _blocked(doc), 'summary': doc['summary']}
+    if behind:
+        out['reached'] = until
     if status_dir:
         out['status_file'] = str(Path(status_dir).resolve() / 'status.json')
     if flow.st.get('skip'):
@@ -924,7 +1046,7 @@ def context(task, name=None, kb=True, full=None):
     knowledge (cards, KB search, lookup rows, nearest measured designs, bank reference rows, lessons, step/structure
     docs, skills, local scripts)."""
     root = design_root(task)
-    flow = CellFlow.load(root)
+    flow = _load(root)
     st = flow.st
     name = name or st.get('next')
     c = contract(name)
@@ -1052,6 +1174,11 @@ def cli_register(sub):
                                     'and the latest call of each step name; done automatically after a successful deliver)')
     x.add_argument('--task', required=True)
     x.add_argument('--dry-run', action='store_true', help='only report what would be removed')
+    x = ss.add_parser('artifacts', help='write <task>/accept (result table, bias, measurement plan, acceptance checks) and '
+                                        '<task>/artifacts.json of a delivered task from its records; the deliver step does it as well')
+    x.add_argument('--task', required=True)
+    x.add_argument('--measure-missing', action='store_true', help='also simulate what the checks need and the delivery did not '
+                                                                  'measure (the start-up transient at H1)')
     x = ss.add_parser('init', help='create the design state of a task (launch run does it on first use)')
     _init_args(x)
     x = ss.add_parser('tool', help='managed: run a local script between steps as one step record (launch step tool '
@@ -1138,6 +1265,18 @@ def require_recipe(task=None, family=None, variant=None):
         recipes.require(structure[0], structure[1])
 
 
+def _same_structure(task, family, variant):
+    """A run on a design that exists goes on with its structure: another one on the command line is refused."""
+    if not family and not variant:
+        return
+    have = structure_of(task)
+    if have is None:
+        raise StepRefused('the task lets the select step choose the structure: --family is taken when the design state is created')
+    if (family or have[0], variant or have[1]) != have[:2]:
+        raise StepRefused('the task designs %s/%s, not %s/%s: another structure is a task of its own (launch flow-init)'
+                          % (have[0], have[1], family or have[0], variant or have[1]))
+
+
 def cli_dispatch(args):
     from ..kernel.cliutil import EXIT_OK, EXIT_INVALID
     if args.command not in ('step', 'run'):
@@ -1156,10 +1295,13 @@ def cli_dispatch(args):
             if args.task and not (Path(args.task) / 'design' / 'state.json').is_file() and (Path(args.task) / 'task.json').is_file():
                 init(args.task, cell_options=cell_set, skip=skip, use=use, **_init_kw(args))
                 cell_set = use = None
+            else:
+                _same_structure(args.task or args.design, args.family, args.variant)
             out = conduct(task=args.task, design=args.design, until=args.until, start=args.start, cell_set=cell_set,
                           skip=skip, use=use, status_dir=args.task or args.design)
-            failed = (bool(out.get('last_failure')) and not out['done'] or bool(out.get('blocked'))
-                      or any(s and s.get('status') in ('failed', 'blocked') for s in out['steps']))
+            failed = not out.get('reached') and (
+                bool(out.get('last_failure')) and not out['done'] or bool(out.get('blocked'))
+                or any(s and s.get('status') in ('failed', 'blocked') for s in out['steps']))
             from ..kernel.cliutil import EXIT_MEASURE_FAILED
             return out, (EXIT_MEASURE_FAILED if failed else EXIT_OK)
         cmd = args.step_cmd
@@ -1182,6 +1324,8 @@ def cli_dispatch(args):
             return init(args.task, **_init_kw(args)), EXIT_OK
         if cmd == 'prune':
             return prune_snapshots(args.task, dry_run=args.dry_run), EXIT_OK
+        if cmd == 'artifacts':
+            return artifacts(args.task, args.measure_missing), EXIT_OK
         if cmd == 'status':
             return status(args.task), EXIT_OK
         if cmd == 'mode':

@@ -19,6 +19,18 @@ the repository root.
     `capabilities.component_slots`.
   - Moved, unchanged: `autosize._bank_pretune` to `bank_binary.py`, `_aux_*` to `aux_bank_binary.py`, `_tail_*` and `TAIL_*` to
     `tail_r_binary.py`.
+- `T/artifacts.json` (`ic.artifacts.v1`) is written last by `run` and `step run`, also for a failed or cancelled run; its `result` is
+  `pass`, `constraint_fail`, `infeasible` or `failed`. `status.json` names the tool `autodesign` and has `last_failure` (`kind`
+  `retryable` when the same command may go on).
+- The deliver step writes `T/accept/`: result table, bias record, measurement plan, acceptance checks. `step artifacts --task T
+  [--measure-missing]` does it for a task delivered earlier, or for a copy of one.
+- `run --until STEP` on a design that is already behind STEP ends at once with exit code 0; before, it went on to the end. A
+  structure other than the task's, an unknown `cell.<key>` or a value it does not take, and a run on a copied task (its state names
+  the folders of the original) are refused with exit code 2.
+- The solver budget ending in a variant of the explore step no longer ends the flow of a design that passes: the design is kept,
+  the step is `ok` with the diagnosis `BUDGET_STOPPED` and names the variants it did not evaluate, and the delivery chain runs. A
+  design that does not pass ends the cell as before.
+- A run that goes on after a retryable failure and succeeds ends with exit code 0; before, the old failure stayed in the state.
 - Every measurement of the design steps and of the delivery chain goes through the two entries of the measure layer: the
   tests of the VCO TB Generator (`measure.tb.run_tests`) and Tank Scan Lab on the design's testbench
   (`measure.scan.scan`). Tools: VCO TB Generator 1.5.6 (1.5.8 for a project with HB oversampling, which new projects have),

@@ -15,6 +15,8 @@
 * ``views``: ``schematic`` (the design) and ``extracted`` (its post-layout netlist); without it both.
 * ``test``: a test of the measure layer (``TESTS``; ``BANK_AC_<REGISTER>``); ``fidelity``: design | delivery | converge.
 * ``design_id`` (optional): the plan is for this design only.
+* ``bias`` (optional): a bias record (``vco.measure.bias.v1``, relative to the plan file) delivered with the plan: the values
+  the design was qualified with.  ``measure run --post`` then measures the post-layout netlist only and reads it.
 
 The plan holds no control value: a bias voltage at a condition comes from measure/bias.py.  A bad plan is refused with the
 place of the mistake (``PlanError``) before a process starts.  ``standard`` writes the plan of a frozen task."""
@@ -36,7 +38,7 @@ GAIN_TEST = 'STARTUP_GAIN'         # loop gain at start-up: OSC_HB and the tank 
 TESTS = ('OSC_HB', 'OSC_PN', 'OSC_START', 'CM2F_AC', 'BIAS_DC', 'BANK_AC', 'TANK_SCAN', GAIN_TEST)
 WORDS = ('min', 'mid', 'max', 'f_min', 'f_max')
 CONDITION_KEYS = ('process', 'temp_c', 'vdd_rel')
-PLAN_KEYS = ('schema', 'id', 'block', 'design_id', 'conditions', 'code_table', 'groups', 'note', 'source')
+PLAN_KEYS = ('schema', 'id', 'block', 'design_id', 'conditions', 'code_table', 'bias', 'groups', 'note', 'source')
 GROUP_KEYS = ('id', 'test', 'fidelity', 'states', 'conditions', 'views', 'note')
 PROCESSES = ('tt', 'ss', 'ff', 'sf', 'fs')
 
@@ -86,8 +88,8 @@ def check(doc, place='plan'):
     conditions = doc.get('conditions')
     if not isinstance(conditions, dict) or not conditions:
         _bad(place + '.conditions', 'at least one named condition is required')
-    out = {'schema': SCHEMA, 'id': doc['id'], 'design_id': doc.get('design_id'), 'code_table': doc.get('code_table'), 'conditions': {},
-           'groups': []}
+    out = {'schema': SCHEMA, 'id': doc['id'], 'design_id': doc.get('design_id'), 'code_table': doc.get('code_table'), 'bias': doc.get('bias'),
+           'conditions': {}, 'groups': []}
     for name, item in conditions.items():
         where = '%s.conditions.%s' % (place, name)
         if not re.fullmatch(r'[A-Za-z0-9][\w.+-]*', name):
@@ -101,6 +103,8 @@ def check(doc, place='plan'):
         out['conditions'][name] = {'process': item['process'], 'temp_c': _number(item, 'temp_c', where), 'vdd_rel': change}
     if out['code_table'] is not None and not isinstance(out['code_table'], str):
         _bad(place + '.code_table', 'a path or null is required')
+    if out['bias'] is not None and not isinstance(out['bias'], str):
+        _bad(place + '.bias', 'a path or null is required')
     if not isinstance(doc.get('groups'), list) or not doc['groups']:
         _bad(place + '.groups', 'at least one group is required')
     seen = set()
@@ -133,7 +137,7 @@ def check(doc, place='plan'):
 
 
 def read(path):
-    """The checked plan of a file, with ``path`` and ``code_table`` as absolute paths."""
+    """The checked plan of a file, with ``path``, ``code_table`` and ``bias`` as absolute paths."""
     path = Path(path).resolve()
     if not path.is_file():
         raise PlanError('no measurement plan at %s' % path)
@@ -143,10 +147,11 @@ def read(path):
         raise PlanError('%s is not JSON: %s' % (path, exc)) from exc
     out = check(doc, path.name)
     out['path'] = str(path)
-    if out['code_table'] is not None:
-        out['code_table'] = str(path.parent / out['code_table'])
-        if not Path(out['code_table']).is_file():
-            _bad(path.name + '.code_table', 'no file at %s' % out['code_table'])
+    for key in ('code_table', 'bias'):
+        if out[key] is not None:
+            out[key] = str((path.parent / out[key]).resolve())
+            if not Path(out[key]).is_file():
+                _bad('%s.%s' % (path.name, key), 'no file at %s' % out[key])
     return out
 
 
@@ -269,7 +274,15 @@ def settings(project, fidelity):
 
 # ------------------------------------------------------------------------------------------------- the standard plan
 
-def standard(task, code_table_path=None, folder=None):
+def conditions(temp_c):
+    """The named conditions of the standard plan: TT at the design temperature and the PVT design points (pvtcond.POINTS)."""
+    out = {'TT': {'process': 'tt', 'temp_c': float(temp_c), 'vdd_rel': 0}}
+    for name, pt in pvtcond.POINTS:
+        out[name] = {'process': pt['corner'], 'temp_c': pt['temp_c'], 'vdd_rel': pt['vdd_pct'] / 100}
+    return out
+
+
+def standard(task, code_table_path=None, folder=None, bias=None):
     """The standard plan of a frozen task (``measure plan``): the measurements the delivery chain qualifies a design with.
 
     codes          OSC_PN at every code of the table, delivery fidelity (regress)
@@ -279,7 +292,8 @@ def standard(task, code_table_path=None, folder=None):
     h1_start       start-up transient of the lowest code at H1
     codes_post     OSC_PN at min, mid and max of the post-layout netlist
 
-    The path of the code table is written relative to ``folder`` (where the plan is saved) when it is below it."""
+    ``bias``: the file name of the bias record delivered beside the plan.  The path of the code table is written relative to
+    ``folder`` (where the plan is saved) when it is below it or both are in the task, else absolute."""
     task = Path(task).resolve()
     freeze_file = task / 'freeze.json'
     if not freeze_file.is_file():
@@ -296,12 +310,9 @@ def standard(task, code_table_path=None, folder=None):
     checks = sorted({int(row['code']['main']['value']) for row in freeze.get('convergence_comparisons') or []} & set(mains))
     if not checks:
         checks = sorted({mains[0], mains[len(mains) // 2], mains[-1]})
-    temp = float(state['spec'].get('temp_c', 27))
-    conditions = {'TT': {'process': 'tt', 'temp_c': temp, 'vdd_rel': 0}}
-    for name, pt in pvtcond.POINTS:
-        conditions[name] = {'process': pt['corner'], 'temp_c': pt['temp_c'], 'vdd_rel': pt['vdd_pct'] / 100}
     here = Path(folder).resolve() if folder else None
-    where = os.path.relpath(path, here) if here and (here == path.parent or here in path.parents) else str(path)
+    together = here and (here in path.parents or task in path.parents and (here == task or task in here.parents))
+    where = os.path.relpath(path, here) if together else str(path)
 
     def group(name, test, fidelity, states, condition_name, *views):
         return dict({'id': name, 'test': test, 'fidelity': fidelity, 'states': states, 'conditions': [condition_name]},
@@ -315,8 +326,9 @@ def standard(task, code_table_path=None, folder=None):
               group('band_low', 'OSC_HB', 'delivery', ['f_min'], 'H3'), group('band_high', 'OSC_HB', 'delivery', ['f_max'], 'H2'),
               group('h1_gain', GAIN_TEST, 'delivery', three if table.get('tail_r') else [low], 'H1'),
               group('h1_start', 'OSC_START', 'delivery', [low], 'H1')]
-    doc = {'schema': SCHEMA, 'id': 'vco.accept', 'block': 'vco', 'design_id': freeze.get('physical_identity'), 'conditions': conditions,
-           'code_table': where, 'groups': groups,
-           'source': {'task': str(task), 'candidate': freeze.get('candidate'), 'freeze_provisional': freeze.get('provisional')}}
+    doc = {'schema': SCHEMA, 'id': 'vco.accept', 'block': 'vco', 'design_id': freeze.get('physical_identity'),
+           'conditions': conditions(state['spec'].get('temp_c', 27)),
+           'code_table': where, **({'bias': bias} if bias else {}), 'groups': groups,
+           'source': {'task': os.path.relpath(task, here) if together else str(task), 'candidate': freeze.get('candidate'), 'freeze_provisional': freeze.get('provisional')}}
     check(doc)
     return doc

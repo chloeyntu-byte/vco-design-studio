@@ -89,7 +89,7 @@ JUDGEMENTS = {
     'twof': (('adopted', 'not_adopted', 'not_applicable', 'skipped'), ()),
     'recover': (('adopted', 'not_adopted', 'skipped', 'infeasible'), ('INFEASIBLE_GAIN_MEASURED',)),
     'alternatives': (('chosen', 'next_candidate'), ()),
-    'explore': (EVALUATION + ('infeasible', 'design_invalid', 'infrastructure_error', 'error'), ('CELL_*',)),
+    'explore': (EVALUATION + ('infeasible', 'design_invalid', 'infrastructure_error', 'error'), ('CELL_*', 'BUDGET_STOPPED')),
     'learn': (('planned', 'applied', 'skipped'), ()),
 }
 

@@ -478,6 +478,30 @@ class Command(Design):
         self.assertEqual(rows['results']['identity'], {'design_id': self.facts['design_id'], 'layout_id': read_json(folder / 'post.json')['layout_id']})
         self.assertEqual([s['kind'] for s in rows['results']['from']], ['design_dir', 'plan', 'lut', 'post_netlist', 'config'])
 
+    def test_a_plan_that_brings_its_bias(self):
+        """After layout: only the post-layout netlist is measured, with the values of the record."""
+        groups = group(states=['min']), group('start', 'OSC_START', states=['min'], conditions=['H1'])
+        self.write(*groups)
+        self.assertEqual(self.run_command(out='pre')[0], 0)
+        record = read_json(self.dir / 'pre' / 'bias.json')
+        self.write(*groups, bias='pre/bias.json')
+        folder, n = self.package(), len(self.backend.calls)
+        code, out, err = self.run_command('--post', folder, out='post')
+        self.assertEqual((code, out['points']['total'], len(self.backend.calls) - n), (0, 2, 2), err)
+        self.assertEqual({r['view'] for r in self.rows('post')}, {'extracted'})
+        self.assertEqual(read_json(self.dir / 'post' / 'bias.json')['rows'], record['rows'])
+        rows = {row['id']: row for row in read_json(self.dir / 'post' / 'artifacts.json')['artifacts']}
+        self.assertEqual([s['hash'] for s in rows['results']['from'] if s['kind'] == 'config'][0], shared.file_hash(self.dir / 'pre' / 'bias.json'))
+        # asked for otherwise, the plan's record does not decide
+        self.assertEqual(self.run_command('--post', folder, '--view', 'both', out='both')[1]['points']['total'], 4)
+        self.assertEqual(self.run_command(out='design')[1]['points']['total'], 2)
+        # a record without the value, a missing one
+        write_json(self.dir / 'pre' / 'bias.json', dict(record, rows=[]))
+        code, _out, err = self.run_command('--post', folder, out='p2')
+        self.assertEqual((code, 'no bias value for H1' in err), (2, True))
+        with self.assertRaisesRegex(PL.PlanError, r'plan.json.bias: no file at'):
+            self.write(*groups, bias='gone.json')
+
     def test_exit_codes(self):
         self.write(group(states=['min']))
         self.backend.behave = lambda *a: 'no_osc'

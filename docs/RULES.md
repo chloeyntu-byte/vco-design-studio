@@ -33,6 +33,8 @@ Reference scale of the differential peak swing at the stated port: CMOS cores ab
 ## PVT design points
 The design is a TT design; three PVT points are measured at each candidate's final acceptance (not in presize scans):
 - **H1**: lowest code (all bank capacitors on), slow corner, 80 C, VDD -5 %; loop gain >= 2.5 (the startup acceptance). With a tail-resistor table, H1 is judged at every evaluated main code (lowest, band center, highest) with each code's tail code; the lowest governs.
+  The lowest code must also start at H1: the final verification runs a start-up transient there (test OSC_START), which stands in
+  for the loop gain after layout, where the gain cannot be measured.
 - **H2**: highest code, slow corner, 80 C, VDD -5 %; gives f_hi.
 - **H3**: lowest code, fast corner, -40 C, VDD +5 %; gives f_lo.
 - Band: [f_lo(H3), f_hi(H2)] must meet the spec band rule with TR >= spec + `pvt_tr_accept_margin` (default 1 point) and the center within `f_tol`. The bare-spec judgement is recorded as `ok_spec`.

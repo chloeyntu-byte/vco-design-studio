@@ -2,6 +2,11 @@
 
 Versions of the measurement tool (`./measure --version`). Design Studio and the automatic design keep their own.
 
+## Unreleased
+
+- A plan may name the bias record it is delivered with (`bias`). `measure run --post` then measures the post-layout netlist only
+  and reads the bias there, without `--bias` and `--view`. A plan without it runs as before.
+
 ## 1.0.0
 
 - `./measure run --plan P --design GEN [--post DIR] --out DIR`: a measurement plan (`ic.measure.plan.v1`) carried out on a

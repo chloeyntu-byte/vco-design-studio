@@ -13,17 +13,31 @@ from pathlib import Path
 from ..kernel.common import evaluate_expression, read_json, sha256
 from ..kernel.identities import matches_physical
 
+CENTER_TOLERANCE = 0.02        # of the band center, when the spec gives none
+GAIN_MIN_H1 = 2.5              # loop gain of the lowest code at H1 (docs/RULES.md PVT design points)
+
+
+def band_limits(spec):
+    """The band rule of a spec as numbers, for the freeze, the PVT judgement and the exported acceptance checks: a center_tr spec
+    {'mode', 'center_hz', 'tolerance', 'tr'} (tolerance and tuning range as fractions), else {'mode': 'cover', 'low_hz', 'high_hz'}."""
+    if spec.get('band_mode') == 'center_tr':
+        return {'mode': 'center_tr', 'center_hz': float(spec['center_hz']), 'tolerance': float(spec.get('center_tolerance', CENTER_TOLERANCE)),
+                'tr': float(spec['tr_min_pct']) / 100}
+    low, high = spec['frequency_band_hz']
+    return {'mode': 'cover', 'low_hz': float(low), 'high_hz': float(high)}
+
+
 def band_ok(fs, spec):
     """Same band qualification as flow-freeze: center+TR for center_tr specs, edge coverage otherwise."""
     fs = sorted(fs)
     if len(fs) < 2:
         return False
-    if spec.get('band_mode') == 'center_tr':
+    rule = band_limits(spec)
+    if rule['mode'] == 'center_tr':
         center = (fs[0] + fs[-1]) / 2
-        return (abs(center / spec['center_hz'] - 1) <= spec.get('center_tolerance', 0.02)
+        return (abs(center / rule['center_hz'] - 1) <= rule['tolerance']
                 and (fs[-1] - fs[0]) / center * 100 >= spec['tr_min_pct'])
-    low, high = spec['frequency_band_hz']
-    return fs[0] <= low and fs[-1] >= high
+    return fs[0] <= rule['low_hz'] and fs[-1] >= rule['high_hz']
 
 
 def band_center_hz(spec):

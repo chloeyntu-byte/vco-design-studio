@@ -43,7 +43,7 @@ def _cmd(usage, purpose, consumes=(), produces=(), resources=(), status=False):
 COMMANDS = {
     'run': _cmd('run --plan P --design GEN [--post DIR] --out O [--view V] [--bias FILE] [--dry-run]',
                 'carry out a measurement plan on a design, with --post on its post-layout netlist as well',
-                [_in(plan.SCHEMA, '--plan', 'measure', 'user', required=True),
+                [_in(plan.SCHEMA, '--plan', 'autodesign', 'measure', 'user', required=True),
                  _in('ds.generated', '--design', 'ds', required=True, note='generated design directory'),
                  _in(postnet.SCHEMA, '--post', 'ds', 'lrcopt', note='the folder post_netlist of native netlist-post'),
                  _in(bias.SCHEMA, '--bias', 'measure', note='bias of an earlier run on the design')],

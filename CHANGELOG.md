@@ -10,6 +10,10 @@
   `--post`, on the package of `launch native netlist-post`, with one result table, a bias record, `status.json` and
   `artifacts.json` (docs/MEASURE.md). `measure plan` writes the standard plan of a frozen task. The post-layout part needs
   VCO TB Generator 1.5.9. The tool has its own version and changelog (`vco_studio/measure`).
+- A delivered task has a folder `T/accept/` (docs/AUTODESIGN_FILES.md "Acceptance files"): the result table of everything the
+  delivery chain measured on the frozen design, the bias record, the standard measurement plan and the acceptance checks
+  (`ic.checks.v1`); `T/artifacts.json` lists the finished artifacts of the task. The PVT grid of `launch verify` also measures
+  the start-up transient of the lowest code at H1; a design that does not start fails the judgement (docs/RULES.md).
 - `toolstatus.Run` and `artifacts.write` take the name and version of the tool that runs (default: Design Studio).
 - Automatic design: the capacitor banks and the tail resistor array are designed by strategies chosen from `slots[]` of the
   design (`component:bank`, `component:aux_bank`, `component:tail_r`; docs/PACKS.md "Part strategies"). An implementation

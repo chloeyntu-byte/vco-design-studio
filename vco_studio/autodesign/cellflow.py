@@ -2020,9 +2020,8 @@ class CellFlow:
 
     def _s_explore(self, variants=None):
         st, ex, cell, keep, record = self.st, self.ex, self.st['cell'], self.st['keep'], self.st['record']
-        post, rec, gain, aux_info = st['post'], st['rec'], st['opts']['gain'], st['aux_info']
+        post, rec, aux_info = st['post'], st['rec'], st['aux_info']
         best, best_project, knob, split = post['best'], post['best_project'], post['knob'], post['split']
-        ctype, vdd = post['ctype'], post['vdd']
         if variants is not None:
             variants = [tuple(v) for v in variants]
         else:
@@ -2066,28 +2065,14 @@ class CellFlow:
             if inherits_2f:
                 kw2f['inherited'] = True
             try:
-                ev2, p2, codes2 = A._shape(ex, trial, cell, knob, split_v, variant_name, p_frac=p_frac, tr_shrink=(kind != 'L'))
-            except A.DesignInvalid as exc:
-                ev2, p2, codes2 = {'status': 'failed', 'reason': 'design invalid: ' + str(exc)[:200], 'rows': []}, trial, {}
-            ev2['variant'] = variant_name
-            info2f = None
-            if ev2['status'] != 'failed':
-                # every candidate runs its structure's 2f step (L, core or power change the 2f network relation)
-                ev2, p2, codes2, info2f = A._design_2f(ex, p2, cell, knob, ev2, codes2, rec, variant_name, prev_aux=prev_2f, gain=gain, **kw2f)
-                search = X.harmonic(rec).search_record(info2f)
-                if search:
-                    aux_info.append(dict(search, variant=variant_name))
-            ev2['variant'] = variant_name
-            A._swing(ev2, ctype, vdd)
-            if gain and ev2['status'] != 'failed':
-                if 'gain' not in ev2:
-                    ev2['gain'] = A._gain_min(ex, codes2, variant_name)
-                A._gain_check(ev2, cell)
-            if self._pvt_due(ev2):
-                # every compared design carries its own PVT points
-                from . import pvtdesign as P
-                ev2['pvt'] = P.measure(ex, p2, cell, ev2, codes2, variant_name, tr_target=cell.get('tr_min'))
-                A._gain_check(ev2, cell)
+                ev2, p2, codes2, info2f = self._variant(variant_name, trial, split_v, p_frac, kind != 'L', prev_2f, kw2f)
+            except BudgetExhausted as exc:
+                if best['status'] != 'pass':
+                    raise
+                # the design is accepted already and the step only looks for a better one: it is kept, the flow goes on
+                names = [v[0] for v in variants]
+                record['explore_stopped'] = {'reason': str(exc)[:300], 'not_evaluated': names[names.index(variant_name):]}
+                break
             tried.append({'variant': variant_name, 'kind': kind, 'factor': factor, 'status': ev2['status'], 'two_f': info2f if ev2['status'] != 'failed' else None,
                           'fom_1m_worst': ev2.get('fom_1m_worst'), 'gain': ev2.get('gain'), 'swing': ev2.get('swing'),
                           'p_max_mw': ev2.get('p_max_mw')})
@@ -2120,6 +2105,35 @@ class CellFlow:
             record['design']['tail_r'] = best_project['tail_r']
             record['tail_r'] = tailres.summary(best_project)
         return 'finished'
+
+    def _variant(self, name, trial, split, p_frac, tr_shrink, prev_2f, kw2f):
+        """One variant of the explore step, measured like the design it is compared with: (evaluation, project, codes, 2f record)."""
+        st, ex, cell = self.st, self.ex, self.st['cell']
+        post, rec, gain = st['post'], st['rec'], st['opts']['gain']
+        knob, info2f = post['knob'], None
+        try:
+            ev2, p2, codes2 = A._shape(ex, trial, cell, knob, split, name, p_frac=p_frac, tr_shrink=tr_shrink)
+        except A.DesignInvalid as exc:
+            ev2, p2, codes2 = {'status': 'failed', 'reason': 'design invalid: ' + str(exc)[:200], 'rows': []}, trial, {}
+        ev2['variant'] = name
+        if ev2['status'] != 'failed':
+            # every candidate runs its structure's 2f step (L, core or power change the 2f network relation)
+            ev2, p2, codes2, info2f = A._design_2f(ex, p2, cell, knob, ev2, codes2, rec, name, prev_aux=prev_2f, gain=gain, **kw2f)
+            search = X.harmonic(rec).search_record(info2f)
+            if search:
+                st['aux_info'].append(dict(search, variant=name))
+        ev2['variant'] = name
+        A._swing(ev2, post['ctype'], post['vdd'])
+        if gain and ev2['status'] != 'failed':
+            if 'gain' not in ev2:
+                ev2['gain'] = A._gain_min(ex, codes2, name)
+            A._gain_check(ev2, cell)
+        if self._pvt_due(ev2):
+            # every compared design carries its own PVT points
+            from . import pvtdesign as P
+            ev2['pvt'] = P.measure(ex, p2, cell, ev2, codes2, name, tr_target=cell.get('tr_min'))
+            A._gain_check(ev2, cell)
+        return ev2, p2, codes2, info2f
 
     # ---------------------------------------------------------------- task steps (spec, select, cell setup, learn)
     def _task_spec(self):
@@ -2591,6 +2605,9 @@ class CellFlow:
         diag = []
         out = {'variants': [{k: v.get(k) for k in ('variant', 'kind', 'factor', 'status', 'fom_1m_worst', 'reason', 'decision')} for v in record.get('variants') or []],
                'evaluation': _ev_brief(record.get('evaluation')), 'design': record.get('design')}
+        if record.get('explore_stopped'):
+            out['stopped'] = record['explore_stopped']
+            diag.append('BUDGET_STOPPED')
         if record.get('diagnosis'):
             out['diagnosis'] = record['diagnosis']
             diag.append('CELL_' + str(record['diagnosis'].get('primary') or 'failed').upper())

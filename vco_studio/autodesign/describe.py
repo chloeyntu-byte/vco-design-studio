@@ -67,12 +67,16 @@ def _cmd(usage, purpose, consumes=(), produces=(), resources=(), wrapped_by=None
 
 
 _FLOW = 'run the design steps with the default policy'
-_STEP = 'design steps of a task: list, show, run, context, record, status, mode, prune, init, tool'
+_STEP = 'design steps of a task: list, show, run, context, record, status, mode, artifacts, prune, init, tool'
 _KB = 'knowledge: curated cards and an optional user knowledge backend'
 _STATE = 'the design state of the flow'
 _RUN_OUT = [_out('vco.design.state.v1', 'T/design/state.json', 'autodesign', 'user', note=_STATE),
             _out('vco.design.step.v1', 'T/design/steps/NNN-<step>/step.json', 'user'),
             _out('vco.autosize.v2', 'T/design/work/autosize.json', 'user', note='the cell record')]
+_LIST = _out('ic.artifacts.v1', 'T/artifacts.json', 'icx', 'user', note='the finished artifacts, written last')
+_ACCEPT = [_out('ic.results.v1', 'T/accept/results.csv', 'signoff', 'user', note='what the delivery chain measured on the frozen design'),
+           _out('ic.measure.plan.v1', 'T/accept/plan.json', 'measure', note='with T/accept/bias.json'),
+           _out('ic.checks.v1', 'T/accept/checks.json', 'signoff')]
 _SPEC = 'spec JSON (launch spec-fields)'
 _EDA = ['spectre', 'virtuoso']
 
@@ -83,8 +87,8 @@ COMMANDS = {
                 [_task(False, 'a task of launch flow-init; or --design'),
                  _in('vco.design.state.v1', '--design', 'autodesign', note='design directory of an autosize cell; or --task')],
                 _RUN_OUT + [_out('vco.delivery.v1', 'T/delivery/delivery.json', 'signoff', 'user', note='full chain, with the delivery chain'),
-                            _out('vco.lut.v1', 'T/delivery/lut.json', 'ds', 'measure', 'lrcopt', 'user', note='full chain, with the delivery chain'),
-                            _status('T/status.json (--design: D/status.json)')],
+                            _out('vco.lut.v1', 'T/delivery/lut.json', 'ds', 'measure', 'lrcopt', 'user', note='full chain, with the delivery chain')]
+                + _ACCEPT + [_LIST, _status('T/status.json (--design: D/status.json)')],
                 _EDA, 'tool', status=True),
     'ui': _cmd('ui [--task DIR] [--page task|run|results|deliver|files]',
                'the window: new task, run, results, delivery (starts the commands of this table and launch flow-init)',
@@ -95,10 +99,13 @@ COMMANDS = {
     'step_show': _cmd('step show NAME [--task T | --family F]', 'the contract of one step', [_task(False)], group=_STEP),
     'step_run': _cmd('step run [STEP] --task T [--managed] [--set KEY=VALUE] [--skip] [--rerun]',
                      'run one step (default: the next one)', [_task(note='or a design directory with a design state')],
-                     _RUN_OUT[:2] + [_status('T/status.json')], _EDA, 'tool', status=True, group=_STEP),
+                     _RUN_OUT[:2] + [_LIST, _status('T/status.json')], _EDA, 'tool', status=True, group=_STEP),
     'step_context': _cmd('step context [STEP] --task T', 'context pack before a step', [_task()], group=_STEP),
     'step_record': _cmd('step record --task T --decision D --why W', 'record a decision on a step', [_task()], group=_STEP),
     'step_status': _cmd('step status --task T', 'design state summary and the next step', [_task()], group=_STEP),
+    'step_artifacts': _cmd('step artifacts --task T [--measure-missing]',
+                           'write T/accept and T/artifacts.json of a delivered task (or a copy of one) from its records',
+                           [_task()], _ACCEPT + [_LIST], ['spectre'], 'tool', group=_STEP),
     'step_mode': _cmd('step mode unmanaged|managed --task T --why W', 'switch the mode (recorded)', [_task()], group=_STEP),
     'step_prune': _cmd('step prune --task T [--dry-run]', 'remove step input snapshots no rerun needs', [_task()], group=_STEP),
     'step_init': _cmd('step init --task T [--family F] [--chain full|design]', 'create the design state of a task', [_task()],
