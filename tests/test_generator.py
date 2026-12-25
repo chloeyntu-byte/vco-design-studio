@@ -122,6 +122,26 @@ class FomTests(unittest.TestCase):
 if __name__=='__main__':unittest.main()
 
 
+class HbOversample(unittest.TestCase):
+    def test_oversample_is_written_from_two_on_and_changes_nothing_else(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def files(name, **simulation):
+                p = default_project('class_b', 'nmos')
+                p['simulation'].pop('oversample', None)
+                p['simulation'].update(simulation)
+                manifest = generate(p, Path(tmp)/name)
+                return (Path(tmp)/name/'tb.scs').read_text(), manifest
+            plain, m0 = files('plain')
+            self.assertNotIn('oversample', plain)
+            self.assertEqual(files('one', oversample=1)[0], plain)
+            two, m2 = files('two', oversample=2)
+            self.assertEqual(two, plain.replace('] errpreset=', '] oversample=[2] errpreset=', 1))
+            self.assertEqual((m2['graph_hash'], m2['physical_identity']), (m0['graph_hash'], m0['physical_identity']))
+            for n, bad in enumerate((0, -1, 1.5, '2', True)):
+                with self.assertRaisesRegex(ValueError, 'positive integer'):
+                    files('bad%d' % n, oversample=bad)
+
+
 class InitialConditionRules(unittest.TestCase):
     def test_default_startup_kick_follows_tank_supply(self):
         with tempfile.TemporaryDirectory() as folder:

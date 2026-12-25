@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project setting `simulation.oversample` (positive integer): from 2 on the HB analysis of the generated testbench
+  states `oversample=[N]`. Missing or 1 leaves the testbench as it was.
 - Testbench request: the start-up kick is that of the generated testbench for a structure without a kick rule of its
   own too (its template's initial conditions, following VDD). Lim is now kicked on the drain side as well.
 - The design recipes left the structure packs. A structure pack states the circuit only: the bundled packs are version

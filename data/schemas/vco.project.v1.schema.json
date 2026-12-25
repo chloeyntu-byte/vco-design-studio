@@ -27,6 +27,11 @@
     "simulation": {
       "type": "object",
       "properties": {
+        "oversample": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Oversampling factor of the HB analysis (Spectre hb oversample). Missing or 1: not written to the testbench."
+        },
         "passive_model": {
           "type": "object",
           "description": "Per-magnet electrical model of the pre-simulation (docs/PASSIVE.md \"Electrical model\"): vco.passive_model.v1 {schema, base, magnets: {magnet: {kind: ideal|quick|em|em_fit, legs, quick, handoff, em, fit}}}. Written by launch passive model / handoff / import-snp / fit. A non-ideal magnet enters physical_identity (passive_model_sha256); every magnet ideal = as before. Exclusive with passive_nport.",

@@ -1000,6 +1000,10 @@ def emit_tb(graph,project):
     lines+=tail_lines;saved+=tail_saved
     lines.append('DUT ('+' '.join(pinmap.get(x['name'],x['name']) for x in graph['ports'])+') '+graph['name'])
     temp=p.get('temp_c',27);harms=int(settings.get('harmonics',15));tstab=settings.get('tstab_ns',60);guess=p['frequency_guess_ghz']
+    oversample=settings.get('oversample',1)
+    if type(oversample) is not int or oversample<1:raise ValueError('simulation.oversample must be a positive integer')
+    # time samples of the HB per harmonic (Spectre default 1, not written): 2 keeps a low harmonic count free of aliasing
+    sampling=' oversample=['+str(oversample)+']' if oversample>1 else ''
     lines.append('opts options temp='+str(temp)+' tnom=27 reltol='+str(settings.get('reltol',1e-4))+' save=selected')
     reference=get_variant(project['family'],project['variant'])
     from .catalog import electrical
@@ -1028,7 +1032,7 @@ def emit_tb(graph,project):
     # its binding role (oppoint_device); false = no operating-point save (Spectre ignores DUT.X:oppoint of a subckt)
     saved.extend(o for o in (_oppoint(x,project.get('binding')) for x in graph['instances'] if x['role'] in ('nmos','pmos')) if o)
     hb_lines=['dcOp dc',
-        'hb (OUTP OUTN) hb oscic='+str(settings.get('oscic','lin'))+' tstab='+str(tstab)+'n saveinit='+saveinit+' autosteady=yes fundfreqs=['+str(guess)+'G] maxharms=['+str(harms)+'] errpreset=conservative oscmethod=onetier restart=yes annotate=status tstabmethod=gear2only',
+        'hb (OUTP OUTN) hb oscic='+str(settings.get('oscic','lin'))+' tstab='+str(tstab)+'n saveinit='+saveinit+' autosteady=yes fundfreqs=['+str(guess)+'G] maxharms=['+str(harms)+']'+sampling+' errpreset=conservative oscmethod=onetier restart=yes annotate=status tstabmethod=gear2only',
         'hbnoise (OUTP OUTN) hbnoise sweeptype=relative relharmvec=[1] start=10k stop=10M dec=1 maxsideband='+str(harms)+' noiseout=[pm] annotate=status',
         'save '+' '.join(saved)]
     if settings.get('noise') is False:
