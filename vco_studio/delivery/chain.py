@@ -1996,6 +1996,18 @@ def verify(flow, stage='pvt', codes='representative', gain='h1', timeout_s=300, 
     d = _chain_dir(flow, 'verify')
     cmd = [_launch(), 'verify', str(tdir), '--stage', 'pvt', '--max-runs', int(max_runs), '--timeout', int(timeout_s),
            '--gain', gain, '--resume']
+    # the cell option measure_entry of the design (flowopts): the grid is measured the way the design steps measured
+    # (stages._pvt: pvt, gain, bias); an empty option adds nothing to the command
+    cell = flow.st.get('cell') or {}
+    try:
+        from ..autodesign import flowopts
+        names = flowopts.measure_entry(cell)
+    except ValueError:
+        names = ()
+    if names:
+        cmd += ['--measure-entry', ','.join(names)]
+        if cell.get('h1_no_osc_gain'):
+            cmd += ['--h1-no-osc-gain', str(cell['h1_no_osc_gain'])]
     frozen = (tdir / 'freeze.json').is_file()
     if isinstance(codes, (list, tuple)):
         how = 'adopted'

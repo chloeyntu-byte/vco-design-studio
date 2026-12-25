@@ -503,7 +503,7 @@ def _resume_dir(root, plan):
 
 
 def _pvt(root, state, freeze, candidate, project, codes, corners, temps, vdd_pct, max_runs, dry_run, timeout,
-         gain='h1', resume=False, gain_min=2.5):
+         gain='h1', resume=False, gain_min=2.5, measure_entry=None, h1_no_osc_gain=None):
     inventory = {}
     directory = _path(root, candidate['directory']).resolve()
     maps = [derive_corner(project['binding'], corner, inventory) for corner in corners]
@@ -534,6 +534,16 @@ def _pvt(root, state, freeze, candidate, project, codes, corners, temps, vdd_pct
     # processes (a `launch loopgain` uses about 8, with a retry and a Z21-peak sweep up to 3 calls)
     ex = Executor(dest, max_runs, timeout_s=timeout,
                   solver_budget=max(DEFAULT_TOTAL, len(plan) + 30 * n_gain + 8 * len(maps) * len(temps) * len(vdd_pct) * 9 + 64))
+    # the measurements of the grid that go through the measure-layer entries (the cell option measure_entry of the
+    # design, handed over by the caller: flowopts.measure_names): pvt = every grid point is a condition point of the
+    # candidate design in measure.tb.run_tests (OSC_PN), gain / bias / osc as in the design steps
+    from ..autodesign import flowopts
+    names = flowopts.measure_names(measure_entry)
+    if names:
+        ex.cell = {flowopts.MEASURE_ENTRY: list(names)}
+        if h1_no_osc_gain:
+            ex.cell['h1_no_osc_gain'] = h1_no_osc_gain
+    by_entry = flowopts.measure_on(getattr(ex, 'cell', None) or {}, 'pvt')
     bases = _baseline(root, candidate, freeze)
     points = []
     from ..kernel.generator import generate
@@ -573,20 +583,33 @@ def _pvt(root, state, freeze, candidate, project, codes, corners, temps, vdd_pct
             row['tail'] = tc
         if mirror_note and 'bias' not in row:
             row['bias'] = mirror_note
-        reqs.append((i, row, p))
+        # measure_entry `pvt`: the point as a condition of the candidate design at this code (pvtdesign.entry_condition)
+        cond = {'base': base, 'corner': row['corner'], 'name': 'pvt%03d' % (i + 1)} if by_entry else None
+        reqs.append((i, row, p, cond))
     if not dry_run and hasattr(ex, 'prefetch'):
         # every grid point is known in advance: up to sim_parallel() solver runs at once (each under the sim lock); the
         # results are consumed in the plan order below
-        ex.prefetch([(p, 'pvt%03d' % (i + 1), True) for i, _, p in reqs], reserve=0)
+        ex.prefetch([(p, 'pvt%03d' % (i + 1), True) + ((cond,) if cond else ()) for i, _, p, cond in reqs], reserve=0)
     results = {}
-    for i, row, p in reqs:
+    for i, row, p, cond in reqs:
         if dry_run:
             generated = dest / ('d%03d-pvt' % (i + 1))
             generate(p, generated)
             row.update(status='prepared', generated=str(generated))
         else:
-            r = ex.measure(p, 'pvt%03d' % (i + 1))
+            r = ex.measure(p, 'pvt%03d' % (i + 1), **({'condition': cond} if cond else {}))
             crash = solver_crash(r)
+            if (r.get('entry') or {}).get('schema'):
+                # through the measure-layer entry: a point whose solver crashed was already run once more there (a
+                # fresh directory, the same request); what the entry says about it is the record
+                crash = None
+                if r['entry'].get('retried'):
+                    row['crash_retry'] = {'first': {'error': 'solver crash in the first attempt (retried by the measure entry)',
+                                                    'generated': r.get('_generated'), 'key': _key_of(r.get('_generated')),
+                                                    'log': r['entry'].get('run_dir')},
+                                          'retry': {'status': r.get('status'), 'error': r.get('error'), 'generated': r.get('_generated'),
+                                                    'key': _key_of(r.get('_generated'))},
+                                          'same_input': True, 'by': 'measure entry'}
             if crash:
                 # one retry of the same point (same control state and netlist) after a solver crash (an occasional
                 # simulator segmentation fault at one grid point); the first crash stays recorded with its log
@@ -612,7 +635,7 @@ def _pvt(root, state, freeze, candidate, project, codes, corners, temps, vdd_pct
         # highest code at the same condition (pvtdesign._h1_gain, the design-point method)
         from ..autodesign import autosize as A
         want = {id(r) for r in _gain_rows(points, gain, h1_cond)}
-        todo = [(i, row) for i, row, _ in reqs if id(row) in want]
+        todo = [(i, row) for i, row, _, _ in reqs if id(row) in want]
         try:
             A.prefetch_gain(ex, [results[i] for i, _ in todo])
         except Exception:  # noqa: BLE001 - prefetch is an optimisation; the sequential path measures the same
@@ -918,7 +941,8 @@ def _mc(root, state, freeze, candidate, project, codes, runs, max_runs, dry_run,
 
 def verify(task, stage, candidate=None, corners=('ss', 'tt', 'ff'), temps=(-40, 25, 80),
            vdd_pct=(-5, 0, 5), codes=None, max_runs=1000, dry_run=False, runs=100, run=False,
-           netlist=None, top_subckt=None, timeout=300, select='adopted', gain='h1', resume=False, gain_min=2.5):
+           netlist=None, top_subckt=None, timeout=300, select='adopted', gain='h1', resume=False, gain_min=2.5,
+           measure_entry=None, h1_no_osc_gain=None):
     root = Path(task).resolve()
     if stage not in ('pvt', 'mc', 'postsim'):
         raise ValueError('Unknown verification stage: ' + stage)
@@ -934,7 +958,8 @@ def verify(task, stage, candidate=None, corners=('ss', 'tt', 'ff'), temps=(-40, 
                     raise ValueError('Provide nonempty corners/temps/vdd-pct; corners must be unique')
                 control = select_codes(control, select, _baseline(root, c, frozen), state['spec'])
                 return _pvt(root, state, frozen, c, project, control, corners, temps, vdd_pct, max_runs, dry_run, timeout,
-                            gain=gain, resume=resume, gain_min=gain_min)
+                            gain=gain, resume=resume, gain_min=gain_min, measure_entry=measure_entry,
+                            h1_no_osc_gain=h1_no_osc_gain)
             if stage == 'postsim':
                 return _postsim(root, state, frozen, c, directory, project, control, netlist, top_subckt, max_runs, dry_run, timeout)
             if dry_run and run:
@@ -1232,6 +1257,13 @@ def cli_register(sub):
     p.add_argument('--gain-min', type=float, default=2.5, help='PVT: H1 loop-gain acceptance (acceptance rule 2.5)')
     p.add_argument('--resume', action='store_true', help='PVT: continue the latest invocation with the same plan (its '
                    'measured runs are reused)')
+    p.add_argument('--measure-entry', default=None,
+                   help='PVT: the measurements that go through the measure-layer entries, comma separated (the cell option '
+                        'measure_entry of the design: pvt = the grid points as condition points of measure.tb.run_tests, '
+                        'gain = the H1 loop gain by the tank scan, bias = the bias replica by BIAS_DC); default: none')
+    p.add_argument('--h1-no-osc-gain', choices=('resonance', 'z21_peak'), default=None,
+                   help='PVT with --measure-entry gain: where the loop gain of a point that does not oscillate is read '
+                        '(the cell option h1_no_osc_gain; default: the rule, the tank resonance)')
     p.add_argument('--max-runs', type=int, default=1000)
     p.add_argument('--runs', type=int, default=100, help='MC samples per code (MC defaults to preparation only)')
     group = p.add_mutually_exclusive_group()

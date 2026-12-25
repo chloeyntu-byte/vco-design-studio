@@ -751,46 +751,10 @@ def _run_point(job, ctx):
             'diagnostics': [diagnostics(item) for item in result.get('points') or []], 'rows': rows}
 
 
-def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design', lock=None, parallel=None, out_dir,
-              pvt=None, work=None, hierarchy=None, request=None, offsets_hz=OFFSETS, analysis=None, view='schematic',
-              cache=True, keep_raw=False, runner=None, log=None, before_run=None, cancel_event=None, timeout_s=None,
-              after_run=None):
-    """Run one named test of the suite testbench at several points; see the module docstring.
-
-    design_dir: generated directory of Design Studio.
-    test: OSC_HB | OSC_PN | OSC_START | CM2F_AC | BIAS_DC | BANK_AC | BANK_AC_<REGISTER>.
-    points: list of points (measure.points): state, condition, params, f_hz, label.
-    backend: 'spectre' (the command-line back end of the TB Generator; the Maestro back end runs a materialized
-        testbench and is not driven from here yet).
-    fidelity: analysis profile of the suite: design | delivery | converge.
-    lock: lock prefix of every Spectre process (argv list); None = the site sim_lock_command; False = none.
-    parallel: points running at the same time (default: the site sim_parallel).
-    out_dir: results and cache root; one directory per point, ``<out_dir>/<TEST>/<key>``.
-    pvt: the caller's condition data: {'process': {corner: [{path, section}]}, 'nominal': {'corner': 'tt'}}.  A point
-        at a process corner other than the nominal one needs its model sections here.
-    work: work library of a native export for the request (default: a placeholder; the Spectre back end needs none).
-    request: the TB request of the design (vco.tb-request.v1) when the caller has it; default: built with Design
-        Studio's tb_launch.build_request.
-    offsets_hz: phase-noise offsets; analysis: further fields of the request's ``analysis`` section.
-    cache: reuse existing results of ``out_dir``; keep_raw: keep the raw solver data of the runs.
-    runner: replaces ``vco_tbgen.spectre.run`` (tests).
-    before_run: ``before_run(kind, cwd)`` is called before every solver process starts (kind: ``solver_kind(test)``,
-        the classes of the cell ledger; cwd: the run directory of the process).  An exception it raises (a spent
-        budget) keeps the process from starting and leaves ``run_tests``; the point gets no receipt and no result.
-    after_run: ``after_run(kind, cwd, record)`` is called once for every solver process that started (the pair of
-        ``before_run``: same kind and run directory), after the run of its point has ended or was interrupted;
-        ``record`` is ``process_record``: state, exit_code, stop_reason, start_epoch, elapsed_s, pid.  A process that
-        ``before_run`` refused, or a point taken from the cache, has none.  What the callback raises is logged only.
-    cancel_event: a ``threading.Event``; once set, the running solver processes are ended, points that have not
-        started do not start, and those points come back with status ``cancelled``, without rows and without a result
-        to reuse.  Results that were already complete are returned as usual.
-    timeout_s: time limit of one solver process in seconds (the request's ``runtime.timeout_seconds``; with a lock
-        prefix another LOCK_WAIT_S for its queue); default: the limit of the TB Generator's site file, else 1800 s.
-
-    Returns {'rows': [...], 'points': [...], 'tool': {...}, 'supply_roles': {...}, 'fixtures': {...}, 'cancelled'};
-    ``points`` is in the order of the request, each with key, point (normalized), run_dir, receipt, receipt_path,
-    status (measured | failed | cancelled), failure_class, cached, retried, power_missing, diagnostics.
-    ``supply_roles`` and ``fixtures`` go to ``results.write`` / ``append`` with the rows."""
+def _prepare(design_dir, test, points, *, backend, fidelity, lock, parallel, out_dir, pvt, work, hierarchy, request,
+             offsets_hz, analysis, view, cache, keep_raw, runner, log, before_run, cancel_event, timeout_s, after_run):
+    """What run_tests does before any point runs: the checks, the request of the design, the normalized points with
+    their keys and directories.  Returns (ctx, jobs, order, identity, stopper)."""
     if backend != 'spectre':
         raise NotImplementedError('measure.run_tests drives the command-line Spectre back end; run the Maestro back end '
                                   'of a materialized testbench with the TB Generator (run --backend maestro)')
@@ -839,8 +803,99 @@ def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design',
            'wrapper': _wrapper(lock), 'keep_raw': keep_raw, 'cache': cache, 'tool': tool, 'log': log,
            'inner_parallel': workers, 'before_run': before_run, 'after_run': after_run, 'cancel_event': stopper,
            'timeout_s': timeout_s}
+    return ctx, jobs, order, identity, stopper
+
+
+def plan(design_dir, test, points, *, backend='spectre', fidelity='design', out_dir, pvt=None, work=None, hierarchy=None,
+         request=None, offsets_hz=OFFSETS, analysis=None, view='schematic'):
+    """Where ``run_tests`` with the same arguments keeps each point, without running anything: [{'key', 'folder',
+    'point', 'cached'}] in the order of the request (``key``: the cache key of the point; ``folder``: its directory
+    ``<out_dir>/<TEST>/<key>``, below which every solver process of the point runs; ``point``: the normalized point;
+    ``cached``: a result of the point is there now, so ``run_tests`` would answer without a solver run).
+    A caller that starts points ahead uses it to know the directory of a point before the point exists (the cell
+    ledger of the design flow leaves out what runs below a directory until the result is taken)."""
+    _ctx, jobs, order, _identity, _stopper = _prepare(
+        design_dir, test, points, backend=backend, fidelity=fidelity, lock=False, parallel=1, out_dir=out_dir, pvt=pvt,
+        work=work, hierarchy=hierarchy, request=request, offsets_hz=offsets_hz, analysis=analysis, view=view, cache=True,
+        keep_raw=False, runner=_no_runner, log=None, before_run=None, cancel_event=None, timeout_s=None, after_run=None)
+    return [{'key': key, 'folder': str(jobs[key]['folder']), 'point': point,
+             'cached': _load_cached(jobs[key]['folder'], key) is not None} for key, point in order]
+
+
+def _no_runner(*_args, **_kwargs):
+    raise MeasureError('plan() runs nothing')
+
+
+def solver_files(record):
+    """The solver processes of the attempt a point record rests on (the last one), in the order of their run
+    directories: [{'cwd', 'log', 'netlist', 'returncode', 'timeout', 'cancelled'}] (``log``: the Spectre log
+    ``psf/spectre.out``, ``netlist``: ``input.scs``; a path is None when the file does not exist).  What the earlier
+    measurement code read from the log of its own run (why a run did not start, a device outside the model range, a
+    wrong frequency guess) is read from here."""
+    folder = Path(record.get('run_dir') or '')
+    attempts = ((record.get('receipt') or {}).get('attempts') or [])
+    if not attempts or not folder.is_dir():
+        return []
+    out = []
+    for command in sorted((folder / attempts[-1]['dir']).rglob('command.json')):
+        cwd = command.parent
+        try:
+            own = json.loads(command.read_text())
+        except (OSError, ValueError):
+            own = {}
+        log, netlist = cwd / 'psf' / 'spectre.out', cwd / 'input.scs'
+        out.append({'cwd': str(cwd), 'log': str(log) if log.is_file() else None, 'netlist': str(netlist) if netlist.is_file() else None,
+                    'returncode': own.get('returncode'), 'timeout': bool(own.get('timeout')), 'cancelled': bool(own.get('cancelled'))})
+    return out
+
+
+def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design', lock=None, parallel=None, out_dir,
+              pvt=None, work=None, hierarchy=None, request=None, offsets_hz=OFFSETS, analysis=None, view='schematic',
+              cache=True, keep_raw=False, runner=None, log=None, before_run=None, cancel_event=None, timeout_s=None,
+              after_run=None):
+    """Run one named test of the suite testbench at several points; see the module docstring.
+
+    design_dir: generated directory of Design Studio.
+    test: OSC_HB | OSC_PN | OSC_START | CM2F_AC | BIAS_DC | BANK_AC | BANK_AC_<REGISTER>.
+    points: list of points (measure.points): state, condition, params, f_hz, label.
+    backend: 'spectre' (the command-line back end of the TB Generator; the Maestro back end runs a materialized
+        testbench and is not driven from here yet).
+    fidelity: analysis profile of the suite: design | delivery | converge.
+    lock: lock prefix of every Spectre process (argv list); None = the site sim_lock_command; False = none.
+    parallel: points running at the same time (default: the site sim_parallel).
+    out_dir: results and cache root; one directory per point, ``<out_dir>/<TEST>/<key>``.
+    pvt: the caller's condition data: {'process': {corner: [{path, section}]}, 'nominal': {'corner': 'tt'}}.  A point
+        at a process corner other than the nominal one needs its model sections here.
+    work: work library of a native export for the request (default: a placeholder; the Spectre back end needs none).
+    request: the TB request of the design (vco.tb-request.v1) when the caller has it; default: built with Design
+        Studio's tb_launch.build_request.
+    offsets_hz: phase-noise offsets; analysis: further fields of the request's ``analysis`` section.
+    cache: reuse existing results of ``out_dir``; keep_raw: keep the raw solver data of the runs.
+    runner: replaces ``vco_tbgen.spectre.run`` (tests).
+    before_run: ``before_run(kind, cwd)`` is called before every solver process starts (kind: ``solver_kind(test)``,
+        the classes of the cell ledger; cwd: the run directory of the process).  An exception it raises (a spent
+        budget) keeps the process from starting and leaves ``run_tests``; the point gets no receipt and no result.
+    after_run: ``after_run(kind, cwd, record)`` is called once for every solver process that started (the pair of
+        ``before_run``: same kind and run directory), after the run of its point has ended or was interrupted;
+        ``record`` is ``process_record``: state, exit_code, stop_reason, start_epoch, elapsed_s, pid.  A process that
+        ``before_run`` refused, or a point taken from the cache, has none.  What the callback raises is logged only.
+    cancel_event: a ``threading.Event``; once set, the running solver processes are ended, points that have not
+        started do not start, and those points come back with status ``cancelled``, without rows and without a result
+        to reuse.  Results that were already complete are returned as usual.
+    timeout_s: time limit of one solver process in seconds (the request's ``runtime.timeout_seconds``; with a lock
+        prefix another LOCK_WAIT_S for its queue); default: the limit of the TB Generator's site file, else 1800 s.
+
+    Returns {'rows': [...], 'points': [...], 'tool': {...}, 'supply_roles': {...}, 'fixtures': {...}, 'cancelled'};
+    ``points`` is in the order of the request, each with key, point (normalized), run_dir, receipt, receipt_path,
+    status (measured | failed | cancelled), failure_class, cached, retried, power_missing, diagnostics.
+    ``supply_roles`` and ``fixtures`` go to ``results.write`` / ``append`` with the rows."""
+    ctx, jobs, order, identity, stopper = _prepare(
+        design_dir, test, points, backend=backend, fidelity=fidelity, lock=lock, parallel=parallel, out_dir=out_dir, pvt=pvt,
+        work=work, hierarchy=hierarchy, request=request, offsets_hz=offsets_hz, analysis=analysis, view=view, cache=cache,
+        keep_raw=keep_raw, runner=runner, log=log, before_run=before_run, cancel_event=cancel_event, timeout_s=timeout_s,
+        after_run=after_run)
     todo = list(jobs.values())
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(todo) or 1)) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(ctx['inner_parallel'], len(todo) or 1)) as pool:
         try:
             done = dict(zip([job['key'] for job in todo], pool.map(lambda job: _run_point(job, ctx), todo)))
         except Exception:

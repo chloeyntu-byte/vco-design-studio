@@ -282,3 +282,225 @@ ROLES = {'dut': 'DUT', 'port': ['OUTP', 'OUTN'], 'port2': None, 'common': ['SN']
          'modules': {'tank_inductor': {'category': 'inductor', 'instances': ['L1']},
                      'array_main': {'category': 'array_main', 'instances': ['ICT']},
                      'core': {'category': 'core', 'instances': ['MN1', 'MN2']}}, 'source': {'facts': 'test'}}
+
+
+# ------------------------------------------------------------------------------------------------- oscillator tests on generated designs
+# A fake TB Generator back end and a fake `launch simulate` child that read the same numbers, for the tests of the flow
+# option measure_entry osc / pvt on real generated directories (tests/test_measure_osc.py and the private switch tests).
+
+LOGS = {'ok': GOOD_LOG,
+        'no_osc': 'Linear IC: Fail to find out initial frequency\nWarning: onset of oscillations has not been detected\nspectre completes with 1 error\n',
+        'no_growing': 'Linear IC: Fail to find out initial frequency\nspectre completes with 1 error\n',
+        'model_range': 'ERROR (CMI-2440): the device size is out of the model range\nspectre completes with 1 error\n',
+        'lin_ic': 'Linear IC: estimated frequency is 9.1e9\nNo convergence achieved with the minimum time step specified\nspectre completes with 1 error\n',
+        'guess': 'Error: the initial frequency is not close to osc frequency\nspectre completes with 1 error\n',
+        'error': 'Error found by spectre during HB analysis\nspectre completes with 1 error\n',
+        'crash': CRASH_LOG, 'timeout': 'hb: time = 12 ns\n', 'small': GOOD_LOG, 'steady': 'Notice from spectre (SPCRTRF-15310)\n' + GOOD_LOG,
+        'unsteady': 'WARNING (SPCRTRF-15311): Steady-state has not been detected after 60 ns.\n' + GOOD_LOG}
+EXIT = {'ok': 0, 'small': 0, 'steady': 0, 'unsteady': 0, 'crash': 139, 'timeout': None}
+NOISE_ROWS = [['DUT.MN1', 4e-18, 1e-18], ['DUT.MN2', 3e-18, 0.75e-18], ['DUT.MB', 2e-18, 1.5e-18], ['DUT.L1.RSL', 0.6e-18, 0.0],
+              ['DUT.ICT.R3', 0.3e-18, 0.0], ['DUT.RREJ', 0.1e-18, 0.0]]
+PN_OFFSETS = (10000, 100000, 1000000, 10000000)
+
+
+def request_of(facts):
+    """The TB request of a generated design as far as the measure layer restates it (the sources, registers and
+    variables of its testbench)."""
+    variables = dict(facts['supplies'])
+    variables.update(facts['bias'])
+    variables.update({row['variable']: row['default'] for row in facts['registers'].values()})
+    source = lambda name: {'name': name + '_SRC', 'positive': name, 'negative': '0', 'value': name}
+    models = [{'path': '/fixture/devices.inc', 'section': 'tt'}]
+    binding = Path(facts.get('design_dir') or '/nonexistent') / 'binding.json'
+    if binding.is_file():                    # the model includes of the generated design, as the real request states them
+        models = [m for m in json.loads(binding.read_text()).get('model_includes', []) if isinstance(m, dict)] or models
+    return {'schema': 'vco.tb-request.v1', 'workspace': '/nonexistent/ws', 'variables': variables,
+            'temperature_c': facts['temp_c'], 'models': models,
+            'analysis': {'frequency_hz': facts.get('f_guess_hz') or 9e9, 'harmonics': 15, 'offsets_hz': [10000.0]},
+            'supplies': [dict(source(n), domain='bank' if n == 'VDDB' else n.lower()) for n in sorted(facts['supplies'])],
+            'controls': [dict(source(n), kind='voltage') for n in sorted(facts['bias'])],
+            'registers': [{'name': 'REG_' + n, 'width': row['bits'], 'code_variable': row['variable']}
+                          for n, row in sorted(facts['registers'].items())]}
+
+
+def osc_numbers(variables, temp_c=27.0, models=None, shift=0.0):
+    """The oscillation of a fictional circuit at a testbench state: frequency, swing, the DC power of every source and
+    the phase noise.  Both fake solvers (the entry's and the earlier child's) read it."""
+    import math
+    main, aux = float(variables.get('MAIN_CODE', 0)), float(variables.get('AUX_CODE', 0))
+    vdd, vdc = float(variables.get('VDD', 1.0)), float(variables.get('VDC', 0.5))
+    corner = {'ss': -0.04, 'ff': 0.05}.get(str((models or [{}])[-1].get('section', 'tt'))[:2], 0.0)
+    f0 = (7.0e9 + 3.4e8 * main - 2.0e6 * aux + 1.5e8 * (vdd - 1.0) - 2.0e5 * (temp_c - 27.0)) * (1 + corner) * (1 + shift)
+    amp = 0.9 + 0.6 * vdc + 0.4 * (vdd - 1.0)
+    power = {'VDD': (2.0e-3 + 4.0e-3 * vdc) * vdd * (1 + 2 * corner), 'VDC': 2.0e-7 * vdc}
+    if 'VDDB' in variables:
+        power['VDDB'] = 4.0e-6 * float(variables['VDDB'])
+    for name, value in variables.items():
+        if name.endswith('_CODE'):
+            power['REG_' + name[:-5].lower()] = 1.0e-9 * bin(int(value)).count('1')
+    pn = {o: -78.0 - 20.0 * math.log10(o / 1e4) - 3.0 * amp + 0.01 * main for o in PN_OFFSETS}
+    return {'f0': f0, 'amp': amp, 'power': power, 'pn': pn, 'vp': 0.5 * amp * 1.001, 'vn': 0.5 * amp * 0.999}
+
+
+class OscBackend:
+    """Stands in for ``vco_tbgen.spectre.run`` on a request of ``request_of``: one run directory with a Spectre log,
+    ``command.json`` and a result point whose outputs are ``osc_numbers`` at the variables of the run.
+    ``behave(test, variables, request, n)`` says what the n-th call does: a key of LOGS (default 'ok'), or 'pn_bad'
+    (a phase-noise curve with one offset far off)."""
+
+    def __init__(self, behave=None, numbers=osc_numbers):
+        self.behave, self.numbers, self.calls, self.started = behave, numbers, [], 0
+        import threading
+        self.mutex = threading.Lock()
+
+    def __call__(self, spec, test, *, corners=None, overrides=None, profile=None, output=None, parallel=1, wrapper=None,
+                 keep_raw=False, **control):
+        import time
+        request = spec['request']
+        variables = dict(spec['variables'])
+        variables.update(overrides or {})
+        folder = Path(output) / 'nominal' / 'run00'
+        (folder / 'psf').mkdir(parents=True)
+        (folder / 'input.scs').write_text('// netlist of %s\n' % test)
+        cancel = control.get('cancel_event')
+        if cancel is not None and cancel.is_set():
+            result = {'schema': 'vco-tbgen.run.v1', 'backend': 'spectre', 'status': 'failed', 'test': test, 'profile': profile,
+                      'points': [], 'issues': ['nominal: Spectre cancelled'], 'warnings': [], 'spec_hash': 'c' * 64, 'cancelled': True}
+            (Path(output) / 'run.json').write_text(json.dumps(result))
+            return result
+        if control.get('before_run') is not None:
+            control['before_run'](str(folder))             # may raise: the process does not start
+        with self.mutex:
+            n = len(self.calls)
+            self.calls.append({'test': test, 'variables': dict(variables), 'profile': profile, 'output': str(output), 'wrapper': wrapper,
+                               'analysis': dict(request.get('analysis') or {}), 'models': request.get('models'),
+                               'temperature_c': request.get('temperature_c'), 'timeout': (request.get('runtime') or {}).get('timeout_seconds'),
+                               'keep_raw': keep_raw, 'parallel': parallel, 'control': sorted(control)})
+            self.started += 1
+        what = (self.behave(test, variables, request, n) if self.behave else None) or 'ok'
+        bad_pn = what == 'pn_bad'
+        if bad_pn:
+            what = 'ok'
+        (folder / 'psf' / 'spectre.out').write_text(LOGS[what])
+        command = {'returncode': EXIT.get(what, 1), 'start': time.time(), 'elapsed_seconds': 0.5, 'pid': 4000 + n}
+        if what == 'timeout':
+            command['timeout'] = True
+        (folder / 'command.json').write_text(json.dumps(command))
+        analysis = request.get('analysis') or {}
+        guess = analysis.get('frequency_hz')
+        num = self.numbers(variables, temp_c=float(request.get('temperature_c', 27.0)), models=request.get('models'))
+        issue = {'no_osc': 'missing zero-error Spectre terminal summary or Spectre exit status is not zero',
+                 'timeout': 'Spectre timed out'}.get(what, 'missing zero-error Spectre terminal summary or Spectre exit status is not zero')
+        completed = what in ('ok', 'small', 'steady')
+        solved = completed or what == 'unsteady'      # the HB converged; the tool fails the point for SPCRTRF-15311
+        outputs, tables, samples, codes = {}, {}, [], {}
+        if solved:
+            amp = 0.01 if what == 'small' else num['amp']
+            if test == 'OSC_START':
+                outputs = {'VCO_START_OSC': output_value(1.0), 'VCO_START_F0_Hz': output_value(num['f0'] * 0.997),
+                           'VCO_START_AMP_V': output_value(amp)}
+            else:
+                outputs = {'VCO_HB_F0_Hz': output_value(num['f0']), 'VCO_HB_DIFF_PEAK_V': output_value(amp),
+                           'VCO_HB_H2_RATIO': output_value(1e-5), 'VCO_HB_H3_RATIO': output_value(0.011),
+                           'VCO_HB_PDC_TOTAL_W': output_value(sum(v for k, v in num['power'].items() if k in ('VDD', 'VDDB')))}
+                for name, watts in num['power'].items():
+                    key = name if name.startswith('REG_') else name + '_SRC'
+                    outputs['VCO_HB_%s_PDC_W' % key] = output_value(watts)
+                    outputs['VCO_HB_%s_IDC_A' % key] = output_value(watts)
+                samples = [{'analysis': 'hb_fd', 'signal': '/OUTP', 'x': num['f0'], 'real': num['vp'], 'imag': 0.0},
+                           {'analysis': 'hb_fd', 'signal': '/OUTN', 'x': num['f0'], 'real': -num['vn'], 'imag': 0.0}]
+                if test == 'OSC_PN':
+                    for offset, value in num['pn'].items():
+                        if bad_pn and offset == 100000 and not (guess and abs(guess / num['f0'] - 1) < 1e-5):
+                            value += 30.0            # an inconsistent curve unless the guess sits on the carrier
+                        outputs['VCO_HBNOISE_PN_%dHz_dBc_Hz' % offset] = output_value(value)
+                        outputs['VCO_HBNOISE_FOM_%dHz_dB' % offset] = output_value(190.0)
+                    total = sum(r[1] for r in NOISE_ROWS)
+                    tables = {'VCO_HBNOISE_CONTRIB_1MHz': {'offset_hz': 1e6, 'total_v2_hz': total, 'rows': NOISE_ROWS, 'instances': []}}
+            if what == 'steady':
+                codes = {'SPCRTRF-15310': 1}
+            if what == 'unsteady':
+                codes, issue = {'SPCRTRF-15311': 1}, 'HB_STEADY_STATE_FAILED'
+        else:
+            issue = issue if what != 'timeout' else 'Spectre timed out'
+        point = {'schema': 'vco-tbgen.point-result.v1', 'backend': 'spectre', 'point_id': 0, 'corner': 'nominal', 'test': test,
+                 'variables': dict(variables), 'outputs': outputs, 'output_waveforms': {}, 'tables': tables, 'log_codes': codes,
+                 'warnings': [], 'raw_samples': samples, 'completion': {'state': 'completed' if completed else 'failed'},
+                 'issues': [] if completed else [issue]}
+        result = {'schema': 'vco-tbgen.run.v1', 'backend': 'spectre', 'status': 'completed' if completed else 'failed', 'test': test,
+                  'profile': profile, 'points': [point], 'issues': [] if completed else ['nominal: ' + issue], 'warnings': [],
+                  'spec_hash': 'c' * 64}
+        (Path(output) / 'run.json').write_text(json.dumps(result))
+        return result
+
+
+def output_value(value):
+    return {'type': 'expr', 'value': value}
+
+
+def simulate_result(dest, project, what='ok', numbers=osc_numbers, bad_pn=False):
+    """What the `launch simulate` child leaves for a generated directory when its solver reads ``osc_numbers``: the
+    result of kernel.simulator.run (its fields and failure words) with spectre.log and, for a failed run, the DC
+    operating point file in <dest>/sim."""
+    import math
+    from vco_studio.kernel import noise
+    from vco_studio.measure import points as P
+    from vco_studio.simulator import fom_db
+    dest = Path(dest)
+    out = dest / 'sim'
+    (out / 'psf').mkdir(parents=True, exist_ok=True)
+    (out / 'spectre.log').write_text(LOGS[what])
+    facts = P.design_facts(dest)
+    variables = dict(facts['supplies'])
+    variables.update(facts['bias'])
+    variables.update({row['variable']: facts['parameters'].get(row['variable'], row['default']) for row in facts['registers'].values()})
+    binding = json.loads((dest / 'binding.json').read_text())
+    num = numbers(variables, temp_c=facts['temp_c'], models=[m for m in binding.get('model_includes', []) if isinstance(m, dict)])
+    manifest = json.loads((dest / 'manifest.json').read_text())
+    result = {'status': 'failed', 'receipt': {'schema': 'vco.run.v1', 'generated_dir': str(dest), 'timeout_s': 300.0}, 'path': str(out)}
+    noise_on = (project.get('simulation') or {}).get('noise') is not False
+    code = EXIT.get(what, 1)
+    if what == 'timeout':
+        result.update(failure_class='timeout', error='Solver timeout after 300 s (raise --timeout or simplify the analysis)')
+    elif what == 'model_range':
+        result.update(failure_class='model_range', error='Device geometry outside the PDK model range (CMI-2440); see %s' % (out / 'spectre.log'))
+    elif what == 'no_osc':
+        result.update(failure_class='no_oscillation', error='No oscillation: linear IC found no growing mode and tstab saw no onset '
+                                                           '(startup gain too low); see %s' % (out / 'spectre.log'))
+    elif what == 'no_growing':
+        result.update(failure_class='no_growing_mode', error='No growing mode at the DC point (linear IC) and HB failed: likely no '
+                                                            'oscillation (startup gain too low); see %s' % (out / 'spectre.log'))
+    elif code:
+        result.update(failure_class='solver_error', error='Solver exited %s; see %s' % (code, out / 'spectre.log'))
+    elif what == 'small':
+        result.update(failure_class='no_oscillation', error='No qualified nonzero oscillation or positive total power')
+    else:
+        power = sum(v for k, v in num['power'].items() if k != 'VDDB') * 1e3
+        metrics = {'frequency_hz': num['f0'], 'power_mw': power, 'amplitude_diff_peak_v': num['amp']}
+        if 'VDDB' in num['power']:
+            metrics['power_bank_logic_mw'] = num['power']['VDDB'] * 1e3
+        if not noise_on:
+            metrics['noise_simulated'] = False
+        for offset in (PN_OFFSETS if noise_on else ()):
+            pn = num['pn'][offset] + (30.0 if bad_pn and offset == 100000 else 0.0)
+            metrics['pn_%d_dbc_hz' % offset] = pn
+            metrics['fom_%d_db' % offset] = fom_db(pn, num['f0'], offset, power)
+        vp, vn = num['vp'], num['vn']
+        result.update(status='measured', qualification='periodic_sample_not_full_band', metrics=metrics,
+                      supply_power_mw={k: v * 1e3 for k, v in num['power'].items()}, registers=project['registers'],
+                      warnings=['Transient steady state not detected; HB alone does not prove startup'] if what == 'steady' else [],
+                      balance_1f={'v1_pos': abs(vp), 'v1_neg': abs(vn), 'imbalance_pct': 200 * (abs(vp) - abs(vn)) / (abs(vp) + abs(vn)),
+                                  'cm1_v': abs(vp - vn) / 2})
+        if noise_on:
+            c = noise.summarize([(str(r[0]), float(r[1]), float(r[2])) for r in NOISE_ROWS], 1e6, 20)
+            result['noise_contributors_1m'] = {'classes': c['classes'], 'groups': c['groups'][:6], 'top_instances': c['top_instances'],
+                                               'offset_hz': c['offset_hz']}
+    if result['status'] != 'measured' and what != 'model_range':
+        # the DC operating point of the failed run (kernel.simulator.dc_power_mw reads the source currents)
+        amps = {'VDD_SRC:p': -num['power']['VDD'] / float(variables.get('VDD', 1.0)) * 0.3}
+        (out / 'psf' / 'dcOp.dc').write_text(''.join('"%s" "I" %r\n' % (k, v) for k, v in amps.items()))
+    par = project['parameters']
+    result.update(graph_hash=manifest['graph_hash'], physical_identity=manifest.get('physical_identity'),
+                  conditions={'vdd': par['vdd'], 'vdc': par['vdc'], 'temp_c': par['temp_c']})
+    (out / 'result.json').write_text(json.dumps(result))
+    return result

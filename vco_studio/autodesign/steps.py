@@ -385,18 +385,29 @@ for _steps, _name, _text in (
     for _s in _steps:
         CONTRACTS[_s]['options']['cell.' + _name] = _text
 # which measurements go through the entries of the measure layer (flowopts.measure_entry; empty by default)
+_OSC = ('osc: every HB / PN measurement is the OSC_PN (with noise) / OSC_HB test of the testbench (measure.tb.run_tests), '
+        'the states of one sizing point as points of one design directory; the start-up probe is OSC_START')
 for _s, _text in (('bank', 'bank: the bank pre-tune measures with the BANK_AC test of the testbench (measure.tb.run_tests)'),
                   ('presize', 'scan: the tank scan runs through measure.scan.scan'),
+                  ('realize', _OSC), ('codes', _OSC), ('multistart', _OSC),
                   ('pvt', 'bias: the bias replica of the PVT conditions is the BIAS_DC test (measure.tb.run_tests); '
                           'scan: the tank scans of a redesign round; gain: the H1 loop gain is measure.scan at the H1 HB '
-                          'frequency, at the tank resonance when the point does not oscillate'),
+                          'frequency, at the tank resonance when the point does not oscillate; pvt: H1 / H2 / H3 are '
+                          'condition points of the TT design in the OSC_HB test (the model sections of the corner, '
+                          'temperature, supplies and the mirrored bias as the point); osc without pvt: each point is '
+                          'generated and measured as a design of its own through the same test'),
                   ('gain', 'gain: the loop gain of every evaluated code is measure.scan.scan evaluated at the HB frequency '
                            '(a structure whose coefficient gain_measure says loopgain keeps the earlier loopgain)'),
                   ('twof', 'cm: the CM tables measure with the CM2F_AC test (the AC curves of every aux code in one run) and '
                            'the OSC_HB test (large-signal Z2) of the testbench (measure.tb.run_tests); gain: the loop gain '
-                           'of the designs the step compares'),
-                  ('recover', 'gain: the loop gain of the recovery probes; scan: their tank scans'),
-                  ('explore', 'cm, gain, scan: the measurements of the variants')):
+                           'of the designs the step compares; ' + _OSC),
+                  ('recover', 'gain: the loop gain of the recovery probes; scan: their tank scans; pvt: the H1 points of '
+                              'the probes and of the tail stage; ' + _OSC),
+                  ('explore', 'cm, gain, scan: the measurements of the variants; ' + _OSC),
+                  ('verify', 'pvt: every point of the PVT grid is a condition point of the candidate design in the OSC_PN '
+                             'test (a crashed solver run is repeated once by the entry); gain, bias: as in the pvt step')):
+    if _s not in CONTRACTS:
+        continue
     CONTRACTS[_s]['options']['cell.measure_entry'] = (
         'names of the measurements that go through the measure-layer entries instead of the earlier measurement code, '
         'comma separated (default: none). Here: ' + _text)

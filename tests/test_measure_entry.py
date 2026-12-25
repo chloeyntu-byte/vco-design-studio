@@ -25,7 +25,7 @@ class Option(unittest.TestCase):
 
     def test_names(self):
         self.assertEqual(O.MEASURE_NAMES, ('bank', 'bias', 'scan', 'cm', 'gain', 'osc', 'pvt', 'chain'))
-        self.assertEqual(O.MEASURE_WIRED, ('bank', 'bias', 'scan', 'cm', 'gain'))
+        self.assertEqual(O.MEASURE_WIRED, ('bank', 'bias', 'scan', 'cm', 'gain', 'osc', 'pvt'))     # chain: reserved
         for value in ('scan,bank', 'bank scan', 'bank+scan', ['scan', 'bank'], {'bank', 'scan'}, ('bank', 'scan'), ' Bank , SCAN '):
             self.assertEqual(O.measure_names(value), ('bank', 'scan'), value)
         self.assertEqual(O.measure_names('all'), O.MEASURE_NAMES)
@@ -35,15 +35,16 @@ class Option(unittest.TestCase):
                 O.measure_names(bad)
 
     def test_on_only_for_what_follows_the_option_today(self):
-        cell = {'measure_entry': 'bank,scan,osc'}
-        self.assertTrue(O.measure_on(cell, 'bank') and O.measure_on(cell, 'scan'))
+        cell = {'measure_entry': 'bank,scan,osc,chain'}
+        self.assertTrue(O.measure_on(cell, 'bank') and O.measure_on(cell, 'scan') and O.measure_on(cell, 'osc'))
         self.assertFalse(O.measure_on(cell, 'bias'))
-        self.assertFalse(O.measure_on(cell, 'osc'))                   # reserved: accepted, changes nothing yet
+        self.assertFalse(O.measure_on(cell, 'pvt'))
+        self.assertFalse(O.measure_on(cell, 'chain'))                 # reserved: accepted, changes nothing yet
         with self.assertRaises(KeyError):
             O.measure_on(cell, 'nope')
         rec = O.record(cell)
-        self.assertEqual(rec['measure_entry'], ['bank', 'scan'])
-        self.assertEqual(rec['measure_entry_reserved'], ['osc'])
+        self.assertEqual(rec['measure_entry'], ['bank', 'scan', 'osc'])
+        self.assertEqual(rec['measure_entry_reserved'], ['chain'])
         self.assertEqual({k: v for k, v in rec.items() if k in O.NAMES}, dict.fromkeys(O.NAMES, True))
         self.assertNotIn('measure_entry_reserved', O.record({'measure_entry': 'bias'}))
 
@@ -62,7 +63,7 @@ class Option(unittest.TestCase):
                          {'measure_entry': ['scan'], 'pvt_prior': False})
         with self.assertRaisesRegex(steps.StepRefused, 'unknown measure_entry name'):
             steps.cell_settings(['cell.measure_entry=bank,tank'])
-        for step in ('bank', 'presize', 'pvt', 'gain', 'twof'):
+        for step in ('bank', 'presize', 'realize', 'codes', 'pvt', 'gain', 'twof', 'recover', 'explore', 'verify'):
             self.assertIn('cell.measure_entry', steps.CONTRACTS[step]['options'])
 
     def test_the_executor_cell_decides(self):

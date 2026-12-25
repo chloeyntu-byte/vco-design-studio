@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from synthetic_topology import use_two_banks
 from vco_studio import catalog, generator, schematic_bus, tb_launch
-from vco_studio.common import read_json
+from vco_studio.common import evaluate_expression, read_json
 from vco_studio.measure.tb import supply_roles
 from vco_studio.schematic_bus import BIT, BUS, interface_ports
 
@@ -140,6 +140,27 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(supply_roles(result), {'VDD': 'core', 'VDDB': 'array_logic', 'REG_main': 'register_bit', 'REG_tail': 'register_bit'})
         for family, variant in (('murphy', 'cmos'), ('guo', 'wideband'), ('lim', 'inverse_f'), ('class_b', 'cmos')):
             request(family, variant)
+
+    def test_start_kick_is_that_of_the_generated_testbench(self):
+        """Every structure, at the template supply and at another one: the same nodes at the same voltages."""
+        with TemporaryDirectory() as tmp:
+            for family in catalog.list_studio_families():
+                for variant in family['variants']:
+                    for vdd in (None, 1.1):
+                        project = catalog.default_project(family['id'], variant['id'])
+                        if vdd:
+                            project['parameters']['vdd'] = vdd
+                        out = Path(tmp)/('%s_%s_%s' % (family['id'], variant['id'], vdd))
+                        generator.generate(project, out)
+                        graph = read_json(out/'graph.json')
+                        values = {'VDD': float(graph['parameters']['vdd']), 'VDC': float(graph['parameters']['vdc'])}
+                        line = next(x for x in (out/'tb.scs').read_text().splitlines() if x.startswith('ic '))
+                        stated = {k: float(v) for k, v in (part.split('=') for part in line.split()[1:])}
+                        kick = tb_launch.start_kick(read_json(out/'project.json'), graph, values)
+                        with self.subTest(family=family['id'], variant=variant['id'], vdd=vdd):
+                            self.assertEqual(sorted(kick), sorted(stated))
+                            for node, text in kick.items():
+                                self.assertAlmostEqual(evaluate_expression(text, values), stated[node], delta=1e-7)
 
     def test_bias_replica_carries_the_tail_resistor_array(self):
         """A vdc-biased core on a tail-resistor array (Guo): the replica of pvtdesign.Mirror with the array."""

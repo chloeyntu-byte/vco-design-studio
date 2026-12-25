@@ -48,12 +48,14 @@ DEFAULTS = {
     'pvt_vdd_max': 1.1,             # highest supply a short H1 gain may raise to (V)
 }
 HB_ALLOWANCE = 5                     # HB runs the measurement may use beyond the candidate budget (3 + lin-IC retries)
-# Where the loop gain of a design point that does not oscillate is taken (docs/RULES.md, Startup gain):
-#   'z21_peak'   the rule in force: the Re Z21 peak of the loopgain sweep around the frequency estimate
-#   'resonance'  the tank resonance of the tank scan (needs the cell's measure_entry to name `gain`); measured against
-#                the Z21 peak (docs/METHODS.md, measurements through the measure layer); a cell may ask for it with
-#                `h1_no_osc_gain: resonance` until the rule is decided
-NO_OSC_GAIN = 'z21_peak'
+# Where the loop gain of a design point that does not oscillate is taken when the loop gain is read through the
+# measure-layer entry (the cell's measure_entry names `gain`; docs/RULES.md, Startup gain):
+#   'resonance'  the rule: the tank resonance the tank scan finds in its window around the frequency estimate
+#   'z21_peak'   the earlier reading: the Re Z21 peak of the loopgain sweep around the estimate (`launch loopgain
+#                --at-z21-peak`); a cell goes back to it with `h1_no_osc_gain: z21_peak`
+# A cell whose measure_entry does not name `gain` reads every loop gain with the loopgain and such a point at its
+# Re Z21 peak, whatever this says (the numbers of both readings: docs/METHODS.md, measurements through the measure layer).
+NO_OSC_GAIN = 'resonance'
 # Priors per PDK x structure (flow option pvt_prior, vco_studio/autodesign/flowopts.py): the relative shrink of the tuning range
 # from the TT design to the guaranteed PVT band, k = 1 - PVT TR / TT TR, and the H1 / TT lowest-code loop-gain ratio.
 # Both are stable per structure (42-cell regression on one 65 nm process: k 0.26-0.37, standard deviation 0.04 over all cells; ratio
@@ -737,6 +739,17 @@ def _code_project(A, project, code, r, aux_map=None):
     return p, rec
 
 
+def entry_condition(ex, A, base, corner, name):
+    """The `condition` of Executor.measure for a PVT point when the cell option measure_entry names `pvt` (else None):
+    the point is not simulated as a design of its own (the condition project generated and run by `launch simulate`)
+    but as a condition point of the design it belongs to, `base` (the TT project at the point's codes), through
+    measure.tb.run_tests: the model sections of `corner` as `pvt`, temperature, supplies and the mirrored bias as the
+    point. The condition project is still generated: it is the record of the point (its loop gain is scanned on it)."""
+    if not (hasattr(ex, '_by_entry') and A._entry_on(ex, 'pvt')):
+        return None
+    return {'base': base, 'corner': corner, 'name': name}
+
+
 def gain_at_z21_peak(ex, r, label):
     """Loop gain of a design that does not oscillate (PVT H1): `launch loopgain --at-z21-peak` around the estimated
     frequency r.metrics.frequency_hz, in <generated>/loopgain-z21peak (its own directory: a record at the estimate is never
@@ -792,8 +805,8 @@ def gain_at_z21_peak(ex, r, label):
 @executor_scope
 def measure(ex, project, cell, e, cds, label, tr_target=None, mirror_runner=None):
     """H1/H2/H3 of one evaluated TT design (3 HB without noise in parallel, then the H1 loop gain at the H1 HB
-    frequency, or when H1 does not oscillate at the Re Z21 peak of a sweep around the TT lowest-code frequency scaled by
-    the H2/TT highest-code shift). Every point keeps the TT code table: the other registers at its main code as the TT
+    frequency, or when H1 does not oscillate around the TT lowest-code frequency scaled by the H2/TT highest-code
+    shift: _h1_gain). Every point keeps the TT code table: the other registers at its main code as the TT
     design adopted them (tt_codes; design rule).
     Identical solver inputs are reused by the executor (same design and point: no new run). Returns the record kept in
     e['pvt'] and appends evidence/pvt_points.csv."""
@@ -842,18 +855,20 @@ def measure(ex, project, cell, e, cds, label, tr_target=None, mirror_runner=None
             out['mirror'] = dict(out.get('mirror') or {}, error=str(exc)[:200], bias='fixed VDC (mirror failed)')
             mirror = None
             p = condition(pc, pt['corner'], pt['temp_c'], pt['vdd_pct'])
-        reqs.append((name, pt, code, p, regs_rec))
+        reqs.append((name, pt, code, p, regs_rec, entry_condition(ex, A, pc, pt['corner'], name)))
     if mirror is not None:
         out['mirror']['map'] = mirror.log
     old = ex.budget
     ex.budget = max(old, ex.used + HB_ALLOWANCE)
     try:
         if hasattr(ex, 'prefetch'):
-            ex.prefetch([(p, '%s-pvt%s' % (label, name), False) for name, _, _, p, _ in reqs], reserve=0)
+            ex.prefetch([(p, '%s-pvt%s' % (label, name), False) + ((cond,) if cond else ()) for name, _, _, p, _, cond in reqs],
+                        reserve=0)
         res = {}
-        for name, pt, code, p, _ in reqs:
-            res[name] = ex.measure(p, '%s-pvt%s' % (label, name), noise=False)
-        for name, pt, code, p, regs_rec in reqs:
+        for name, pt, code, p, _, cond in reqs:
+            # measure_entry `pvt`: a condition point of the TT design through the measure-layer entry (entry_condition)
+            res[name] = ex.measure(p, '%s-pvt%s' % (label, name), noise=False, **({'condition': cond} if cond else {}))
+        for name, pt, code, p, regs_rec, _cond in reqs:
             r = res[name]
             m = r.get('metrics') or {}
             par = p['parameters']
@@ -917,9 +932,11 @@ def measure(ex, project, cell, e, cds, label, tr_target=None, mirror_runner=None
 
 
 def _h1_gain(ex, A, r1, h1, points, label):
-    """Loop gain of one H1-condition point (H1, or with a tail table H2 / H1c<code>) at its HB frequency; when it does
-    not oscillate at the Re Z21 peak of a sweep around the TT frequency of its code x the H2 / TT highest-code shift.
-    Updates the point row (gain, gain_record, gain_error, gain_f_hz, gain_f_source)."""
+    """Loop gain of one H1-condition point (H1, or with a tail table H2 / H1c<code>) at its HB frequency. A point that
+    does not oscillate is read around the TT frequency of its code x the H2 / TT highest-code shift: through the
+    measure-layer entry (measure_entry `gain`) at the tank resonance of the tank scan (no_osc_gain: the rule), else,
+    or with the cell's h1_no_osc_gain z21_peak, at the Re Z21 peak of the loopgain sweep. Updates the point row (gain,
+    gain_record, gain_error, gain_f_hz, gain_f_source, gain_method)."""
     g = None
     if A._ok(r1):
         g = A._gain(ex, r1, label)
@@ -931,19 +948,21 @@ def _h1_gain(ex, A, r1, h1, points, label):
             f0 = f0 * h2['f_hz'] / h2['f_tt_hz']
         elif f0 and (points.get('H1') or {}).get('f_hz') and (points.get('H1') or {}).get('f_tt_hz'):
             f0 = f0 * points['H1']['f_hz'] / points['H1']['f_tt_hz']
-        if f0 and no_osc_gain(getattr(ex, 'cell', None)) == 'resonance' \
+        if f0 and A._entry_on(ex, 'gain') and no_osc_gain(getattr(ex, 'cell', None)) == 'resonance' \
                 and A._gain_by_entry(ex, read_json(Path(r1['_generated']) / 'project.json')):
-            # through the measure-layer entry (flow option measure_entry `gain`) at the tank resonance: the estimate
-            # only centres the window of the tank scan; the loop gain is taken at the resonance the scan finds
-            # (NO_OSC_GAIN; the numbers against the Re Z21 peak of the loopgain sweep: docs/METHODS.md section 10)
+            # through the measure-layer entry (flow option measure_entry `gain`) at the tank resonance (the rule,
+            # NO_OSC_GAIN): the estimate only centres the window of the tank scan; the loop gain is taken at the
+            # resonance the scan finds (the numbers against the Re Z21 peak of the loopgain sweep: docs/METHODS.md
+            # section 10)
             shim = dict(r1, status='measured', metrics={'frequency_hz': f0})
             g = A._gain_entry(ex, shim, label, resonance=True, f_hint=f0)
             h1['gain_f_estimate_hz'] = f0
             h1['gain_f_source'] = ('tank resonance of the scan (H1 condition does not oscillate): window around the TT '
                                    'frequency of the code x the H2/TT highest-code shift')
         elif f0:
-            # the estimate only centres the sweep: the loop gain is taken at the Re Z21 peak around it (an estimate
-            # a few percent off resonance reads a markedly lower gain)
+            # the loopgain (no `gain` in measure_entry, or the cell asks for it: h1_no_osc_gain z21_peak): the estimate
+            # only centres the sweep, the loop gain is taken at the Re Z21 peak around it (an estimate a few percent
+            # off resonance reads a markedly lower gain)
             shim = dict(r1, status='measured', metrics={'frequency_hz': f0})
             g = gain_at_z21_peak(ex, shim, label)
             h1['gain_f_estimate_hz'] = f0

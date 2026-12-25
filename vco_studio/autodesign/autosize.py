@@ -102,6 +102,7 @@ class _Runtime:
         self.excluded = {}      # directory -> count: reservations under it are not charged to ex.used until consumed
         self.index = None       # measurement key -> generated dir of a measured result (lazy, from disk)
         self.tsl = None         # tank-scan cache: scan key hash -> {'codes', 'lo', 'hi', 'label'} (lazy, from disk; _tsl_cache)
+        self.designs = None     # sizing digest -> {'design': d###-<label>, 'circuit', 'models'} (measure_entry osc; lazy, from disk)
         if self.parallel > 1:
             from ..kernel.runner import set_parallel
             set_parallel(self.parallel)
@@ -191,7 +192,15 @@ class Executor:
     design code is certain to make next can be started ahead in parallel (prefetch, prefetch_cm, prefetch_gain; at
     most sim_parallel() at once, each under the sim lock). The design code still consumes every result in its own
     order, so decisions, logs, evidence and budget checks are those of the sequential run: ex.used counts a
-    prefetched run only when it is consumed."""
+    prefetched run only when it is consumed.
+
+    With the cell option measure_entry naming `osc` (flowopts.py) a measurement is a point of the OSC_PN / OSC_HB test
+    of the measure-layer entry (measure.tb.run_tests) instead of a `launch simulate` child (_measure_entry): every
+    request still gets its generated directory d###-<label> (the record of the measured state: project, result, CM
+    table, loop gain), but the states of one sizing point are measured on one design directory (the first generated
+    one of that sizing) as points with their codes, aux codes and per-code bias, and the result of a point lives in
+    the point cache of the entry below that directory (<design>/measure). prefetch() is then one run_tests call per
+    design with all its points; the sequential request finds each point in the cache."""
 
     def __init__(self, workdir, budget, timeout_s=300, lock_command=None, log=None, solver_budget=DEFAULT_TOTAL):
         self.workdir = Path(workdir).resolve()
@@ -341,15 +350,18 @@ class Executor:
 
     def prefetch(self, requests, reserve=1):
         """Start measurements the sequential code will request next, in parallel: requests = [(project, label,
-        noise), ...]. All or nothing: only when every one fits the budgets (headroom); a request already in flight or
-        already measured is skipped. Returns the number started. measure() consumes them in its own order."""
+        noise), ...] (a fourth element: the `condition` of measure()). All or nothing: only when every one fits the
+        budgets (headroom); a request already in flight or already measured is skipped. Returns the number started.
+        measure() consumes them in its own order."""
         if not requests or not self.parallel_ok():
             return 0
         if not self.headroom(len(requests), reserve):
             return 0
+        if any(self._by_entry(r[3] if len(r) > 3 else None) for r in requests):
+            return self._prefetch_entry(requests)
         rt = self._rt()
         started = []
-        for project, label, noise in requests:
+        for project, label, noise in (r[:3] for r in requests):
             if not noise:
                 project = copy.deepcopy(project)
                 project['simulation'] = dict(project.get('simulation') or {}, noise=False)
@@ -393,12 +405,17 @@ class Executor:
         return True
 
     @executor_scope
-    def measure(self, project, label, noise=True):
+    def measure(self, project, label, noise=True, condition=None):
+        """One HB (noise=False) or HB + hbnoise measurement of a project. `condition` (only with the cell option
+        measure_entry naming `pvt`): the project is a PVT condition of the design `condition['base']` (pvtcond.condition)
+        and is measured as a condition point of that design (_measure_entry)."""
         if not noise:
             project = copy.deepcopy(project)
             project['simulation'] = dict(project.get('simulation') or {}, noise=False)
         if self.used >= self.budget:
             raise BudgetExhausted('cell budget of %d solver runs exhausted' % self.budget)
+        if self._by_entry(condition):
+            return self._measure_entry(project, label, noise, condition)
         dest = self._generate(project, label)
         key = _measure_key(dest, self.timeout_s)
         rt = self._rt()
@@ -462,7 +479,402 @@ class Executor:
         return result
 
 
+    # ------------------------------------------------------------------ measure_entry osc / pvt: through measure.tb
+    def _by_entry(self, condition=None):
+        """Does a measurement of this executor go through the measure-layer entry? Cell option measure_entry: `osc`
+        (every HB / PN measurement), or `pvt` for a PVT condition point (`condition` given)."""
+        return _entry_on(self, 'osc') or (condition is not None and _entry_on(self, 'pvt'))
+
+    def _osc_designs(self):
+        rt = self._rt()
+        with rt.mutex:
+            if rt.designs is None:
+                rt.designs = {}
+                for f in sorted(self.workdir.glob('d[0-9][0-9][0-9]*/' + MEASURE_KEY)):
+                    try:
+                        e = read_json(f).get('entry') or {}
+                    except (OSError, ValueError):
+                        continue
+                    if e.get('sizing') and e.get('design') and e.get('circuit'):
+                        rt.designs.setdefault(e['sizing'], {'design': e['design'], 'circuit': e['circuit'], 'models': e.get('models')})
+            return rt.designs
+
+    def _osc_design(self, project, dest, models=True, label=None, sizing=None):
+        """The design directory of the sizing point of `project`: the first generated directory of that sizing in this
+        work directory (kept by name in the measure-key record of every request, so a resumed cell finds it), which
+        becomes `dest` when there is none yet (dest None: one is generated, label `label`). A directory whose circuit
+        (or, models=True, model includes) is not that of `dest` does not stand for it: then `dest` is its own design
+        (a code that changes the circuit, not only testbench parameters). `sizing`: the digest of the project taken
+        before it was generated (generating resolves a project in place). Returns (directory, sizing digest, files)."""
+        sizing = sizing or _osc_sizing(project)
+        with self._rt().mutex:
+            table = self._osc_designs()
+            own = _generated_files(dest) if dest is not None else None
+            hit = table.get(sizing)
+            if hit is not None and not (self.workdir / hit['design'] / 'manifest.json').is_file():
+                hit = None                                   # the directory is gone: the next one takes its place
+                table.pop(sizing, None)
+            if hit is None:
+                if dest is None:
+                    dest = self._generate(project, label or 'design')
+                    own = _generated_files(dest)
+                hit = table[sizing] = {'design': Path(dest).name, 'circuit': own['circuit'], 'models': own['models']}
+            elif own is not None and (own['circuit'] != hit['circuit'] or (models and own['models'] != hit['models'])):
+                return Path(dest), None, own
+            return self.workdir / hit['design'], sizing, hit
+
+    def _osc_request(self, project, dest, noise, condition=None, sizing=None):
+        """What the entry is asked for one request: the test (OSC_PN with noise, OSC_HB without), the design directory
+        of the sizing point, the point (the state `dest` netlists, stated in full: codes, bias, supplies, temperature,
+        frequency guess), the fidelity and analysis settings of the project, and the key of the request (the cache
+        key of the point in the entry + the time limit: equal keys are the same solver run, as _measure_key).
+        With `condition` ({'base': the design at the same code, 'corner', 'name'}) the design directory is the one of
+        the base design and the point carries the condition: the model sections of the corner go to the entry as
+        `pvt`, temperature, supplies and the mirrored bias are the point's (they are what `dest` netlists)."""
+        from ..measure import compat as MC, points as MP, tb as MT
+        dest = Path(dest)
+        point = MP.own_point(MP.design_facts(dest))
+        fidelity, analysis = MC.osc_settings(project)
+        pvt = None
+        if condition is not None:
+            design, sizing, files = self._osc_design(condition['base'], None, label='%s-design' % (condition.get('name') or 'pvt'))
+            if _generated_files(dest)['circuit'] != files['circuit']:
+                # the condition changes the circuit netlist itself: the condition project is its own design
+                design, sizing, files = self._osc_design(project, dest, sizing=sizing)
+            else:
+                corner = str(condition.get('corner') or 'tt').lower()
+                point['condition'].update(process=corner, corner=str(condition.get('name') or ''))
+                if corner != 'tt':
+                    pvt = {'process': {corner: _model_rows(read_json(dest / 'binding.json'))}}
+        else:
+            design, sizing, files = self._osc_design(project, dest, sizing=sizing)
+        test = 'OSC_PN' if noise else 'OSC_HB'
+        out = Path(design) / OSC_ENTRY_DIR
+        planned = MT.plan(design, test, [point], out_dir=out, fidelity=fidelity, analysis=analysis, pvt=pvt)[0]
+        import hashlib
+        key = hashlib.sha256(('%s\0timeout=%r' % (planned['key'], float(self.timeout_s))).encode()).hexdigest()
+        from ..kernel.simulator import keep_psf
+        return {'key': key, 'test': test, 'design': str(design), 'out': str(out), 'point': point, 'fidelity': fidelity,
+                'analysis': analysis, 'pvt': pvt, 'folder': planned['folder'], 'keep_raw': keep_psf(project),
+                'known': bool(planned.get('cached')),       # the entry has a result of the point: no solver run
+                'record': {'entry': 'measure.tb', 'test': test, 'design': Path(design).name, 'sizing': sizing,
+                           'circuit': files['circuit'], 'models': files['models'], 'point_key': planned['key'],
+                           'folder': str(Path(planned['folder']).relative_to(self.workdir)) if str(planned['folder']).startswith(str(self.workdir) + os.sep) else planned['folder'],
+                           'condition': None if condition is None else {k: condition.get(k) for k in ('corner', 'name')}}}
+
+    def _osc_run(self, req, points=None, cancel=None, parallel=1, pvt=None):
+        """run_tests of one request (or of several points of its design): lock, time limit and cell ledger of the
+        executor. A spent budget raises BudgetExhausted (the refused point leaves nothing behind)."""
+        from ..measure import tb as MT
+        return MT.run_tests(req['design'], req['test'], points or [req['point']], out_dir=req['out'], fidelity=req['fidelity'],
+                            analysis=req['analysis'], pvt=pvt if pvt is not None else req['pvt'], lock=self.lock_command or False,
+                            parallel=parallel, timeout_s=self.timeout_s, keep_raw=req['keep_raw'], cancel_event=cancel,
+                            **_entry_hooks(self))
+
+    def _osc_group(self, reqs, pvt, cancel, parallel):
+        """The points of one design started ahead (prefetch): one run_tests call; what it returns is not read (measure()
+        asks for each point again and finds it in the cache of the entry)."""
+        self._osc_run(reqs[0], points=[r['point'] for r in reqs], cancel=cancel, parallel=parallel, pvt=pvt)
+
+    def _prefetch_entry(self, requests):
+        """prefetch() through the measure-layer entry: the requests are grouped by design directory (and test and
+        analysis settings) and every group is one run_tests call with its points in parallel. The directory of each
+        point in the cache of the entry is left out of ex.used until measure() takes the point (_in_flight_hb)."""
+        rt = self._rt()
+        groups, started = {}, []
+        for item in requests:
+            project, label, noise = item[:3]
+            condition = item[3] if len(item) > 3 else None
+            if not noise:
+                project = copy.deepcopy(project)
+                project['simulation'] = dict(project.get('simulation') or {}, noise=False)
+            sizing = _osc_sizing(project)
+            try:
+                dest = self._generate(project, label, keep_failed=False)
+            except DesignInvalid:
+                continue            # the sequential request raises it itself
+            req = self._osc_request(project, dest, noise, condition, sizing)
+            key = req['key']
+            if key in rt.pending or self._reusable(key) or req['known']:
+                # in flight, measured before, or known to the entry (a failure of the design it keeps): nothing to
+                # start; the sequential request deals with it
+                shutil.rmtree(dest, ignore_errors=True)
+                continue
+            write_json(dest / MEASURE_KEY, {'key': key, 'label': label, 'prefetched': True, 'entry': req['record']})
+            name = json.dumps([req['design'], req['test'], req['fidelity'], req['analysis']], sort_keys=True)
+            group = next((g for g in groups.setdefault(name, []) if _pvt_merge(g['pvt'], req['pvt']) is not False), None)
+            if group is None:
+                group = {'pvt': None, 'reqs': [], 'jobs': []}
+                groups[name].append(group)
+            group['pvt'] = _pvt_merge(group['pvt'], req['pvt'])
+            group['reqs'].append(req)
+            group['jobs'].append((key, dest, label, req['folder']))
+        flat = [g for gs in groups.values() for g in gs]
+        for group in flat:
+            for _key, _dest, _label, folder in group['jobs']:
+                rt.exclude(folder)
+            share = rt.parallel if len(flat) == 1 else max(1, rt.parallel // len(flat))
+            future = rt.submit(self._osc_group, group['reqs'], group['pvt'], rt.cancel, min(share, len(group['reqs'])))
+            for key, dest, label, folder in group['jobs']:
+                rt.pending[key] = {'future': future, 'dest': dest, 'label': label, 'folder': folder}
+                started.append(label)
+        if started:
+            self.log('parallel: started %s (%d run_tests call(s) of the measure entry)' % (', '.join(started), len(flat)))
+        return len(started)
+
+    def _measure_entry(self, project, label, noise, condition=None):
+        """measure() through the measure-layer entry (cell option measure_entry `osc`, or `pvt` for a condition point):
+        the same record as the `launch simulate` child gave (measure.compat.osc_result, written to
+        <generated>/sim/result.json), the same reuse of an identical request, the same accounting. The policies of the
+        earlier measurement stay here: the retry with oscic=default after a linear-IC start failure, the phase-noise
+        plausibility recheck (_osc_pn_recheck), the infrastructure counter."""
+        from ..measure import compat as MC, tb as MT
+        _entry_tools('osc')
+        sizing = _osc_sizing(project)
+        dest = self._generate(project, label)
+        req = self._osc_request(project, dest, noise, condition, sizing)
+        key = req['key']
+        rt = self._rt()
+        job = rt.pending.pop(key, None)
+        if job is None:
+            src = self._reusable(key)
+            if src is not None:
+                shutil.rmtree(dest, ignore_errors=True)
+                result = read_json(Path(src) / 'sim' / 'result.json')
+                result['_generated'] = src
+                result['_label'] = label
+                summ = _summ(result, project)
+                summ['reused'] = Path(src).name
+                self.history.append(summ)
+                self.log('%s %s [reused %s]' % (label, _line(result), Path(src).name))
+                return result
+            write_json(dest / MEASURE_KEY, {'key': key, 'label': label, 'entry': req['record']})
+        else:
+            # started ahead (prefetch): the run_tests call of its group has ended when the future has; the point is
+            # asked for again below and comes from the cache of the entry (a point the group did not reach, or that
+            # was refused there, runs or is refused now)
+            shutil.rmtree(dest, ignore_errors=True)
+            dest = job['dest']
+            try:
+                job['future'].result()
+            finally:
+                rt.include(job['folder'])
+        out_dir = dest / 'sim'
+        known = False
+        try:
+            out = self._osc_run(req)
+            result = MC.osc_result(out, dest, noise=noise, timeout_s=self.timeout_s)
+            if job is None and req['known'] and out['points'][0].get('cached') and OSC_CHARGE_KNOWN_POINT:
+                # the point cache of the entry had the result before this request and answered without a solver run:
+                # a point that failed before for a reason of the design (the entry keeps such a result; this executor
+                # never reuses a failed one), or a measured one whose record directory is gone. The earlier path
+                # simulated such a request again; it is charged as the HB run it replaces, so both paths spend the
+                # run budget at the same requests (prefetch never starts such a point: it is always dealt with here)
+                self._used += 1
+                known = True
+        except MT.MeasureError as exc:
+            result = {'status': 'failed', 'error': 'measure entry: %s' % str(exc)[:300], 'failure_class': 'infrastructure'}
+        out_dir.mkdir(parents=True, exist_ok=True)
+        result['path'] = str(out_dir)
+        result['receipt'] = {'schema': MC.OSC_RESULT, 'generated_dir': str(dest), 'graph_hash': result.get('graph_hash'),
+                             'entry': 'measure.tb.run_tests', 'test': req['test'], 'design_dir': req['design'],
+                             'point': req['point'], 'fidelity': req['fidelity'], 'analysis': req['analysis'],
+                             'timeout_s': float(self.timeout_s), 'key': key,
+                             'entry_receipt': (result.get('entry') or {}).get('receipt')}
+        _osc_link(out_dir, result)
+        if result.get('status') == 'measured' and noise:
+            self._osc_pn_recheck(result, req, dest, label)
+        write_json(out_dir / 'result.json', result)
+        if self.lock_command:
+            if result.get('failure_class') == 'infrastructure':
+                self._infra = getattr(self, '_infra', 0) + 1
+                if self._infra >= 2:
+                    raise InfrastructureError('simulator unreachable twice in a row (%s): %s' % (label, result.get('error')))
+            else:
+                self._infra = 0
+        if (result.get('status') != 'measured' and result.get('failure_class') == 'solver_error'
+                and (project.get('simulation') or {}).get('oscic', 'lin') == 'lin' and _lin_ic_start_failure(out_dir)):
+            self.log('%s linear-IC start failed in tstab; retry with oscic=default' % label)
+            retry = copy.deepcopy(project)
+            retry['simulation'] = dict(retry.get('simulation') or {}, oscic='default')
+            return self.measure(retry, label + '-tran', noise=noise, **({'condition': condition} if condition is not None else {}))
+        if result.get('status') != 'measured':
+            # the DC power of the state is measured when a caller asks for it (dc_power, one tank scan): the test has
+            # no DC operating point of its own to read it from, as the earlier run had
+            result['guess_failure'] = MC.guess_failure(result)
+        self._remember(key, dest, result)
+        result['_generated'] = str(dest)
+        result['_label'] = label
+        _evidence(self, 'add_hb', project, result, label=label, iteration=_label_parts(label)[0], step=_label_parts(label)[1])
+        self.history.append(_summ(result, project))
+        self.log('%s %s%s' % (label, _line(result), ' [known to the measure entry: not simulated again]' if known else ''))
+        return result
+
+    def _osc_pn_recheck(self, result, req, dest, label):
+        """The phase-noise plausibility policy of the earlier measurement (kernel.simulator._pn_plausible, pn_check) on a
+        result of the entry: an inconsistent curve is measured once more with the frequency guess at the measured
+        carrier (another point of the same design: one more hb_pn process). A consistent recheck replaces the
+        measurement; else, per offset, the consistent value of either run when the merged curve is consistent; else
+        the result fails with failure_class 'pn_anomaly'. The first curve is kept in result['pn_check']."""
+        from ..kernel import pn_check
+        from ..kernel.simulator import PN_OFFSETS, fom_db
+        from ..measure import compat as MC
+        m = result['metrics']
+        pn = pn_check.from_metrics(m)
+        if len(pn) < len(PN_OFFSETS):
+            return
+        first = pn_check.check(pn, m.get('frequency_hz'), m.get('power_mw'))
+        if first['ok']:
+            return
+        info = {'first': {'pn': {str(o): round(v, 3) for o, v in pn.items()}, 'anomalies': first['anomalies']}}
+        result['pn_check'] = info
+        self.log('%s PN anomaly %s: rechecking' % (label, [a['offset'] for a in first['anomalies']]))
+        second = None
+        try:
+            again = dict(req, point=dict(req['point'], f_hz=float('%.6g' % (float(m['frequency_hz']) / 1e9)) * 1e9))
+            out = self._osc_run(again)
+            if out['points'][0].get('cached') and OSC_CHARGE_KNOWN_POINT:
+                self._used += 1          # the recheck of a request asked again: known to the entry, charged as its run
+            r2 = MC.osc_result(out, dest, noise=True, timeout_s=self.timeout_s)
+            info['recheck'] = {'path': out['points'][0].get('run_dir'), 'status': r2.get('status'), 'error': r2.get('error')}
+            if r2.get('status') == 'measured':
+                second = r2
+        except Exception as exc:  # noqa: BLE001 - a refused or failed recheck leaves the anomaly standing
+            info['recheck'] = dict(info.get('recheck') or {}, error=str(exc)[:200])
+        if second is not None:
+            m2 = second['metrics']
+            pn2 = pn_check.from_metrics(m2)
+            c2 = pn_check.check(pn2, m2.get('frequency_hz'), m2.get('power_mw'))
+            info['recheck'].update(pn={str(o): round(v, 3) for o, v in pn2.items()}, anomalies=c2['anomalies'])
+            if c2['ok']:
+                keep = {k: result[k] for k in ('path', 'receipt', 'pn_check')}
+                result.update({k: v for k, v in second.items() if k != 'status'})
+                result.update(keep)
+                info['resolution'] = 'recheck'
+                result['warnings'] = list(result.get('warnings') or []) + [
+                    'PN anomaly in the first run at %s Hz; recheck used' % [a['offset'] for a in first['anomalies']]]
+                return
+            bad1 = {a['offset'] for a in first['anomalies']}
+            bad2 = {a['offset'] for a in c2['anomalies']}
+            if not bad1 & bad2 and len(bad1) < len(PN_OFFSETS) and len(bad2) < len(PN_OFFSETS):
+                merged = {o: (pn2[o] if o in bad1 else pn[o]) for o in PN_OFFSETS}
+                if pn_check.check(merged, m.get('frequency_hz'), m.get('power_mw'))['ok']:
+                    for o in bad1:
+                        m['pn_%d_dbc_hz' % o] = m2['pn_%d_dbc_hz' % o]
+                        m['fom_%d_db' % o] = fom_db(m2['pn_%d_dbc_hz' % o], m['frequency_hz'], o, m['power_mw'])
+                    info['resolution'] = 'merged'
+                    info['replaced_offsets'] = sorted(bad1)
+                    result['warnings'] = list(result.get('warnings') or []) + ['PN anomaly at %s Hz replaced by the recheck' % sorted(bad1)]
+                    return
+        info['resolution'] = 'failed'
+        result['metrics_suspect'] = {k: m.pop(k) for k in list(m) if k.startswith('pn_') or k.startswith('fom_')}
+        result['failure_class'] = 'pn_anomaly'
+        result['status'] = 'failed'
+        result['error'] = 'PN anomaly at %s Hz in the measurement and its recheck (pn_check); not used' % sorted(
+            a['offset'] for a in first['anomalies'])
+
+    def dc_power(self, r):
+        """DC power (mW, the design rule) of the state of a failed measurement `r`: what the earlier run read from its
+        own DC operating point (result `dc_power_mw`). A result of the measure-layer entry has none (the OSC tests
+        save no DC operating point), so it is measured here when a caller needs it: one tank scan of the state
+        (measure.scan, its `power_dc`; charged to the cell ledger as dc_ac), kept in the result. None when the scan
+        gives none or the budget is spent."""
+        if 'dc_power_mw' in r or not r.get('entry') or not r.get('_generated'):
+            return r.get('dc_power_mw')
+        from ..measure import compat as MC, scan as MS
+        gen = Path(r['_generated'])
+        value = None
+        try:
+            _entry_tools('scan')
+            project = read_json(gen / 'project.json')
+            guess = float(project['parameters'].get('frequency_guess_ghz') or 0) * 1e9 or None
+            res = MS.scan(gen, [int(project['registers']['main']['value'])], out_dir=gen / 'dc' / 'measure',
+                          lock=self.lock_command or False, f_hint=guess, timeout_s=300, **_entry_hooks(self))
+            value = MC.dc_power_mw(res['codes'][0])
+        except BudgetExhausted:
+            value = None
+        except Exception as exc:  # noqa: BLE001 - as the earlier fallback: no DC power, never a failed measurement
+            self.log('%s DC power of the failed point not measured: %s' % (r.get('_label'), str(exc)[:160]))
+        r['dc_power_mw'] = value
+        return value
+
+
 Executor.measure._vco_real = True
+OSC_ENTRY_DIR = 'measure'          # <design directory>/measure: the point cache of the entry for the states of a sizing point
+# A request the point cache of the entry answers without a solver run (a failure of the design asked again) is charged
+# to the run budget of the executor as the earlier path charged the run it made for it. The ledger counts solver
+# processes and has none for it.
+OSC_CHARGE_KNOWN_POINT = True
+
+
+def _osc_sizing(project):
+    """Digest of what a design is apart from the state it is generated at: the project without its register values,
+    frequency guess and analysis settings (they are the point and the analysis of the entry request) and without the
+    tail-resistor table and code (the table enters the netlist only as the code of the generated main code: the
+    point states it, as _measure_key reads it)."""
+    import hashlib
+    p = copy.deepcopy(project)
+    for reg in (p.get('registers') or {}).values():
+        if isinstance(reg, dict):
+            reg.pop('value', None)
+    (p.get('parameters') or {}).pop('frequency_guess_ghz', None)
+    p.pop('simulation', None)
+    if isinstance(p.get('tail_r'), dict):
+        p['tail_r'] = {k: v for k, v in p['tail_r'].items() if k not in ('table', 'code')}
+    return hashlib.sha256(json.dumps(p, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _generated_files(gen):
+    files = read_json(Path(gen) / 'manifest.json').get('files') or {}
+    return {'circuit': files.get('circuit.scs'), 'models': files.get('models.scs')}
+
+
+def _model_rows(binding):
+    """The model includes of a (resolved) binding as the entries take them in `pvt.process`: [{path, section}]."""
+    rows = []
+    for item in binding.get('model_includes', []):
+        item = {'path': item} if isinstance(item, str) else item
+        row = {'path': str(item['path']).replace('@repo', str(ROOT))}
+        if isinstance(item.get('section'), str) and item['section']:
+            row['section'] = item['section']
+        rows.append(row)
+    return rows
+
+
+def _pvt_merge(a, b):
+    """The `pvt` sections of two requests of one run_tests call as one ({'process': {corner: rows}}); False when a
+    corner has different model rows in the two (they cannot share a call)."""
+    if not a or not b:
+        return a or b
+    out = {'process': dict(a.get('process') or {})}
+    for corner, rows in (b.get('process') or {}).items():
+        if corner in out['process'] and out['process'][corner] != rows:
+            return False
+        out['process'][corner] = rows
+    return out
+
+
+def _osc_link(out_dir, result):
+    """The solver log and netlist of an entry measurement under the names the earlier run directory had
+    (<generated>/sim/spectre.log, input.scs): what reads the log of a result (the linear-IC retry, the time-limit and
+    crash diagnosis) keeps reading it there. A link into the point cache of the entry (a copy where links fail)."""
+    entry = result.get('entry') or {}
+    for name, src in (('spectre.log', entry.get('log')), ('input.scs', entry.get('netlist'))):
+        dst = Path(out_dir) / name
+        try:
+            if dst.is_symlink() or dst.exists():
+                dst.unlink()
+        except OSError:
+            pass
+        if not src or not Path(src).is_file():
+            continue
+        try:
+            os.symlink(os.path.relpath(src, str(out_dir)), str(dst))
+        except OSError:
+            try:
+                shutil.copy2(src, dst)
+            except OSError:
+                pass
 
 
 def _lin_ic_start_failure(run_dir):
@@ -487,7 +899,12 @@ def _compact(run_dir):
 
 @executor_scope
 def _probe(ex, generated_dir, label):
-    """Short transient (counts as one solver run) to find the free-running frequency."""
+    """Short transient (counts as one solver run) to find the free-running frequency. With the cell option
+    measure_entry naming `osc`: the OSC_START test of the measure-layer entry (_probe_entry)."""
+    if _entry_on(ex, 'osc'):
+        r = _probe_entry(ex, generated_dir)
+        ex.log('%s probe %s' % (label, ('f=%.4fG amp=%.3f' % (r['frequency_hz'] / 1e9, r['amplitude_v'])) if r.get('status') == 'measured' else r.get('error')))
+        return r
     from ..kernel.simulator import probe_frequency
     out = Path(generated_dir) / 'probe'
     if ex.lock_command:
@@ -505,6 +922,41 @@ def _probe(ex, generated_dir, label):
         r = probe_frequency(generated_dir, out)
     ex.log('%s probe %s' % (label, ('f=%.4fG amp=%.3f' % (r['frequency_hz'] / 1e9, r['amplitude_v'])) if r.get('status') == 'measured' else r.get('error')))
     return r
+
+
+PROBE_STOP_NS = 30        # the window of the start-up probe (simulator.probe_frequency)
+PROBE_TIMEOUT_S = 120     # its time limit
+
+
+def _probe_entry(ex, generated_dir):
+    """The start-up probe through the measure-layer entry: the OSC_START test of the generated design at its own state
+    (the transient of the earlier probe: 30 ns, the time step from the frequency guess), one `probe` process of the
+    cell ledger; the record of simulator.probe_frequency (measure.compat.probe_record), also written to
+    <generated>/probe/probe.json. A probe of the same directory asked again comes from the cache of the entry."""
+    from ..measure import compat as MC, tb as MT
+    _entry_tools('osc')
+    gen = Path(generated_dir)
+    fidelity, analysis = MC.osc_settings(read_json(gen / 'project.json'))
+    analysis = dict(analysis, start_stop_ns=PROBE_STOP_NS)
+    try:
+        out = MT.run_tests(gen, 'OSC_START', [{}], out_dir=gen / 'probe' / 'measure', fidelity=fidelity, analysis=analysis,
+                           lock=ex.lock_command or False, timeout_s=PROBE_TIMEOUT_S, **_entry_hooks(ex))
+        r = MC.probe_record(out)
+    except MT.MeasureError as exc:
+        r = {'status': 'failed', 'error': 'probe produced no result (%s)' % str(exc)[:160]}
+    try:
+        write_json(gen / 'probe' / 'probe.json', r)
+    except OSError:
+        pass
+    return r
+
+
+def _failed_dc_power(ex, r):
+    """DC power (mW) of a measurement that did not give an oscillation: the earlier run states it in the result; a
+    result of the measure-layer entry gets it from the executor on request (Executor.dc_power: one tank scan)."""
+    if 'dc_power_mw' in r or not r.get('entry') or not hasattr(ex, 'dc_power'):
+        return r.get('dc_power_mw')
+    return ex.dc_power(r)
 
 
 def _summ(r, project):
@@ -952,7 +1404,7 @@ def _realize(ex, project, cell, knob, split=0.5, max_iter=5, label='mid', p_frac
             nosc += 1 if no_start else 0
             if fails > (6 if no_start else 3):
                 return fallback(r, project)
-            pdc = r.get('dc_power_mw')
+            pdc = _failed_dc_power(ex, r)
             low_current = pdc is not None and pdc < 0.6 * target
             if no_start and osc_hi is not None:
                 x = knob.get(project)
@@ -4343,13 +4795,14 @@ def _tail_points(ex, proj, e, cds, cell, codes, tails, power_code, label, mirror
             pt['tail_r'] = dict({k: v for k, v in pt['tail_r'].items() if k not in ('table', 'code')}, code=int(t))
             pc, _ = P._code_project(_self(), pt, c, (cds or {}).get(c), aux_map)
             ph = P.condition(pc, h1c['corner'], h1c['temp_c'], h1c['vdd_pct'], mirror=mirror)
-            reqs.append(('H1', c, t, ph, '%s-c%d-t%d-H1' % (label, c, t), False))
+            # measure_entry `pvt`: the H1 point as a condition point of the design at this code and tail code
+            reqs.append(('H1', c, t, ph, '%s-c%d-t%d-H1' % (label, c, t), False, P.entry_condition(ex, _self(), pc, h1c['corner'], 'H1')))
             if c == power_code or (pn and c in codes):
-                reqs.append(('TT', c, t, pc, '%s-c%d-t%d-TT' % (label, c, t), bool(pn)))
-    _prefetch(ex, [(p, lab, noise) for _, _, _, p, lab, noise in reqs], reserve=0)
+                reqs.append(('TT', c, t, pc, '%s-c%d-t%d-TT' % (label, c, t), bool(pn), None))
+    _prefetch(ex, [(p, lab, noise) + ((at,) if at else ()) for _, _, _, p, lab, noise, at in reqs], reserve=0)
     res = []
-    for cond, c, t, p, lab, noise in reqs:
-        res.append((cond, c, t, ex.measure(p, lab, noise=noise), lab))
+    for cond, c, t, p, lab, noise, at in reqs:
+        res.append((cond, c, t, ex.measure(p, lab, noise=noise, **({'condition': at} if at else {})), lab))
     # loop gains of the H1 points: the oscillating ones first (their H1 / TT frequency shift centres the Z21 sweep of a
     # point that does not oscillate)
     ref = {}

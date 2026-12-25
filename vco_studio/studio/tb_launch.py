@@ -469,21 +469,31 @@ def bias_replica(project, graph, generated, variables=None):
 
 
 def start_kick(project, graph, variables):
-    """HB / transient start-up kick as expressions of the testbench variables (generator.emit_tb, chain.match_delivery_hb):
-    the structure's ic_rule (a multi-core is kicked in its oscillating mode), else +-0.5 mV on the outputs around the
-    output DC level (electrical.output_dc)."""
+    """HB / transient start-up kick as expressions of the testbench variables, the same voltages the generated testbench
+    states (generator.emit_tb): the structure's ic_rule (a multi-core is kicked in its oscillating mode), else the
+    template's initial conditions (absolute voltages at the template VDD, which follow the supply; Lim: the drain side
+    as well), else +-0.5 mV on the outputs around the output DC level (electrical.output_dc)."""
     from ..kernel import naming
-    from ..kernel.catalog import electrical
+    from ..kernel.catalog import electrical, get_variant
     from ..kernel.generator import ic_rule
     family, variant = project['family'], project.get('variant')
     version = naming.version(graph)
+    rule = ic_rule(family, variant, version)
+    initial = (project.get('simulation') or {}).get('initial_conditions') or {}
+    if not rule and initial and 'VDD' in variables:
+        try:
+            template = float(get_variant(family, variant)['defaults']['parameters'].get('vdd', variables['VDD']))
+        except (KeyError, ValueError, TypeError):
+            template = 0.
+        template = template if template > 0 else float(variables['VDD'])
+        return {node.replace('I22.', 'DUT.'): 'VDD*%.9g' % (float(value) / template) for node, value in initial.items()}
     try:
         odc = electrical(family, variant)['output_dc']
     except (ValueError, KeyError, OSError):
         odc = None
     cm = {'vdc': 'VDC', 'half_vdd': 'VDD*0.5'}.get(odc, 'VDD')
     bases = {'cm': cm, 'vdd': 'VDD', 'vdc': 'VDC'}
-    rule = ic_rule(family, variant, version) or {'OUTP': ('cm', 1), 'OUTN': ('cm', -1)}
+    rule = rule or {'OUTP': ('cm', 1), 'OUTN': ('cm', -1)}
     if any(bases[base].split('*')[0] not in variables for base, _sign in rule.values()):
         return None
     return {node: bases[base] + ('+0.0005' if sign > 0 else '-0.0005') for node, (base, sign) in rule.items()}

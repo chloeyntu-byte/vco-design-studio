@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Testbench request: the start-up kick is that of the generated testbench for a structure without a kick rule of its
+  own too (its template's initial conditions, following VDD). Lim is now kicked on the drain side as well.
 - The design recipes left the structure packs. A structure pack states the circuit only: the bundled packs are version
   1.1.0, their topology files have no `design_recipe` and the packs no `coefficients.json`. The recipes are the packs
   `<family>.autodesign` (`packs/autodesign/<family>/recipes/<variant>.json`, [docs/PACKS.md](docs/PACKS.md)), which the
@@ -26,6 +28,18 @@
   header and an export view, `kind` and `flags` columns, vco-shared role words, supply roles and fixture types in the
   manifest). `power` follows the design rule and `fom` uses it (needs VCO TB Generator 1.5.2 for the control-source and
   register outputs); what the TB Generator reports as FoM is `fom_supply`. A table of the first draft is not read.
+- Measure layer: `measure.tb.plan(...)` names the cache key and directory of every point of a `run_tests` call without
+  running it; `measure.tb.solver_files(record)` lists the solver processes of a point (log, netlist, exit status);
+  `measure.points.own_point(facts)` is the point a generated directory netlists by itself, stated in full.
+  `measure.compat` gives the earlier records for the oscillator tests: `osc_result` (the `result.json` of
+  `launch simulate` from an OSC_PN / OSC_HB point, with the earlier failure classes read from the solver log),
+  `probe_record` (OSC_START as the start-up probe) and `osc_settings` (harmonics, tstab and oscic of a project as
+  fidelity and `analysis`).
+- `launch verify --stage pvt --measure-entry NAMES [--h1-no-osc-gain resonance|z21_peak]`: the measurements of the PVT
+  grid that go through the measure-layer entries (`pvt`: every grid point is a condition point of the candidate design
+  in the OSC_PN test, a crashed solver run is repeated once by the entry; `gain`, `bias` as in the design steps). The
+  verify step of the delivery chain passes the `measure_entry` of the design; without it the grid is measured as
+  before.
 - Measure layer, the two entries (`measure.tb.run_tests`, `measure.scan.scan`):
   - `before_run(kind, cwd)` is called before every solver process (kinds of the cell ledger: `hb_pn`, `probe`, `dc_ac`)
     and refuses it by raising; `cancel_event` ends the running processes and returns the points as `cancelled`;

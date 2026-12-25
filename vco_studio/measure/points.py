@@ -156,6 +156,26 @@ def design_facts(design_dir):
             'process': NOMINAL, 'project': project}
 
 
+def own_point(facts):
+    """The point a generated design netlists by itself, stated in full: every register code, bias and supply variable
+    of its testbench, its temperature and its frequency guess (``design_facts``).  Requested on another generated
+    directory of the same circuit (the same sizing at another code), it is the same simulation; the design flow uses
+    it to measure the states of one sizing point on one design directory."""
+    params = facts['parameters']
+    state = {}
+    for name, row in facts['registers'].items():
+        value = params.get(row['variable'])
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            state[name] = int(value)
+    if facts['bias']:
+        state['bias'] = {name: float(value) for name, value in facts['bias'].items()}
+    point = {'state': state, 'condition': {'temp_c': float(facts['temp_c']),
+                                           'supplies': {name: float(value) for name, value in facts['supplies'].items()}}}
+    if facts.get('f_guess_hz'):
+        point['f_hz'] = float(facts['f_guess_hz'])
+    return point
+
+
 def code_defaults(project, main, _cache={}):
     """Testbench parameters of a design at one main code as the design itself netlists them (the generator's own
     testbench: a tracking register, a per-code bias table, a tail table follow the main code)."""
