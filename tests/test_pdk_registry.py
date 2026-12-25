@@ -9,8 +9,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
-from vco_studio import catalog, generator, pdkreg, spec as S
-from vco_studio.common import ROOT, read_json
+from vco_studio.kernel import catalog, generator, pdkreg, spec as S
+from vco_studio.kernel.common import ROOT, read_json
 
 DEMO = ROOT / 'data/pdk_bindings/demo_a.json'
 
@@ -63,7 +63,7 @@ class Registry(unittest.TestCase):
             m = generator.generate(p, Path(tmp) / 'gen')
             self.assertIn('physical_identity', m)
             # PDK-specific data falls back cleanly: no lookup rows, no known limits
-            from vco_studio import select
+            from vco_studio.autodesign import select
             self.assertEqual(select.rank('newpdk40', 10e9, 3.0), [])
             self.assertIsNone(select.known_limit('newpdk40', 'class_b', 'nmos', 10e9, 3.0))
 
@@ -151,7 +151,7 @@ class SupplyLimit(unittest.TestCase):
             self.assertTrue(lv and lo <= lv[0] and lv[-1] <= hi, (lo, hi, st, lv[:3], lv[-3:]))
 
     def test_free_vdd_levels_of_the_demo_stay_within_vdd_max(self):
-        from vco_studio import gainmodel
+        from vco_studio.autodesign import gainmodel
         levels = gainmodel.vdd_levels(catalog.default_project('class_b', 'nmos', 'demo_a'))
         self.assertTrue(levels)
         self.assertLessEqual(max(levels), read_json(DEMO)['vdd_max'] + 1e-9)
@@ -228,7 +228,7 @@ class MagneticFit(unittest.TestCase):
         self.assertEqual(caps['magnetics.fit'], 'warning')
 
     def test_quick_model_calibration_is_declared_by_the_binding(self):
-        from vco_studio import passive_model as pm
+        from vco_studio.kernel import passive_model as pm
         p = catalog.default_project('class_b', 'nmos', 'demo_a')
         self.assertFalse(pm.quick_calibration(p)[0])
         b = read_json(DEMO)
@@ -257,7 +257,7 @@ class IdTable(unittest.TestCase):
 class RuntimeProfile(unittest.TestCase):
     def test_profile_command_is_the_profile_the_export_loads(self):
         from vco_studio import cli
-        from vco_studio.pdk import load_profile
+        from vco_studio.kernel.pdk import load_profile
         run = lambda *args: cli.dispatch(cli.build_parser().parse_args(['pdk', 'profile', *args]))
         with TemporaryDirectory() as tmp:
             source = Path(tmp) / 'site-profile.json'
@@ -294,7 +294,7 @@ class Onboard(unittest.TestCase):
             self.assertTrue(res['written'])
             b = read_json(out)
             self.assertEqual(b['pdk']['id'], 'democopy')
-            from vco_studio.identities import portable_view
+            from vco_studio.kernel.identities import portable_view
             strip = lambda v: {k: x for k, x in v.items() if k not in ('pdk', 'name')}
             self.assertEqual(strip(portable_view(b)), strip(portable_view(read_json(DEMO))))
             with self.assertRaises(FileExistsError):

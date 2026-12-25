@@ -8,8 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from vco_studio import array_scaling, catalog, generator, native, tailres
-from vco_studio.common import ROOT, read_json
+from vco_studio.kernel import array_scaling, catalog, generator, native, tailres
+from vco_studio.kernel.common import ROOT, read_json
 
 
 def binding():
@@ -218,7 +218,7 @@ class TailOptionTests(unittest.TestCase):
 
 class ClassBTailTests(unittest.TestCase):
     def test_class_b_nmos_and_cmos_attach_the_n_side(self):
-        from vco_studio import gainmodel
+        from vco_studio.autodesign import gainmodel
         for variant, vdc in (('nmos', False), ('cmos', True)):
             with self.subTest(variant=variant):
                 p = catalog.default_project('class_b', variant, binding())
@@ -249,7 +249,7 @@ class ClassBTailTests(unittest.TestCase):
             self.assertTrue(any(row[0] == 'vco_TR_N' for row in connections))
 
     def test_topology_drawing_shows_the_array_and_matches_the_schematic(self):
-        from vco_studio import schematic, topology_view as T
+        from vco_studio.kernel import schematic, topology_view as T
         for family, variant in sorted({(f['id'], v['id']) for f in catalog.list_studio_families()
                                        for v in f['variants'] if tailres.supported(f['id'], v['id'])[0]}):
             attach, _ = tailres.attachment(family, variant)
@@ -286,8 +286,8 @@ class TailSwitchWidthTests(unittest.TestCase):
 class PdkChangeWarningTests(unittest.TestCase):
     def test_changed_cdf_values_are_warnings_only(self):
         from types import SimpleNamespace
-        from vco_studio import cdfprobe
-        from vco_studio.ui_array import ArrayPanel
+        from vco_studio.kernel import cdfprobe
+        from vco_studio.studio.ui_array import ArrayPanel
         p = project(separate_binding())
         graph, resolved = generator.make_graph(p)
         members = [m for m in array_scaling.instances(graph) if m[2]['slot'] == 'switch']
@@ -317,7 +317,7 @@ class PdkChangeWarningTests(unittest.TestCase):
 class TailArrayUI(unittest.TestCase):
     def test_device_visibility_vt_and_sizing_round_trip(self):
         import tkinter as tk
-        from vco_studio.ui import StudioApp
+        from vco_studio.studio.ui import StudioApp
 
         with tempfile.TemporaryDirectory() as tmp:
             root = tk.Tk()
@@ -367,7 +367,7 @@ class TailArrayUI(unittest.TestCase):
 
     def test_tail_checkbox_survives_passive_ok_and_drops_tail_sizing(self):
         import tkinter as tk
-        from vco_studio.ui import StudioApp
+        from vco_studio.studio.ui import StudioApp
 
         with tempfile.TemporaryDirectory() as tmp:
             root = tk.Tk()
@@ -408,7 +408,7 @@ class TailArrayUI(unittest.TestCase):
 class ClassBTailUI(unittest.TestCase):
     def test_class_b_checkbox_rows_and_live_topology(self):
         import tkinter as tk
-        from vco_studio.ui import StudioApp
+        from vco_studio.studio.ui import StudioApp
 
         with tempfile.TemporaryDirectory() as tmp:
             root = tk.Tk()

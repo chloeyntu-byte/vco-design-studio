@@ -1,5 +1,5 @@
 """Studio dialog "Structure packs" (docs/PACKS.md): list installed structure packs, install (folder or zip), remove, verify,
-refresh. Every action calls the registry / CLI functions of ``vco_studio.packs``; after install / remove the Studio
+refresh. Every action calls the registry / CLI functions of ``vco_studio.kernel.packs``; after install / remove the Studio
 rebuilds its family buttons (``StudioApp.reload_families``) without a restart."""
 from __future__ import annotations
 

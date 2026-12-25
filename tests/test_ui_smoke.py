@@ -4,8 +4,8 @@ from pathlib import Path
 import tempfile
 import tkinter as tk
 import unittest
-from vco_studio.ui import StudioApp
-from vco_studio.vendored import fieldwork_tk as fw
+from vco_studio.studio.ui import StudioApp
+from vco_studio.kernel.vendored import fieldwork_tk as fw
 
 
 @unittest.skipUnless(os.environ.get('DISPLAY'), 'GUI smoke test needs an X display')

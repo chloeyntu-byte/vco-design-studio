@@ -7,13 +7,13 @@ from pathlib import Path
 import sys
 import subprocess
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from vco_studio.catalog import default_project
-from vco_studio.generator import generate
-from vco_studio.integrations import optimize, z11_analyze, caplab_analyze
+from vco_studio.kernel.catalog import default_project
+from vco_studio.kernel.generator import generate
+from vco_studio.studio.integrations import optimize, z11_analyze, caplab_analyze
 
 
 def main():
-    dest = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(str(__import__('vco_studio.site', fromlist=['x']).runs_root() / ('validation/tools-' + datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S'))))
+    dest = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(str(__import__('vco_studio.kernel.site', fromlist=['x']).runs_root() / ('validation/tools-' + datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S'))))
     dest.mkdir(parents=True, exist_ok=False)
     project = default_project('class_b', 'nmos')
     manifest = generate(project, dest / 'generated')

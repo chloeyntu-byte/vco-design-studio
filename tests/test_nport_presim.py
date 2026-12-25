@@ -6,9 +6,9 @@ from pathlib import Path
 
 import numpy as np
 
-from vco_studio import nport_presim
-from vco_studio.common import sha256
-from vco_studio.nport_presim import freeze_open_model, open_response, read_ri
+from vco_studio.kernel import nport_presim
+from vco_studio.kernel.common import sha256
+from vco_studio.kernel.nport_presim import freeze_open_model, open_response, read_ri
 
 
 class OpenResponseTests(unittest.TestCase):

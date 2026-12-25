@@ -20,11 +20,11 @@ from unittest import mock
 
 INSTALL=Path(__file__).resolve().parents[1]
 if str(INSTALL) not in sys.path:sys.path.insert(0,str(INSTALL))
-from vco_studio.common import read_json,write_json
+from vco_studio.kernel.common import read_json,write_json
 
 
 def load_flow():
-    from vco_studio import flow
+    from vco_studio.delivery import flow
     return flow
 
 

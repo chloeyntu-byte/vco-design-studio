@@ -5,7 +5,7 @@ import copy
 import unittest
 from unittest.mock import patch
 
-from vco_studio import catalog, design_facts, generator, packaged_file, schemacheck, tailres, vendored  # noqa: F401
+from vco_studio.kernel import catalog, design_facts, generator, packaged_file, schemacheck, tailres, vendored  # noqa: F401
 from vco_studio.autodesign import recipes
 from vco_shared import roles
 
@@ -167,7 +167,7 @@ class TestbenchTool(unittest.TestCase):
     def test_an_old_testbench_generator_is_refused_only_where_it_would_drop_a_test(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
-        from vco_studio import tb_launch
+        from vco_studio.studio import tb_launch
         with TemporaryDirectory() as tmp:
             init = Path(tmp) / 'vco_tbgen' / '__init__.py'
             init.parent.mkdir()

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from vco_studio import pdkreg, worklib
+from vco_studio.kernel import pdkreg, worklib
 
 
 def package(root, hspice=400, older=('2024_06_01', '2025_03_15'), newest='2025_12_10'):

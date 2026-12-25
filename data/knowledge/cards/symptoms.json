@@ -19,8 +19,8 @@
       "Consider tail filtering and legal device sizing; remeasure all required offsets."
     ],
     "evidence": [
-      "vco_studio/advisor.py",
-      "vco_studio/simulator.py"
+      "vco_studio/autodesign/advisor.py",
+      "vco_studio/kernel/simulator.py"
     ],
     "confidence": "theory+procedure",
     "lifecycle": "current"
@@ -46,8 +46,8 @@
       "Compare only matched measured conditions."
     ],
     "evidence": [
-      "vco_studio/advisor.py",
-      "vco_studio/simulator.py"
+      "vco_studio/autodesign/advisor.py",
+      "vco_studio/kernel/simulator.py"
     ],
     "confidence": "theory+procedure",
     "lifecycle": "current"
@@ -74,8 +74,8 @@
       "Check legal bias resistance and switch geometry using your binding."
     ],
     "evidence": [
-      "vco_studio/advisor.py",
-      "vco_studio/simulator.py"
+      "vco_studio/autodesign/advisor.py",
+      "vco_studio/kernel/simulator.py"
     ],
     "confidence": "theory+procedure",
     "lifecycle": "current"
@@ -100,8 +100,8 @@
       "Probe startup frequency or update the guess before changing geometry."
     ],
     "evidence": [
-      "vco_studio/advisor.py",
-      "vco_studio/simulator.py"
+      "vco_studio/autodesign/advisor.py",
+      "vco_studio/kernel/simulator.py"
     ],
     "confidence": "theory+procedure",
     "lifecycle": "current"
@@ -126,8 +126,8 @@
       "Use explicit binding limits; do not invent missing technology rules."
     ],
     "evidence": [
-      "vco_studio/advisor.py",
-      "vco_studio/simulator.py"
+      "vco_studio/autodesign/advisor.py",
+      "vco_studio/kernel/simulator.py"
     ],
     "confidence": "theory+procedure",
     "lifecycle": "current"
@@ -150,8 +150,8 @@
       "Inspect startup, loss, bias and modal excitation."
     ],
     "evidence": [
-      "vco_studio/advisor.py",
-      "vco_studio/simulator.py"
+      "vco_studio/autodesign/advisor.py",
+      "vco_studio/kernel/simulator.py"
     ],
     "confidence": "theory+procedure",
     "lifecycle": "current"
@@ -176,8 +176,8 @@
       "Retain the timeout receipt before retrying with a bounded budget."
     ],
     "evidence": [
-      "vco_studio/advisor.py",
-      "vco_studio/simulator.py"
+      "vco_studio/autodesign/advisor.py",
+      "vco_studio/kernel/simulator.py"
     ],
     "confidence": "theory+procedure",
     "lifecycle": "current"
@@ -202,8 +202,8 @@
       "Check both tuning endpoints."
     ],
     "evidence": [
-      "vco_studio/advisor.py",
-      "vco_studio/simulator.py"
+      "vco_studio/autodesign/advisor.py",
+      "vco_studio/kernel/simulator.py"
     ],
     "confidence": "theory+procedure",
     "lifecycle": "current"
@@ -227,8 +227,8 @@
       "Remeasure frequency and phase noise after changing bias."
     ],
     "evidence": [
-      "vco_studio/advisor.py",
-      "vco_studio/simulator.py"
+      "vco_studio/autodesign/advisor.py",
+      "vco_studio/kernel/simulator.py"
     ],
     "confidence": "theory+procedure",
     "lifecycle": "current"
@@ -253,8 +253,8 @@
       "Keep unresolved warnings in the result qualification."
     ],
     "evidence": [
-      "vco_studio/advisor.py",
-      "vco_studio/simulator.py"
+      "vco_studio/autodesign/advisor.py",
+      "vco_studio/kernel/simulator.py"
     ],
     "confidence": "theory+procedure",
     "lifecycle": "current"

@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from vco_studio import fluxlink, passive_em, site
+from vco_studio.kernel import fluxlink, passive_em, site
 
 APP = "import sys\nopen(sys.argv[0] + '.ran', 'w').write(' '.join(sys.argv[1:]))\nprint(\"'--design'\")\n"
 
@@ -97,7 +97,7 @@ class VersionedDiscovery(unittest.TestCase):
 class StudioShowsLaunchFailure(unittest.TestCase):
     def test_watch_shows_a_dialog_and_logs_the_failure(self):
         import tkinter as tk
-        from vco_studio.ui_passive_model import ModelGroup
+        from vco_studio.studio.ui_passive_model import ModelGroup
         tmp = Path(tempfile.mkdtemp())
         with mock.patch.object(site, 'load', return_value={'tools': {}}):
             lib = fake_flux(tmp / 'flux', launch='echo "Tk: no display name" >&2\nexit 1\n')

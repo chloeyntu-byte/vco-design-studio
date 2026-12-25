@@ -2,9 +2,9 @@ import fixture_env  # noqa: F401 - test bindings, no user site
 import copy,json,tempfile,unittest
 from unittest.mock import patch
 from pathlib import Path
-from vco_studio.evidence import query,SCHEMA
-from vco_studio.catalog import default_project,list_families
-from vco_studio.generator import make_graph,validate_graph
+from vco_studio.autodesign.evidence import query,SCHEMA
+from vco_studio.kernel.catalog import default_project,list_families
+from vco_studio.kernel.generator import make_graph,validate_graph
 
 class EvidenceTests(unittest.TestCase):
  def test_catalog_baseline_has_real_bank(self):
@@ -14,7 +14,7 @@ class EvidenceTests(unittest.TestCase):
   self.assertEqual(set(p['registers']),{'main'})
   self.assertFalse(any(i['role']=='mutual' for i in g['instances']))
   self.assertTrue(any(i.get('master')=='CT_R3_main' for i in g['instances']))
- @patch("vco_studio.evidence.audit_point",return_value="test_only")
+ @patch("vco_studio.autodesign.evidence.audit_point",return_value="test_only")
  def test_conditional_query_excludes_false_comparisons(self,audit):
   base={'schema':SCHEMA,'id':'a','pdk':'demo_a','architecture':'class_b','status':'measured','frequency_hz':10e9,'power_mw':3,'vdd_v':1,'temp_c':27,'main_bits':5,'physical_id':'one','real_bank':True,'q_at_f0':25,'source':{'hashes':{'a':'hash'}},'controls':{'main':0},'fom_db':{'1000000':180}}
   rows=[base,dict(base,id='b',power_mw=6,fom_db={'1000000':200}),dict(base,id='c',real_bank=False),dict(base,id='d',status='failed'),dict(base,id='e',pdk='other'),dict(base,id='f',frequency_hz=20e9)]
@@ -25,7 +25,7 @@ class EvidenceTests(unittest.TestCase):
    self.assertEqual(r['observed_peak']['fom_db']['1000000'],180)
    self.assertEqual(query(p,pdk='demo_d')['status'],'unknown')
    self.assertEqual(query(p,pdk='invalid binding id')['status'],'needs_confirmation')
- @patch("vco_studio.evidence.audit_point",return_value="test_only")
+ @patch("vco_studio.autodesign.evidence.audit_point",return_value="test_only")
  def test_no_physical_band_mixing(self,audit):
   base={'schema':SCHEMA,'id':'a','pdk':'demo_a','status':'measured','frequency_hz':10e9,'power_mw':3,'physical_id':'one','real_bank':True,'q_at_f0':25,'source':{'hashes':{'a':'x'}},'controls':{'main':0},'fom_db':{'1000000':180}}
   with tempfile.TemporaryDirectory() as tmp:
@@ -36,8 +36,8 @@ class EvidenceTests(unittest.TestCase):
 class AuditTests(unittest.TestCase):
  def test_external_audit_closes_fom_and_detects_tamper(self):
   import math
-  from vco_studio.evidence import audit_point
-  from vco_studio.common import sha256
+  from vco_studio.autodesign.evidence import audit_point
+  from vco_studio.kernel.common import sha256
   with tempfile.TemporaryDirectory() as temp:
    root=Path(temp);raw=root/'raw';raw.write_text('actual bytes');hashes={str(raw):sha256(raw)};audit=root/'audit.json'
    pn=-120;fom=-pn+20*math.log10(4e9/1e6)-10*math.log10(4)
@@ -50,7 +50,7 @@ class AuditTests(unittest.TestCase):
    row['fom_db']['1000000']-=1;raw.write_text('tampered')
    with self.assertRaises(ValueError):audit_point(row)
  def test_band_requires_complete_declared_domain(self):
-  from vco_studio.evidence import qualify_bands
+  from vco_studio.autodesign.evidence import qualify_bands
   with tempfile.TemporaryDirectory() as temp:
    path=Path(temp)/'bands.json';band={'physical_id':'p','coverage':'all_main_codes','point_ids':['a']};path.write_text(json.dumps([band]))
    point={'id':'a','physical_id':'p','main_bits':1,'controls':{'main':0},'frequency_hz':1e9,'fom_db':{'1000000':180}}
@@ -63,7 +63,7 @@ class AuditTests(unittest.TestCase):
   self.assertEqual(source_connections,{('MB','d'),('MN1','s'),('MN2','s')})
   self.assertEqual(set(project['registers']),{'main'})
  def test_same_named_model_different_source_requires_policy(self):
-  from vco_studio.common import read_json,ROOT
+  from vco_studio.kernel.common import read_json,ROOT
   b=read_json(ROOT/'data/pdk_bindings/demo_a.json');b['model_includes']=[{'path':'/tmp/other-process.scs','section':'tt'}]
   b['roles']['nmos']['model']='nmos'
   for role in b['roles'].values():role.pop('geometry_policy',None)
@@ -71,7 +71,7 @@ class AuditTests(unittest.TestCase):
 
 class AliasTests(unittest.TestCase):
  def test_explicit_process_fullnames(self):
-  from vco_studio.evidence import canonical_pdk
+  from vco_studio.autodesign.evidence import canonical_pdk
   self.assertEqual(canonical_pdk('DEMO_C'),'demo_c')
   self.assertEqual(canonical_pdk(' demo_d '),'demo_d')
   self.assertEqual(canonical_pdk('DeMo_A'),'demo_a')
@@ -80,7 +80,8 @@ class AliasTests(unittest.TestCase):
 
 class UserEvidenceConfigurationTests(unittest.TestCase):
  def test_missing_user_data_stays_unknown_and_cards_remain_available(self):
-  from vco_studio import evidence, knowledge, site
+  from vco_studio.autodesign import evidence, knowledge
+  from vco_studio.kernel import site
   config={'path_map':{}, 'legacy_prefixes':{}, 'kb':{'enabled':False}}
   with tempfile.TemporaryDirectory() as temp:
    config.update(evidence_indexes=[str(Path(temp)/'missing.jsonl')],
@@ -94,9 +95,10 @@ class UserEvidenceConfigurationTests(unittest.TestCase):
     self.assertTrue(consult['cards'])
     self.assertIn('not configured',consult['kb_error'])
 
- @patch('vco_studio.evidence.audit_point',return_value='test_only')
+ @patch('vco_studio.autodesign.evidence.audit_point',return_value='test_only')
  def test_site_indexes_and_failure_ledgers_reach_query(self,audit):
-  from vco_studio import evidence, site
+  from vco_studio.autodesign import evidence
+  from vco_studio.kernel import site
   with tempfile.TemporaryDirectory() as temp:
    root=Path(temp)
    point={'schema':SCHEMA,'id':'configured-point','pdk':'demo_a','architecture':'class_b',

@@ -78,7 +78,7 @@ def build_parser():
     c.add_argument('--output', required=True)
 
     c = cmd('native', 'native Virtuoso schematic export: launch native export|workspace|netlist-post ... (docs/NATIVE.md)')
-    c.add_argument('argv', nargs='*', help='arguments of python -m vco_studio.native')
+    c.add_argument('argv', nargs='*', help='arguments of python -m vco_studio.kernel.native')
     c = cmd('project-edit', 'edit an existing project: parameters/registers (--set), instance overrides (--override), simulation settings (--simulation)')
     c.add_argument('project')
     c.add_argument('--output', required=True)
@@ -605,7 +605,7 @@ def main(argv=None):
             return _error('cancelled', exc, interrupt_code(exc))
     if argv[:1] == ['native']:
         # `launch native export|workspace ...`: the native Virtuoso schematic export (docs/SCHEMATIC.md),
-        # the same as `python -m vco_studio.native ...`
+        # the same as `python -m vco_studio.kernel.native ...`
         from .kernel import native
         try:
             return native.main(argv[1:]) or EXIT_OK

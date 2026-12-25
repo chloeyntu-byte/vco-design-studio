@@ -11,7 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from vco_studio import autosize as A, catalog, cellflow, flowtable as T, strategies as X  # noqa: E402
+from vco_studio.autodesign import autosize as A, cellflow, flowtable as T, strategies as X
+from vco_studio.kernel import catalog  # noqa: E402
 from vco_studio.autodesign import recipes  # noqa: E402
 
 BUILTIN = {('class_b', 'cmos'): ('current_source', 'none'), ('class_b', 'nmos'): ('self_biased', 'none'),

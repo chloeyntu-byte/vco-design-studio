@@ -6,10 +6,11 @@ import unittest
 from unittest.mock import patch
 
 from synthetic_topology import use_two_banks
-from vco_studio import catalog, generator, schematic_bus, tb_launch
-from vco_studio.common import evaluate_expression, read_json
+from vco_studio.kernel import catalog, generator, schematic_bus
+from vco_studio.studio import tb_launch
+from vco_studio.kernel.common import evaluate_expression, read_json
 from vco_studio.measure.tb import supply_roles
-from vco_studio.schematic_bus import BIT, BUS, interface_ports
+from vco_studio.kernel.schematic_bus import BIT, BUS, interface_ports
 
 
 class HandoffTests(unittest.TestCase):
@@ -164,7 +165,7 @@ class HandoffTests(unittest.TestCase):
 
     def test_bias_replica_carries_the_tail_resistor_array(self):
         """A vdc-biased core on a tail-resistor array (Guo): the replica of pvtdesign.Mirror with the array."""
-        from vco_studio import pvtdesign
+        from vco_studio.autodesign import pvtdesign
         with TemporaryDirectory() as tmp:
             generated = Path(tmp)/'generated'
             project = catalog.default_project('guo', 'wideband')

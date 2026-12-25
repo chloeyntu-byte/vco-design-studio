@@ -13,7 +13,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from vco_studio import autosize  # noqa: E402
+from vco_studio.autodesign import autosize  # noqa: E402
 from vco_studio.autodesign import aux_bank_binary, bank_binary  # noqa: E402
 from synthetic_topology import use_two_banks  # noqa: E402
 
@@ -163,7 +163,7 @@ class ReviewRegressions(unittest.TestCase):
         self.assertIn('checks_first', rec['two_f']['skipped'])
 
     def test_stages_center_tr(self):
-        from vco_studio.stages import band_ok
+        from vco_studio.delivery.stages import band_ok
         spec = {'band_mode': 'center_tr', 'center_hz': 10e9, 'tr_min_pct': 20, 'frequency_band_hz': [9e9, 11e9]}
         self.assertTrue(band_ok([9.09e9, 11.11e9], spec))
         self.assertFalse(band_ok([9.09e9, 11.11e9], {'frequency_band_hz': [9e9, 11e9]}))
@@ -200,7 +200,7 @@ class GainVariants(unittest.TestCase):
 
 class Plan(unittest.TestCase):
     def test_plan_follows_flow(self):
-        from vco_studio.sizing import plan, gain_class
+        from vco_studio.autodesign.sizing import plan, gain_class
         spec = {'frequency_band_hz': [9.5e9, 10.5e9], 'power_max_mw': 5.0, 'vdd_v': 1.0, 'main_bits': 4}
         r = plan(spec, q=20, gain=4, gm_over_id=10)
         self.assertAlmostEqual(r['gm_single_s'], 0.025)
@@ -212,7 +212,7 @@ class Plan(unittest.TestCase):
 
 class TableRows(unittest.TestCase):
     def test_rows_have_four_offsets_and_gain(self):
-        from vco_studio.select import table_rows, table_csv, table_markdown_full
+        from vco_studio.autodesign.select import table_rows, table_csv, table_markdown_full
         rec, _ = SyntheticAutosize.run_cell(self, 'class_b', 'tail', budget=40, aux=True)
         rec['key'] = 'k'
         rows = table_rows([rec])

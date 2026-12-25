@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from vco_studio.autodesign import autosize as A, bank_binary, pvtdesign as P  # noqa: E402
-from vco_studio.catalog import default_project  # noqa: E402
+from vco_studio.kernel.catalog import default_project  # noqa: E402
 from vco_studio.kernel.generator import generate  # noqa: E402
 from vco_studio.kernel.runner import SolverInterrupted  # noqa: E402
 from vco_studio.measure import cmtest, osc as MO, points as MP, scan as MS, tb as MT  # noqa: E402

@@ -10,8 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from vco_studio import catalog, native, pdk, schematic, symcheck, worklib
-from vco_studio.generator import make_graph
+from vco_studio.kernel import catalog, native, pdk, schematic, symcheck, worklib
+from vco_studio.kernel.generator import make_graph
 from txn_fixture import run_prologue
 
 GOOD = '''CELL\tTOP\tpresent
@@ -285,7 +285,7 @@ class BuildScriptTests(unittest.TestCase):
                     mock.patch.object(native, 'run_skill', side_effect=build), \
                     mock.patch.object(native, '_cdf_receipt', return_value={}), \
                     mock.patch.object(native, 'load_profile', return_value={}), \
-                    mock.patch('vco_studio.pdkreg.require'):
+                    mock.patch('vco_studio.kernel.pdkreg.require'):
                 with self.assertRaisesRegex(RuntimeError, 'TOP: symbol terminals differ from schematic pins'):
                     native.export(graph, {'roles': {}}, {'library': 'WORK', 'cell': 'TOP', 'workspace': str(root)},
                                   out, execute=True, confirm=lambda cells: True)
@@ -301,7 +301,7 @@ class OfflineSymbolTests(unittest.TestCase):
     width, logical split, a magnet's GND pin by PGS / ring)."""
 
     def test_every_cell_and_change(self):
-        from vco_studio.schematic_bus import drawing_graph
+        from vco_studio.kernel.schematic_bus import drawing_graph
         cases = [(f, v, tail, bits, split, None) for f, v in sorted(catalog.available_variants())
                  for tail in (False, True) for bits in (4, 5) for split in (False, True)
                  if not (tail and (f, v) in {('class_b', 'tail'), ('hegazi', 'tail'), ('hegazi', 'top')})]
@@ -336,7 +336,7 @@ class AutoDiscoveryTests(unittest.TestCase):
     def setUp(self):
         import tkinter as tk
         from test_worklib import Workspace
-        from vco_studio.ui import StudioApp
+        from vco_studio.studio.ui import StudioApp
         self.ws = Workspace()
         self.temp = tempfile.TemporaryDirectory()
         self.state = mock.patch.dict(os.environ, {'VCO_USER_STATE': str(Path(self.temp.name) / 'state')})

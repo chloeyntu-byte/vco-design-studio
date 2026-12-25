@@ -21,7 +21,7 @@ def main():
     # Backend locates helper resources relative to ROOT; copy only its launcher
     # and context helper so work/session outputs stay in the isolated runtime.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from vco_studio import site
+    from vco_studio.kernel import site
     source = site.tool_path('caplab')
     if not source or not source.is_dir():
         parser.error('Cap Array Lab not configured: set tools.caplab in config/site.json')

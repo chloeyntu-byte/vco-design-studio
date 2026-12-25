@@ -2,7 +2,7 @@
 
 The rules are the vendored vco-shared ``vcoif`` (vco_studio/kernel/vendored.py), shared bit for bit with the layout tool,
 Flux and the other readers of vco.interface.v1; this module only re-exports them under DS's names. The interface
-hash rule lives in :mod:`vco_studio.interface_v1` (there is deliberately no ``section_hash`` / ``canonical`` here).
+hash rule lives in :mod:`vco_studio.kernel.interface_v1` (there is deliberately no ``section_hash`` / ``canonical`` here).
 """
 from .vendored import vcoif
 

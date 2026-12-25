@@ -14,7 +14,7 @@ from PIL import ImageGrab
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from vco_studio.ui import StudioApp
+from vco_studio.studio.ui import StudioApp
 
 STANDIN_FLUX = '''
 def _p(name, part, typ, default, **kw):

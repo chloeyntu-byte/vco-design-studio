@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from vco_studio import pdk, worklib
+from vco_studio.kernel import pdk, worklib
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -106,7 +106,7 @@ class RunSkillLifetimeTests(FakeLockMixin, unittest.TestCase):
 import sys, threading, time
 sys.path.insert(0, sys.argv[1])
 from pathlib import Path
-from vco_studio import pdk
+from vco_studio.kernel import pdk
 lock = ['/bin/bash', '-c', 'echo $$ > %s; exec sleep 60' % sys.argv[3], 'fake-lock']
 threading.Thread(target=pdk.run_skill, args=(sys.argv[2], 't', Path(sys.argv[2]).parent / 'exitjob',
                  {'virtuoso': '/bin/true'}), kwargs={'lock': lock}, daemon=True).start()
@@ -199,7 +199,7 @@ class DiscoveryWorkerTests(unittest.TestCase):
     def setUp(self):
         import tkinter as tk
         from test_worklib import Workspace
-        from vco_studio.ui import StudioApp
+        from vco_studio.studio.ui import StudioApp
         self.ws = Workspace()
         self.temp = tempfile.TemporaryDirectory()
         self.state = mock.patch.dict(os.environ, {'VCO_USER_STATE': str(Path(self.temp.name) / 'state')})

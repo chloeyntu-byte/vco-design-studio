@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from vco_studio import cellflow, flowtable as T, steps  # noqa: E402
+from vco_studio.autodesign import cellflow, flowtable as T, steps  # noqa: E402
 
 PLAN = {'prepare': ['spec', 'select', 'pdk', 'seed'], 'tank': ['bank', 'presize'], 'core': ['realize', 'equalize', 'codes'],
         'qualify': ['gain', 'pvt', 'recover'], 'harmonic': ['twof'], 'review': ['multistart', 'alternatives', 'explore'],

@@ -669,5 +669,5 @@ def __getattr__(name):
         raise AttributeError('module %r has no attribute %r' % (__name__, name))
     tailsel = optional('autodesign.tailsel')
     if tailsel is None:
-        raise AttributeError('tailres.%s needs the automatic design system (vco_studio.tailsel is not installed)' % name)
+        raise AttributeError('tailres.%s needs the automatic design system (vco_studio.autodesign.tailsel is not installed)' % name)
     return getattr(tailsel, name)

@@ -809,7 +809,7 @@ def _execute_mc(ex, generated, project, runs):
     if ex.lock_command:
         # The lock wait has its own allowance; the worker bounds the solver itself.
         worker = ('import sys; sys.path.insert(0, sys.argv[1]); '
-                  'from vco_studio.stages import _mc_worker; _mc_worker(sys.argv[2:])')
+                  'from vco_studio.delivery.stages import _mc_worker; _mc_worker(sys.argv[2:])')
         command = list(ex.lock_command) + [site.python(), '-c', worker, str(Path(__file__).resolve().parents[2]),
                                            json.dumps(native_command), str(ex.timeout_s)]
     receipt = {'schema': 'vco.mc.run.v1', 'argv': argv, 'lock_command': ex.lock_command,

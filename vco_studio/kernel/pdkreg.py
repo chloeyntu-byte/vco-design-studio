@@ -79,7 +79,7 @@ USER_DIR = Path(os.environ.get('VCO_USER_BINDINGS') or '~/.vco-design-studio/bin
 
 def binding_dirs():
     """[(directory, source)] searched in order: $VCO_BINDINGS_PATH, site binding_dirs, the private overlay root's
-    data/pdk_bindings (vco_studio.overlay), the user binding folder (~/.vco-design-studio/bindings or
+    data/pdk_bindings (vco_studio.kernel.overlay), the user binding folder (~/.vco-design-studio/bindings or
     $VCO_USER_BINDINGS: PDKs created from a work library), data/pdk_bindings."""
     from . import site
     out = []

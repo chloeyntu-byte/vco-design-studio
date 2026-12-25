@@ -12,8 +12,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from vco_studio import catalog, native, passive_em, pdk, worklib
-from vco_studio.common import ROOT
+from vco_studio.kernel import catalog, native, passive_em, pdk, worklib
+from vco_studio.kernel.common import ROOT
 
 
 def oa_library(path, tech):
@@ -129,7 +129,7 @@ class CdsLibTests(unittest.TestCase):
         self.assertEqual(free['binding'], project['binding'])
 
     def test_site_default(self):
-        from vco_studio import site
+        from vco_studio.kernel import site
         cfg = dict(json.loads((Path(__file__).parent / 'fixtures' / 'site.json').read_text()),
                    work_library={'cds_lib': str(self.ws.cds), 'library': 'WORK'})
         f = self.ws.root / 'site.json'
@@ -156,7 +156,7 @@ class CdsLibTests(unittest.TestCase):
 
     def test_probe_uses_native_profile_and_site_lock(self):
         """The Virtuoso probe runs through the user's native profile, under the site sim_lock_command prefix."""
-        from vco_studio import site
+        from vco_studio.kernel import site
         seen = {}
 
         def fake_run(workspace, body, folder, profile=None, timeout=180, cancel_event=None, ocean=False, lock=None):
@@ -232,7 +232,7 @@ class CdsLibTests(unittest.TestCase):
 
     def test_native_export_defaults_to_work_library(self):
         """launch native export without --library writes into the project work library (scripts only)."""
-        from vco_studio import generator
+        from vco_studio.kernel import generator
         project = worklib.apply(catalog.default_project('class_b', 'nmos', binding='demo_a'),
                                 worklib.describe(self.ws.cds, 'WORK', probe=False))
         gen = self.ws.root / 'gen'
@@ -256,7 +256,7 @@ class CdsLibTests(unittest.TestCase):
 class WorkLibUITests(unittest.TestCase):
     def setUp(self):
         import tkinter as tk
-        from vco_studio.ui import StudioApp
+        from vco_studio.studio.ui import StudioApp
         self.ws = Workspace()
         self.temp = tempfile.TemporaryDirectory()
         self.root = tk.Tk()
@@ -280,7 +280,7 @@ class WorkLibUITests(unittest.TestCase):
         self.assertEqual(app.binding['pdk']['id'], 'demo_a')
         self.assertEqual((app.workspace.get(), app.target_library.get()), (str(self.ws.root / 'ws'), 'WORK'))
         self.assertTrue(app.param_panel.rows)
-        from vco_studio import pdkreg
+        from vco_studio.kernel import pdkreg
         other, _ = pdkreg.load_binding('demo_b')
         panel.ask = lambda *a: False
         self.assertFalse(panel.confirm_binding_change(other))
@@ -324,7 +324,7 @@ class WorkLibUITests(unittest.TestCase):
 
     def test_one_generate_button_with_and_without_native_runtime(self):
         from contextlib import nullcontext
-        from vco_studio import native, runner
+        from vco_studio.kernel import native, runner
         app, panel = self.app, self.app.worklib
         app.load_example()
         panel.load_workspace(str(self.ws.cds))
@@ -354,7 +354,7 @@ class WorkLibUITests(unittest.TestCase):
             panel.ask = mock.Mock(return_value=False)
             export.reset_mock()
             # the build asks (through the window) only after its checks, for the cells it writes
-            from vco_studio.cellguard import CellsKept
+            from vco_studio.kernel.cellguard import CellsKept
 
             cell = app.target_cell.get()
 
@@ -372,7 +372,7 @@ class WorkLibUITests(unittest.TestCase):
 
     def test_param_panel_edit(self):
         import copy
-        from vco_studio import pdkreg
+        from vco_studio.kernel import pdkreg
         b, _ = pdkreg.load_binding('demo_a')
         b = copy.deepcopy(b)
         b['roles']['res']['provenance'] = {'metadata': {'cdf': {
@@ -445,7 +445,7 @@ class SiteLockTests(unittest.TestCase):
                 pdk.run_skill(root / 'ws', 't', root / 'endless', prof, timeout=1)
 
     def test_site_locked_holds_once(self):
-        from vco_studio import runner
+        from vco_studio.kernel import runner
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             prof, lock = self._fake(root)
@@ -466,7 +466,7 @@ class SiteLockTests(unittest.TestCase):
 
     def test_site_locked_cancel_while_waiting(self):
         import threading
-        from vco_studio import runner
+        from vco_studio.kernel import runner
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             slow = root / 'slow'
@@ -481,7 +481,7 @@ class SiteLockTests(unittest.TestCase):
             self.assertLess(time.time() - t, 10)
 
     def test_site_lock(self):
-        from vco_studio import site
+        from vco_studio.kernel import site
         with mock.patch.object(site, 'load', return_value={'sim_lock_command': ['my-lock', 'run', 'eda', '--']}):
             self.assertEqual(pdk.site_lock(), ['my-lock', 'run', 'eda', '--'])
         for cfg in ({}, {'sim_lock_command': []}):

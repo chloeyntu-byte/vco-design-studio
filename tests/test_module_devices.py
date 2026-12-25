@@ -14,8 +14,8 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
-from vco_studio import generator, lvs_cdl, modules, native, pdk, pdkreg, worklib
-from vco_studio.common import ROOT, read_json
+from vco_studio.kernel import generator, lvs_cdl, modules, native, pdk, pdkreg, worklib
+from vco_studio.kernel.common import ROOT, read_json
 
 import synthetic_topology
 
@@ -245,7 +245,7 @@ class GenerateByModule(unittest.TestCase):
             self.assertNotIn('binding_role', next(i for i in subs['inv']['instances'] if i['role'] == 'nmos'))
 
     def test_cdl_three_terminal_resistor_substrate(self):
-        from vco_studio.schematic import load_spec, package_variant
+        from vco_studio.kernel.schematic import load_spec, package_variant
         b = copy.deepcopy(self.b)
         for role in ('nmos', 'pmos'):
             b['roles'][role]['cdl'] = {'model': b['roles'][role]['model'], 'terminal_order': ['d', 'g', 's', 'b'],
@@ -316,7 +316,7 @@ class IdealElementsFixed(unittest.TestCase):
 class DeviceRowsUI(unittest.TestCase):
     def setUp(self):
         import tkinter as tk
-        from vco_studio.ui import StudioApp
+        from vco_studio.studio.ui import StudioApp
         self.temp = tempfile.TemporaryDirectory()
         self.root = tk.Tk()
         self.app = StudioApp(self.root, runtime=Path(self.temp.name) / 'runtime')

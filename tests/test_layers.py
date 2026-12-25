@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = 'vco_studio'
 FAMILY, VARIANT = 'hegazi', 'tail'
 
 # run in a child: the modules of the given layers cannot be imported
@@ -28,7 +29,7 @@ CLI = ABSENT + 'from vco_studio import cli\nsys.exit(cli.main(sys.argv[2:]))\n'
 GUI = ABSENT + '''
 import tkinter as tk
 from pathlib import Path
-from vco_studio.ui import StudioApp
+from vco_studio.studio.ui import StudioApp
 root = tk.Tk()
 app = StudioApp(root, runtime=Path(sys.argv[2]))
 for page in app.pages.tabs():
@@ -43,7 +44,8 @@ root.destroy()
 SCAN = ABSENT + '''
 sys.path.insert(0, %r)
 import test_flow_records as TF
-from vco_studio import catalog, pvtcond, tailres
+from vco_studio.kernel import catalog, tailres
+from vco_studio.measure import pvtcond
 from vco_studio.measure import scan, tank_command, tools
 tools.identity = lambda tool: {'version': '1.3', 'root': '/nonexistent'}
 seen = []
@@ -59,7 +61,7 @@ except AttributeError as exc:
 ''' % (str(ROOT / 'tests'), FAMILY, VARIANT)
 # automatic design present, delivery not installed: the delivery steps block, the binding check is skipped
 NO_CHAIN = ABSENT + '''
-from vco_studio import cellflow
+from vco_studio.autodesign import cellflow
 flow = object.__new__(cellflow.CellFlow)
 flow.st = {'task': {}}
 out = {'pdk': flow._s_pdk(), 'booked': flow.st['task']['chain_state']['pdk']['verdict'], 'blocked': []}
@@ -92,7 +94,7 @@ class Layers(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stdout)
 
     def test_the_registry_names_the_commands_of_each_module(self):
-        from vco_studio import cli_ext
+        from vco_studio.kernel import cli_ext
         for name, module in cli_ext._modules():
             sub = argparse.ArgumentParser().add_subparsers()
             module.cli_register(sub)
@@ -102,7 +104,7 @@ class Layers(unittest.TestCase):
         self.assertEqual({n for n, _ in cli_ext._modules()}, {n for n, _ in cli_ext.MODULES})
 
     def test_names_looked_up_at_run_time_are_the_present_ones(self):
-        from vco_studio import cli_ext, toolrun
+        from vco_studio.kernel import cli_ext, toolrun
         names = [n for n, _ in cli_ext.MODULES + cli_ext.CORE] + [n for n, _ in (*toolrun.ADAPTERS.values(), *toolrun.SESSIONS.values())]
         for name in names:
             self.assertTrue((ROOT / 'vco_studio' / (name.replace('.', '/') + '.py')).is_file() and '.' in name, name)
@@ -212,7 +214,7 @@ class Folders(unittest.TestCase):
             path = check.ROOT / 'vco_studio' / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        self.package = check.ROOT / 'vco_studio'
+        self.package, self.check = check.ROOT / PACKAGE, check
         return check.survey({'layers': {'low': {'may_import': [], 'modules': ['base']},
                                         'high': {'may_import': ['low'], 'folder': 'auto', 'modules': []}}})
 
@@ -220,7 +222,7 @@ class Folders(unittest.TestCase):
         self.assertEqual(self.survey(), ([], {}))
 
     def test_an_import_of_the_folder_counts_for_its_layer(self):
-        for text in ('from .auto import run\n', 'from .auto.run import Y\n', 'import vco_studio.auto.run\n'):
+        for text in ('from .auto import run\n', 'from .auto.run import Y\n', 'import %s.auto.run\n' % PACKAGE):
             problems, edges = self.survey(**{'base.py': text})
             self.assertEqual((problems, list(edges)), ([], ['base -> auto.run']), text)
         self.assertEqual(self.survey(**{'base.py': "optional('auto.run')\n"}), ([], {}))
@@ -232,16 +234,32 @@ class Folders(unittest.TestCase):
 
     def test_both_places_are_the_same_module(self):
         self.survey()
-        code = ('import sys; sys.path.insert(0, %r); import vco_studio.run as a; from vco_studio import run as b; '
-                'from vco_studio.auto import run as c; from vco_studio.run import Y; assert a is b is c and Y == 2') % str(self.package.parent)
+        code = ('import sys; sys.path.insert(0, {0!r}); import {1}.run as a; from {1} import run as b; from {1}.auto import run as c; '
+                'from {1}.run import Y; assert a is b is c and Y == 2').format(str(self.package.parent), PACKAGE)
         subprocess.run([sys.executable, '-I', '-c', code], check=True)
+
+    def test_the_rest_of_the_repository_uses_the_present_place(self):
+        self.survey()
+        root = self.package.parent
+        old, new = 'by its old place', 'which does not exist'
+        for text, found in (('from {0} import (base,\n    run as r)\n', old), ('import {0}.run\n', old), ('python -m {0}.run x\n', old),
+                            ('see {0}/run.py:3\n', old), ("['-c', 'from {0} import run\\nrun.Y']\n", old), ('mock.patch("{0}.gone.Y")\n', new),
+                            ('from {0} import base; import {0}.auto.run  # {0}/auto/run.py, other_{0}.run\n', None)):
+            for name in ('tests/test_x.py', 'docs/X.md', 'CHANGELOG.md'):
+                path = root / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(text.format(PACKAGE))
+                problems = self.check.old_places(root)
+                self.assertEqual([p.split(' names ')[0] for p in problems], [name + ':1'] if found and name != 'CHANGELOG.md' else [], text)
+                self.assertTrue(not problems or found in problems[0], problems)
+                path.unlink()
 
 
 class WithoutOptionalParts(unittest.TestCase):
     """Automatic design and delivery not installed: the manual flow is unchanged."""
 
     def test_design_files_are_the_same(self):
-        from vco_studio import catalog, generator, packaged_file
+        from vco_studio.kernel import catalog, generator, packaged_file
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             project = catalog.default_project(FAMILY, VARIANT)
@@ -272,7 +290,7 @@ class WithoutOptionalParts(unittest.TestCase):
             self.assertEqual(sorted(table['codes']['0']), sorted(TANKSCAN_CODE_KEYS))
 
     def test_a_command_without_its_tool_says_so_before_it_writes(self):
-        from vco_studio import catalog
+        from vco_studio.kernel import catalog
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / 'p.json').write_text(json.dumps(catalog.default_project(FAMILY, VARIANT)))

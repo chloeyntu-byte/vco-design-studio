@@ -9,13 +9,18 @@ A layer with a `folder` owns every module of vco_studio/<folder>/ (written `fold
 of the package are listed one by one. A moved module leaves a forwarding file at its old place (see FORWARD) for callers
 outside the package: it needs no layer, and the package itself imports the new place.
 
+The rest of the repository (tests, tools, documents, data) names a module by its present place too, as an import, in
+`python -m` or as a path (`mentions`); only the records in RECORDS keep what was true when they were written.
+
 Imports inside functions count too, and `importlib` calls with a literal module name. `optional('name')` (common.py)
 is allowed from any layer: the caller works without that module.
 """
 import ast
 import collections
 import json
+import os
 import pathlib
+import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -27,6 +32,15 @@ from %(package)s import %(module)s
 
 sys.modules[__name__] = %(module)s
 '''
+
+# histories, archived evidence, published tables, dated source notes and test records: they describe the code of their day;
+# so do the dated notes in the recipes of the packs, whose text tests/test_autodesign_recipes.py keeps
+RECORDS = ('CHANGELOG.md', 'private/CHANGELOG.md', 'private/data/evidence/', 'private/data/lookup/tables/',
+           'private/data/lookup/current.json', 'private/data/schematic/CROSS_VALIDATION.md', 'private/docs/knowledge/sources/',
+           'private/docs/references/', 'tests/fixtures/', 'private/tests/fixtures/', '_vendor/')
+TEXT = {'', '.csv', '.html', '.il', '.js', '.json', '.jsonl', '.md', '.py', '.sh', '.toml', '.txt', '.yaml', '.yml'}
+NAMED = re.compile(r'(?<![\w.])%s(?:\.(\w+)|/(\w+)\.py\b)' % PACKAGE)
+FROM = re.compile(r'(?<!\w)from[ \t]+%s[ \t]+import[ \t]+(\([^)]*\)|[^\n#;\'"]*(?:\\\n[^\n#;\'"]*)*)' % PACKAGE)
 
 
 def _target(base, aliases, names):
@@ -93,6 +107,47 @@ def modules(folders=()):
     return files
 
 
+def mentions(text):
+    """[(line, name)]: the modules at the top of the package a text names (dotted, as a path, or imported from it)."""
+    out = [(m.start(), m[1] or m[2]) for m in NAMED.finditer(text)]
+    for m in FROM.finditer(text):
+        items = re.sub(r'#[^\n]*', '', m[1]).replace('\\\n', ' ').strip('() \t\n').split(',')
+        out += [(m.start(), re.match(r'\w+', item.strip())[0]) for item in items if re.match(r'\w', item.strip())]
+    return [(text.count('\n', 0, at) + 1, name) for at, name in sorted(out)]
+
+
+def record(name):
+    return name.startswith(RECORDS) or ('/recipes/' in name and name.endswith('.json'))
+
+
+def old_places(root=None):
+    """Lines of the repository that name a module at the top of the package that is not there: a forwarding file (it goes
+    when the callers outside have moved) or a module that was removed."""
+    root = pathlib.Path(root or ROOT)
+    moved = {p.stem for p in (root / PACKAGE).glob('*.py') if forwards(p)}
+    present = {p.stem for p in (root / PACKAGE).iterdir() if p.is_dir() or p.suffix == '.py'} - moved
+    out = []
+    for folder, below, files in os.walk(root):
+        inside = pathlib.Path(folder).relative_to(root).as_posix() + '/'
+        inside = '' if inside == './' else inside
+        below[:] = sorted(d for d in below if d not in ('.git', '__pycache__') and not record(inside + d + '/'))
+        for name in sorted(files):
+            path = pathlib.Path(folder, name)
+            if path.suffix not in TEXT or record(inside + name) or path.is_symlink():
+                continue
+            if inside == PACKAGE + '/' and path.stem in moved:
+                continue
+            try:
+                text = path.read_text(encoding='utf-8')
+            except (UnicodeDecodeError, OSError):
+                continue
+            if PACKAGE in text:
+                out += ['%s:%d names %s.%s%s' % (inside + name, line, PACKAGE, module, ' by its old place' if module in moved else
+                                                 ', which does not exist')
+                        for line, module in mentions(text) if module not in present]
+    return out
+
+
 def survey(table):
     layer = {m: name for name, row in table['layers'].items() for m in row['modules']}
     folders = {row['folder']: name for name, row in table['layers'].items() if row.get('folder')}
@@ -138,6 +193,7 @@ def main(argv=None):
     for edge in sorted(set(edges) - known):
         mine, other, lines = edges[edge]
         problems.append('new import against the layers: %s (%s -> %s), line %s' % (edge, mine, other, ', '.join(map(str, lines))))
+    problems += old_places()
     problems += ['no longer needed in known: %s' % e for e in sorted(known - set(edges))]
     counts = collections.Counter('%s -> %s' % e[:2] for e in edges.values())
     if '--all' in args:

@@ -3,10 +3,11 @@ import fixture_env  # noqa: F401
 import copy
 import unittest
 
-from vco_studio import catalog, graphview, lvs_cdl, native, schematic
-from vco_studio.schematic_bus import drawing_graph, interface_ports
-from vco_studio.schematic_order import slots
-from vco_studio.schematic_place import geometry_errors
+from vco_studio.kernel import catalog, lvs_cdl, native, schematic
+from vco_studio.studio import graphview
+from vco_studio.kernel.schematic_bus import drawing_graph, interface_ports
+from vco_studio.kernel.schematic_order import slots
+from vco_studio.kernel.schematic_place import geometry_errors
 
 
 def split_fixture():

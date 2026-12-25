@@ -26,7 +26,7 @@ def run_cli(*args, env=None):
 
 class SpecTests(unittest.TestCase):
     def test_required_and_defaults(self):
-        from vco_studio.spec import validate
+        from vco_studio.kernel.spec import validate
         s, w = validate({'pdk': 'DEMO_C', 'frequency_band_hz': [2.28e9, 2.52e9], 'power_max_mw': 3})
         self.assertEqual(s['pdk'], 'demo_c')
         self.assertEqual(s['vdd_v'], 1.2)
@@ -35,7 +35,7 @@ class SpecTests(unittest.TestCase):
         self.assertAlmostEqual(s['derived']['center_hz'], 2.4e9)
 
     def test_rejects_bad_fields(self):
-        from vco_studio.spec import validate
+        from vco_studio.kernel.spec import validate
         with self.assertRaisesRegex(ValueError, 'missing required field pdk'):
             validate({'frequency_band_hz': [1e9, 2e9], 'power_max_mw': 1})
         with self.assertRaisesRegex(ValueError, 'offset'):
@@ -46,7 +46,7 @@ class SpecTests(unittest.TestCase):
             validate({'pdk': 'invalid binding id', 'frequency_band_hz': [1e9, 2e9], 'power_max_mw': 1})
 
     def test_pn_key_normalized(self):
-        from vco_studio.spec import validate
+        from vco_studio.kernel.spec import validate
         s, _ = validate({'pdk': 'demo_b', 'frequency_band_hz': [1e9, 2e9], 'power_max_mw': 1, 'pn_targets_dbc_hz': {'1e6': -100}})
         self.assertEqual(s['pn_targets_dbc_hz'], {'1000000': -100})
 
@@ -86,7 +86,7 @@ class RunnerTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix='vco-runner-'))
 
     def test_timeout_kills_group(self):
-        from vco_studio.runner import run_bounded
+        from vco_studio.kernel.runner import run_bounded
         marker = self.tmp / 'child.pid'
         cmd = ['/bin/bash', '-c', 'sleep 30 & echo $! > %s; wait' % marker]
         out = run_bounded(cmd, self.tmp, 1.0, self.tmp / 'out.log', poll_s=0.05)
@@ -97,7 +97,7 @@ class RunnerTests(unittest.TestCase):
             os.kill(child, 0)
 
     def test_interrupt_kills_group_and_raises(self):
-        from vco_studio.runner import run_bounded, SolverInterrupted
+        from vco_studio.kernel.runner import run_bounded, SolverInterrupted
         marker = self.tmp / 'child.pid'
         cmd = ['/bin/bash', '-c', 'sleep 30 & echo $! > %s; wait' % marker]
 
@@ -112,7 +112,7 @@ class RunnerTests(unittest.TestCase):
             os.kill(child, 0)
 
     def test_rejects_nonpositive_timeout(self):
-        from vco_studio.runner import run_bounded
+        from vco_studio.kernel.runner import run_bounded
         with self.assertRaises(ValueError):
             run_bounded(['true'], self.tmp, -5, self.tmp / 'o.log')
 
@@ -226,14 +226,14 @@ class FlowTests(unittest.TestCase):
 
 class KnowledgeTests(unittest.TestCase):
     def test_cards_valid(self):
-        from vco_studio.knowledge import load_cards, validate_card
+        from vco_studio.autodesign.knowledge import load_cards, validate_card
         cards = load_cards()
         self.assertGreaterEqual(len(cards), 15)
         for cid, c in cards.items():
             self.assertEqual(validate_card(c), [], cid)
 
     def test_symptom_matching_is_specific(self):
-        from vco_studio.knowledge import find_cards
+        from vco_studio.autodesign.knowledge import find_cards
         ids = [c['id'] for c in find_cards(stage='tuning', symptoms=['PN_FLICKER'])]
         self.assertIn('vco-card-symptom-pn-flicker', ids)
         self.assertFalse(any(i.startswith('vco-card-pdk-') for i in ids))
@@ -243,9 +243,9 @@ class KnowledgeTests(unittest.TestCase):
 
 class GeometryTests(unittest.TestCase):
     def test_mim_minimum_enforced_and_legal_scaling(self):
-        from vco_studio.catalog import default_project
-        from vco_studio.autosize import _legal, _scale_param_legal
-        from vco_studio.fabrication import LEGACY_CAPACITOR
+        from vco_studio.kernel.catalog import default_project
+        from vco_studio.autodesign.autosize import _legal, _scale_param_legal
+        from vco_studio.kernel.fabrication import LEGACY_CAPACITOR
         p = default_project('class_b', 'tail', 'demo_c')
         p.update(bank_style='replicate', capacitor=LEGACY_CAPACITOR)   # MIM unit cells: the binding's cap limits apply
         self.assertTrue(_legal(p))
@@ -259,8 +259,8 @@ class GeometryTests(unittest.TestCase):
         self.assertTrue(_legal(p))
 
     def test_width_beyond_finger_limit_uses_more_fingers(self):
-        from vco_studio.catalog import default_project
-        from vco_studio.generator import make_graph
+        from vco_studio.kernel.catalog import default_project
+        from vco_studio.kernel.generator import make_graph
         p = default_project('class_b', 'tail', 'demo_a')
         p['parameters']['core_width_scale'] = 4
         g, _ = make_graph(p)
@@ -278,7 +278,7 @@ class NoiseAndSpecModeTests(unittest.TestCase):
 
     @unittest.skipUnless(PSF.is_file(), 'Synthetic PSF fixture not available')
     def test_noise_contributors_match_synthetic_fixture(self):
-        from vco_studio.noise import contributors
+        from vco_studio.kernel.noise import contributors
         c = contributors(self.PSF, 1e6)
         self.assertAlmostEqual(c['classes']['tail']['share'], 0.75, delta=0.01)
         self.assertGreater(c['classes']['tail']['flicker_share'], 0.79)
@@ -295,7 +295,7 @@ class NoiseAndSpecModeTests(unittest.TestCase):
             noise.summarize([('RREJ', 0.0, 0.0)], 1e6)
 
     def test_center_tr_spec(self):
-        from vco_studio.spec import validate
+        from vco_studio.kernel.spec import validate
         s, w = validate({'pdk': 'demo_b', 'center_hz': 20e9, 'tr_min_pct': 10, 'power_max_mw': 10})
         self.assertEqual(s['band_mode'], 'center_tr')
         self.assertEqual(s['frequency_band_hz'], [19e9, 21e9])
@@ -308,7 +308,7 @@ class NoiseAndSpecModeTests(unittest.TestCase):
 class GuessRecoveryTests(unittest.TestCase):
     def test_recover_guess_reruns_with_probed_frequency(self):
         from unittest import mock
-        from vco_studio import flow
+        from vco_studio.delivery import flow
         tmp = Path(tempfile.mkdtemp(prefix='vco-recov-'))
         (tmp / 'spec.json').write_text(json.dumps({'pdk': 'demo_a', 'center_hz': 11e9, 'tr_min_pct': 10, 'power_max_mw': 5,
                                                    'budget': {'solver_processes': 6}}))

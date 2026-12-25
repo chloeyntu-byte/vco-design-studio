@@ -10,8 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from synthetic_topology import use_two_banks
-from vco_studio import array_scaling, catalog, cdfprobe, generator, ideal_passive, native, pdkparams
-from vco_studio.common import ROOT, read_json, si_text
+from vco_studio.kernel import array_scaling, catalog, cdfprobe, generator, ideal_passive, native, pdkparams
+from vco_studio.kernel.common import ROOT, read_json, si_text
 
 
 def fixture_binding():

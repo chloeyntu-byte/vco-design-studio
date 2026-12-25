@@ -23,9 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import measure_fakes as F  # noqa: E402
-from vco_studio import chain, flow  # noqa: E402
-from vco_studio.catalog import default_project  # noqa: E402
-from vco_studio.common import read_json, sha256, write_json  # noqa: E402
+from vco_studio.delivery import chain, flow  # noqa: E402
+from vco_studio.kernel.catalog import default_project  # noqa: E402
+from vco_studio.kernel.common import read_json, sha256, write_json  # noqa: E402
 from vco_studio.delivery import calibration  # noqa: E402
 from vco_studio.measure import flow_records as FR, metricrules, osc as MO, points as P, results as R, tb as MT  # noqa: E402
 
@@ -186,7 +186,7 @@ class SteadyState(Harness):
             p = copy.deepcopy(read_json(cdir / 'project.json'))
             p['registers']['main']['value'] = main
             dest = self.root / ('state%d' % main)
-            from vco_studio.generator import generate
+            from vco_studio.kernel.generator import generate
             generate(p, dest)
             reqs.append(dest)
         MO.run_states(cdir, reqs, on_rows=lambda rows, out, req: seen.__setitem__(req['point']['state']['main'], rows))

@@ -11,7 +11,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from vco_studio import catalog, cli, generator, ui_commands as U
+from vco_studio.kernel import catalog, generator
+from vco_studio import cli
+from vco_studio.studio import ui_commands as U
 
 
 class Commands(unittest.TestCase):
@@ -69,7 +71,7 @@ class Commands(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('DISPLAY'), 'needs an X display')
     def test_form_in_the_window(self):
         import tkinter as tk
-        from vco_studio.ui import StudioApp
+        from vco_studio.studio.ui import StudioApp
         root = tk.Tk()
         self.addCleanup(root.destroy)
         app = StudioApp(root, runtime=self.tmp / 'runtime')

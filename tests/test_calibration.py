@@ -6,7 +6,8 @@ import copy
 import unittest
 from unittest import mock
 
-from vco_studio import autosize, oscpower, tailres
+from vco_studio.autodesign import autosize, oscpower
+from vco_studio.kernel import tailres
 from vco_studio.autodesign import tail_r_binary
 
 SYNTH = {'calibration': {'osc_power': {'beta0': 1.0, 'beta_p': 1.0, 'smooth': 2.0}}}
@@ -44,7 +45,7 @@ class TailCalibration(unittest.TestCase):
     VIEW = {'h1': {0: 2.4, 8: 3.2, 15: 2.6}, 'p_center_mw': 2.0, 'power_code': 8, 'codes': [0, 8, 15]}
 
     def _cal(self, binding):
-        with mock.patch('vco_studio.generator.resolve_project', return_value={'binding': binding}):
+        with mock.patch('vco_studio.kernel.generator.resolve_project', return_value={'binding': binding}):
             return tail_r_binary._tail_calibration({'family': 'none', 'variant': 'x'})
 
     def test_uncalibrated_plans_no_wider_realization(self):

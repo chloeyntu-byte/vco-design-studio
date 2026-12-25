@@ -15,8 +15,8 @@ from pathlib import Path
 
 import numpy as np
 
-from vco_studio import hierarchy, interface_v1, lvs_cdl, nport_presim, passive_metrics, vendored
-from vco_studio.common import ROOT, sha256
+from vco_studio.kernel import hierarchy, interface_v1, lvs_cdl, nport_presim, passive_metrics, vendored
+from vco_studio.kernel.common import ROOT, sha256
 
 VENDOR = ROOT / '_vendor' / 'vco_shared'
 

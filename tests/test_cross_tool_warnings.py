@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from vco_studio import catalog, cdfprobe, generator, interface_v1, lvs_cdl, native, schematic, split_schematic
-from vco_studio.common import electrical_hash, write_json
+from vco_studio.kernel import catalog, cdfprobe, generator, interface_v1, lvs_cdl, native, schematic, split_schematic
+from vco_studio.kernel.common import electrical_hash, write_json
 
 
 def em_interface(**em):

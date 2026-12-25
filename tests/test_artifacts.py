@@ -6,7 +6,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
-from vco_studio import catalog, cli, generator
+from vco_studio.kernel import catalog, generator
+from vco_studio import cli
 from vco_studio.kernel import native, receiptio
 from vco_studio.kernel.common import read_json, write_json
 from vco_studio.kernel.vendored import artifacts

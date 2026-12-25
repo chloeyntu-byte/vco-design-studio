@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from vco_studio import array_scaling, bank_device, cdfprobe, pdk, pdkparams
+from vco_studio.kernel import array_scaling, bank_device, cdfprobe, pdk, pdkparams
 
 
 def P(default, prompt=None, units=None, typ='string'):
@@ -253,7 +253,7 @@ class SecondParameterTests(unittest.TestCase):
 
 class ResolveKeepsUserMappingTests(unittest.TestCase):
     def test_confirmed_edit_and_fin_rule_survive(self):
-        from vco_studio import worklib
+        from vco_studio.kernel import worklib
         fresh = resolve('switch@array', total_width_mos())['module_roles']['array']['switch']
         old = copy.deepcopy(fresh)
         old['parameter_map']['l'] = 'l_custom'
@@ -276,7 +276,7 @@ class ResolveKeepsUserMappingTests(unittest.TestCase):
     def test_confirmed_direct_field_wins_over_the_derived_total(self):
         """Review repro: the user confirmed Spectre ``w`` as the direct per-finger field; a fresh resolve also
         derives total_w -> ``w``. One source per Spectre field: the confirmed mapping wins and the user is told."""
-        from vco_studio import worklib
+        from vco_studio.kernel import worklib
         fresh = resolve('switch@array', total_width_mos())
         old = copy.deepcopy(fresh)
         sw = old['module_roles']['array']['switch']
@@ -305,7 +305,7 @@ class ResolveKeepsUserMappingTests(unittest.TestCase):
         self.assertNotIn('w', entry['netlist_parameter_map'])
 
     def test_resolve_devices_applies_override_file_and_edits(self):
-        from vco_studio import worklib
+        from vco_studio.kernel import worklib
         fresh = resolve('switch@array', total_width_mos())
         old = copy.deepcopy(fresh)
         old['module_roles']['array']['switch']['parameter_map']['l'] = 'l_custom'

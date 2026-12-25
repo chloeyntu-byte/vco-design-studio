@@ -77,7 +77,7 @@ def build(packaged, binding, cell='VCO_DUT'):
     sw = binding.get('bank_switch') or {}
     built = {sw['model']} if sw.get('model') else set()       # program-built models (no PDK device)
     overrides = sorted({g['name'] + '/' + i['name'] for g in graphs for i in g['instances'] if i.get('model_override')})
-    lines += ['* LVS source netlist (CDL) written by vco_studio.lvs_cdl from the packaged graph',
+    lines += ['* LVS source netlist (CDL) written by vco_studio.kernel.lvs_cdl from the packaged graph',
               '* top %s; inductor cells are port-only black boxes (declare them with the companion LVS BOX file)' % top,
               '* PDK devices are X-calls: include the PDK LVS device declarations (source netlist include) before this file']
     if any((roles.get(i.get('binding_role') or i['role'], {}).get('cdl') or {}).get('mos_primitive')
@@ -157,7 +157,7 @@ def svrf_fragment(result, binding=None):
     """Calibre SVRF: black boxes + the binding's pin-text port layers (``lvs.pin_text_layers``), with each cell's
     port list."""
     layers = pin_text_layers(binding)
-    out = ['// LVS black boxes for the magnetic cells (written by vco_studio.lvs_cdl).',
+    out = ['// LVS black boxes for the magnetic cells (written by vco_studio.kernel.lvs_cdl).',
            '// Append inside a tvf::VERBATIM { } block of a TVF LVS deck.',
            '// Ports: a black-box port is a pin-purpose text/polygon on one of the layers below, overlapped by',
            '// parent metal of the same layer (measured CORRECT; plain LVS BOX or a drawing-layer port fails).']

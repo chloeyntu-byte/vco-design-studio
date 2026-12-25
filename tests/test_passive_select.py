@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from vco_studio import catalog, fluxlink, passive_select as ps
+from vco_studio.kernel import catalog, fluxlink, passive_select as ps
 
 
 FAKE_FLUX = textwrap.dedent('''
@@ -247,7 +247,7 @@ class Selection(unittest.TestCase):
         self.assertNotEqual(ps.record(other, self.lib)['digest'], rec['digest'])
 
     def test_handoff_package_has_no_geometry(self):
-        from vco_studio import passive_em as pe
+        from vco_studio.kernel import passive_em as pe
         p = catalog.default_project('class_b', 'nmos', 'demo_a')
         p['magnetics'] = {'L_TANK': {'structure': 'spiral_l', 'mode': 'exact', 'params': {'turns': 3, 'width': 4},
                                      'pgs': {'enabled': False, 'width': 1.0}}}
@@ -290,7 +290,7 @@ class Selection(unittest.TestCase):
             ps.set_item(p, 'magnetics.L_TANK.colour', 'red')
 
     def test_outline_and_layout_compatibility(self):
-        from vco_studio import ui_passive
+        from vco_studio.studio import ui_passive
         lay = self.lib.port_layouts('sym_l')[0]
         prims = ui_passive.outline(self.lib, 'sym_l', {'inner_diameter': 100, 'width': 8, 'turns': 2,
                                                        'pgs_enabled': True, 'ring_enabled': True}, lay)
@@ -315,7 +315,7 @@ class Identity(unittest.TestCase):
     """The structure choice never enters graph_hash / physical_identity; the manifest records it."""
 
     def test_generate_with_and_without_selection(self):
-        from vco_studio import generator
+        from vco_studio.kernel import generator
         tmp = Path(tempfile.mkdtemp(prefix='psel-gen-'))
         self.addCleanup(shutil.rmtree, tmp, True)
         lib = fluxlink.library(_fake(tmp / 'flux'))
@@ -337,7 +337,7 @@ class Identity(unittest.TestCase):
         self.assertIsNone(nf['passive_selection']['flux'])
         self.assertEqual(nf['graph_hash'], base['graph_hash'])
         # native export records the selection; the magnet cells keep their ideal model
-        from vco_studio import native
+        from vco_studio.kernel import native
         with mock.patch.object(fluxlink, 'library', return_value=lib):
             r = native.export_generated(tmp / 'b', {'library': 'L', 'cell': 'C', 'workspace': str(tmp)}, tmp / 'n')
         self.assertEqual(r['status'], 'prepared')
@@ -345,8 +345,8 @@ class Identity(unittest.TestCase):
         self.assertTrue(any('selection recorded only' in x for x in r['limitations']))
 
     def test_split_and_no_layout_export_the_logical_hierarchy(self):
-        from vco_studio import generator, native
-        from vco_studio.hierarchy import mode_of
+        from vco_studio.kernel import generator, native
+        from vco_studio.kernel.hierarchy import mode_of
         self.assertEqual(mode_of({'hierarchy': 'split'}), 'split')
         self.assertEqual(mode_of({}), 'flat')
         with tempfile.TemporaryDirectory() as out:
@@ -432,7 +432,7 @@ class Dialog(unittest.TestCase):
 
     def _app(self, tmp):
         import tkinter as tk
-        from vco_studio.ui import StudioApp
+        from vco_studio.studio.ui import StudioApp
         root = tk.Tk()
         root.withdraw()
         self.addCleanup(root.destroy)

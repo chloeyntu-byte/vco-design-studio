@@ -11,8 +11,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from vco_studio import catalog, generator, pdk, pdkparams, pdkreg
-from vco_studio.common import ROOT
+from vco_studio.kernel import catalog, generator, pdk, pdkparams, pdkreg
+from vco_studio.kernel.common import ROOT
 
 
 def binding(pid='demo_a'):

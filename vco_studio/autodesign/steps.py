@@ -270,7 +270,7 @@ CONTRACTS = {
         'verdicts': {'verified': 'export read back, native netlist matches', 'blocked': 'native Virtuoso/mapping not available '
                      '(reason recorded, nothing faked)', 'failed': 'native export failed (log)', 'skipped': 'managed skip'},
         'failures': ['no PDK native mapping', 'Virtuoso license/launch', 'connectivity check'],
-        'implementation': 'chain.schematic (python -m vco_studio.native export --execute)', 'doc': 'docs/SCHEMATIC.md',
+        'implementation': 'chain.schematic (python -m vco_studio.kernel.native export --execute)', 'doc': 'docs/SCHEMATIC.md',
         'skills': ['eda-schematic', 'cadence-eda-protection'], 'scripts': ['schematic'],
         'options': {'skip': 'no native export (managed; delivery lists it missing)', 'timeout_s': 'native export limit'}},
     'tb': {

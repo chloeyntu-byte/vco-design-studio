@@ -11,9 +11,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 from replay_fixture import create_result
-from vco_studio import chain, evidence, flow, simulator, steps
+from vco_studio.delivery import chain, flow
+from vco_studio.autodesign import evidence, steps
+from vco_studio.kernel import simulator
 from vco_studio.delivery import package as delivery
-from vco_studio.common import read_json, sha256, write_json
+from vco_studio.kernel.common import read_json, sha256, write_json
 
 
 def _verify(path):
@@ -105,7 +107,7 @@ class PurgeTests(unittest.TestCase):
         self.assertTrue(simulator.keep_psf({'simulation': {'keep_psf': True}}))
         self.assertTrue(simulator.keep_psf({'simulation': {'save_startup_waveform': True}}))
         self.assertFalse(simulator.keep_psf({'simulation': {}}))
-        with mock.patch('vco_studio.site.load', return_value={'keep_psf': True}):
+        with mock.patch('vco_studio.kernel.site.load', return_value={'keep_psf': True}):
             self.assertTrue(simulator.keep_psf({}))
 
     def test_failed_point_keeps_its_psf(self):

@@ -5,7 +5,7 @@ external tools, legacy runtime locations) comes from ONE place:
 
   1. the JSON file named by $VCO_SITE (when that file exists), else
   2. <repo>/config/site.json, else
-  3. <overlay root>/config/site.json (vco_studio.overlay, docs/OVERLAY.md), else
+  3. <overlay root>/config/site.json (vco_studio.kernel.overlay, docs/OVERLAY.md), else
   4. built-in neutral defaults (PATH discovery only).
 
 Individual keys can be overridden with environment variables

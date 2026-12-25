@@ -1,7 +1,7 @@
 """The two executing tools of the measure layer, found through the site profile and imported read-only.
 
 ``tools.tbgen`` (VCO TB Generator, package ``vco_tbgen``) and ``tools.caplab`` (Tank Scan Lab, package ``caplab``).
-The loading rule is the one of ``vco_studio.integrations._module``, repeated here because the measure layer does not
+The loading rule is the one of ``vco_studio.studio.integrations._module``, repeated here because the measure layer does not
 import ``integrations``: the tool root goes on ``sys.path`` only for the import, the tool's bytecode is not written,
 and a module of that name that comes from another folder is refused.
 """

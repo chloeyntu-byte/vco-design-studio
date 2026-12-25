@@ -8,9 +8,9 @@ import fixture_env  # noqa: F401 - use only the shipped synthetic binding
 import copy
 import unittest
 
-from vco_studio import catalog, native, schematic
-from vco_studio.common import ROOT, read_json
-from vco_studio.generator import make_graph
+from vco_studio.kernel import catalog, native, schematic
+from vco_studio.kernel.common import ROOT, read_json
+from vco_studio.kernel.generator import make_graph
 
 MOS_N = {'S': [0.25, -0.1875], 'G': [0.0, 0.0], 'B': [0.25, 0.0], 'D': [0.25, 0.1875]}
 MOS_P = {'S': [0.25, 0.1875], 'G': [0.0, 0.0], 'B': [0.25, 0.0], 'D': [0.25, -0.1875]}
@@ -57,7 +57,7 @@ def placement_problems(layout):
     across the axis (P-leg net on the left), and the tail resistor arrays as evenly spaced bit columns (MSB left;
     control access on top, resistors in the middle, the bypass switch at the bottom, switches on one row)."""
     import re
-    from vco_studio.schematic_place import _leg
+    from vco_studio.kernel.schematic_place import _leg
     out = []
     for name, cell in layout['cells'].items():
         lay = cell['schematic']

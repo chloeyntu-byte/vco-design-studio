@@ -1,7 +1,7 @@
 """Run an optional external Python tool in a process of its own.
 
 A tool action is one file, ``<output>/action.json`` (schema vco.tool-action.v1: the tool, the generated design with its
-hashes, the options). ``python -m vco_studio.toolrun <output>/action.json`` runs it and writes ``<output>/result.json``;
+hashes, the options). ``python -m vco_studio.kernel.toolrun <output>/action.json`` runs it and writes ``<output>/result.json``;
 the same line can be run by hand. The modules of an external tool are only imported in that process, never in the Studio.
 A tool that answers several questions in a row (the optimizer) is a ``Session``: one JSON object per line in both ways.
 """
@@ -235,7 +235,7 @@ def main(argv=None):
         _serve(argv[1], answers)
         return 0
     if len(argv) != 1:
-        raise SystemExit('usage: python -m vco_studio.toolrun ACTION.json')
+        raise SystemExit('usage: python -m vco_studio.kernel.toolrun ACTION.json')
     action = Path(argv[0]).resolve()
     spec = json.loads(action.read_text(encoding='utf-8'))
     output = action.parent

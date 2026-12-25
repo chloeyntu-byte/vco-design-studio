@@ -5,8 +5,8 @@ Tools are chained by hand: the user passes a file one tool wrote to a command (o
 argument, an output its path. ``schema`` is the document type; files without one have a ``format``. ``launch`` commands
 of the design flow that only read and write their own task directory exchange nothing.
 
-    python -m vco_studio.tool_exchange            print the table
-    python -m vco_studio.tool_exchange --write    update docs/MANUAL_FLOW.md
+    python -m vco_studio.studio.tool_exchange            print the table
+    python -m vco_studio.studio.tool_exchange --write    update docs/MANUAL_FLOW.md
 """
 from __future__ import annotations
 

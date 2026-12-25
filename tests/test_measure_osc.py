@@ -21,9 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import measure_fakes as F  # noqa: E402
-from vco_studio import autosize as A, pvtdesign as PV  # noqa: E402
-from vco_studio.catalog import default_project  # noqa: E402
-from vco_studio.common import read_json  # noqa: E402
+from vco_studio.autodesign import autosize as A, pvtdesign as PV  # noqa: E402
+from vco_studio.kernel.catalog import default_project  # noqa: E402
+from vco_studio.kernel.common import read_json  # noqa: E402
 from vco_studio.kernel.solver_budget import BudgetExhausted  # noqa: E402
 from vco_studio.measure import flow_records as FR, points as P, tb as MT  # noqa: E402
 
@@ -683,8 +683,9 @@ class PvtGrid(Harness):
     def setUp(self):
         super().setUp()
         import datetime
-        from vco_studio import flow, site
-        from vco_studio.common import write_json
+        from vco_studio.delivery import flow
+        from vco_studio.kernel import site
+        from vco_studio.kernel.common import write_json
         model = self.root / 'model.scs'
         model.write_text('\n'.join('section %s\nendsection %s' % (s, s) for s in ('tt', 'ff', 'ss')) + '\n')
         sitefile = self.root / 'site.json'
@@ -708,7 +709,7 @@ class PvtGrid(Harness):
         write_json(self.codes, [{'main': 0}, {'main': 15}])
 
     def verify(self, **kw):
-        from vco_studio import stages
+        from vco_studio.delivery import stages
         return stages.verify(self.task, 'pvt', candidate=self.cid, codes=self.codes, corners=('ss', 'tt'), temps=(27, 80),
                              vdd_pct=(-5,), gain='none', max_runs=16, **kw)
 
@@ -740,7 +741,7 @@ class PvtGrid(Harness):
         self.assertEqual((retry['code']['main'], retry['retry']['status'], retry['same_input']), (15, 'measured', True))
 
     def test_the_chain_hands_the_no_oscillation_reading_of_the_cell_to_the_command(self):
-        from vco_studio import chain
+        from vco_studio.delivery import chain
         seen = {}
 
         def call(cmd, d, limit, name):

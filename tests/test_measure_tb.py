@@ -413,7 +413,7 @@ class Boundary(unittest.TestCase):
         self.assertEqual(found - self.ALLOWED, set(), 'a new import of the measure layer: add it to the ownership table first')
 
     def test_the_request_can_come_from_the_caller(self):
-        with mock.patch('vco_studio.common.optional', lambda name: None):
+        with mock.patch('vco_studio.kernel.common.optional', lambda name: None):
             with self.assertRaisesRegex(tb.MeasureError, 'request='):
                 tb.base_request('/nonexistent/design', '/nonexistent/ws')
 

@@ -4,9 +4,9 @@ from contextlib import ExitStack
 from unittest.mock import patch
 from pathlib import Path
 from synthetic_topology import use_two_banks
-from vco_studio.catalog import get_variant,list_studio_families,default_project
-from vco_studio.generator import make_graph,validate_graph,generate
-from vco_studio.characterize import bank_ac
+from vco_studio.kernel.catalog import get_variant,list_studio_families,default_project
+from vco_studio.kernel.generator import make_graph,validate_graph,generate
+from vco_studio.measure.characterize import bank_ac
 
 class GeneratorTests(unittest.TestCase):
  def test_all_variants_and_main_widths(self):
@@ -38,7 +38,7 @@ class GeneratorTests(unittest.TestCase):
   inst=next(x for x in graph['instances'] if x['role']=='cap')
   inst['parameters']['c']=50e-15
   p['overrides']={graph['name']+'/'+inst['name']:{'c':60e-15}}
-  with patch('vco_studio.generator.get_variant',return_value=variant):
+  with patch('vco_studio.kernel.generator.get_variant',return_value=variant):
    with self.assertRaisesRegex(ValueError,'50fF'):make_graph(p)
   p=default_project('class_b');p['registers']['aux']={'bits':4,'value':0}
   with self.assertRaisesRegex(ValueError,'no independent'):make_graph(p)
@@ -49,11 +49,11 @@ class GeneratorTests(unittest.TestCase):
    b=generate(q,root/'b');self.assertEqual(a['physical_identity'],b['physical_identity'])
    q['parameters']['vdd']=.9;c=generate(q,root/'c');self.assertNotEqual(a['physical_identity'],c['physical_identity'])
    (root/'a'/'circuit.scs').write_text('modified')
-   from vco_studio.simulator import edited_inputs
-   from vco_studio.common import read_json
+   from vco_studio.kernel.simulator import edited_inputs
+   from vco_studio.kernel.common import read_json
    self.assertEqual(edited_inputs(root/'a',read_json(root/'a'/'manifest.json')),['circuit.scs'])
  def test_target_seed_then_scale_and_override(self):
-  from vco_studio.fabrication import LEGACY_CAPACITOR
+  from vco_studio.kernel.fabrication import LEGACY_CAPACITOR
   p=default_project('class_b','nmos','demo_b');p['bank_style']='replicate';p['capacitor']=LEGACY_CAPACITOR   # unit-cell bank: the cap sits in CT_R3U_main
   g,_=make_graph(p);bank=next(x for x in g['subcircuits'] if x['name']=='CT_R3U_main');cap=next(x for x in bank['instances'] if x['role']=='cap');base=cap['parameters']['l']
   p['parameters']['bank_cap_scale']=1.1;h,r=make_graph(p);cap2=next(x for x in next(y for y in h['subcircuits'] if y['name']==bank['name'])['instances'] if x['name']==cap['name'])
@@ -61,7 +61,7 @@ class GeneratorTests(unittest.TestCase):
   p['overrides']={bank['name']+'/'+cap['name']:{'l':14e-6}}
   h,r=make_graph(p);cap3=next(x for x in next(y for y in h['subcircuits'] if y['name']==bank['name'])['instances'] if x['name']==cap['name']);self.assertEqual(cap3['parameters']['l'],14e-6)
  def test_startup_waveform_save_switch(self):
-  from vco_studio.generator import emit_tb
+  from vco_studio.kernel.generator import emit_tb
   g,p=make_graph(default_project('class_b','tail'))
   no=emit_tb(g,p);self.assertIn('saveinit=no',no)
   p['simulation']['save_startup_waveform']=True
@@ -76,8 +76,8 @@ class BiasPortTests(unittest.TestCase):
     """The VDC bias pin exists only where a device uses it (a tail / top current source, a gate bias)."""
 
     def test_vdc_only_with_a_bias_user(self):
-        from vco_studio import schematic as S, tailres
-        from vco_studio.schematic_bus import interface_ports
+        from vco_studio.kernel import schematic as S, tailres
+        from vco_studio.kernel.schematic_bus import interface_ports
         with_vdc = {('class_b', 'tail'), ('class_b', 'cmos'), ('hegazi', 'tail'), ('hegazi', 'top'), ('guo', 'wideband')}
         for fam in list_studio_families():
             for entry in fam['variants']:
@@ -109,7 +109,7 @@ class BiasPortTests(unittest.TestCase):
 
 class FomTests(unittest.TestCase):
     def test_fom_is_positive_and_in_the_hb_summary(self):
-        from vco_studio.simulator import fom_db, summary_line
+        from vco_studio.kernel.simulator import fom_db, summary_line
         self.assertAlmostEqual(fom_db(-100.0, 5e9, 1e6, 10.0), 100 + 20 * 3.69897 - 10, places=3)
         res = {'status': 'measured', 'metrics': {'frequency_hz': 4.069e9, 'power_mw': 39.84, 'amplitude_diff_peak_v': 1.2,
                                                  'pn_1000000_dbc_hz': -110.0, 'fom_1000000_db': fom_db(-110.0, 4.069e9, 1e6, 39.84)}}
@@ -154,7 +154,7 @@ class InitialConditionRules(unittest.TestCase):
                 self.assertEqual(ic, 'ic OUTP=0.8305 OUTN=0.8295')
 
     def test_explicit_initial_conditions_override_default(self):
-        from vco_studio.generator import emit_tb
+        from vco_studio.kernel.generator import emit_tb
         project = default_project('class_b', 'tail')
         project['simulation']['initial_conditions'] = {'OUTP': 0.9, 'I22.S': 0.2}
         graph, project = make_graph(project)

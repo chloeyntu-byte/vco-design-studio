@@ -11,7 +11,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
-from vco_studio import cellguard, native, runner, site, tb_launch
+from vco_studio.kernel import cellguard, native, runner, site
+from vco_studio.studio import tb_launch
 from txn_fixture import run_prologue
 
 
@@ -66,14 +67,15 @@ class LibraryLockTests(unittest.TestCase):
             self.assertEqual(runner.site_lock(), ['my-lock', 'run', 'lib:', '--'])   # none selected: empty (v1.5)
             runner.set_lock_library('WORK  · editable')                       # combobox text of a library
             self.assertEqual(runner.site_lock()[2], 'lib:WORK')
-            from vco_studio import chain, pdk
+            from vco_studio.delivery import chain
+            from vco_studio.kernel import pdk
             self.assertEqual(pdk.site_lock()[2], 'lib:WORK')                 # CDF probe, discovery
             self.assertEqual(chain._lock()[2], 'lib:WORK')
             self.assertEqual(pdk.site_lock('OTHER')[2], 'lib:OTHER')         # explicit work library wins
             self.assertEqual(runner.resolve_lock(lock, 'TB')[2], 'lib:TB')
 
     def test_flux_launch_uses_the_project_library(self):
-        from vco_studio import passive_em
+        from vco_studio.kernel import passive_em
         lib = mock.Mock(path='/nonexistent-flux')
         lib.app_design_arg.return_value = True
         cfg = {'sim_lock_command': ['lk', 'lib:{library}', '--'], 'tools': {'flux': {'lock': True}}}
@@ -144,7 +146,7 @@ class CellGuardTests(unittest.TestCase):
                     mock.patch.object(native, '_target_library', return_value=(lib, True)), \
                     mock.patch.object(native, 'run_skill', side_effect=build), \
                     mock.patch.object(native, 'load_profile', return_value={}), \
-                    mock.patch('vco_studio.pdkreg.require'):
+                    mock.patch('vco_studio.kernel.pdkreg.require'):
                 with self.assertRaisesRegex(RuntimeError, 'SKILL error'):
                     native.export(graph, {'roles': {}}, {'library': 'WORK', 'cell': 'TOP', 'workspace': str(root)},
                                   root / 'out', execute=True, confirm=lambda cells: asked.append(cells) or True)
@@ -218,7 +220,7 @@ class CellGuardReviewTests(unittest.TestCase):
                     mock.patch.object(native, '_target_library', return_value=(lib, True)), \
                     mock.patch.object(native, 'run_skill') as build, \
                     mock.patch.object(native, 'load_profile', return_value={}), \
-                    mock.patch('vco_studio.pdkreg.require'), \
+                    mock.patch('vco_studio.kernel.pdkreg.require'), \
                     mock.patch.object(Path, 'rename', self.failing_rename('TOP_GM')):
                 with self.assertRaises(PermissionError):
                     native.export(graph, {'roles': {}}, {'library': 'WORK', 'cell': 'TOP', 'workspace': str(root)},
@@ -363,7 +365,7 @@ class CellGuardReviewTests(unittest.TestCase):
 
 class RuntimeFolderTests(unittest.TestCase):
     def test_runs_go_under_the_runtime(self):
-        from vco_studio import ui
+        from vco_studio.studio import ui
         with TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop('VCO_RUNS_ROOT', None)
             with mock.patch.object(site, 'load', return_value={'tools': {}}):
@@ -375,7 +377,7 @@ class RuntimeFolderTests(unittest.TestCase):
 
 class ArrayNoteTests(unittest.TestCase):
     def test_explicit_sizing_note(self):
-        from vco_studio.ui_array import explicit_note
+        from vco_studio.studio.ui_array import explicit_note
         self.assertEqual(explicit_note({('array', 'cap'): (None, '', None)}), '')
         self.assertIn('overrides the array construction',
                       explicit_note({('array', 'cap'): ('lt', '12u', None)}))
@@ -386,7 +388,7 @@ class WheelTests(unittest.TestCase):
     def test_wheel_changes_a_combobox_only_with_focus(self):
         import tkinter as tk
         from tkinter import ttk
-        from vco_studio.ui_widgets import guard_combobox_wheel
+        from vco_studio.studio.ui_widgets import guard_combobox_wheel
         root = tk.Tk()
         self.addCleanup(root.destroy)
         canvas = tk.Canvas(root, height=50)

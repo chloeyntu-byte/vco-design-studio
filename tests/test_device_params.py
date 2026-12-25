@@ -9,7 +9,7 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 
-from vco_studio import catalog, device_params, generator, native
+from vco_studio.kernel import catalog, device_params, generator, native
 from test_array_scaling import bit_cell, device, fixture_binding, project
 
 
@@ -101,7 +101,7 @@ class DeviceParameterTests(unittest.TestCase):
         self.assertEqual(generator.validate_graph(g, resolved['binding'])['errors'], [])
 
     def test_boolean_fields_write_and_compare_as_booleans(self):
-        from vco_studio import cdfprobe
+        from vco_studio.kernel import cdfprobe
         body = cdfprobe.write_sequence('nmos', {'grRing': False, 'l': '60n', 'swDmyPoly': True}, 'c', 'i')
         self.assertIn('dbReplaceProp(i "grRing" "boolean" nil)', body)
         self.assertIn('dbReplaceProp(i "swDmyPoly" "boolean" t)', body)
@@ -116,7 +116,7 @@ class DeviceParameterTests(unittest.TestCase):
 class DeviceSettingsDialogTests(unittest.TestCase):
     def setUp(self):
         import tkinter as tk
-        from vco_studio.ui import StudioApp
+        from vco_studio.studio.ui import StudioApp
         self.tmp = tempfile.TemporaryDirectory()
         self.root = tk.Tk()
         p = catalog.default_project('class_b', 'nmos', pdk_like_binding())

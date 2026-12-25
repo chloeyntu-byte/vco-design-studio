@@ -15,8 +15,8 @@ from unittest import mock
 
 import numpy as np
 
-from vco_studio import catalog, generator, native, passive_em as pe, passive_metrics as mt, passive_model as pm
-from vco_studio.common import read_json
+from vco_studio.kernel import catalog, generator, native, passive_em as pe, passive_metrics as mt, passive_model as pm
+from vco_studio.kernel.common import read_json
 
 # an installed fitting tool with its own owned-cell writers (optional; the test that needs it skips without it)
 FMP_VIEWS = Path(os.environ['VCO_TEST_FMP_VIEWS']) if os.environ.get('VCO_TEST_FMP_VIEWS') else None
@@ -179,7 +179,7 @@ class Identity(unittest.TestCase):
         ident = man['passive_model']
         self.assertEqual(ident['magnets']['L_TANK']['nets'], {'P': 'OUTP', 'N': 'OUTN', 'CT': 'VDD', 'SUB': 'VSS'})
         # physical identity recomputes from the recorded inputs (matches_physical)
-        from vco_studio.identities import matches_physical
+        from vco_studio.kernel.identities import matches_physical
         self.assertTrue(matches_physical(self.tmp / 'q', man, man['physical_identity']))
         # a model file changed after generation is refused by the run checks
         f = Path(ident['base']) / list(ident['magnets']['L_TANK']['files'])[0]

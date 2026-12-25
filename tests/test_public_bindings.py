@@ -5,10 +5,10 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from vco_studio import site
-from vco_studio.catalog import default_project
-from vco_studio.generator import make_graph, validate_graph
-from vco_studio.spec import validate
+from vco_studio.kernel import site
+from vco_studio.kernel.catalog import default_project
+from vco_studio.kernel.generator import make_graph, validate_graph
+from vco_studio.kernel.spec import validate
 
 
 class UserBindingTests(unittest.TestCase):
@@ -21,7 +21,7 @@ class UserBindingTests(unittest.TestCase):
             data['name']='my_devices'
             (bdir/'my_devices.json').write_text(json.dumps(data))
             profile.write_text(json.dumps({'binding_dirs':[str(bdir)]}))
-            from vco_studio import pdkreg
+            from vco_studio.kernel import pdkreg
             with patch.dict(os.environ,{'VCO_SITE':str(profile)}):
                 site.reset_cache();pdkreg.reset_cache()
                 try:

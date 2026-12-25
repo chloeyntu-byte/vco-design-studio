@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from vco_studio import passive_model as pm
-from vco_studio.common import ROOT
+from vco_studio.kernel import passive_model as pm
+from vco_studio.kernel.common import ROOT
 
 INFO = '''#!/bin/sh
 if [ "$1" = info ]; then

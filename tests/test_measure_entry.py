@@ -109,7 +109,7 @@ class LogicRail(unittest.TestCase):
     def test_a_design_with_its_banks_on_vdd(self):
         import json
         from unittest import mock
-        from vco_studio import catalog
+        from vco_studio.kernel import catalog
         from vco_studio.kernel.generator import generate
         from vco_studio.measure import cmtest, tb as MT
         root = Path(tempfile.mkdtemp(prefix='measure-rail-'))
@@ -146,7 +146,7 @@ class Commands(unittest.TestCase):
         import argparse
         import json
         from unittest import mock
-        from vco_studio import catalog
+        from vco_studio.kernel import catalog
         from vco_studio.kernel.generator import generate
         from vco_studio.measure import cmr_z11, cmtest, tb as MT, tools
         root = Path(tempfile.mkdtemp(prefix='measure-commands-'))

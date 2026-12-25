@@ -960,7 +960,7 @@ def schematic(flow, skip=False, timeout_s=1800):
     lib, cell = 'VCODS_' + token, 'VCO_DUT'
     d = _chain_dir(flow, 'schematic')
     out = d / ('export-' + token)
-    cmd = _lock() + [site.python(), '-B', '-m', 'vco_studio.native', 'export', str(cdir), '--library', lib, '--cell', cell,
+    cmd = _lock() + [site.python(), '-B', '-m', 'vco_studio.kernel.native', 'export', str(cdir), '--library', lib, '--cell', cell,
                      '--output', str(out), '--execute']
     r = _call(cmd, d, timeout_s + 7200, 'export-' + token,
               # the whole export runs under the lock above: its Virtuoso workers must not take it again

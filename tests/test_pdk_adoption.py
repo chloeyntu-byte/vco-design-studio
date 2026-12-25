@@ -10,8 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from test_array_scaling import bit_cell, device, fixture_binding, project
-from vco_studio import array_scaling, cdfprobe, generator, pdkparams
-from vco_studio.common import evaluate_expression, si_text
+from vco_studio.kernel import array_scaling, cdfprobe, generator, pdkparams
+from vco_studio.kernel.common import evaluate_expression, si_text
 
 
 def synthetic(rule):
@@ -155,7 +155,7 @@ class PreflightAdoption(unittest.TestCase):
 
 class NativeReceiptNeverBlocks(unittest.TestCase):
     def test_array_readback_change_is_a_warning_with_the_weight_error(self):
-        from vco_studio import native
+        from vco_studio.kernel import native
         rows = [{'cell': 'vco__CT_R3B2_main', 'instance': 'M0', 'source': ['CT_R3B2_main', 'M0'], 'role': 'nmos',
                  'callback_errors': [], 'master': {},
                  'parameters': {'nf': {'requested': '8', 'actual': '6', 'changed': True, 'canonical': 'nf'},
@@ -185,7 +185,7 @@ class StudioRecordsAdoptedValues(unittest.TestCase):
     def test_generated_result_stores_the_adopted_values_in_the_project(self):
         import tkinter as tk
         from pathlib import Path
-        from vco_studio.ui import StudioApp
+        from vco_studio.studio.ui import StudioApp
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = tk.Tk()
@@ -210,7 +210,7 @@ class StudioRecordsAdoptedValues(unittest.TestCase):
     def test_pdk_set_values_are_info_only_no_dialog_no_status_warning(self):
         import tkinter as tk
         from pathlib import Path
-        from vco_studio.ui import StudioApp
+        from vco_studio.studio.ui import StudioApp
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = tk.Tk()

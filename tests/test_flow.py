@@ -9,9 +9,9 @@ import shutil
 import tempfile
 import unittest
 
-from vco_studio import flow
-from vco_studio.catalog import default_project
-from vco_studio.common import read_json,write_json,sha256
+from vco_studio.delivery import flow
+from vco_studio.kernel.catalog import default_project
+from vco_studio.kernel.common import read_json,write_json,sha256
 
 
 class FlowTests(unittest.TestCase):
@@ -125,7 +125,7 @@ if __name__=='__main__':unittest.main()
 
 class CatalogRecommendationsTests(unittest.TestCase):
     def test_phase_noise_guidance_offers_the_other_class_b_variant(self):
-        from vco_studio.guidance import noise_actions
+        from vco_studio.autodesign.guidance import noise_actions
 
         spec = {'pdk': 'demo_a', 'allow_aux': False, 'evidence_indexes': [],
                 'pn_targets_dbc_hz': {'1000000': -110}}
@@ -133,7 +133,7 @@ class CatalogRecommendationsTests(unittest.TestCase):
         for current, other in (('nmos', 'tail'), ('tail', 'nmos')):
             with self.subTest(variant=current):
                 from unittest.mock import patch
-                with patch('vco_studio.guidance.fallback_proposals', return_value=['class_b']):
+                with patch('vco_studio.autodesign.guidance.fallback_proposals', return_value=['class_b']):
                     actions = noise_actions(default_project('class_b', current), metrics, spec, '.')
                 self.assertEqual(actions['failed_offsets_hz'], [1000000])
                 self.assertEqual(actions['comparisons']['1000000']['status'], 'unknown')
@@ -144,7 +144,7 @@ class CatalogRecommendationsTests(unittest.TestCase):
 
     def test_lookup_ranks_only_available_variants_and_advises_on_the_pair(self):
         from unittest.mock import patch
-        from vco_studio import advisor, select
+        from vco_studio.autodesign import advisor, select
 
         cell = {'pdk': 'demo_a', 'family': 'class_b', 'variant': 'tail',
                 'f0_hz': 10e9, 'p_cap_mw': 3}
@@ -170,7 +170,8 @@ class CatalogRecommendationsTests(unittest.TestCase):
 
     def test_seed_with_measured_tail_bias(self):
         from unittest.mock import patch
-        from vco_studio import cli, select
+        from vco_studio import cli
+        from vco_studio.autodesign import select
 
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)

@@ -2,7 +2,7 @@
 from copy import deepcopy
 from unittest.mock import patch
 
-from vco_studio import catalog, generator
+from vco_studio.kernel import catalog, generator
 
 
 def with_two_banks():

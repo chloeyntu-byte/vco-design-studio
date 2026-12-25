@@ -12,9 +12,9 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from vco_studio import catalog, packs
-from vco_studio.common import ROOT
-from vco_studio.vendored import packkit
+from vco_studio.kernel import catalog, packs
+from vco_studio.kernel.common import ROOT
+from vco_studio.kernel.vendored import packkit
 
 FAMILIES = ['hegazi', 'murphy', 'lim', 'guo', 'du', 'class_b']
 
@@ -154,8 +154,8 @@ class Registry(unittest.TestCase):
             self.assertEqual([p.id for p in packs.families()], FAMILIES)
 
     def test_pack_paths_never_enter_identities(self):
-        from vco_studio import generator
-        from vco_studio.common import electrical_hash
+        from vco_studio.kernel import generator
+        from vco_studio.kernel.common import electrical_hash
         g1, _ = generator.make_graph(catalog.default_project('class_b', 'tail', 'demo_a'))
         other = self.tmp / 'elsewhere'
         (other / 'schematic').mkdir(parents=True)
@@ -384,7 +384,8 @@ class ZeroPacks(unittest.TestCase):
             self.assertEqual(packs.installed(), [])
             self.assertEqual(catalog.list_studio_families(), [])
             self.assertEqual(catalog.list_reference_baselines(), [])
-            from vco_studio import flows, topology_view, passive_select, guidance
+            from vco_studio.autodesign import flows, guidance
+            from vco_studio.kernel import topology_view, passive_select
             self.assertEqual(flows.structures(), [])
             self.assertEqual(topology_view.papers_for('class_b', 'nmos'), [])
             with self.assertRaises(packs.PackNotInstalled):
@@ -396,8 +397,8 @@ class ZeroPacks(unittest.TestCase):
         self.assertEqual((code, out['packs']), (0, []))
         code, out, _ = launch('catalog', env=env)
         self.assertEqual((code, out), (0, []))
-        r = subprocess.run([sys.executable, '-c', 'import vco_studio.cli, vco_studio.ui, vco_studio.autosize, '
-                            'vco_studio.steps; print("ok")'], cwd=ROOT, env=dict(os.environ, **env),
+        r = subprocess.run([sys.executable, '-c', 'import vco_studio.cli, vco_studio.studio.ui, vco_studio.autodesign.autosize, '
+                            'vco_studio.autodesign.steps; print("ok")'], cwd=ROOT, env=dict(os.environ, **env),
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual(r.stdout.strip(), 'ok', r.stderr)
 

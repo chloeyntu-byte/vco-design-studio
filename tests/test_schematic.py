@@ -8,11 +8,11 @@ from unittest.mock import patch
 from pathlib import Path
 
 from synthetic_topology import use_two_banks
-from vco_studio.catalog import list_families
-from vco_studio.common import write_json
-from vco_studio import schematic as S
-from vco_studio import topology_view as T
-from vco_studio.schematic_bus import drawing_graph
+from vco_studio.kernel.catalog import list_families
+from vco_studio.kernel.common import write_json
+from vco_studio.kernel import schematic as S
+from vco_studio.kernel import topology_view as T
+from vco_studio.kernel.schematic_bus import drawing_graph
 
 
 
@@ -102,7 +102,7 @@ class PackagingTest(unittest.TestCase):
         self.assertTrue(S.check_layout(layout)['ok'], S.check_layout(layout)['cells'][unit['name']])
 
     def test_register_widths_other_than_the_plan(self):
-        from vco_studio.catalog import default_project
+        from vco_studio.kernel.catalog import default_project
         for fam, var in VARIANTS:
             for bits in (2, 5, 6):
                 with self.subTest(variant=fam + '/' + var, bits=bits):
@@ -112,7 +112,7 @@ class PackagingTest(unittest.TestCase):
                     self.assertTrue(r['ok'], {k: v['errors'][:2] for k, v in r['connectivity']['cells'].items() if not v['ok']})
 
     def test_packaging_resizes_independent_controls_on_synthetic_graph(self):
-        from vco_studio.catalog import default_project
+        from vco_studio.kernel.catalog import default_project
         with ExitStack() as stack:
             use_two_banks(stack)
             stack.enter_context(patch.object(S, 'pack_file', return_value=None))   # derived packaging of the test graph
@@ -126,7 +126,7 @@ class PackagingTest(unittest.TestCase):
     def test_mutual_cannot_cross_module(self):
         spec = S.load_spec('class_b', 'tail')
         spec = copy.deepcopy(spec)
-        from vco_studio.catalog import get_variant
+        from vco_studio.kernel.catalog import get_variant
         graph = get_variant('class_b', 'tail')['graph']
         coupling = next(i for i in graph['instances'] if i['role'] == 'mutual')
         module = next(m for m in spec['modules'] if coupling['name'] in m['members'])
@@ -192,7 +192,7 @@ class TopologyDrawingTest(unittest.TestCase):
         figure = {'file': 'sample.png', 'variants': ['tail']}
         paper = {'id': 'sample', 'family': 'class_b', 'citation': 'Synthetic index fixture',
                  'doi': '10.0000/example', 'figures': [figure]}
-        from vco_studio import packs
+        from vco_studio.kernel import packs
         with tempfile.TemporaryDirectory() as folder:
             write_json(Path(folder) / 'index.json', {'schema': 'vco.papers.v1', 'papers': [paper]})
             core = [({'schema': 'vco.papers.v1', 'papers': [paper]}, Path(folder) / 'index.json')]
@@ -213,7 +213,7 @@ if __name__ == '__main__':
 
 class DotMarkTest(unittest.TestCase):
     def test_dot_marks_follow_signed_couplings(self):
-        from vco_studio import topology_view as tv
+        from vco_studio.kernel import topology_view as tv
         graph = {'instances': [
             {'name': 'LA', 'role': 'ind', 'nodes': {'p': 'OUTP', 'n': 'CT'}, 'parameters': {'l': 1e-10}},
             {'name': 'LB', 'role': 'ind', 'nodes': {'p': 'OUTN', 'n': 'CT'}, 'parameters': {'l': 1e-10}},

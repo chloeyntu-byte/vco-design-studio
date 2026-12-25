@@ -7,8 +7,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from vco_studio import (catalog, cli, generator, handoff, lvs_cdl, packaged_file, packs, schemacheck, schematic,
-                        tailres)
+from vco_studio.kernel import catalog, generator, lvs_cdl, packaged_file, packs, schemacheck, schematic, tailres
+from vco_studio import cli
+from vco_studio.studio import handoff
 
 
 def _ports(cdl, cell):

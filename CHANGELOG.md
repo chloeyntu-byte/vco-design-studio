@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Tests, tools, documents and data name every module of `vco_studio` by its present place (`vco_studio.<layer>.<module>`).
+  `tools/check_imports.py` refuses a mention of an old place, or of a module that does not exist, anywhere in the
+  repository; histories, archived evidence and test records are left as they were written. The forwarding files at the
+  top of the package are still there for callers outside; they go in a later version.
 - `./measure` (also `launch measure`): a measurement plan (`ic.measure.plan.v1`) carried out on a generated design and, with
   `--post`, on the package of `launch native netlist-post`, with one result table, a bias record, `status.json` and
   `artifacts.json` (docs/MEASURE.md). `measure plan` writes the standard plan of a frozen task. The post-layout part needs

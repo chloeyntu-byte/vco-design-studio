@@ -16,10 +16,11 @@ import unittest
 from unittest.mock import patch
 
 import measure_fakes as F
-from vco_studio import flow, site, stages
-from vco_studio.catalog import default_project
-from vco_studio.common import ROOT, read_json, write_json, sha256
-from vco_studio.generator import generate
+from vco_studio.delivery import flow, stages
+from vco_studio.kernel import site
+from vco_studio.kernel.catalog import default_project
+from vco_studio.kernel.common import ROOT, read_json, write_json, sha256
+from vco_studio.kernel.generator import generate
 from vco_studio.kernel import simulator
 from vco_studio.measure import points as P
 

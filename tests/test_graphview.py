@@ -6,11 +6,12 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from vco_studio import catalog, graphview as gv, native, pdkparams, schematic
-from vco_studio.generator import generate, make_graph
-from vco_studio.identities import graph_hashes
-from vco_studio.pdkreg import load_binding
-from vco_studio.ui_guide import guide_rows
+from vco_studio.kernel import catalog, native, pdkparams, schematic
+from vco_studio.studio import graphview as gv
+from vco_studio.kernel.generator import generate, make_graph
+from vco_studio.kernel.identities import graph_hashes
+from vco_studio.kernel.pdkreg import load_binding
+from vco_studio.studio.ui_guide import guide_rows
 
 
 def _design(family, variant, binding):

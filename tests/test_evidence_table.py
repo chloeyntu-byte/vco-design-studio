@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 import measure_fakes as F  # noqa: E402
 from test_measure_osc import Harness  # noqa: E402
-from vco_studio import autosize as A  # noqa: E402
+from vco_studio.autodesign import autosize as A  # noqa: E402
 from vco_studio.autodesign import evidence_pack as E  # noqa: E402
 from vco_studio.measure import flow_records as FR, points as P, results as R, scan as S  # noqa: E402
 

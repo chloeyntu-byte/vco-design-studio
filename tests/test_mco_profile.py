@@ -11,7 +11,7 @@ from pathlib import Path
 
 import fixture_env  # noqa: F401 - no user site / packs
 
-from vco_studio import mco_profile
+from vco_studio.kernel import mco_profile
 
 FIX = Path(__file__).parent / 'fixtures' / 'mco_profile'
 SPLIT, FLAT, REPLICATE = FIX / 'hegazi_tail_split', FIX / 'hegazi_tail_flat', FIX / 'hegazi_tail_replicate'
@@ -241,7 +241,7 @@ class Inputs(unittest.TestCase):
         d = self._copy(SPLIT)
         path, doc, entry = mco_profile.write(d / 'native')
         self.assertEqual(path, d / 'native' / mco_profile.FILE)
-        from vco_studio import receiptio
+        from vco_studio.kernel import receiptio
         receipt = receiptio.load(d / 'native' / 'native-receipt.json')
         self.assertEqual(receipt['mco_variables']['path'], str(path))
         self.assertEqual(receipt['mco_variables']['variables'], len(doc['variables']))
@@ -342,7 +342,7 @@ class MissingDesign(unittest.TestCase):
 
 class ExportHook(unittest.TestCase):
     def test_native_export_writes_the_profile_for_another_family(self):
-        from vco_studio import catalog, generator, native
+        from vco_studio.kernel import catalog, generator, native
         for style in ('scaled', 'replicate_mcap'):
             with self.subTest(style=style):
                 p = catalog.default_project('class_b', 'nmos', None, naming='v1')

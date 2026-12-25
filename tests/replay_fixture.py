@@ -1,9 +1,9 @@
 """Synthetic receipt fixture; runs a file-copy executable, never an EDA solver."""
 from pathlib import Path
 import sys
-from vco_studio.catalog import default_project
-from vco_studio.generator import generate
-from vco_studio.simulator import run
+from vco_studio.kernel.catalog import default_project
+from vco_studio.kernel.generator import generate
+from vco_studio.kernel.simulator import run
 
 
 def create_result(folder, keep_psf=True, noise=True, project=None):

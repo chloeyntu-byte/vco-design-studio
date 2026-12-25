@@ -90,7 +90,7 @@ def pack_zips(out, zdir):
     zdir = Path(zdir)
     zdir.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from vco_studio.vendored import packkit
+    from vco_studio.kernel.vendored import packkit
     made = []
     for kind_dir in sorted((Path(out) / 'packs').glob('*')):
         for pack in sorted(p for p in kind_dir.iterdir() if (p / 'pack.json').is_file()):

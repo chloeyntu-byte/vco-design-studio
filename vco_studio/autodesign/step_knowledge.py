@@ -152,7 +152,7 @@ def _envelope(pdk, f0_hz, p_mw, limit=3):
 def spec_judgement(spec, family=None, variant=None):
     """Is the spec realistic, judged against the measured lookup table (data/lookup/current.json)?
 
-    Input: `spec` normalized by vco_studio.spec.validate(); optional `family` / `variant` restrict the comparison
+    Input: `spec` normalized by vco_studio.kernel.spec.validate(); optional `family` / `variant` restrict the comparison
     (default: every family of the PDK, the best one counts).
 
     Evidence: lookup cells of the same PDK whose log-distance to the request (select._dist: |ln f0 ratio| +
@@ -472,7 +472,7 @@ def _sec_lookup(step, cond, limit):
     from ..kernel.spec import canonical_pdk
     pdk = canonical_pdk(pdk)
     results = [r for r in table_results() if r['cell']['pdk'] == pdk]
-    out = {'rows': [_row_brief(r, __import__('vco_studio.select', fromlist=['_dist'])._dist(r['cell'], f0, p))
+    out = {'rows': [_row_brief(r, __import__('vco_studio.autodesign.select', fromlist=['_dist'])._dist(r['cell'], f0, p))
                     for r in _near_rows([r for r in results if _usable(r)], f0, p, cond.get('family'), limit)]}
     fams = rank(pdk, f0, p, results=results)[:3]
     out['rank_top'] = [{k: x.get(k) for k in ('family', 'variant', 'nearest_cell', 'cell_distance', 'cell_status', 'fom_1m_worst', 'predicted_pn_1m_at_request', 'tr_pct', 'p_max_mw')}

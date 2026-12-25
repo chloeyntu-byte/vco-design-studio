@@ -14,8 +14,10 @@ import time
 import unittest
 from unittest.mock import patch
 
-from vco_studio import catalog, cli, generator, handoff, native, runner, schemacheck, site, toolstatus
-from vco_studio.common import write_json
+from vco_studio.kernel import catalog, generator, native, runner, schemacheck, site, toolstatus
+from vco_studio import cli
+from vco_studio.studio import handoff
+from vco_studio.kernel.common import write_json
 
 LAUNCH = str(Path(__file__).resolve().parents[1] / 'launch')
 
@@ -38,7 +40,9 @@ def _script(path, body):
 
 class DescribeTests(unittest.TestCase):
     def test_describe_says_what_each_command_exchanges(self):
-        from vco_studio import catalog, cli, packs, tool_exchange as X
+        from vco_studio.kernel import catalog, packs
+        from vco_studio import cli
+        from vco_studio.studio import tool_exchange as X
         d = handoff.describe()
         from vco_studio.kernel.vendored import artifacts
         tools = set(artifacts.registry()['tools'])
@@ -67,10 +71,10 @@ class DescribeTests(unittest.TestCase):
                 self.assertTrue(not label or "'%s" % label in ui, (name, label))
 
     def test_the_chaining_table_is_the_one_of_describe(self):
-        from vco_studio import tool_exchange as X
+        from vco_studio.studio import tool_exchange as X
         text = X.DOC.read_text(encoding='utf-8')
         self.assertEqual(text.split(X.BEGIN)[1].split(X.END)[0].strip(), X.markdown(),
-                         'run python -m vco_studio.tool_exchange --write')
+                         'run python -m vco_studio.studio.tool_exchange --write')
 
     def test_describe_lists_native_postcal_passive_commands_and_probes(self):
         d = handoff.describe()
@@ -117,7 +121,7 @@ class DescribeTests(unittest.TestCase):
         self.assertEqual(d['command_wrapper']['env'], 'VCO_COMMAND_WRAPPER')
 
     def test_describe_survives_a_failing_probe(self):
-        with patch('vco_studio.fluxlink.discover', side_effect=OSError('broken')):
+        with patch('vco_studio.kernel.fluxlink.discover', side_effect=OSError('broken')):
             d = handoff.describe()
         self.assertEqual(d['requires']['optional_tools']['flux'], {'available': False, 'reason': 'OSError: broken'})
 
@@ -308,7 +312,7 @@ class FluxExplicitPathTests(unittest.TestCase):
         return root
 
     def test_invalid_env_path_does_not_fall_back_to_a_sibling(self):
-        from vco_studio import fluxlink
+        from vco_studio.kernel import fluxlink
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             ds = tmp / 'ds'
@@ -405,7 +409,7 @@ class ResourceWrapperTests(unittest.TestCase):
 
     def test_native_workers_run_under_the_virtuoso_wrapper(self):
         self._set('lockmap {resource} --')
-        with patch('vco_studio.pdk.run_skill', return_value={}) as run:
+        with patch('vco_studio.kernel.pdk.run_skill', return_value={}) as run:
             native.run_skill('ws', 'body', 'folder', None, timeout=5)
         self.assertEqual(run.call_args.kwargs['lock'], ['lockmap', 'virtuoso', '--'])
 
@@ -413,7 +417,7 @@ class ResourceWrapperTests(unittest.TestCase):
 class NographDisplayTests(unittest.TestCase):
     """`virtuoso -nograph` children get their own display (CDS_NOGRAPH_DISPLAY), not Cadence's shared one."""
     def _child_env(self, **environ):
-        from vco_studio import pdk
+        from vco_studio.kernel import pdk
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             tool = _script(tmp / 'virtuoso', 'env > "$PWD/child.env"\nprintf OK > "$PWD/job.ok"\n')
@@ -463,7 +467,7 @@ class PostInterfaceTests(unittest.TestCase):
 
 class StopTreeTests(unittest.TestCase):
     def test_a_descendant_that_left_the_group_is_stopped(self):
-        from vco_studio import pdk
+        from vco_studio.kernel import pdk
         with tempfile.TemporaryDirectory() as tmp:
             pidfile = Path(tmp) / 'pid'
             # the grandchild starts its own session (like a batch Virtuoso) and ignores SIGTERM
@@ -484,7 +488,7 @@ class StopTreeTests(unittest.TestCase):
 
 class ReceiptFormTests(unittest.TestCase):
     def test_relative_paths_round_trip_and_producer(self):
-        from vco_studio import receiptio
+        from vco_studio.kernel import receiptio
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp).resolve()
             receipt = {'interface': str(folder / 'interface.json'), 'target': {'library_path': str(folder / 'oa/L')},
@@ -518,7 +522,7 @@ class ReceiptFormTests(unittest.TestCase):
 class DesignIdentityTests(unittest.TestCase):
     """native-receipt.json names the design the caller passed and what the CDF preflight changed."""
     def _export(self, resolve):
-        from vco_studio import cdfprobe, receiptio
+        from vco_studio.kernel import cdfprobe, receiptio
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(__import__('shutil').rmtree, tmp, True)
         project = catalog.default_project('class_b', 'nmos')
@@ -557,7 +561,7 @@ class DesignIdentityTests(unittest.TestCase):
 class SharedDisplayServerTests(unittest.TestCase):
     def test_stop_tree_spares_cdsxvnc(self):
         """A cdsXvnc the child started (same group, or its own session) may serve other jobs: it survives the cancel."""
-        from vco_studio import pdk
+        from vco_studio.kernel import pdk
         for session in (False, True):
             with self.subTest(own_session=session), tempfile.TemporaryDirectory() as tmp:
                 server = Path(tmp) / 'cdsXvnc'

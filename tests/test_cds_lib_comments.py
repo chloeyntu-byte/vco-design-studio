@@ -12,8 +12,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from vco_studio import hierarchy, interface_v1, native, worklib
-from vco_studio.vendored import cdslib
+from vco_studio.kernel import hierarchy, interface_v1, native, worklib
+from vco_studio.kernel.vendored import cdslib
 
 LINES = ['DEFINE H1 ./#models', 'DEFINE H2 ./lib#1', 'DEFINE H3 #models', 'DEFINE D1 --models',
          'DEFINE D2 ./a--b', 'INCLUDE #extra.cds', 'INCLUDE --extra.cds',

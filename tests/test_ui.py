@@ -10,9 +10,9 @@ import tkinter as tk
 import unittest
 
 from synthetic_topology import with_two_banks
-from vco_studio import catalog
-from vco_studio.drawing import connectivity, graph_views, concept_model
-from vco_studio.ui import StudioApp, read_json, register_definitions, runtime_root, save_json
+from vco_studio.kernel import catalog
+from vco_studio.kernel.drawing import connectivity, graph_views, concept_model
+from vco_studio.studio.ui import StudioApp, read_json, register_definitions, runtime_root, save_json
 
 
 class UIDataTests(unittest.TestCase):
@@ -60,7 +60,7 @@ class UIDataTests(unittest.TestCase):
                 read_json(path, 'vco.binding.v1')
 
     def test_runtime_separation(self):
-        from vco_studio.ui import INSTALL_ROOT
+        from vco_studio.studio.ui import INSTALL_ROOT
         with self.assertRaises(ValueError):
             runtime_root(runtime=INSTALL_ROOT/'runtime')
         self.assertEqual(runtime_root(workspace='/tmp/vco-project'), Path('/tmp/vco-project/vco-design-studio_runtime'))
@@ -163,7 +163,7 @@ class ActualTkTests(unittest.TestCase):
 
     def test_circuit_graph_hierarchy_and_device_panel(self):
         app = self.app
-        from vco_studio import pdkreg
+        from vco_studio.kernel import pdkreg
         app.load_example()
         app._apply_binding(pdkreg.load_binding('demo_a')[0])
         self.pump(timeout=.3)
@@ -266,7 +266,7 @@ class ActualTkTests(unittest.TestCase):
 
     def test_array_edit_over_limit_names_the_bit_and_keeps_preview(self):
         from test_array_scaling import fixture_binding
-        from vco_studio import array_scaling
+        from vco_studio.kernel import array_scaling
         app = self.app
         p = catalog.default_project('class_b', 'nmos', fixture_binding())
         app.apply_project(p)

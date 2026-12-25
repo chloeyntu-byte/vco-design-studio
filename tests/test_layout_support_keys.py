@@ -7,8 +7,8 @@ import fixture_env  # noqa: F401 - shipped demo binding, no user site
 import copy
 import unittest
 
-from vco_studio import catalog, fabrication, generator
-from vco_studio.common import ROOT, read_json
+from vco_studio.kernel import catalog, fabrication, generator
+from vco_studio.kernel.common import ROOT, read_json
 
 
 def mom_binding(hi=400):

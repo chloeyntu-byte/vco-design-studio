@@ -11,8 +11,9 @@ import threading
 import unittest
 from unittest import mock
 
-from vco_studio import exttools, integrations as api, static_z, toolrun
-from vco_studio.common import ROOT, electrical_hash
+from vco_studio.kernel import exttools, static_z, toolrun
+from vco_studio.studio import integrations as api
+from vco_studio.kernel.common import ROOT, electrical_hash
 
 
 class RealToolTests(unittest.TestCase):
@@ -176,8 +177,8 @@ class RealToolTests(unittest.TestCase):
             api.execute_action(spec)
 
     def _optimizer_fixture(self):
-        from vco_studio.catalog import default_project
-        from vco_studio.generator import generate
+        from vco_studio.kernel.catalog import default_project
+        from vco_studio.kernel.generator import generate
         directory = self.root / 'real-generated'
         generate(default_project('class_b', 'nmos'), directory)
         return directory, [{'parameter_id': 'L_scale', 'minimum': .9, 'maximum': 1.1}]
@@ -247,9 +248,9 @@ class ToolProcess(unittest.TestCase):
     """The external tools run in a process of their own; a stand-in tool in a temporary folder."""
 
     def setUp(self):
-        from vco_studio import site
-        from vco_studio.catalog import default_project
-        from vco_studio.generator import generate
+        from vco_studio.kernel import site
+        from vco_studio.kernel.catalog import default_project
+        from vco_studio.kernel.generator import generate
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
@@ -299,7 +300,7 @@ class ToolProcess(unittest.TestCase):
         output.mkdir()
         spec = api.action_spec('caplab', self.generated, output, port=['OUTP', 'OUTN'])
         (output / 'action.json').write_text(json.dumps(dict(spec, source_graph_hash='0')))
-        done = subprocess.run([sys.executable, '-m', 'vco_studio.toolrun', str(output / 'action.json')],
+        done = subprocess.run([sys.executable, '-m', 'vco_studio.kernel.toolrun', str(output / 'action.json')],
                               cwd=str(ROOT), stderr=subprocess.DEVNULL)
         self.assertEqual(done.returncode, 1)
         self.assertIn('changed after', json.loads((output / 'result.json').read_text())['error']['message'])
@@ -325,7 +326,7 @@ class ToolProcess(unittest.TestCase):
         self.assertEqual(self.launch('z11', self.generated, '--output', self.root / 'z', '--freq-ghz', '10').returncode, 0)
 
     def test_action_and_result_files_follow_their_schemas(self):
-        from vco_studio.schemacheck import validate
+        from vco_studio.kernel.schemacheck import validate
         with self.assertRaises(ValueError):
             self.optimize(lambda *a: {}, 'record', algorithm='nsga2')
         output = self.root / 'action'
@@ -358,7 +359,8 @@ class ToolProcess(unittest.TestCase):
 class AdvancedPage(unittest.TestCase):
     def test_a_missing_tool_is_named_and_the_others_run(self):
         import tkinter as tk
-        from vco_studio import site, ui
+        from vco_studio.kernel import site
+        from vco_studio.studio import ui
         with tempfile.TemporaryDirectory() as temp:
             site.reset_cache()
             root = tk.Tk()

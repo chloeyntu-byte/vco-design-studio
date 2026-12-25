@@ -6,8 +6,8 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from vco_studio.native import build_script, export, verify_netlist, prepare_workspace
-from vco_studio.pdk import skill_tokens, _one_alias
+from vco_studio.kernel.native import build_script, export, verify_netlist, prepare_workspace
+from vco_studio.kernel.pdk import skill_tokens, _one_alias
 
 
 def graph():
@@ -64,7 +64,7 @@ class NativeTests(unittest.TestCase):
                 prepare_workspace(receipt,profile,root/'another')
 
     def test_the_receipt_keeps_a_workspace_that_is_found_from_any_folder(self):
-        from vco_studio import native
+        from vco_studio.kernel import native
         target=native._with_workspace({'workspace':'ws','library':'L'},{})
         self.assertEqual(target['workspace'],os.path.abspath('ws'))
         old={'target':{'workspace':'5-ds/ws'},'workspace_entry':{'cds_lib':'/run/export/workspace/cds.lib'}}

@@ -17,7 +17,8 @@ from unittest import mock
 import measure_fakes as F
 from test_layers import ABSENT, child
 
-from vco_studio import catalog, measure_cli
+from vco_studio.kernel import catalog
+from vco_studio import measure_cli
 from vco_studio.kernel.common import read_json, sha256, write_json
 from vco_studio.kernel.generator import generate
 from vco_studio.kernel.vendored import artifacts as shared

@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from vco_studio import pdkreg, worklib
+from vco_studio.kernel import pdkreg, worklib
 
 
 class NewPdkFromTechnology(unittest.TestCase):
@@ -51,7 +51,7 @@ class NewPdkFromTechnology(unittest.TestCase):
         self.assertTrue(rec['locked'])
 
     def test_migrates_old_demo_model_and_keeps_backup(self):
-        from vco_studio import catalog, generator
+        from vco_studio.kernel import catalog, generator
         binding, _ = pdkreg.load_binding('demo_a')
         binding = dict(binding, pdk={'id': 'acme18'}, technology='acme18', cds_lib=str(self.t / 'cds_abc.lib'),
                        model_includes=[{'path': str(self.t / 'old-install/examples/placeholder.scs')}])
@@ -133,7 +133,7 @@ class NewPdkFromTechnology(unittest.TestCase):
         self.assertEqual(worklib.model_include(deck)['section'], 'TT')
 
     def test_cdf_models_select_the_nominal_sections_of_a_deck(self):
-        from vco_studio import modeldeps
+        from vco_studio.kernel import modeldeps
         deck = self.t / 'process.scs'
         deck.write_text('section ff\nmodel exact_model nmos\nendsection ff\n'
                         'section tt\nmodel other_model nmos\nendsection tt\n'
@@ -160,19 +160,19 @@ class AutoRuntimeProfile(unittest.TestCase):
     """Without a configured runtime profile the Studio uses the virtuoso the user's shell finds."""
 
     def test_virtuoso_on_path_or_a_clear_error(self):
-        from vco_studio import pdk
+        from vco_studio.kernel import pdk
         with tempfile.TemporaryDirectory() as t:
             v = Path(t) / 'virtuoso'
             v.write_text('#!/bin/sh\n')
             v.chmod(0o755)
             env = {'PATH': t, 'VCO_STUDIO_NATIVE_PROFILE': ''}
-            with mock.patch.dict(os.environ, env), mock.patch('vco_studio.site.load', return_value={}):
+            with mock.patch.dict(os.environ, env), mock.patch('vco_studio.kernel.site.load', return_value={}):
                 prof = pdk.load_profile()
                 self.assertEqual(prof['virtuoso'], str(v))
                 self.assertEqual(prof['name'], 'auto')
             with mock.patch.dict(os.environ, {'PATH': '/nonexistent', 'VCO_STUDIO_NATIVE_PROFILE': '', 'CDSHOME': '',
                                               'CDS_INST_DIR': '', 'CDSDIR': ''}), \
-                    mock.patch('vco_studio.site.load', return_value={}):
+                    mock.patch('vco_studio.kernel.site.load', return_value={}):
                 with self.assertRaises(ValueError) as ctx:
                     pdk.load_profile()
                 self.assertIn('Virtuoso was not found', str(ctx.exception))
@@ -182,7 +182,7 @@ class AutoRuntimeProfile(unittest.TestCase):
 class AutoOnboardingUI(unittest.TestCase):
     def setUp(self):
         import tkinter as tk
-        from vco_studio.ui import StudioApp
+        from vco_studio.studio.ui import StudioApp
 
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -223,7 +223,7 @@ class AutoOnboardingUI(unittest.TestCase):
         self.assertTrue(test(), self.app.status.get())
 
     def test_automatic_onboarding_replaces_demo_model_and_caches_cdf(self):
-        from vco_studio import modules, pdk
+        from vco_studio.kernel import modules, pdk
         models = self.t / 'workspace/Models'
         models.mkdir()
         model = models / 'my_process.scs'
@@ -260,7 +260,7 @@ class AutoOnboardingUI(unittest.TestCase):
             cdf.assert_called_once()
 
     def test_missing_model_prompts_once_and_stops_generation(self):
-        from vco_studio import generator, pdk
+        from vco_studio.kernel import generator, pdk
         with mock.patch.object(pdk, 'virtuoso_profile', return_value=None), \
                 mock.patch('tkinter.filedialog.askopenfilename', return_value='') as pick:
             self.app.worklib.choose_library('MY_VCO_LIB')
@@ -276,7 +276,7 @@ class AutoOnboardingUI(unittest.TestCase):
 
 
     def test_model_selected_from_dialog_repairs_user_binding(self):
-        from vco_studio import pdk
+        from vco_studio.kernel import pdk
         self.wait_for(lambda: (pdkreg.USER_DIR / 'test_process.json').is_file())
         path = pdkreg.USER_DIR / 'test_process.json'
         model = self.t / 'isolated_model.scs'
@@ -293,7 +293,7 @@ class AutoOnboardingUI(unittest.TestCase):
         self.assertEqual(len(list(path.parent.glob(path.name + '.bak-*'))), 1)
 
     def test_model_choice_is_not_asked_again_for_the_same_pdk(self):
-        from vco_studio import pdk
+        from vco_studio.kernel import pdk
         self.wait_for(lambda: (pdkreg.USER_DIR / 'test_process.json').is_file())
         path = pdkreg.USER_DIR / 'test_process.json'
         model = self.t / 'chosen_model.scs'

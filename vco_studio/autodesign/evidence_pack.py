@@ -61,7 +61,7 @@ FILES = {'tank_scan.csv': TANK, 'tank_scan_modules.csv': MODULES, 'tank_scan_dev
 
 DEFINITIONS = {
     'units': 'SI (Hz, ohm, S, F, H, A, V); power in mW; PN in dBc/Hz; shares in % of G_loss',
-    'engine': 'tank-scan-lab: Tank Scan Lab analysis (caplab.tank_scan) of native Spectre AC; legacy: vco_studio.loopgain gm-cancelled AC',
+    'engine': 'tank-scan-lab: Tank Scan Lab analysis (caplab.tank_scan) of native Spectre AC; legacy: vco_studio.measure.loopgain gm-cancelled AC',
     'f0_hz': 'Im Z11 = 0 of the complete circuit (gm on, port 2 open), parallel resonance with the largest margin (legacy: peak |Z| of the gm-cancelled tank)',
     'rp_ohm': 'Rp(LC+loading) = 1/G_loss, differential, at f0',
     'rp_lc_ohm': 'Rp(LC) = 1/(G_inductor + G_bank) at f0 (banks on the port nets only)',

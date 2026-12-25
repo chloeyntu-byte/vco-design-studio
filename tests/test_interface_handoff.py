@@ -9,8 +9,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from vco_studio import catalog, generator, handoff, interface_v1, native, passive_model, postcal
-from vco_studio.common import electrical_hash, write_json
+from vco_studio.kernel import catalog, generator, interface_v1, native, passive_model
+from vco_studio.studio import handoff
+from vco_studio.delivery import postcal
+from vco_studio.kernel.common import electrical_hash, write_json
 
 
 class LayoutHandoffTests(unittest.TestCase):
@@ -47,7 +49,7 @@ class LayoutHandoffTests(unittest.TestCase):
             'flux': {'root': str(self.root / 'flux')}, 'rcannot': {'root': str(self.root / 'rc')},
             'layout_gen': {'root': str(self.root / 'layout')}, 'fmp': {'root': str(self.root / 'fmp')}}}
         with patch.object(handoff, '_site', return_value=site), \
-                patch('vco_studio.site.load', return_value=site):
+                patch('vco_studio.kernel.site.load', return_value=site):
             profile = handoff.build_profile(design, self.root / 'run')
         self.assertEqual(set(profile['tools']) - {'python', 'site'}, {'ds'})
         self.assertNotIn('abc1234', json.dumps(profile))
@@ -103,7 +105,7 @@ class LayoutHandoffTests(unittest.TestCase):
             native.export_generated(design, target, self.root / 'rejected', hierarchy='split')
 
     def test_viewer_uses_the_split_package(self):
-        from vco_studio.graphview import package
+        from vco_studio.studio.graphview import package
         project = catalog.default_project('class_b', 'cmos')
         project['hierarchy'] = 'split'
         graph, resolved = generator.make_graph(project)

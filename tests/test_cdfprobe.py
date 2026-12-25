@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from vco_studio import cdfprobe, identities, native, pdk
+from vco_studio.kernel import cdfprobe, identities, native, pdk
 
 
 def device():
