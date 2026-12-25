@@ -2189,7 +2189,7 @@ def _record_export(made, path, generated, args):
 def _record_post(made, result):
     """The package of a netlist-post run as its artifact. Its hash covers what is simulated (dut.scs and the Touchstone
     files); post.json, which names model files of this machine, has its own hash in ``facts``."""
-    from . import artifacts
+    from . import artifacts, postpack
     from .common import read_json, sha256
     if result['package']['status'] != 'written':
         made.result = 'failed'
@@ -2203,8 +2203,8 @@ def _record_post(made, result):
     if inputs.get('extraction'):
         origin.append(artifacts.source('extraction', inputs['extraction']))
     made.rows.append(artifacts.files_row(
-        made.folder, 'post_netlist', 'post_netlist', folder, [post['dut']['file']] + [n['file'] for n in post['nport']],
-        schema=post['schema'], stage='netlist_post', made_from=origin, identity={'design_id': post['design'].get('design_id')},
+        made.folder, 'post_netlist', 'post_netlist', folder, postpack.simulated_files(post),
+        schema=post['schema'], stage='netlist_post', made_from=origin, identity={'design_id': post['design'].get('design_id'), 'layout_id': post['layout_id']},
         facts={'subckt': post['dut']['subckt'], 'post': artifacts.relative(folder / 'post.json', made.folder),
                'post_sha256': sha256(folder / 'post.json'), 'em_status': post['em_status'],
                'corners': sorted(post['pvt']['process']), 'extraction_corner': (post['extraction'].get('corner') or {}).get('name'),

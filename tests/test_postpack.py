@@ -85,6 +85,9 @@ class Package(unittest.TestCase):
         a = postpack.write(self.netlist('a'), self.root / 'pa', GRAPH, {})
         b = postpack.write(self.netlist('b'), self.root / 'pb', GRAPH, {})
         self.assertEqual(a['dut']['sha256'], b['dut']['sha256'])
+        self.assertEqual(a['layout_id'], b['layout_id'])
+        text = NETLIST.replace('w=1u', 'w=2u')
+        self.assertNotEqual(postpack.write(self.netlist('c', text), self.root / 'pc', GRAPH, {})['layout_id'], a['layout_id'])
 
     def test_the_parasitic_corner_is_that_of_the_active_extraction(self):
         path = self.root / 'list.json'
@@ -162,6 +165,8 @@ class Command(Package):
         self.assertEqual((row['kind'], row['path']), ('post_netlist', 'post_netlist'))
         self.assertEqual(set(read_json(out / row['files'])), {'dut.scs', 'em.s3p'})
         self.assertEqual([s['kind'] for s in row['from']], ['native_export', 'layout_interface', 'extraction'])
+        self.assertEqual(row['identity'], {'design_id': 'design-1', 'layout_id': row['hash']})
+        self.assertEqual(post['layout_id'], row['hash'])
         with self.assertRaisesRegex(FileExistsError, 'not empty'):
             self.run_command()
         self.assertEqual(read_json(out / 'artifacts.json'), listed)

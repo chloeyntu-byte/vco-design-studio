@@ -13,7 +13,7 @@
   content hash and what it was made from. vco-shared 0.3.2.
 - `launch native netlist-post` also writes the netlist as a device under test (`post_netlist/dut.scs` and `post.json`,
   `vco.post_netlist.v1`, docs/INTERFACE_V1.md): one subcircuit with the name and ports of the design, with the model
-  sections of each process corner. The command writes `status.json` and `netlist-post.json`, and the netlister's run
+  sections of each process corner and `layout_id`, the hash of what is simulated. The command writes `status.json` and `netlist-post.json`, and the netlister's run
   moved to `netlist-worker/` of the output folder (`path` in the result names the netlist as before). An output folder
   that is not empty is refused. A native export receipt records the design it was made from (`design`).
 - `launch pdk profile [--runtime-root DIR] [--out F]` gives the native runtime profile `launch native export --profile`

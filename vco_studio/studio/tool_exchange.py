@@ -74,7 +74,7 @@ EXCHANGE = {
                       [_out('oa', '--library/--cell', 'rc-annot', 'user'),
                        _out('ds.active_cells.v1', '--output/active-cells.json', 'rc-annot', note='split export'),
                        _out('vco.native.v2', '--output/native-receipt.json', 'ds'),
-                       _out('ic.artifacts.v1', '--output/artifacts.json', 'lrcopt', 'icx')]),
+                       _out('ic.artifacts.v1', '--output/artifacts.json', 'icx')]),
     'native_netlist_post': ('Design hand-off > Post-layout netlist…',
                             [_in('vco.native.v2', 'receipt', 'ds', required=True),
                              _in('vco.interface.v1', '--interface', 'layout-gen', 'flux', required=True),

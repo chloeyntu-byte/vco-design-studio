@@ -5,7 +5,8 @@
   options, no parameters of the design: a design parameter used in a cell is written into that cell with its value.
 * the Touchstone file of the Passive, when it is an S-parameter model, named without a folder in ``dut.scs``. A
   program that copies the text of ``dut.scs`` elsewhere makes the name absolute first (:func:`absolute_files`).
-* ``post.json`` (``vco.post_netlist.v1``): subcircuit, ports, design identity, nport files and their port order, the
+* ``post.json`` (``vco.post_netlist.v1``): ``layout_id`` (the hash over the files that are simulated,
+  :func:`simulated_files`; not over post.json), subcircuit, ports, design identity, nport files and their port order, the
   model files with their sections, and the sections of the other process corners.
 
 ``dut.scs`` holds no date and no folder name, so the same extraction gives the same bytes.
@@ -18,6 +19,7 @@ import shutil
 from pathlib import Path
 
 from .common import optional, sha256, write_json
+from .vendored import artifacts
 
 SCHEMA = 'vco.post_netlist.v1'
 FOLDER = 'post_netlist'
@@ -143,6 +145,11 @@ def _corners(includes):
     return known, missing
 
 
+def simulated_files(record):
+    """The files of the folder that make the simulated circuit: ``dut.scs`` and its Touchstone files."""
+    return [record['dut']['file']] + [row['file'] for row in record['nport']]
+
+
 def write(netlist, output, graph, design, *, nport=None, em_status=None, extraction=None):
     """Write the folder from the netlister's ``netlist`` and the ``input.scs`` beside it. ``graph``: the graph of the
     design (name, ports, parameters); ``design``: its identity; ``nport``: port order and reference of the Passive
@@ -174,6 +181,7 @@ def write(netlist, output, graph, design, *, nport=None, em_status=None, extract
               'design': design, 'parameters_written': written, 'em_status': em_status, 'nport': files,
               'models': includes, 'pvt': {'nominal': {'corner': 'tt'}, 'process': corners}, 'corners_missing': missing,
               'extraction': extraction or {'corner': None}}
+    record['layout_id'] = artifacts.files_hash(artifacts.listing(output, simulated_files(record)))
     write_json(output / 'post.json', record)
     return record
 
