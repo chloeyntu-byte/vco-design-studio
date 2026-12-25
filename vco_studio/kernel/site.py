@@ -66,6 +66,16 @@ def load():
     return data
 
 
+def fill_environment(env=None):
+    """Set the variables of the site key ``ui_environment`` that ``env`` (default: this process) does not have, and
+    return it. A window opened from a desktop has none of the variables a shell or an agent sets, for example the holder
+    name the site's lock command asks for."""
+    env = os.environ if env is None else env
+    for key, value in (load().get('ui_environment') or {}).items():
+        env.setdefault(key, str(value))
+    return env
+
+
 def parse_wrapper(text):
     """argv of a --command-wrapper / VCO_COMMAND_WRAPPER value (a JSON array or a shell-style string, the vendored
     vco-shared ``edautil.command_wrapper`` rules); None when empty (no prefix)."""

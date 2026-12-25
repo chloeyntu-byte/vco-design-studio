@@ -191,6 +191,30 @@ class StatusFileTests(unittest.TestCase):
                 raise RuntimeError('boom')
         self.assertEqual(json.loads((self.root / 'c' / 'status.json').read_text())['error'], 'RuntimeError: boom')
 
+    def test_cancel_file_of_an_earlier_run_is_dropped(self):
+        started = toolstatus._process_start()
+        self.assertLess(started, time.time())
+        for name, age, cancels in (('old', -60, False), ('new', 1, True)):      # seconds from the start of this process
+            cancel = self.root / name / 'control' / 'cancel'
+            cancel.parent.mkdir(parents=True)
+            cancel.touch()
+            os.utime(str(cancel), (started + age,) * 2)
+            with self.subTest(name):
+                try:
+                    with toolstatus.Run(self.root / name, 'demo', poll_s=.05):
+                        self.assertEqual(cancel.exists(), cancels)
+                        time.sleep(.6)
+                except KeyboardInterrupt:
+                    pass
+                state = json.loads((self.root / name / 'status.json').read_text())['state']
+                self.assertEqual(state, 'cancelled' if cancels else 'done')
+
+    def test_window_environment_fills_what_is_missing(self):
+        with patch.object(site, 'load', return_value={'ui_environment': {'HOLDER': 'me', 'KEPT': 'site', 'N': 3}}):
+            self.assertEqual(site.fill_environment({'KEPT': 'shell'}), {'HOLDER': 'me', 'KEPT': 'shell', 'N': '3'})
+        with patch.object(site, 'load', return_value={}):
+            self.assertEqual(site.fill_environment({}), {})
+
     def test_postcal_measurement_failure_exits_1_with_status(self):
         deck, guesses = _deck(self.root)
         fail = _script(self.root / 'fail.sh', 'echo stub > spectre.log\nexit 7\n')

@@ -41,8 +41,8 @@ of the flow table (`launch step list`: prepare, tank, core, qualify, harmonic, r
 `steps`: the state of every step (`pending`, `running`, `done`, `skipped`, `failed`, `cancelled`), its verdict, the
 base candidate and PVT round it last ran for, how often it ran (`runs`) and its solver processes; `current` names the
 running step and `flow` the chain, the next step, the skip list and the strategy overrides. A cancel stops the solver
-children and leaves the design state at the start of the interrupted step: the same `launch run` continues from it
-(remove `control/cancel` first).
+children and leaves the design state at the start of the interrupted step: the same `launch run` continues from it. A
+`control/cancel` left by an earlier run (older than the new process) is removed at the start.
 
 A caller that schedules the external commands itself passes its lock prefix with `--command-wrapper "PREFIX"`
 (anywhere before a `--`) or the environment variable `VCO_COMMAND_WRAPPER`. It replaces the site `sim_lock_command`

@@ -1823,6 +1823,8 @@ class StudioApp:
 
 def main(workspace=None, project=None, runtime=None, page=None, profile=None):
     import signal
+    from ..kernel import site
+    site.fill_environment()
     root = tk.Tk()
     app = StudioApp(root, workspace=workspace, project=project, runtime=runtime, page=page, profile=profile)
     # The CLI turns SIGTERM into KeyboardInterrupt, which a Tk callback only prints: close the window instead.

@@ -34,6 +34,7 @@ def _help(about):
         if not row.get('internal'):
             purposes.setdefault(word, row.get('group') or row['purpose'])
     lines += ['  %-16s %s' % (word, text) for word, text in purposes.items()]
+    lines += ['  %-16s %s' % ('ui', 'the window (needs an X display): new task, run, results, delivery')]
     lines += ['  %-16s %s' % ('pack', 'automatic-design packs (<family>.autodesign): list / info / verify / install / remove / export')]
     lines += ['  %-16s %s' % ('describe', 'the tool self-description (--json)'), '  %-16s %s' % ('--version', 'the version')]
     return '\n'.join(lines)
@@ -59,6 +60,15 @@ def main(argv=None):
             print(json.dumps(out, ensure_ascii=False, indent=2))
             return EXIT_OK if out['status'] == 'ok' else 1
         return cli.main(argv)
+    if command == 'ui':
+        ui = optional('autodesign.ui')
+        if ui is None:
+            return _missing(command)
+        try:
+            ui.main(argv[1:])
+        except ui.Unavailable as exc:
+            return cli._error('missing_dependency', exc, EXIT_INVALID)
+        return EXIT_OK
     if command in ('-h', '--help', '--version', 'describe'):
         about = optional('autodesign.describe')
         if about is None:

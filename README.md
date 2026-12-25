@@ -255,7 +255,7 @@ Needs Flux Studio v1.3.0 or later (see Integrations); without it the command exi
 
 Read [the entry skill](skills/eda-vco-design/SKILL.md) before running a design flow. `./launch quickstart` describes the flow commands. Use your own measured evidence; the release includes no measured lookup table or ranking. Empty evidence remains unknown. Solver-dependent commands are documented separately from the offline quick start.
 
-The automatic design has an entry of its own, `./autodesign` (`./autodesign describe --json`, its own version and [changelog](vco_studio/autodesign/CHANGELOG.md), [files in and out](docs/AUTODESIGN_FILES.md)); `./launch <same command>` keeps working.
+The automatic design has an entry of its own, `./autodesign` (`./autodesign describe --json`, its own version and [changelog](vco_studio/autodesign/CHANGELOG.md), [files in and out](docs/AUTODESIGN_FILES.md), `./autodesign ui`: its [window](docs/AUTODESIGN_UI.md)); `./launch <same command>` keeps working.
 
 ## Integrations
 

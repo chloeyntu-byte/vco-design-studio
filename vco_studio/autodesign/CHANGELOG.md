@@ -5,6 +5,11 @@ the repository root.
 
 ## Unreleased
 
+- A window, `./autodesign ui` ([docs/AUTODESIGN_UI.md](../../docs/AUTODESIGN_UI.md)): new task, run with progress, cancel and
+  continue, results, the delivery steps, and the files for the next tool. It only starts the commands and reads
+  `status.json` and the records. It opens without Design Studio; what is not installed is not shown.
+- `describe --json`: the command `ui`, `pages`, and `capabilities.design_studio` (is Design Studio installed).
+- Site key `ui_environment`: variables for the commands the window starts, when they are not set.
 - Cell option `measure_entry` (`flowopts.py`): the names of the measurements that go through the two entries of the
   measure layer instead of the earlier measurement code. Empty by default: nothing changes, also not the record.
   `bank` (bank pre-tune → the `BANK_AC` test), `bias` (the bias replica of the PVT conditions → `BIAS_DC`) and `scan`

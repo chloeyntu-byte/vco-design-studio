@@ -6,6 +6,8 @@ is also in `./autodesign describe --json` (`consumes`, `produces` of each comman
 document schema, the others are file formats; `ds.generated` is a generated design directory. Design Studio's own
 table is [Chaining the tools by hand](MANUAL_FLOW.md).
 
+The window `./autodesign ui` ([AUTODESIGN_UI.md](AUTODESIGN_UI.md)) shows the table with the paths of the open task.
+
 A usual round: write a spec, `launch flow-init` creates the task, `./autodesign run --task T` designs it step by step.
 `./autodesign seed` or `ratio-design` give a `project.json` to open in Design Studio.
 
@@ -13,6 +15,7 @@ A usual round: write a spec, `launch flow-init` creates the task, `./autodesign 
 | Input: from, file, argument | Command | Output: to, file, path |
 |---|---|---|
 | ds: vco.task.v2 `--task`, a task of launch flow-init; or --design<br>autodesign: vco.design.state.v1 `--design`, design directory of an autosize cell; or --task | `./autodesign run` | autodesign / user: vco.design.state.v1 `T/design/state.json`, the design state of the flow<br>user: vco.design.step.v1 `T/design/steps/NNN-<step>/step.json`<br>user: vco.autosize.v2 `T/design/work/autosize.json`, the cell record<br>signoff / user: vco.delivery.v1 `T/delivery/delivery.json`, full chain, with the delivery chain<br>ds / lrcopt / user: vco.lut.v1 `T/delivery/lut.json`, full chain, with the delivery chain<br>user / console: vco.tool.status.v1 `T/status.json (--design: D/status.json)` |
+| ds: vco.task.v2 `--task`, open this task<br>autodesign: vco.design.state.v1 `--task`, output directory of autosize | `./autodesign ui` | user: json `T/spec.json`, spec of a new task; launch flow-init reads it |
 | ds: vco.task.v2 `--task` | `./autodesign step list` | - |
 | ds: vco.task.v2 `--task` | `./autodesign step show` | - |
 | ds: vco.task.v2 `--task` (required), or a design directory with a design state | `./autodesign step run` | autodesign / user: vco.design.state.v1 `T/design/state.json`, the design state of the flow<br>user: vco.design.step.v1 `T/design/steps/NNN-<step>/step.json`<br>user / console: vco.tool.status.v1 `T/status.json` |

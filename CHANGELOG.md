@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A `control/cancel` file left in a run directory by an earlier run no longer cancels the next one: a file older than
+  the new process is removed at the start.
+- Design Studio opened from a desktop takes the variables of the site key `ui_environment` that are not set.
 - Project setting `simulation.oversample` (positive integer): from 2 on the HB analysis of the generated testbench
   states `oversample=[N]`. Missing or 1 leaves the testbench as it was.
 - Testbench request: the start-up kick is that of the generated testbench for a structure without a kick rule of its

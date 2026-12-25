@@ -86,6 +86,10 @@ COMMANDS = {
                             _out('vco.lut.v1', 'T/delivery/lut.json', 'ds', 'lrcopt', 'user', note='full chain, with the delivery chain'),
                             _status('T/status.json (--design: D/status.json)')],
                 _EDA, 'tool', status=True),
+    'ui': _cmd('ui [--task DIR] [--page task|run|results|deliver|files]',
+               'the window: new task, run, results, delivery (starts the commands of this table and launch flow-init)',
+               [_task(False, 'open this task'), _in('vco.design.state.v1', '--task', 'autodesign', note='output directory of autosize')],
+               [_out('json', 'T/spec.json', 'user', note='spec of a new task; launch flow-init reads it')]),
     'step_list': _cmd('step list [--task T | --family F [--variant V]] [--chain full|design]',
                       'the flow table: stages, steps, skippable, strategy slots', [_task(False)], group=_STEP),
     'step_show': _cmd('step show NAME [--task T | --family F]', 'the contract of one step', [_task(False)], group=_STEP),
@@ -191,6 +195,15 @@ def _depends(commit):
                 '>=1.0')]
 
 
+def _has(name):
+    """Is the module ``vco_studio.<name>`` installed? Looked up only: importing a window would need Tk."""
+    from importlib.util import find_spec
+    try:
+        return find_spec('vco_studio.' + name) is not None
+    except ModuleNotFoundError:
+        return False
+
+
 def _capabilities():
     chain = optional('delivery.chain')
     return {'measurement_backends': {
@@ -198,6 +211,7 @@ def _capabilities():
                 'maestro': {'implemented': False, 'available': False,
                             'reason': 'the measure layer runs named tests with the spectre backend only'}},
             'delivery_chain': {'installed': chain is not None},
+            'design_studio': {'installed': _has('studio.ui')},
             'tools': {name: _probe(lambda name=name: _probe_tool(name)) for name in ('tbgen', 'caplab')},
             # built-in strategies; a structure pack may register more (provides.hooks)
             'strategy_slots': {slot: strategies.registered(slot) for slot in strategies.SLOTS},
@@ -219,6 +233,7 @@ def describe():
         'blocks': blocks, 'kinds': ['autodesign'], 'depends': _depends(who.get('commit')), 'commands': commands,
         'stages': [{'id': s['id'], 'label': s['zh'], 'label_en': s['en'], 'kind': 'sim', 'command': 'run',
                     'steps': list(s['steps'])} for s in T.stages('full')],
+        'pages': ['task', 'run', 'results', 'deliver', 'files'],
         'requires': {'profile_fields': []},
         'capabilities': _capabilities(),
         'exit_codes': {'0': 'done', '1': 'failed (including a failed measurement and a solver timeout)',

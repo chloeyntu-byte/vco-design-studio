@@ -15,7 +15,7 @@ from test_layers import ABSENT, CLI, child
 from vco_studio import cli
 from vco_studio.kernel import cli_ext
 from vco_studio.studio import handoff
-from vco_studio.autodesign import describe as about, flowtable as T
+from vco_studio.autodesign import describe as about, flowtable as T, ui
 
 ROOT = cli.ROOT
 ENTRY = ABSENT + 'from vco_studio import autodesign_cli\nsys.exit(autodesign_cli.main(sys.argv[2:]))\n'
@@ -72,13 +72,15 @@ class Describe(unittest.TestCase):
         cap = d['capabilities']
         self.assertTrue(cap['measurement_backends']['spectre']['implemented'])
         self.assertFalse(cap['measurement_backends']['maestro']['implemented'])
-        self.assertTrue(cap['delivery_chain']['installed'])
+        self.assertTrue(cap['delivery_chain']['installed'] and cap['design_studio']['installed'])
+        self.assertEqual(d['pages'], list(ui.PAGES))
         self.assertEqual(set(cap['strategy_slots']), set(T.SLOTS))
         self.assertIn('cmr_z11', cap['strategy_slots']['harmonic_2f'])
         self.assertEqual(set(d['exit_codes']), {'0', '1', '2', '3'})
 
     def test_commands_are_those_of_the_parser(self):
         words = parser_commands()
+        words['ui'] = ['ui']                 # the window: a command of the entry only (autodesign_cli)
         self.assertEqual(set(self.d['commands']), set(words))
         for name, row in self.d['commands'].items():
             self.assertTrue(row['purpose'] and row['usage'].startswith('./autodesign ' + words[name][0]), name)

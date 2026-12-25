@@ -226,7 +226,7 @@ VCO_PACKS_BUNDLED=0 VCO_PACKS_PATH=../packs ./launch pack verify class_b
 
 开始设计流程前阅读[入口技能](skills/eda-vco-design/SKILL.md)。`./launch quickstart` 介绍流程命令。用户必须提供自己的实测证据；本版本不附实测查找表或性能排名，空证据返回未知。需要求解器的命令与离线快速开始分开说明。
 
-自动设计系统有自己的入口 `./autodesign`（`./autodesign describe --json`，独立的版本号与[变更记录](vco_studio/autodesign/CHANGELOG.md)，[收发文件](docs/AUTODESIGN_FILES.md)）；原来的 `./launch <同名命令>` 照常可用。
+自动设计系统有自己的入口 `./autodesign`（`./autodesign describe --json`，独立的版本号与[变更记录](vco_studio/autodesign/CHANGELOG.md)，[收发文件](docs/AUTODESIGN_FILES.md)，`./autodesign ui` 打开它的[界面](docs/AUTODESIGN_UI.md)）；原来的 `./launch <同名命令>` 照常可用。
 
 ## 可选集成（Integrations）
 
