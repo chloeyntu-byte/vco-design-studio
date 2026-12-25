@@ -15,6 +15,7 @@ MODULES = (
     ('measure.cmtest', ('cm-test',)),
     ('delivery.calibration', ('flow-calibrate',)),
     ('measure.cmr_z11', ('cmr-design',)),
+    ('measure.command', ('measure',)),
     ('autodesign.flows', ('recipe',)),
     ('delivery.stages', ('verify', 'handoff', 'deliver')),
     ('kernel.schematic', ('schematic',)),

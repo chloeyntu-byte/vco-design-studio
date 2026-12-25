@@ -4,7 +4,7 @@
 functions form it:
 
     bank_rows(out, bank, codes)     run_tests(BANK_AC)  -> per code and frequency C, G, Q (bankpre.summarize reads them)
-    bias_curve(out)                 run_tests(BIAS_DC)  -> [(gate voltage, |current|)] of the bias replica (pvtdesign.Mirror)
+    bias_curve(out)                 run_tests(BIAS_DC)  -> [(gate voltage, |current|)] of the bias replica (bias.Mirror)
     scan_records(out, design_dir)   scan()              -> {main code: vco.loopgain.v3 record} of a tank scan
     gain_record(entry, design_dir)  scan(f_eval=...)    -> the vco.loopgain.v3 record of one loop gain
     cm_curves(out)                  run_tests(CM2F_AC)  -> the impedance curves per excitation, mode and aux code (cmtest)

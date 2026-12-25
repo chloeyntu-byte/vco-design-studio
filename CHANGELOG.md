@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `./measure` (also `launch measure`): a measurement plan (`ic.measure.plan.v1`) carried out on a generated design and, with
+  `--post`, on the package of `launch native netlist-post`, with one result table, a bias record, `status.json` and
+  `artifacts.json` (docs/MEASURE.md). `measure plan` writes the standard plan of a frozen task. The post-layout part needs
+  VCO TB Generator 1.5.9. The tool has its own version and changelog (`vco_studio/measure`).
+- `toolstatus.Run` and `artifacts.write` take the name and version of the tool that runs (default: Design Studio).
 - The earlier measurement code is gone (`cell.measure_entry` and `--measure-entry` with it: setting them is refused). The
   design steps and the delivery chain measure through `measure.tb.run_tests` and `measure.scan.scan` only; `docs/METHODS.md`
   §10 of an installation lists what does not and why, and `tests/test_layers.py` keeps that list.
@@ -18,8 +23,8 @@
     `launch optimize --codes` measure their codes as points of one design.
   - Moved: `measure/compat.py` is `measure/flow_records.py`; the netlist analysis of `measure/tankscan_lab.py` is
     `measure/tank_model.py`; its own scan is removed. Results and freezes of the earlier code are read as before.
-  - **Release note:** the next public release of Design Studio has to come with the new versions of both tools (public
-    today: Tank Scan Lab API 1.1, VCO TB Generator 1.5.0).
+  - **Release note:** the next public release of Design Studio has to come with Tank Scan Lab API 1.3 or newer and VCO TB
+    Generator 1.5.9 or newer (public today: API 1.1 and 1.5.0).
 - Passive preview: an empty PGS or ring extent is drawn 10 um or 30 um outside the winding, as Flux builds it.
 - Measure layer: a design with a register the testbench would drive with the wrong bits (a thermometer-coded tail array) is
   refused by `measure.tb.run_tests` instead of being simulated at another state.

@@ -158,7 +158,7 @@ class Files(unittest.TestCase):
         self.assertEqual(manifest['table'], {'schema': 'ic.results.v1', 'file': 'results.csv', 'rows': 5})
         self.assertEqual(manifest['columns'], header)
         self.assertEqual(manifest['extension_columns'], [])
-        self.assertEqual(manifest['vocabulary'], {'id': 'vco.metrics', 'version': 2})
+        self.assertEqual(manifest['vocabulary'], {'id': 'vco.metrics', 'version': 3})
         self.assertEqual(manifest['supply_roles'], {'VDD': 'core'})
         self.assertEqual(manifest['fixtures'], {'OSC_PN': {'type': 'dut'}})
         self.assertEqual(manifest['metrics']['pn'], {'unit': 'dBc/Hz', 'qualifier': 'offset_hz', 'meaning': R.METRICS['pn'][2]})

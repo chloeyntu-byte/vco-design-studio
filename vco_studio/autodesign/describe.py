@@ -83,7 +83,7 @@ COMMANDS = {
                 [_task(False, 'a task of launch flow-init; or --design'),
                  _in('vco.design.state.v1', '--design', 'autodesign', note='design directory of an autosize cell; or --task')],
                 _RUN_OUT + [_out('vco.delivery.v1', 'T/delivery/delivery.json', 'signoff', 'user', note='full chain, with the delivery chain'),
-                            _out('vco.lut.v1', 'T/delivery/lut.json', 'ds', 'lrcopt', 'user', note='full chain, with the delivery chain'),
+                            _out('vco.lut.v1', 'T/delivery/lut.json', 'ds', 'measure', 'lrcopt', 'user', note='full chain, with the delivery chain'),
                             _status('T/status.json (--design: D/status.json)')],
                 _EDA, 'tool', status=True),
     'ui': _cmd('ui [--task DIR] [--page task|run|results|deliver|files]',

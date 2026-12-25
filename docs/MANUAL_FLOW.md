@@ -20,9 +20,9 @@ document schema, the others are file formats. `ds.generated` is a generated desi
 | Input: from, file, argument | Command and window entry | Output: to, file, path |
 |---|---|---|
 | ds: vco.run.profile.v1 `--profile`<br>ds / autodesign / user: vco.project.v2 `--project` | `launch gui`<br>Design hand-off > Open profile… | - |
-| ds / autodesign / user: vco.project.v2 `project` (required) | `launch generate`<br>Generate | layout-gen / lrcopt / autodesign / ds / user: ds.generated `--output`<br>layout-gen: ds.packaged.v1 `--output/packaged.json`<br>rc-annot / user: spectre `--output/circuit.scs` |
+| ds / autodesign / user: vco.project.v2 `project` (required) | `launch generate`<br>Generate | layout-gen / lrcopt / autodesign / measure / ds / user: ds.generated `--output`<br>layout-gen: ds.packaged.v1 `--output/packaged.json`<br>rc-annot / user: spectre `--output/circuit.scs` |
 | ds: ds.generated `generated` (required) | `launch simulate`<br>Advanced tools (optional) > Measure HB and noise | autodesign / user: json `--output/result.json`, measured result |
-| user: json `--spec` (required), spec, launch spec-fields | `launch flow-init` | autodesign / ds: vco.task.v2 `--workspace/task.json` |
+| user: json `--spec` (required), spec, launch spec-fields | `launch flow-init` | autodesign / measure / ds: vco.task.v2 `--workspace/task.json` |
 | ds: ds.generated `--design` (required)<br>layout-gen / flux: vco.interface.v1 `--interface` | `launch to-layout`<br>Design hand-off > Save layout profile… | lrcopt / ds: vco.run.profile.v1 `--profile-out`<br>layout-gen: ds.packaged.v1 `packaged.json beside the profile`<br>icx: ic.artifacts.v1 `artifacts.json beside the profile` |
 | ds: ds.generated `family` (required)<br>layout-gen: vco.interface.v1 `--decap-from`, or its DECAP receipt | `launch schematic cdl`<br>Design hand-off > LVS source… | layout-gen / rc-annot: cdl `--out`<br>layout-gen: svrf `--out stem .lvsbox.svrf`<br>rc-annot: vco.layout.mos_models.v1 `--out stem .mos_models.json` |
 | ds: ds.generated `family` (required)<br>layout-gen / flux: vco.interface.v1 `--interface` | `launch schematic packaged` | layout-gen: ds.packaged.v1 `--out` |
@@ -37,7 +37,7 @@ document schema, the others are file formats. `ds.generated` is a generated desi
 | ds: ds.generated `generated` (required)<br>user: json `--variables` (required) | `launch optimize`<br>Advanced tools (optional) > Optimize current controls | user: vco.tool-action.v1 `--output/action.json`, record |
 | ds / user: vco.project.v2 `--project` (required) | `launch isf`<br>Advanced tools (optional) > Open ISF Explorer | ds: vco.tool-action.v1 `--output/explorer/action.json`<br>ds: vco.tool-result.v1 `--output/explorer/result.json` |
 | ds: vco.tool-action.v1 `action` (required) | `launch tool-run` | ds: vco.tool-result.v1 `result.json beside the action` |
-| ds: vco.task.v2 `task` (required) | `launch deliver` | signoff / user: vco.delivery.v1 `--output/delivery.json`<br>lrcopt / ds: vco.lut.v1 `--output/lut.json` |
+| ds: vco.task.v2 `task` (required) | `launch deliver` | signoff / user: vco.delivery.v1 `--output/delivery.json`<br>lrcopt / measure / ds: vco.lut.v1 `--output/lut.json` |
 | ds: vco.project.v2 `project` (required)<br>layout-gen: vco.interface.v1 `--interface` | `launch passive handoff`<br>Passive structures… > Hand off to Flux for EM… | flux: ds.flux_handoff.v1 `package folder in the run root` |
 | ds: vco.project.v2 `project` (required)<br>flux / user: touchstone `snp` (required)<br>flux: flux.emx.candidate.v1 `--flux-meta`<br>layout-gen / flux: vco.interface.v1 `--interface` | `launch passive import-snp`<br>Passive structures… > Import EM result… | ds: vco.project.v2 `project (updated)` |
 | ds: vco.project.v2 `project` (required)<br>flux: flux.emx.candidate.v1 `--from`, this or the design<br>flux: tfgen.design.v2 `--from`, this or the candidate | `launch passive adopt`<br>Passive structures… > Adopt Flux structure… | ds: vco.project.v2 `project (updated)` |

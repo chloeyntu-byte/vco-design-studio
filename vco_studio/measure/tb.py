@@ -52,6 +52,7 @@ from pathlib import Path
 
 from ..kernel.common import read_json, write_json
 from . import points as P
+from . import postnet
 from . import results as R
 from . import tools
 
@@ -75,6 +76,7 @@ TBGEN_POWER = '1.5.2'              # outputs of the bias sources and registers (
 TBGEN_CONTROL = '1.5.4'            # cancellable runs, the admission callback, log codes and all noise rows
 TBGEN_DM = '1.5.6'                 # analysis.cm2f_dm
 TBGEN_OVERSAMPLE = '1.5.8'         # analysis.profiles.<name>.oversample
+TBGEN_POST = '1.5.9'               # a DUT netlist with its S-parameter file beside it
 NOISE_TOP = 20
 MODEL_WARNING = 'Model warning: inspect iterative recovery and final device stress'
 STEADY_WARNING = 'Transient steady state not detected; HB alone does not prove startup'
@@ -376,8 +378,8 @@ def rows_of(result, facts, point, meta, *, fidelity, backend='spectre', view='sc
     name the vocabulary does not know are listed in the second return value."""
     test = meta['test']
     condition = point['condition']
-    common = dict(design_id=facts['design_id'], block=facts.get('block'), structure=facts.get('structure'), pdk=facts.get('pdk'),
-                  test=test, backend=backend, view=view, fidelity=fidelity, process=condition['process'],
+    common = dict(design_id=facts['design_id'], layout_id=facts.get('layout_id'), block=facts.get('block'),
+                  structure=facts.get('structure'), pdk=facts.get('pdk'), test=test, backend=backend, view=view, fidelity=fidelity, process=condition['process'],
                   temp_c=condition['temp_c'], supplies=condition['supplies'], corner=condition['corner'] or None,
                   sample=condition.get('sample'), run_dir=str(run_dir) if run_dir else None,
                   tool=(tool or {}).get('tool'), tool_version=(tool or {}).get('version'), time=stamp,
@@ -748,6 +750,7 @@ def _run_point(job, ctx):
             classes = [failure or classify_failure(p) for p in run_points if (p.get('completion') or {}).get('state') != 'completed']
             receipt = {'schema': RECEIPT, 'key': key, 'cache_version': CACHE_VERSION, 'test': test, 'backend': ctx['backend'],
                        'view': ctx['view'], 'fidelity': fidelity, 'design': {k: facts[k] for k in ('design_id', 'graph_hash', 'design_dir', 'structure', 'pdk')},
+                       **({'post': postnet.summary(ctx['post'])} if ctx.get('post') else {}),
                        'point': point, 'overrides': overrides, 'tool': ctx['tool'], 'spec_hash': result.get('spec_hash'),
                        'meta': meta, 'attempts': attempts, 'retried': len(attempts) > 1,
                        'status': 'measured' if result.get('status') == 'completed' else 'failed',
@@ -780,7 +783,7 @@ def _run_point(job, ctx):
 
 
 def _prepare(design_dir, test, points, *, backend, fidelity, lock, parallel, out_dir, pvt, work, hierarchy, request,
-             offsets_hz, analysis, view, cache, keep_raw, runner, log, before_run, cancel_event, timeout_s, after_run):
+             offsets_hz, analysis, view, cache, keep_raw, runner, log, before_run, cancel_event, timeout_s, after_run, post):
     """What run_tests does before any point runs: the checks, the request of the design, the normalized points with
     their keys and directories.  Returns (ctx, jobs, order, identity, stopper)."""
     if backend != 'spectre':
@@ -793,6 +796,9 @@ def _prepare(design_dir, test, points, *, backend, fidelity, lock, parallel, out
     out_dir = Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     facts = P.design_facts(design_dir)
+    package = postnet.load(post, facts) if post is not None else None
+    if package:
+        view, pvt, facts = 'extracted', package['pvt'], dict(facts, layout_id=package['layout_id'])
     for name, register in facts['registers'].items():
         if register.get('style'):
             raise MeasureError('register %s is %s coded: the testbench of the VCO TB Generator drives every register with the '
@@ -809,11 +815,15 @@ def _prepare(design_dir, test, points, *, backend, fidelity, lock, parallel, out
             tools.require('tbgen', TBGEN_DM, 'the differential excitation of CM2F_AC', found=identity)
         if any('oversample' in row for row in ((analysis or {}).get('profiles') or {}).values()):
             tools.require('tbgen', TBGEN_OVERSAMPLE, 'the HB oversampling of a profile (simulation.oversample)', found=identity)
+        if package:
+            tools.require('tbgen', TBGEN_POST, 'a post-layout netlist as the device under test', found=identity)
     except tools.ToolTooOld as exc:
         raise MeasureError(str(exc)) from exc
     tool = {k: identity.get(k) for k in ('tool', 'version', 'commit', 'entry_sha256') if identity.get(k)}
     key_tool = dict(tool, measure=CACHE_VERSION)
     base = copy.deepcopy(request) if request is not None else base_request(design_dir, out_dir / '_request', work=work, hierarchy=hierarchy)
+    if package:
+        base = postnet.restate(base, package)
     nominal = str(((pvt or {}).get('nominal') or {}).get('corner', P.NOMINAL)).lower()
     request_module = tools.module('tbgen', 'vco_tbgen.request')
     stopper = cancel_event
@@ -827,9 +837,13 @@ def _prepare(design_dir, test, points, *, backend, fidelity, lock, parallel, out
     jobs, order = {}, []
     for raw in points:
         point = P.normalize(raw, dict(facts, process=nominal))
+        if package:
+            postnet.check_process(package, point['condition']['process'], nominal)
         models = process_models(pvt, point['condition']['process'], nominal)
         extra = {'offsets_hz': [float(x) for x in offsets_hz], 'analysis': analysis or {}, 'hierarchy': hierarchy,
                  'models': P.digest(models) if models is not None else None, 'request': fixture}
+        if package:
+            extra['post'] = {'files': package['files'], 'post.json': package['post_sha256']}
         key = P.cache_key(facts, test, point, fidelity, key_tool, backend=backend, view=view, extra=extra)
         if key not in jobs:
             jobs[key] = {'key': key, 'point': point, 'folder': out_dir / test / key[:24]}
@@ -839,12 +853,12 @@ def _prepare(design_dir, test, points, *, backend, fidelity, lock, parallel, out
            'offsets_hz': offsets_hz, 'analysis': analysis, 'to_spec': request_module.to_spec, 'runner': runner,
            'wrapper': _wrapper(lock), 'keep_raw': keep_raw, 'cache': cache, 'tool': tool, 'log': log,
            'inner_parallel': workers, 'before_run': before_run, 'after_run': after_run, 'cancel_event': stopper,
-           'timeout_s': timeout_s}
+           'timeout_s': timeout_s, 'post': package}
     return ctx, jobs, order, identity, stopper
 
 
 def plan(design_dir, test, points, *, backend='spectre', fidelity='design', out_dir, pvt=None, work=None, hierarchy=None,
-         request=None, offsets_hz=OFFSETS, analysis=None, view='schematic'):
+         request=None, offsets_hz=OFFSETS, analysis=None, view='schematic', post=None):
     """Where ``run_tests`` with the same arguments keeps each point, without running anything: [{'key', 'folder',
     'point', 'cached'}] in the order of the request (``key``: the cache key of the point; ``folder``: its directory
     ``<out_dir>/<TEST>/<key>``, below which every solver process of the point runs; ``point``: the normalized point;
@@ -854,7 +868,8 @@ def plan(design_dir, test, points, *, backend='spectre', fidelity='design', out_
     _ctx, jobs, order, _identity, _stopper = _prepare(
         design_dir, test, points, backend=backend, fidelity=fidelity, lock=False, parallel=1, out_dir=out_dir, pvt=pvt,
         work=work, hierarchy=hierarchy, request=request, offsets_hz=offsets_hz, analysis=analysis, view=view, cache=True,
-        keep_raw=False, runner=_no_runner, log=None, before_run=None, cancel_event=None, timeout_s=None, after_run=None)
+        keep_raw=False, runner=_no_runner, log=None, before_run=None, cancel_event=None, timeout_s=None, after_run=None,
+        post=post)
     return [{'key': key, 'folder': str(jobs[key]['folder']), 'point': point,
              'cached': _load_cached(jobs[key]['folder'], key) is not None} for key, point in order]
 
@@ -885,6 +900,8 @@ def load_point(folder, design_dir=None):
     facts = P.design_facts(design_dir or design.get('design_dir'))
     if facts['design_id'] != design.get('design_id') or facts['graph_hash'] != design.get('graph_hash'):
         raise MeasureError('the design directory %s is not the design of the receipt in %s' % (facts['design_dir'], folder))
+    layout = (receipt.get('post') or {}).get('layout_id')
+    facts['layout_id'] = None if layout == postnet.UNKNOWN_LAYOUT else layout
     flags = (['retried'] if receipt.get('retried') else []) + ['cached'] + (['warned'] if receipt.get('warnings') else [])
     failure = receipt['failure_class'] if receipt.get('failure_class') in NOT_CACHED else None
     rows, unmapped = rows_of(result, facts, receipt['point'], receipt['meta'], fidelity=receipt['fidelity'],
@@ -925,10 +942,46 @@ def solver_files(record):
     return out
 
 
+def check_tests(design_dir, tests, *, out_dir, request=None, post=None):
+    """Can the named tests be asked for on a design (and its post-layout netlist)?  Builds the request and the suite spec as
+    ``run_tests`` does and starts nothing: MeasureError for a test the testbench of the design does not have, a tool that
+    is missing or too old, a register that cannot be driven; postnet.PostError for the package."""
+    for test in tests:
+        ctx, _jobs, _order, _identity, _stopper = _prepare(
+            design_dir, test, [{}], backend='spectre', fidelity='design', lock=False, parallel=1, out_dir=out_dir, pvt=None, work=None,
+            hierarchy=None, request=request, offsets_hz=OFFSETS, analysis=None, view='schematic', cache=True, keep_raw=False, runner=_no_runner,
+            log=None, before_run=None, cancel_event=None, timeout_s=None, after_run=None, post=post)
+        test_meta(ctx['to_spec'](ctx['base'], completeness=LEVEL), test, ctx['facts'])
+
+
+def not_applicable(design_dir, test, points, *, fidelity, post, backend='spectre', metric=None):
+    """The answer of an entry for a test that a post-layout netlist does not allow, in the form of ``run_tests``: one row
+    per point with the status ``skipped`` (its main metric, no value), nothing runs."""
+    facts = P.design_facts(design_dir)
+    package = postnet.load(post, facts)
+    register = None
+    if str(test).startswith(BANK_TEST):
+        register, metric = 'main' if test == BANK_TEST else str(test)[len(BANK_TEST) + 1:].lower(), 'bank_c'
+    metric = metric or PRIMARY.get(test, 'f0')
+    rows, records = [], []
+    for raw in points:
+        point = P.normalize(raw, facts)
+        condition = point['condition']
+        rows.append(R.row(metric=metric, value=None, status='skipped', design_id=facts['design_id'], layout_id=package['layout_id'],
+                          block=facts.get('block'), structure=facts.get('structure'), pdk=facts.get('pdk'), test=test, backend=backend,
+                          view='extracted', fidelity=fidelity, state=point['state'], state_label=point['label'], params=point['params'],
+                          process=condition['process'], temp_c=condition['temp_c'], supplies=condition['supplies'],
+                          corner=condition['corner'] or None, sample=condition.get('sample'), module=register, **_primary_qual(metric)))
+        records.append({'supply_roles': {}, 'power_missing': False, 'key': None, 'point': point, 'run_dir': None, 'receipt': None,
+                        'receipt_path': None, 'receipt_sha256': None, 'status': 'skipped', 'failure_class': None, 'cached': False,
+                        'retried': False, 'unmapped_outputs': [], 'diagnostics': []})
+    return {'rows': rows, 'points': records, 'tool': None, 'supply_roles': {}, 'fixtures': R._fixtures(rows), 'cancelled': False}
+
+
 def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design', lock=None, parallel=None, out_dir,
               pvt=None, work=None, hierarchy=None, request=None, offsets_hz=OFFSETS, analysis=None, view='schematic',
               cache=True, keep_raw=False, runner=None, log=None, before_run=None, cancel_event=None, timeout_s=None,
-              after_run=None, on_point=None):
+              after_run=None, on_point=None, post=None):
     """Run one named test of the suite testbench at several points; see the module docstring.
 
     design_dir: generated directory of Design Studio.
@@ -963,16 +1016,22 @@ def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design',
         to reuse.  Results that were already complete are returned as usual.
     timeout_s: time limit of one solver process in seconds (the request's ``runtime.timeout_seconds``; with a lock
         prefix another LOCK_WAIT_S for its queue); default: the limit of the TB Generator's site file, else 1800 s.
+    post: folder of a post-layout netlist package of the design (measure.postnet): its circuit is the DUT, the view of the
+        rows is ``extracted`` and their ``layout_id`` the one the package states; the model sections of every corner are the ones
+        the package states (``pvt`` is not read).  A test that cannot be measured on it (all but ``postnet.TESTS``)
+        starts nothing: its points have the status ``skipped``.
 
     Returns {'rows': [...], 'points': [...], 'tool': {...}, 'supply_roles': {...}, 'fixtures': {...}, 'cancelled'};
     ``points`` is in the order of the request, each with key, point (normalized), run_dir, receipt, receipt_path,
-    status (measured | failed | cancelled), failure_class, cached, retried, power_missing, diagnostics.
+    status (measured | failed | cancelled | skipped), failure_class, cached, retried, power_missing, diagnostics.
     ``supply_roles`` and ``fixtures`` go to ``results.write`` / ``append`` with the rows."""
+    if post is not None and str(test) not in postnet.TESTS:
+        return not_applicable(design_dir, test, points, fidelity=fidelity, post=post)
     ctx, jobs, order, identity, stopper = _prepare(
         design_dir, test, points, backend=backend, fidelity=fidelity, lock=lock, parallel=parallel, out_dir=out_dir, pvt=pvt,
         work=work, hierarchy=hierarchy, request=request, offsets_hz=offsets_hz, analysis=analysis, view=view, cache=cache,
         keep_raw=keep_raw, runner=runner, log=log, before_run=before_run, cancel_event=cancel_event, timeout_s=timeout_s,
-        after_run=after_run)
+        after_run=after_run, post=post)
     todo = list(jobs.values())
 
     def one(job):

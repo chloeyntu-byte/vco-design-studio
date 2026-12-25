@@ -50,7 +50,7 @@ class Run:
     cancel file. Leaving the block normally marks the run done (or the state set by :meth:`finish`); a cancellation
     marks it cancelled and any other exception failed. Exceptions are never swallowed."""
 
-    def __init__(self, run_dir, command, stages=(), message='', poll_s=HEARTBEAT_S):
+    def __init__(self, run_dir, command, stages=(), message='', poll_s=HEARTBEAT_S, tool='ds', tool_version=None):
         from .site import version
         self.dir = Path(run_dir).resolve()
         self.path = self.dir / 'status.json'
@@ -66,7 +66,7 @@ class Run:
         except OSError:
             pgid = None
         now = _now()
-        self.doc = {'schema': SCHEMA, 'tool': 'ds', 'tool_version': version(), 'command': command,
+        self.doc = {'schema': SCHEMA, 'tool': tool, 'tool_version': tool_version or version(), 'command': command,
                     'run_id': uuid.uuid4().hex[:12], 'run_dir': str(self.dir), 'profile': None,
                     'state': 'running', 'pid': os.getpid(), 'pgid': pgid, 'started': now, 'updated': now,
                     'heartbeat': now, 'progress': 0.0, 'message': message,
@@ -82,6 +82,10 @@ class Run:
             self.dir.mkdir(parents=True, exist_ok=True)
             from .common import write_json
             write_json(self.path, self.doc)
+
+    def plan(self, stages):
+        """Set the stages of a run that learns them only after it started (rows as for the constructor)."""
+        self.update(stages=[{'id': sid, 'label': label, 'kind': kind, 'state': 'pending'} for sid, label, kind in stages])
 
     def update(self, **fields):
         with self._lock:

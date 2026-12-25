@@ -43,7 +43,7 @@ from vco_shared import roles as _shared_roles
 
 SCHEMA = 'ic.results.v1'
 MANIFEST_SCHEMA = 'ic.results.manifest.v1'
-VOCABULARY = {'id': 'vco.metrics', 'version': 2}
+VOCABULARY = {'id': 'vco.metrics', 'version': 3}
 IDENTITY = ('design_id', 'layout_id', 'block', 'structure', 'pdk')
 SOURCE = ('test', 'backend', 'view', 'fidelity')
 STATE = ('state', 'state_label', 'params')
@@ -56,7 +56,7 @@ OBJECTS = ('state', 'params', 'qual', 'supplies')           # the JSON columns
 KEY_COLUMNS = IDENTITY + SOURCE + ('state', 'params') + CONDITION + ('metric', 'qual', 'module')
 STATUSES = ('measured', 'failed', 'skipped')
 KINDS = ('scalar', 'verdict', 'attachment')
-FLAGS = ('retried', 'cached', 'degraded', 'warned', 'unsteady')
+FLAGS = tuple(_shared_roles.load()['result_flag'])
 # what a flag says about a row that was measured (``flags``: the words that apply, separated by spaces)
 FLAG_WORDS = {
     'retried': 'the solver crashed in the first attempt of the point; the row is from the second',
@@ -151,6 +151,8 @@ METRICS = {
     'gm': ('S', None, 'core transconductance, positive'),
     'gm_rp': ('1', None, 'gm times the loaded parallel resistance'),
     'gm_z21': ('1', None, 'small-signal loop gain gm times the transimpedance from the drains to the gates'),
+    'startup_gain': ('1', 'read_at', 'loop gain gm_z21 at start-up by the design rule: read at the oscillation frequency of the '
+                     'point (hb_frequency), without oscillation at the tank resonance (tank_resonance)'),
     'z21': ('Ohm', None, 'transimpedance from the drain port to the gate port (the loaded Rp for one port)'),
     'gate_ratio': ('1', None, 'gate over drain voltage ratio'),
     'q_lc': ('1', None, 'quality factor of the inductor and the banks'),
@@ -187,8 +189,7 @@ CURVES = ('bias_iv', 'zcurve_passive', 'zcurve_active', 'zcurve_dm', 'noise_cont
 # fixed_cap) and, for what no role describes, other and tie.  The nine fixed categories of the tank scan and the
 # categories of Tank Scan Lab are aliases.
 _ROLES = _shared_roles.load()
-MODULES = tuple(_ROLES['slot_role']) + tuple(k for k in ('gm', 'bias', 'fixed_cap') if k in _ROLES['module_kind']) \
-    + ('other', 'tie')
+MODULES = tuple(_ROLES['part_role'])
 MODULE_ALIASES = {'array_main': 'bank', 'array_aux': 'aux_bank', 'inductor': 'tank_inductor', 'cm_inductor': 'tail_inductor',
                   'merge': 'tie', 'core': 'gm', 'main': 'bank', 'aux': 'aux_bank', 'resistor_array': 'tail_r'}
 
@@ -531,7 +532,7 @@ def _merge(old, new, what):
     return out
 
 
-def _write(path, lines, producer, supply_roles, fixtures):
+def _write(path, lines, producer, supply_roles, fixtures, about=None):
     path = Path(path)
     unknown = sorted(set(supply_roles.values()) - set(SUPPLY_ROLES))
     if unknown:
@@ -542,10 +543,10 @@ def _write(path, lines, producer, supply_roles, fixtures):
         writer.writerow(COLUMNS)
         writer.writerows(lines)
     os.replace(tmp, path)
-    return _write_manifest(path, len(lines), producer, supply_roles, fixtures)
+    return _write_manifest(path, len(lines), producer, supply_roles, fixtures, about)
 
 
-def _write_manifest(path, count, producer, supply_roles, fixtures):
+def _write_manifest(path, count, producer, supply_roles, fixtures, about=None):
     path = Path(path)
     unknown = sorted(set(supply_roles.values()) - set(SUPPLY_ROLES))
     if unknown:
@@ -563,7 +564,7 @@ def _write_manifest(path, count, producer, supply_roles, fixtures):
                                      paths='run_dir and attachment are relative to the directory of the table',
                                      json='state, params, qual, supplies: JSON objects with sorted keys',
                                      key=list(KEY_COLUMNS)),
-                    updated=time.strftime('%Y-%m-%dT%H:%M:%S%z'))
+                    **({'run': about} if about else {}), updated=time.strftime('%Y-%m-%dT%H:%M:%S%z'))
     mpath = manifest_path(path)
     mtmp = mpath.with_name(mpath.name + '.%d.tmp' % os.getpid())
     mtmp.write_text(json.dumps(manifest, indent=1, ensure_ascii=False, allow_nan=False) + '\n', encoding='utf-8')
@@ -593,17 +594,18 @@ class _Locked:
         self.stream.close()
 
 
-def write(path, rows, *, producer=None, supply_roles=None, fixtures=None):
+def write(path, rows, *, producer=None, supply_roles=None, fixtures=None, about=None):
     """Write the table and its manifest (replacing an existing table). Returns the manifest.
 
     supply_roles: {supply or source name: role of ``SUPPLY_ROLES``} (``run_tests`` returns it); fixtures: {test:
-    {'type': 'dut' | 'component' | 'aux', 'slots': [...]}}, by default derived from the tests of the rows (``fixture_of``)."""
+    {'type': 'dut' | 'component' | 'aux', 'slots': [...]}}, by default derived from the tests of the rows (``fixture_of``);
+    about: what the producer states of its run (section ``run`` of the manifest: plan, views, post-layout netlist)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = list(rows)
     with _Locked(path):
         return _write(path, _lines(rows, path.parent), producer, dict(supply_roles or {}),
-                      dict(_fixtures(rows), **(fixtures or {})))
+                      dict(_fixtures(rows), **(fixtures or {})), about)
 
 
 def append(path, rows, *, producer=None, supply_roles=None, fixtures=None):
@@ -634,7 +636,7 @@ def append(path, rows, *, producer=None, supply_roles=None, fixtures=None):
         lines = _lines(rows, path.parent)
         with open(path, 'a', newline='', encoding='utf-8') as stream:
             csv.writer(stream).writerows(lines)
-        return _write_manifest(path, count + len(lines), producer, roles, kinds)
+        return _write_manifest(path, count + len(lines), producer, roles, kinds, old.get('run'))
 
 
 def _raw(path):

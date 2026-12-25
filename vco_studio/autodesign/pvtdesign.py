@@ -23,8 +23,6 @@ is the replica's gate voltage at that current (one DC sweep per condition, `Mirr
 from __future__ import annotations
 
 import copy
-import hashlib
-import json
 import math
 from pathlib import Path
 
@@ -32,6 +30,8 @@ from ..kernel.common import read_json, write_json, evaluate_expression
 from ..kernel.runner import SolverInterrupted
 from ..kernel.solver_budget import BudgetExhausted, executor_scope
 from .coefficients import CoefficientTable
+from ..measure.bias import (MIRROR_STEP_V, Mirror as _Mirror, _device_line, _interp, _invert, _replica_array,  # noqa: F401
+                            bias_device, clip_replica, run_replica)
 from ..measure.pvtcond import GRID, POINTS, condition, derive_corner, tail_code, _INVENTORY, _resolved
 
 DEFAULTS = {
@@ -64,7 +64,6 @@ NO_OSC_GAIN = 'resonance'
 PRIOR_SHRINK = CoefficientTable('pvt_shrink')
 PRIOR_GAIN_RATIO = CoefficientTable('pvt_gain_ratio')
 PRIOR_KEYS = (('pvt_shrink', PRIOR_SHRINK), ('pvt_gain_ratio', PRIOR_GAIN_RATIO))
-MIRROR_STEP_V = 0.002
 
 
 def opt(cell, key):
@@ -173,168 +172,21 @@ def prior_relax(cell, e, pv):
 
 
 # ----------------------------------------------------------------------------------------------- current mirror
-RAILS = {'VDD', 'VSS', '0', 'GND', 'gnd', 'VDDB'}
-
-
-def bias_device(graph, binding=None):
-    """The device the vdc source biases: a MOS whose gate is DC-connected to the VDC net through inductors and resistors
-    of the top-level graph (Hegazi tail/top: MB; Guo: the core pair through the gate winding). None without one."""
-    nets = {'VDC'}
-    passive = [i for i in graph.get('instances', []) if i.get('role') in ('ind', 'res')]
-    grown = True
-    while grown:
-        grown = False
-        for i in passive:
-            ns = set((i.get('nodes') or {}).values())
-            if ns & nets and not ns <= nets:
-                new = {n for n in ns if n not in RAILS}
-                if not new <= nets:
-                    nets |= new
-                    grown = True
-    mos = [i for i in graph.get('instances', []) if i.get('role') in ('nmos', 'pmos') and (i.get('nodes') or {}).get('g') in nets]
-    if not mos:
-        return None
-    # prefer a device whose source sits on a rail (a tail/top current source, or the core pair to ground)
-    mos.sort(key=lambda i: ((i['nodes'].get('s') not in RAILS), i['name']))
-    d = mos[0]
-    return {'name': d['name'], 'role': d['role'], 'nodes': dict(d['nodes']), 'gate_nets': sorted(nets)}
-
-
-def _device_line(circuit_text, subckt, name):
-    import re
-    block = re.search(r'^subckt %s\b.*?^ends %s\b' % (re.escape(subckt), re.escape(subckt)), circuit_text, re.M | re.S)
-    text = block.group(0) if block else circuit_text
-    m = re.search(r'^%s \(([^)]*)\)\s+(\S+)\s+(.*)$' % re.escape(name), text, re.M)
-    if not m:
-        raise ValueError('bias device %s not found in the netlist' % name)
-    return m.group(1).split(), m.group(2), m.group(3)
-
-
-def _interp(xy, x):
-    pts = sorted(xy)
-    for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
-        if x1 <= x <= x2:
-            return y1 + (y2 - y1) * (x - x1) / (x2 - x1) if x2 > x1 else y1
-    raise ValueError('%.4g outside the replica sweep' % x)
-
-
-def _invert(curve, i_ref, near):
-    """Gate voltage of the replica curve [(v, |i|)] at current i_ref; the crossing nearest `near`."""
-    cands = []
-    pts = sorted(curve)
-    for (v1, i1), (v2, i2) in zip(pts, pts[1:]):
-        if (i1 - i_ref) * (i2 - i_ref) <= 0 and i1 != i2:
-            cands.append(v1 + (v2 - v1) * (i_ref - i1) / (i2 - i1))
-    if not cands:
-        raise ValueError('reference current %.4g A outside the replica sweep' % i_ref)
-    return min(cands, key=lambda v: abs(v - near))
-
-
-class Mirror:
-    """Current-mirror view of a vdc bias: diode-connected replica of the bias device (same model line), reference
-    current from the TT / design-temperature curve at the designed VDC, the VDC of another condition is the replica's
-    gate voltage at that current. The replica curve is the BIAS_DC test of the design's testbench (measure.tb.run_tests),
-    one point per (corner, temperature[, supply for a PMOS replica]), cached in <workdir>/pvt/mirror/<hash>/curve.json;
-    every sweep is a dc_ac solver process of the executor's ledger."""
+class Mirror(_Mirror):
+    """The current mirror of the bias (measure/bias.py) with the executor of the cell: every replica sweep is a dc_ac solver
+    process of its ledger, the curves are below <workdir>/pvt/mirror."""
 
     def __init__(self, ex, project, generated_dir, workdir=None, timeout_s=600, runner=None):
         self.ex = ex
-        self.project = project
-        res = _resolved(project)
-        self.binding = res['binding']
-        self.vdd0 = float(evaluate_expression(res['parameters']['vdd']))
-        self.temp0 = float(res['parameters'].get('temp_c', 27))
-        gen = Path(generated_dir)
-        self.gen = gen
-        graph = read_json(gen / 'graph.json')
-        self.tail_register = next((r['name'] for r in graph.get('registers', []) if r.get('role') == 'tail_resistor'), None)
-        self.device = bias_device(graph, self.binding)
-        if self.device is None:
-            raise ValueError('no MOS biased from VDC in %s' % graph.get('name'))
-        circuit = (gen / 'circuit.scs').read_text(errors='replace')
-        nodes, self.model, params = _device_line(circuit, graph['name'], self.device['name'])
-        self.replica = [nodes, self.model, params]
-        # tail-resistor array under the bias device's source (Guo: core sources on SN, the array SN -> VSS): the replica
-        # carries the same array at the point's tail code, with as many replica devices in parallel as sources share it,
-        # so the replica current and the array drop are the core's
-        self.array = _replica_array(graph, self.device, circuit, res)
-        self.base = Path(workdir or getattr(ex, 'workdir', gen)) / 'pvt' / 'mirror'
-        self.timeout_s = timeout_s
-        self.runner = runner            # tests: replace the measurement (callable(condition, dest) -> [(v, |i|)])
-        self.curves = {}
-        self.log = []
-        vals = [float(evaluate_expression(res['parameters'].get('vdc', 0.5)))]
-        tab = project.get('bias_table') or {}
-        if tab.get('param') == 'vdc':
-            vals += [float(v) for v in tab['points'].values()]
-        self.stop = round(max(1.4, 1.3 * max(vals + [self.vdd0])), 3)       # the sweep range of the test (studio/tb_launch.py bias_replica)
+        super().__init__(project, generated_dir, Path(workdir or getattr(ex, 'workdir', generated_dir)) / 'pvt' / 'mirror',
+                         entry=self._entry, timeout_s=timeout_s, runner=runner)
 
-    def curve(self, corner, temp_c, vdd, tail=None):
-        pmos = self.device['role'] == 'pmos'
-        arr = self.array if (self.array and tail is not None) else None
-        # with the array the replica's drop scales with the bank logic level (bits) and the VDD: keyed by the supply
-        key = (corner, float(temp_c), round(float(vdd), 6) if (pmos or arr) else None, int(tail) if arr else None)
-        if key in self.curves:
-            return self.curves[key]
-        cond = {'corner': corner, 'temp_c': float(temp_c), 'vdd': key[2], 'tail': key[3], 'stop': self.stop}
-        # the curve belongs to the replica: the same bias device (and array) of another design state has the same one
-        h = hashlib.sha256(json.dumps([self.replica, self.array, cond], sort_keys=True).encode()).hexdigest()[:16]
-        dest = self.base / h
-        cache = dest / 'curve.json'
-        if cache.is_file():
-            pts = [tuple(x) for x in read_json(cache)['curve']]
-        else:
-            if dest.exists():
-                import shutil
-                shutil.rmtree(dest, ignore_errors=True)
-            dest.mkdir(parents=True)
-            pts = self.runner(cond, dest) if self.runner else self._measure(dest, corner, temp_c, vdd, tail if arr else None)
-            write_json(cache, {'corner': corner, 'temp_c': temp_c, 'vdd': vdd, 'device': self.device, 'curve': pts})
-        self.curves[key] = pts
-        return pts
-
-    def _measure(self, dest, corner, temp_c, vdd, tail=None):
-        """The replica curve: the BIAS_DC test of the generated design at the condition (model sections of the corner,
-        temperature, supply; with the array its code and the bank logic level scaled with the supply)."""
-        from ..measure import flow_records as FR, points as MP, tb as MT
-        facts = MP.design_facts(self.gen)
-        state, supplies = {}, {}
-        if tail is not None and self.tail_register:
-            state[self.tail_register] = int(tail)
-        if 'VDD' in facts['supplies']:
-            supplies['VDD'] = float(vdd)
-        if tail is not None and self.array and 'VDDB' in facts['supplies']:
-            supplies['VDDB'] = self.array['vdd_bank'] * float(vdd) / self.vdd0
-        pvt = None
-        if corner != 'tt':
-            pvt = {'process': {corner: derive_corner(self.binding, corner, _INVENTORY)['model_includes']}}
-        point = {'state': state, 'condition': {'process': corner, 'temp_c': float(temp_c), 'supplies': supplies}}
+    def _entry(self, gen, point, out_dir, pvt, timeout_s):
         from . import autosize as A
-        lock = getattr(self.ex, 'lock_command', None)
-        out = MT.run_tests(self.gen, 'BIAS_DC', [point], out_dir=dest / 'measure', pvt=pvt, lock=lock or False,
-                           timeout_s=self.timeout_s, **A._entry_hooks(self.ex))
-        FR.ended(out)
+        out = run_replica(gen, point, out_dir, pvt, timeout_s, lock=getattr(self.ex, 'lock_command', None) or False,
+                          **A._entry_hooks(self.ex))
         A._table_keep(self.ex, out)
-        try:
-            pts = FR.bias_curve(out)
-        except FR.RecordError as exc:
-            raise RuntimeError('replica DC sweep failed in %s (%s)' % (dest, exc))
-        return clip_replica(pts, self.device['role'], vdd)
-
-    def map(self, vdc_tt, corner, temp_c, vdd, tail=None):
-        """VDC at the condition for the reference current the designed TT VDC sets (with a tail array: the replica with
-        the array at the same tail code at TT and at the condition)."""
-        if corner == 'tt' and abs(float(temp_c) - self.temp0) < 1e-9 and abs(float(vdd) - self.vdd0) < 1e-9:
-            return round(float(vdc_tt), 6)
-        tt = self.curve('tt', self.temp0, self.vdd0, tail)
-        i_ref = _interp(tt, float(vdc_tt))
-        v = _invert(self.curve(corner, temp_c, vdd, tail), i_ref, float(vdc_tt))
-        row = {'corner': corner, 'temp_c': temp_c, 'vdd': vdd, 'vdc_tt': round(float(vdc_tt), 6), 'i_ref_a': i_ref,
-               'vdc': round(v, 6)}
-        if self.array and tail is not None:
-            row.update(tail=int(tail), replica_devices=self.array['devices'])
-        self.log.append(row)
-        return round(v, 6)
+        return out
 
 
 def no_osc_gain(cell):
@@ -344,50 +196,6 @@ def no_osc_gain(cell):
     if value not in ('z21_peak', 'resonance'):
         raise ValueError("h1_no_osc_gain is 'z21_peak' or 'resonance', got %r" % value)
     return value
-
-
-def clip_replica(points, role, vdd):
-    """The replica curve of the BIAS_DC test up to the supply of the condition. The gate sweep of the test ends at a
-    fixed voltage of the testbench; for a PMOS bias device that is the design supply, while the source of the replica
-    sits on the supply of the condition. With a lowered supply the test
-    curve therefore continues past VDD, where the gate is above the source rail, |I| rises again and the reference
-    current can have a second crossing: those points are dropped. An NMOS curve is returned as it is."""
-    if role != 'pmos':
-        return points
-    top = float(vdd) + 0.5 * MIRROR_STEP_V
-    return [pt for pt in points if float(pt[0]) <= top]
-
-
-def _subckt_block(text, name):
-    import re
-    m = re.search(r'^subckt %s\b.*?^ends %s\b[^\n]*' % (re.escape(name), re.escape(name)), text, re.M | re.S)
-    return m.group(0) if m else None
-
-
-def _replica_array(graph, device, circuit, res):
-    """The tail-resistor array under the bias device's source, for the mirror replica: {'net', 'cell', 'style',
-    'devices' (MOS of the device's role whose source is that net), 'subckts' (the array cell and the inverter it uses,
-    from the generated circuit), 'vdd_bank'}; None when the design has no array or the device's source is not on it."""
-    from ..kernel.generator import bank_logic_vdd
-    rec = (graph or {}).get('tail_r') or {}
-    side = (rec.get('sides') or {}).get('n' if device['role'] == 'nmos' else 'p')
-    if not side or device['nodes'].get('s') != side.get('net'):
-        return None
-    if device['role'] != 'nmos':
-        return None                      # a PMOS-biased vdc core with an array does not exist (recipes: Guo NMOS only)
-    blocks = []
-    for name in ('inv', side['cell']):
-        b = _subckt_block(circuit, name)
-        if b is None:
-            return None
-        blocks.append(b)
-    n = sum(1 for i in graph.get('instances', []) if i.get('role') == device['role']
-            and (i.get('nodes') or {}).get('s') == side['net'])
-    # the array's switch drivers sit on the bank logic net VDDB when the design has it, else on VDD
-    vddb = any(p.get('name') == 'VDDB' for p in graph.get('ports', []))
-    vb = float(bank_logic_vdd(res)) if vddb else float(evaluate_expression(res['parameters']['vdd']))
-    return {'net': side['net'], 'cell': side['cell'], 'style': rec.get('style', 'binary'), 'devices': max(1, n),
-            'subckts': blocks, 'vdd_bank': vb}
 
 
 def mirror_for(ex, project, generated_dir, workdir=None, runner=None):

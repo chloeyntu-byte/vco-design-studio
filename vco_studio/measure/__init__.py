@@ -29,6 +29,11 @@ PUBLIC = {
     'cmr_z11': ('design', 'sweep_range', 'cmr_spec'),
     'tank_command': ('tank_scan',),
     'bankpre': ('search', 'summarize', 'rp_rel'),
+    # a plan carried out on a design and its post-layout netlist (docs/MEASURE.md)
+    'plan': ('read', 'check', 'expand', 'standard', 'settings', 'PlanError'),
+    'execute': ('run', 'Run', 'ExecuteError'),
+    'postnet': ('load', 'TESTS', 'PostError'),
+    'bias': ('Mirror', 'Record', 'Bias', 'BiasError'),
     'pvtcond': ('GRID', 'POINTS', 'condition', 'derive_corner'),
     'tank_model': ('design_model', 'code_params', 'TankModelError'),
     'metricrules': ('band_ok', 'assess_metrics'),

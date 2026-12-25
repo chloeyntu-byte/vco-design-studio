@@ -63,9 +63,12 @@ def files_row(folder, ident, kind, directory, names, *, made_from=(), **more):
                 files=relative(listed, folder), **{'from': [s for s in made_from if s]}, **more)
 
 
-def write(path, command, run_id, state, rows, *, about=None, result=None):
-    """Write the file at ``path``; ``about``: the design record. Raises ValueError for a document the rules refuse."""
+def write(path, command, run_id, state, rows, *, about=None, result=None, tool=None):
+    """Write the file at ``path``; ``about``: the design record; ``tool``: (name, version) of another tool of this checkout
+    (default: Design Studio). Raises ValueError for a document the rules refuse."""
     who = receiptio.producer()
+    if tool:
+        who.update(tool=tool[0], version=tool[1])
     return shared.write(path, {
         'schema': shared.SCHEMA, 'tool': dict(name=who['tool'], **{k: who[k] for k in ('version', 'commit', 'dirty')}),
         'command': command, 'run_id': run_id, 'created': dt.datetime.now().astimezone().isoformat(timespec='seconds'),
@@ -94,7 +97,7 @@ class Recorder:
         doc = self.run.doc
         try:
             write(self.folder / NAME, doc['command'], doc['run_id'], doc['state'], self.rows, about=self.about,
-                  result=self.result)
+                  result=self.result, tool=(doc['tool'], doc['tool_version']))
         except (OSError, ValueError) as error:
             import sys
             print('artifacts.json was not written: %s' % error, file=sys.stderr)

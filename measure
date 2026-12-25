@@ -1,0 +1,20 @@
+#!/bin/sh
+# VCO measurement launcher: the Python is chosen as in ./launch (env > site profile > PATH), then its own CLI.
+set -eu
+studio_base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+# site profile: $VCO_SITE (if the file exists), config/site.json, then the private overlay root (docs/OVERLAY.md)
+private_root=${VCO_PRIVATE_ROOT-$studio_base/private}
+site_python=""
+for site_file in "${VCO_SITE:-}" "$studio_base/config/site.json" "${private_root:+$private_root/config/site.json}"; do
+  [ -n "$site_file" ] && [ -f "$site_file" ] || continue
+  site_python=$(sed -n 's/^[[:space:]]*"python"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$site_file" | head -n 1)
+  break
+done
+for cand in "${VCO_STUDIO_PYTHON:-}" "$site_python" "$(command -v python3.11 2>/dev/null || true)" "$(command -v python3 2>/dev/null || true)"; do
+  [ -n "$cand" ] && [ -x "$cand" ] || continue
+  if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+    PYTHONDONTWRITEBYTECODE=${PYTHONDONTWRITEBYTECODE:-1} exec "$cand" "$studio_base/run_measure.py" "$@"
+  fi
+done
+echo '{"status":"error","message":"Python 3.11+ not found; set VCO_STUDIO_PYTHON or \"python\" in config/site.json"}' >&2
+exit 2

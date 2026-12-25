@@ -1,0 +1,147 @@
+"""The commands of the measure layer: ``./measure run | plan | check | describe`` (the same as ``launch measure ...``)."""
+import sys
+from pathlib import Path
+
+from ..kernel.cliutil import EXIT_ERROR, EXIT_INVALID, EXIT_OK, _positive_float
+from ..kernel.common import write_json
+
+COMMAND = 'measure run'
+VIEWS = {'schematic': ('schematic',), 'extracted': ('extracted',), 'both': ('schematic', 'extracted')}
+
+
+def cli_register(sub):
+    m = sub.add_parser('measure', help='measure a design by a plan, before and after layout (./measure is the same)')
+    s = m.add_subparsers(dest='measure_command', required=True)
+    r = s.add_parser('run', help='carry out a measurement plan on a design; writes results.csv, bias.json, status.json, artifacts.json')
+    r.add_argument('--plan', required=True, help='measurement plan (ic.measure.plan.v1)')
+    r.add_argument('--design', required=True, help='generated design directory')
+    r.add_argument('--post', help='post-layout netlist package of the design (post_netlist of native netlist-post): measured as well')
+    r.add_argument('--out', required=True, help='output folder; a run asked again takes finished points from it')
+    r.add_argument('--view', choices=sorted(VIEWS), help='default: schematic, with --post both')
+    r.add_argument('--bias', help='bias record of an earlier run on the design (its bias.json); default: the one in --out')
+    r.add_argument('--timeout', type=_positive_float, help='limit of one solver process in seconds (default 1800; post-layout 10800)')
+    r.add_argument('--parallel', type=int, help='points running at the same time (default: site sim_parallel)')
+    r.add_argument('--dry-run', action='store_true', help='check everything and list the points; no solver')
+    p = s.add_parser('plan', help='the standard measurement plan of a frozen task')
+    p.add_argument('--task', required=True, help='task folder with freeze.json and delivery/lut.json')
+    p.add_argument('--code-table', help='code table (vco.lut.v1; default T/delivery/lut.json)')
+    p.add_argument('-o', '--output', help='write the plan here (default: print it)')
+    c = s.add_parser('check', help='are the tools and the site ready to measure?')
+    c.add_argument('--json', action='store_true', help='accepted for the tool contract; the output is JSON')
+    d = s.add_parser('describe', help='the tool self-description')
+    d.add_argument('--json', action='store_true', help='accepted for the tool contract; the output is JSON')
+
+
+def cli_dispatch(args):
+    if args.command != 'measure':
+        return None
+    return {'run': _run, 'plan': _plan, 'check': _check, 'describe': _describe}[args.measure_command](args)
+
+
+def _describe(_args):
+    from . import describe
+    return describe.describe(), EXIT_OK
+
+
+def _check(_args):
+    from . import describe
+    out = describe.readiness()
+    return out, EXIT_OK if out['ready'] else EXIT_INVALID
+
+
+def _plan(args):
+    from . import plan
+    target = Path(args.output).resolve() if args.output else None
+    doc = plan.standard(args.task, args.code_table, target.parent if target else None)
+    if target is None:
+        return doc, EXIT_OK
+    target.parent.mkdir(parents=True, exist_ok=True)
+    write_json(target, doc)
+    return {'plan': str(target), 'id': doc['id'], 'groups': [g['id'] for g in doc['groups']]}, EXIT_OK
+
+
+def _refused(call):
+    """Run a step that starts no solver: what the entries refuse there is invalid input or a missing tool (exit code 2)."""
+    from ..kernel.exttools import ToolMissing as Missing
+    from . import execute, tb, tools
+    try:
+        return call()
+    except (tools.ToolMissing, tools.ToolTooOld) as exc:
+        raise Missing(str(exc)) from exc
+    except tb.MeasureError as exc:
+        raise execute.ExecuteError(str(exc)) from exc
+
+
+def _listing(ex):
+    return [{k: call[k] for k in ('group', 'view', 'test', 'fidelity', 'condition', 'codes')} for call in ex.calls]
+
+
+def _run(args):
+    from ..kernel import artifacts
+    from ..kernel.toolstatus import Run
+    from . import describe, execute, plan
+    options = {'post': args.post, 'views': VIEWS[args.view] if args.view else None, 'bias_file': args.bias, 'timeout_s': args.timeout,
+               'parallel': args.parallel}
+    if args.dry_run:
+        ex = _refused(lambda: execute.Run(plan.read(args.plan), args.design, args.out, **options))
+        return {'status': 'ready', 'calls': _listing(ex), 'warnings': ex.warnings()}, EXIT_OK
+
+    def log(text):
+        print(text, file=sys.stderr, flush=True)
+    out = Path(args.out).resolve()
+    with artifacts.Recorder(out) as made, Run(out, COMMAND, tool='measure', tool_version=describe.version()) as status:
+        made.run = status
+        ex = _refused(lambda: execute.Run(plan.read(args.plan), args.design, out, log=log, status=status, **options))
+        made.about = _about(ex)
+        status.plan([(sid, label, 'sim') for sid, label in ex.stages()])
+        for text in ex.warnings():
+            log('note: ' + text)
+        status.update(message='%d point(s) in %d call(s)' % (sum(len(c['points']) for c in ex.calls), len(ex.calls)))
+        try:
+            summary = ex.run()
+        finally:
+            made.rows = _artifacts(ex, out)
+            status.output(results=out / execute.RESULTS, bias=out / execute.BIAS if (out / execute.BIAS).is_file() else None,
+                          artifacts=out / artifacts.NAME)
+        failed = summary['points']['failed']
+        code = EXIT_ERROR if failed else EXIT_OK
+        if failed:
+            # a crash, a time limit or a missing solver may pass the next time; a design that does not oscillate will not
+            kinds = {row['failure_class'] for row in summary['failed']}
+            status.update(last_failure={'kind': 'retryable' if kinds <= set(execute.tb.NOT_CACHED) else 'measurement',
+                                        'error': '%d point(s) failed: %s' % (failed, ', '.join(sorted(map(str, kinds))))})
+            status.finish('failed', error='%d of %d point(s) failed' % (failed, summary['points']['total']), exit_code=code)
+    return dict(summary, status='failed' if failed else 'done', artifacts=str(out / artifacts.NAME)), code
+
+
+def _about(ex):
+    f = ex.facts
+    return {'family': f['family'], 'variant': f['variant'], 'pdk': f['pdk'], 'design_id': f['design_id'], 'graph_hash': f['graph_hash']}
+
+
+def _artifacts(ex, out):
+    """The rows of artifacts.json: the table and the bias record, made from the design, the plan, the code table and the
+    post-layout netlist."""
+    from ..kernel import artifacts as A
+    from . import bias, execute
+    rows = []
+    table, record = out / execute.RESULTS, out / execute.BIAS
+    if not table.is_file():
+        return rows
+    sources = [A.design_source(ex.design), A.source('plan', ex.plan['path'])]
+    if ex.plan['code_table']:
+        sources.append(A.source('lut', ex.plan['code_table']))
+    identity, facts = {'design_id': ex.facts['design_id']}, {}
+    if record.is_file():
+        rows.append(A.file_row(out, 'bias', 'config', record, made_from=sources, schema=bias.SCHEMA, stage='measure', identity=dict(identity)))
+    if ex.package:
+        sources.append(A.source('post_netlist', ex.package['folder'], digest=ex.package['content']))
+        if ex.package['layout_id']:
+            identity['layout_id'] = ex.package['layout_id']
+        facts = {'parasitic_corner': ex.package['parasitic_corner']['name'], 'parameters_written': ex.package['parameters_written']}
+    if rows:
+        sources.append({'kind': 'config', 'id': 'bias', 'hash': rows[0]['hash']})
+    rows.append(A.file_row(out, 'results', 'results', table, schema='ic.results.v1', stage='measure', identity=identity, made_from=sources,
+                           facts=dict(facts, manifest=A.relative(execute.R.manifest_path(table), out), views=list(ex.views),
+                                      points=ex.summary()['points'], plan=ex.plan['id'])))
+    return rows

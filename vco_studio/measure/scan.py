@@ -44,7 +44,7 @@ from ..kernel.common import read_json, write_json
 from . import points as P
 from . import results as R
 from . import tools
-from .tb import CRASH_SIGNS, LOCK_WAIT_S, MeasureError, NOT_CACHED, _PointLock, process_models, site_lock
+from .tb import CRASH_SIGNS, LOCK_WAIT_S, MeasureError, NOT_CACHED, _PointLock, not_applicable, process_models, site_lock
 
 TEST = 'TANK_SCAN'
 RECEIPT = 'vco.measure.receipt.v1'
@@ -402,7 +402,7 @@ def _entry(folder, key):
 
 def scan(design_dir, codes, *, conditions=None, f_eval=None, out_dir, lock=None, pvt=None, fidelity='design',
          view='schematic', netlist=None, frequency=None, roles=None, cache=True, keep_raw=False, runner=None, log=None,
-         f_hint=None, before_run=None, cancel_event=None, timeout_s=None, after_run=None):
+         f_hint=None, before_run=None, cancel_event=None, timeout_s=None, after_run=None, post=None):
     """Tank scan of a generated design at several codes; see the module docstring.
 
     design_dir: generated directory of Design Studio.
@@ -428,11 +428,18 @@ def scan(design_dir, codes, *, conditions=None, f_eval=None, out_dir, lock=None,
     cancel_event: a ``threading.Event``; once set the running Spectre process is ended and the codes that were being
         simulated come back with status ``cancelled``, without rows and without a result to reuse.
     timeout_s: time limit of one Spectre process in seconds (with a lock prefix another LOCK_WAIT_S for its queue).
+    post: a post-layout netlist package (measure.postnet).  The scan cancels the core of the generated circuit, which an
+        extracted one does not have: every code comes back with the status ``skipped`` and nothing runs.
 
     Returns {'rows': [...], 'codes': [...], 'tool': {...}, 'hints': path or None, 'run_dir': path or None,
     'supply_roles': {...}, 'cancelled': bool, 'processes': n}; ``codes`` is in the order of the request, each with key,
     point, run_dir, receipt, receipt_path, status (measured | failed | cancelled), failure_class, cached, retried,
     record (the code record with the full engine record ``point``), dc (how the DC rows were formed)."""
+    if post is not None:
+        states = [dict(code) if isinstance(code, dict) else {'main': code} for code in codes]
+        out = not_applicable(design_dir, TEST, [{'state': state, 'condition': conditions or {}} for state in states], fidelity=fidelity,
+                             post=post, backend='tsl', metric='f_res')
+        return dict(out, codes=out.pop('points'), hints=None, run_dir=None, processes=0)
     if view not in R.VIEWS or fidelity not in R.FIDELITIES:
         raise MeasureError('unknown view or fidelity: %s / %s' % (view, fidelity))
     if timeout_s is not None and (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or not timeout_s > 0):

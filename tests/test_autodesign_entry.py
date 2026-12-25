@@ -19,7 +19,7 @@ from vco_studio.autodesign import describe as about, flowtable as T, ui
 
 ROOT = cli.ROOT
 ENTRY = ABSENT + 'from vco_studio import autodesign_cli\nsys.exit(autodesign_cli.main(sys.argv[2:]))\n'
-TOOLS = {'ds', 'autodesign', 'layout-gen', 'flux', 'fmp', 'rc-annot', 'lrcopt', 'user', 'pdk', 'console',
+TOOLS = {'ds', 'autodesign', 'measure', 'layout-gen', 'flux', 'fmp', 'rc-annot', 'lrcopt', 'user', 'pdk', 'console',
          'tb-gen', 'tank-scan', 'isf', 'crescendo', 'mco', 'signoff'}
 
 
