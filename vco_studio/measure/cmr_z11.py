@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 
 from ..kernel.common import optional, read_json, write_json
+from ..kernel.runner import SolverInterrupted
 
 def cmr_spec(family, variant=None, two_f=None):
     """Design variables of a structure whose 2f step is cmr_z11: mode_nodes, vars {instance: (parameter, low, high)},
@@ -291,6 +292,8 @@ def design(generated_dir, output_dir, band_hz, lock=None, device_caps=True, two_
         zm = solve(network(graph, spec['mode_nodes'], None, fit), [2 * z2['f0_hz']])[0]
         out['hb_check'] = {'z2_ohm': z2['z2_ohm'], 'z2_phase_deg': z2['z2_phase_deg'], 'model_ohm': float(abs(zm)),
                            'model_phase_deg': float(np.degrees(np.angle(zm))), 'f2_hz': 2 * z2['f0_hz']}
+    except SolverInterrupted:
+        raise
     except Exception as exc:
         out['hb_check'] = {'error': str(exc)[:200]}
     res = optimize(graph, spec['mode_nodes'], spec, band_hz, fit, device_caps=device_caps)

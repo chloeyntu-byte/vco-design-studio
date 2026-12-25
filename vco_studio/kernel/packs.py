@@ -53,6 +53,7 @@ EXTERNAL_LAYOUT = 'Layout pack — used by the separate layout tool, not by DS.'
 # (the list, its errors and warnings) treats the kind as another tool's either way.
 HANDLERS = {'autodesign': 'autodesign.recipes'}
 BUNDLED = ROOT / 'packs'
+RESOLVE_SCHEMA = 'vco.pack.resolve.v1'
 MANIFEST = packkit.MANIFEST
 
 Contribution = namedtuple('Contribution', 'owner pack value path')
@@ -809,6 +810,23 @@ def legacy_ref(path):
     return None
 
 
+def resolve_table(refs):
+    """:func:`resolve` of several references for other tools: ``path`` (None with ``error`` when it cannot be resolved),
+    whether it ``exists``, and for a path the pack reference its file moved to (``legacy_ref``, else None)."""
+    rows = []
+    for ref in map(str, refs):
+        row = {'ref': ref, 'path': None, 'exists': False, 'legacy_ref': None, 'error': None}
+        try:
+            if not ref.startswith(('pack:', 'core:')):
+                row['legacy_ref'] = legacy_ref(ref)
+            path = resolve(ref)
+            row.update(path=str(path), exists=path.exists())
+        except (ValueError, LookupError, OSError) as exc:
+            row['error'] = str(exc)
+        rows.append(row)
+    return {'schema': RESOLVE_SCHEMA, 'status': 'error' if any(r['error'] for r in rows) else 'ok', 'refs': rows}
+
+
 def alias_table():
     """Old repo-relative path (or prefix ending in /) -> ``pack:<id>/<rel>`` of every installed pack."""
     out = {}
@@ -957,6 +975,8 @@ def _schematic_case(p, case, work):
     """Generate one selftest case (generator only, no simulation): graph_hash, physical_identity, netlist sha256."""
     from . import catalog, generator
     project = catalog.default_project(p.family, case['variant'], case.get('binding', _default_binding()))
+    project['simulation'].pop('oversample', None)  # an analysis setting of new projects, no part of the structure: packs
+                                                   # recorded before it verify as they did
     for k, v in (case.get('project_overrides') or {}).items():
         project[k] = v
     binding = project.get('binding')
@@ -1270,7 +1290,7 @@ def info(id):
 # ------------------------------------------------------------------------------------------------ CLI
 
 def cli_register(sub):
-    c = sub.add_parser('pack', help='structure packs: list / info / verify / install / remove / export / new',
+    c = sub.add_parser('pack', help='structure packs: list / info / resolve / verify / install / remove / export / new',
                        description='Schematic structure packs. Packs of other kinds are listed only: other tools use them.')
     ps = c.add_subparsers(dest='pack_command', metavar='<pack command>')
     ps.required = True
@@ -1278,6 +1298,9 @@ def cli_register(sub):
     x.add_argument('--json', action='store_true', help='accepted for the common tool command line; the output is always JSON')
     x = ps.add_parser('info', help='manifest of one pack')
     x.add_argument('id')
+    x = ps.add_parser('resolve', help='paths of pack references (exit 1 when one cannot be resolved; the others are still given)')
+    x.add_argument('ref', nargs='+', help='pack:<id>/<file>, core:<file>, or a path (also an old repository path whose '
+                   'file moved into a pack)')
     x = ps.add_parser('verify', help='schema, file, API and recipe checks plus offline schematic self-test')
     x.add_argument('id')
     x.add_argument('--write-manifest', action='store_true', help='refresh files_sha256 first (maintainers)')
@@ -1313,6 +1336,9 @@ def cli_dispatch(args):
         return out, (0 if out['status'] == 'ok' else 1)
     if c == 'info':
         return info(args.id), 0
+    if c == 'resolve':
+        out = resolve_table(args.ref)
+        return out, (0 if out['status'] == 'ok' else 1)
     if c == 'verify':
         if getattr(args, 'write_selftest', False):
             write_selftest(args.id)

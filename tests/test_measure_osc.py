@@ -29,10 +29,21 @@ from vco_studio.common import read_json  # noqa: E402
 from vco_studio.kernel.solver_budget import BudgetExhausted  # noqa: E402
 from vco_studio.measure import compat as MC, points as P, tb as MT  # noqa: E402
 
-TBGEN = {'tool': 'vco-tb-generator', 'version': '1.5.6', 'commit': 'abc', 'root': '/nonexistent/tbgen'}
+TBGEN = {'tool': 'vco-tb-generator', 'version': '1.5.8', 'commit': 'abc', 'root': '/nonexistent/tbgen'}
 TSL = {'tool': 'tank-scan-lab', 'version': '1.3', 'entry_sha256': 'e' * 64, 'root': '/nonexistent/tsl', 'commit': None}
 FLOW_KEYS = ('status', 'error', 'failure_class', 'registers', 'warnings', 'graph_hash', 'physical_identity', 'conditions',
              'balance_1f', 'noise_contributors_1m', 'qualification', 'guess_failure')
+
+# these tests cover the earlier measurement code (measure_entry: none)
+def setUpModule():
+    from vco_studio.autodesign import flowopts
+    flowopts.MEASURE_DEFAULT = ()
+
+
+def tearDownModule():
+    from vco_studio.autodesign import flowopts
+    flowopts.MEASURE_DEFAULT = flowopts.MEASURE_NAMES
+
 
 
 class Harness(unittest.TestCase):
@@ -197,7 +208,7 @@ class OneDesignPerSizing(Harness):
         self.assertEqual([(c['variables']['MAIN_CODE'], c['variables']['AUX_CODE']) for c in self.backend.calls],
                          [(0, self.project['registers']['aux']['value']), (8, 5), (15, 9)])
         self.assertEqual([c['analysis']['frequency_hz'] for c in self.backend.calls][0], 7.0e9)
-        self.assertEqual(self.backend.calls[0]['analysis']['profiles'], {'design': {'harmonics': 7, 'tstab_ns': 60}})
+        self.assertEqual(self.backend.calls[0]['analysis']['profiles'], {'design': {'harmonics': 7, 'tstab_ns': 60, 'oversample': 2}})
         self.assertEqual(self.backend.calls[0]['profile'], 'design')
         self.assertEqual(len(ex._osc_designs()), 1)
         self.assertEqual({r['physical_identity'] for r in res}, {res[0]['physical_identity']})
@@ -252,6 +263,9 @@ class OneDesignPerSizing(Harness):
                             ({'harmonics': 32, 'tstab_ns': 120}, ('converge', {'profiles': {'converge': {'harmonics': 32, 'tstab_ns': 120}}})),
                             ({'harmonics': 7, 'tstab_ns': 50, 'oscic': 'default'},
                              ('design', {'profiles': {'design': {'harmonics': 7, 'tstab_ns': 50}}, 'oscic': 'default'})),
+                            ({'harmonics': 7, 'oversample': 1}, ('design', {'profiles': {'design': {'harmonics': 7, 'tstab_ns': 60}}})),
+                            ({'harmonics': 7, 'oversample': 2},
+                             ('design', {'profiles': {'design': {'harmonics': 7, 'tstab_ns': 60, 'oversample': 2}}})),
                             ({}, ('design', {'profiles': {'design': {'harmonics': 15, 'tstab_ns': 60}}}))):
             self.assertEqual(MC.osc_settings({'simulation': sim}), expect)
         ex = self.executor(timeout_s=450)
@@ -259,7 +273,7 @@ class OneDesignPerSizing(Harness):
         p['simulation'] = dict(p['simulation'], harmonics=21)
         ex.measure(p, 'h21', noise=False)
         call = self.backend.calls[-1]
-        self.assertEqual((call['test'], call['profile'], call['analysis']['profiles']), ('OSC_HB', 'delivery', {'delivery': {'harmonics': 21, 'tstab_ns': 60}}))
+        self.assertEqual((call['test'], call['profile'], call['analysis']['profiles']), ('OSC_HB', 'delivery', {'delivery': {'harmonics': 21, 'tstab_ns': 60, 'oversample': 2}}))
         self.assertEqual(call['timeout'], 450)                                  # no lock prefix: the limit of the executor as it is
         # the same state at other harmonics is another measurement, on the same design directory
         ex.measure(self.at(3), 'h7', noise=False)
@@ -336,6 +350,29 @@ class Prefetch(Harness):
         self.assertEqual(a, b)
         self.assertEqual(ex1.used, ex2.used)
 
+    def test_a_point_is_taken_as_soon_as_it_has_ended(self):
+        # the first point is there while the last one of the same call still runs
+        import threading
+        ex = self.executor()
+        gate, real = threading.Event(), self.backend.numbers
+
+        def numbers(variables, **k):
+            if variables['MAIN_CODE'] == 15:
+                self.assertTrue(gate.wait(30))
+            return real(variables, **k)
+        self.backend.numbers = numbers
+        try:
+            ex.prefetch(self.requests(), reserve=1)
+            job = next(iter(ex._rt().pending.values()))
+            p, label, noise = self.requests()[0]
+            self.assertEqual(ex.measure(p, label, noise=noise)['status'], 'measured')
+            self.assertEqual((job['future'].done(), ex.used), (False, 1))
+        finally:
+            gate.set()
+        for p, label, noise in self.requests()[1:]:
+            ex.measure(p, label, noise=noise)
+        self.assertEqual((len(self.backend.calls), ex.used), (3, 3))
+
     def test_all_or_nothing(self):
         ex = self.executor(budget=3)                 # three requests and a reserve of one do not fit three runs
         self.assertEqual(ex.prefetch(self.requests(), reserve=1), 0)
@@ -354,6 +391,8 @@ class Prefetch(Harness):
     def test_a_point_started_ahead_that_is_never_taken_stays_out_of_the_count(self):
         ex = self.executor(budget=4)
         ex.prefetch(self.requests(), reserve=1)
+        for job in list(ex._rt().pending.values()):
+            job['future'].result()
         ex.measure(*self.requests()[0][:2])
         ex.measure(self.at(4), 'other')
         self.assertEqual(ex.used, 2)                                             # the two points nobody took are not charged
@@ -427,43 +466,34 @@ class Budget(Harness):
         self.assertEqual(ends['osc'], ends[''])
         self.assertEqual(ends['osc'][0], 3)
 
-    def test_a_failure_asked_again_is_charged_like_the_run_it_replaces(self):
-        # the earlier path never reuses a failed result: the same request runs again. The entry keeps a failure of the
-        # design (no oscillation) in its point cache: no second solver run, but the run budget is spent as before
-        seen = {}
-        for names in ('', 'osc'):
-            self.plan = {4: ['no_osc']}
-            ex = self.executor(names, budget=3)
-            a = ex.measure(self.at(4), 'first', noise=False)
-            b = ex.measure(self.at(4), 'again', noise=False)
-            self.assertEqual((a['status'], b['status'], b['failure_class']), ('failed', 'failed', 'no_oscillation'), names)
-            seen[names] = (ex.used, Path(b['_generated']).name, [h['label'] for h in ex.history])
-            ex.measure(self.at(5), 'other', noise=False)
-            with self.assertRaises(BudgetExhausted):
-                ex.measure(self.at(6), 'over', noise=False)
-        self.assertEqual(seen['osc'], seen[''])
-        self.assertEqual(seen['osc'][0], 2)
-        self.assertEqual(len(self.old_runs), 3)                                  # the earlier path: both requests ran
-        self.assertEqual([c['variables']['MAIN_CODE'] for c in self.backend.calls], [4, 5])     # the entry: one run of the failure
-        self.assertEqual(ex.solver_budget.snapshot()['hb_used'], 2)              # the ledger counts processes
+    def test_a_failure_asked_again_is_answered_without_a_run(self):
+        # the entry keeps a failure of the design (no oscillation) in its point cache: the same request again starts no
+        # solver and charges nothing
+        self.plan = {4: ['no_osc']}
+        ex = self.executor(budget=2)
+        a = ex.measure(self.at(4), 'first', noise=False)
+        b = ex.measure(self.at(4), 'again', noise=False)
+        self.assertEqual((a['status'], b['status'], b['failure_class']), ('failed', 'failed', 'no_oscillation'))
+        self.assertEqual(([h['label'] for h in ex.history], ex.used), (['first', 'again'], 1))
         self.assertIn('not simulated again', [x for x in self.log if x.startswith('again')][0])
+        ex.measure(self.at(5), 'other', noise=False)
+        with self.assertRaises(BudgetExhausted):
+            ex.measure(self.at(6), 'over', noise=False)
+        self.assertEqual([c['variables']['MAIN_CODE'] for c in self.backend.calls], [4, 5])
+        self.assertEqual((ex.used, ex.solver_budget.snapshot()['hb_used']), (2, 2))      # what is charged is what ran
         # the same when the repeated request is first started ahead (the PVT points of an adopted recovery probe are
-        # asked again by the pvt step, with a prefetch): nothing is started for the known failure, the request is charged
-        seen = {}
-        for names in ('', 'osc'):
-            self.plan = {4: ['no_osc']}
-            ex = self.executor(names, budget=8)
-            reqs = [(self.at(4), 'H1', False), (self.at(5), 'H3', False)]
-            ex.prefetch(reqs, reserve=0)
-            first = [ex.measure(p, label, noise=noise)['status'] for p, label, noise in reqs]
-            started = ex.prefetch([(p, 'again-' + label, noise) for p, label, noise in reqs], reserve=0)
-            again = [ex.measure(p, 'again-' + label, noise=noise) for p, label, noise in reqs]
-            seen[names] = (first, [r['status'] for r in again], ex.used, Path(again[1]['_generated']).name)
-            self.assertEqual(started, 1 if not names else 0, names)      # the earlier path starts the failed one again
-        self.assertEqual(seen['osc'], seen[''])
-        self.assertEqual(seen['osc'], (['failed', 'measured'], ['failed', 'measured'], 3, 'd002-H3'))
-        self.assertEqual(ex.solver_budget.snapshot()['hb_used'], 2)
-        # a crashed or timed-out run is not kept by the entry: it runs again, as before
+        # asked again by the pvt step, with a prefetch): nothing is started for the known failure
+        self.plan = {4: ['no_osc']}
+        ex = self.executor(budget=8)
+        reqs = [(self.at(4), 'H1', False), (self.at(5), 'H3', False)]
+        ex.prefetch(reqs, reserve=0)
+        first = [ex.measure(p, label, noise=noise)['status'] for p, label, noise in reqs]
+        self.assertEqual(ex.prefetch([(p, 'again-' + label, noise) for p, label, noise in reqs], reserve=0), 0)
+        again = [ex.measure(p, 'again-' + label, noise=noise) for p, label, noise in reqs]
+        self.assertEqual((first, [r['status'] for r in again], Path(again[1]['_generated']).name),
+                         (['failed', 'measured'], ['failed', 'measured'], 'd002-H3'))
+        self.assertEqual((ex.used, ex.solver_budget.snapshot()['hb_used']), (2, 2))
+        # a crashed or timed-out run is not kept by the entry: it runs again
         self.plan = {7: ['timeout', 'ok']}
         ex = self.executor()
         self.assertEqual(ex.measure(self.at(7), 't1', noise=False)['failure_class'], 'timeout')
@@ -559,10 +589,10 @@ class Policies(Harness):
         self.assertNotIn('pn_1000000_dbc_hz', r['metrics'])
         self.assertIn('pn_1000000_dbc_hz', r['metrics_suspect'])
         self.assertFalse(ex._reusable(read_json(Path(r['_generated']) / A.MEASURE_KEY)['key']))
-        # asked again: the entry knows both runs (no solver run), the request is charged as the two runs it replaces
+        # asked again: the entry knows both runs; no solver run, nothing charged
         used, calls = ex.used, len(self.backend.calls)
         again = ex.measure(self.at(10), 'm10-again')
-        self.assertEqual((again['failure_class'], ex.used - used, len(self.backend.calls) - calls), ('pn_anomaly', 2, 0))
+        self.assertEqual((again['failure_class'], ex.used - used, len(self.backend.calls) - calls), ('pn_anomaly', 0, 0))
 
     def test_a_recheck_the_budget_refuses_leaves_the_anomaly(self):
         self.backend.behave = lambda test, variables, request, n: 'pn_bad'
@@ -815,7 +845,7 @@ class PvtGrid(Harness):
             return {'cmd': seen['cmd'], 'returncode': 1, 'stdout': '', 'stderr_tail': '', 'elapsed_s': 0.0}
         for cell, expect in (({'family': 'hegazi', 'variant': 'tail', 'f0_hz': 9e9, 'measure_entry': ['gain', 'osc', 'pvt'], 'h1_no_osc_gain': 'z21_peak'},
                               ['--measure-entry', 'gain,osc,pvt', '--h1-no-osc-gain', 'z21_peak']),
-                             ({'family': 'hegazi', 'variant': 'tail', 'f0_hz': 9e9}, [])):
+                             ({'family': 'hegazi', 'variant': 'tail', 'f0_hz': 9e9}, ['--measure-entry', 'none'])):
             flow = types.SimpleNamespace(st={'cell': cell, 'task': {'dir': str(self.task), 'chain_state': {'adopted': []}}})
             with mock.patch.object(chain, '_call', call), mock.patch.object(chain, '_disk_gate', lambda f: None), \
                     mock.patch.object(chain, '_task_dir', lambda f: self.task), mock.patch.object(chain, '_cs', lambda f: {'adopted': []}), \

@@ -40,8 +40,8 @@ class DescribeTests(unittest.TestCase):
     def test_describe_says_what_each_command_exchanges(self):
         from vco_studio import catalog, cli, packs, tool_exchange as X
         d = handoff.describe()
-        tools = {'ds', 'autodesign', 'layout-gen', 'flux', 'fmp', 'rc-annot', 'lrcopt', 'user', 'pdk', 'console',
-                 'tb-gen', 'tank-scan', 'isf', 'crescendo', 'mco', 'signoff'}
+        from vco_studio.kernel.vendored import artifacts
+        tools = set(artifacts.registry()['tools'])
         self.assertEqual((d['kinds'], [b['block'] for b in d['blocks']]), ([packs.OWN], ['vco']))
         self.assertEqual(len(d['blocks'][0]['structures']), sum(len(f['variants']) for f in catalog.list_studio_families()))
         self.assertIn('demo_a', d['blocks'][0]['pdks'])
@@ -107,7 +107,8 @@ class DescribeTests(unittest.TestCase):
         self.assertEqual(d['commands']['generate']['resources'], [])
         self.assertEqual(d['commands']['simulate']['wrapped_by'], 'caller')      # never locks by itself
         self.assertEqual(d['commands']['native_export']['wrapped_by'], 'tool')
-        self.assertEqual(sorted(d['capabilities']['status_file']), ['autosize', 'native_export', 'postcal', 'run', 'step_run'])
+        self.assertEqual(sorted(d['capabilities']['status_file']), ['autosize', 'native_export', 'native_netlist_post', 'postcal', 'run',
+                                                                    'step_run'])
         self.assertEqual(d['command_wrapper']['env'], 'VCO_COMMAND_WRAPPER')
 
     def test_describe_survives_a_failing_probe(self):
@@ -343,6 +344,7 @@ class ToLayoutLaunchTests(unittest.TestCase):
                    'freeze': None, 'passive': {}, 'design': {'generated_dir': 'D'}}
         with patch.object(handoff, 'write_profile', return_value=(Path('/p/profile.json'), profile)), \
                 patch.object(handoff, 'handoff_notes', return_value=[]), \
+                patch.object(handoff, 'record_profile', return_value=(None, None)), \
                 patch.object(handoff, 'launch_rcopt', side_effect=handoff.NotConfigured('no lrcopt configured')):
             out, code = handoff.cli_dispatch(args)
             self.assertEqual(code, 2)

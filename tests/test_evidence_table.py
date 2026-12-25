@@ -24,6 +24,17 @@ from vco_studio.measure import compat as MC, points as P, results as R, scan as 
 
 TSL = {'tool': 'tank-scan-lab', 'version': '1.3'}
 
+# these tests cover the earlier measurement code (measure_entry: none)
+def setUpModule():
+    from vco_studio.autodesign import flowopts
+    flowopts.MEASURE_DEFAULT = ()
+
+
+def tearDownModule():
+    from vco_studio.autodesign import flowopts
+    flowopts.MEASURE_DEFAULT = flowopts.MEASURE_NAMES
+
+
 
 def read(directory, name, drop=('time',)):
     with open(Path(directory) / name, newline='') as f:

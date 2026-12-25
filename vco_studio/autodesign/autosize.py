@@ -52,7 +52,9 @@ def uses_vdc_knob(family, variant):
     return _recipe(family, variant)['power_knob']['param'] == 'vdc'
 
 
+from ..kernel.runner import SolverInterrupted
 from ..kernel.solver_budget import BudgetExhausted, SolverBudget, DEFAULT_TOTAL, executor_scope
+from ..measure.compat import ended
 from ..measure.tankscan_lab import scan_engine
 
 
@@ -97,7 +99,8 @@ class _Runtime:
         self.parallel = sim_parallel()
         self.pool = None
         self.cancel = threading.Event()
-        self.pending = {}       # measurement key -> {'future', 'dest', 'label'} (HB runs started ahead)
+        self.pending = {}       # measurement key -> {'future', 'dest', 'label'} (HB runs started ahead; through the measure
+                                # entry also 'folder' and 'done', the event of the point)
         self.side = {}          # 'cm:<dir>' / 'lg:<dir>' -> future (CM tables, loop gains started ahead)
         self.excluded = {}      # directory -> count: reservations under it are not charged to ex.used until consumed
         self.index = None       # measurement key -> generated dir of a measured result (lazy, from disk)
@@ -562,24 +565,33 @@ class Executor:
                            'folder': str(Path(planned['folder']).relative_to(self.workdir)) if str(planned['folder']).startswith(str(self.workdir) + os.sep) else planned['folder'],
                            'condition': None if condition is None else {k: condition.get(k) for k in ('corner', 'name')}}}
 
-    def _osc_run(self, req, points=None, cancel=None, parallel=1, pvt=None):
+    def _osc_run(self, req, points=None, cancel=None, parallel=1, pvt=None, on_point=None):
         """run_tests of one request (or of several points of its design): lock, time limit and cell ledger of the
         executor. A spent budget raises BudgetExhausted (the refused point leaves nothing behind)."""
         from ..measure import tb as MT
-        return MT.run_tests(req['design'], req['test'], points or [req['point']], out_dir=req['out'], fidelity=req['fidelity'],
+        out = MT.run_tests(req['design'], req['test'], points or [req['point']], out_dir=req['out'], fidelity=req['fidelity'],
                             analysis=req['analysis'], pvt=pvt if pvt is not None else req['pvt'], lock=self.lock_command or False,
                             parallel=parallel, timeout_s=self.timeout_s, keep_raw=req['keep_raw'], cancel_event=cancel,
-                            **_entry_hooks(self))
+                            on_point=on_point, **_entry_hooks(self))
+        ended(out)
+        return out
 
-    def _osc_group(self, reqs, pvt, cancel, parallel):
+    def _osc_group(self, reqs, pvt, cancel, parallel, done):
         """The points of one design started ahead (prefetch): one run_tests call; what it returns is not read (measure()
-        asks for each point again and finds it in the cache of the entry)."""
-        self._osc_run(reqs[0], points=[r['point'] for r in reqs], cancel=cancel, parallel=parallel, pvt=pvt)
+        asks for each point again and finds it in the cache of the entry). ``done``: directory of a point -> the event
+        measure() waits for, set when that point has ended, and for every point when the call has."""
+        try:
+            self._osc_run(reqs[0], points=[r['point'] for r in reqs], cancel=cancel, parallel=parallel, pvt=pvt,
+                          on_point=lambda record: done[record['run_dir']].set())
+        finally:
+            for event in done.values():
+                event.set()
 
     def _prefetch_entry(self, requests):
         """prefetch() through the measure-layer entry: the requests are grouped by design directory (and test and
         analysis settings) and every group is one run_tests call with its points in parallel. The directory of each
         point in the cache of the entry is left out of ex.used until measure() takes the point (_in_flight_hb)."""
+        import threading
         rt = self._rt()
         groups, started = {}, []
         for item in requests:
@@ -611,12 +623,14 @@ class Executor:
             group['jobs'].append((key, dest, label, req['folder']))
         flat = [g for gs in groups.values() for g in gs]
         for group in flat:
+            done = {}
             for _key, _dest, _label, folder in group['jobs']:
                 rt.exclude(folder)
+                done[folder] = threading.Event()
             share = rt.parallel if len(flat) == 1 else max(1, rt.parallel // len(flat))
-            future = rt.submit(self._osc_group, group['reqs'], group['pvt'], rt.cancel, min(share, len(group['reqs'])))
+            future = rt.submit(self._osc_group, group['reqs'], group['pvt'], rt.cancel, min(share, len(group['reqs'])), done)
             for key, dest, label, folder in group['jobs']:
-                rt.pending[key] = {'future': future, 'dest': dest, 'label': label, 'folder': folder}
+                rt.pending[key] = {'future': future, 'dest': dest, 'label': label, 'folder': folder, 'done': done[folder]}
                 started.append(label)
         if started:
             self.log('parallel: started %s (%d run_tests call(s) of the measure entry)' % (', '.join(started), len(flat)))
@@ -650,30 +664,26 @@ class Executor:
                 return result
             write_json(dest / MEASURE_KEY, {'key': key, 'label': label, 'entry': req['record']})
         else:
-            # started ahead (prefetch): the run_tests call of its group has ended when the future has; the point is
+            # started ahead (prefetch): wait until this point has ended, the others of its group may still run; it is
             # asked for again below and comes from the cache of the entry (a point the group did not reach, or that
             # was refused there, runs or is refused now)
             shutil.rmtree(dest, ignore_errors=True)
             dest = job['dest']
             try:
-                job['future'].result()
+                job['done'].wait()
             finally:
                 rt.include(job['folder'])
         out_dir = dest / 'sim'
-        known = False
         table = None
+        known = False
         try:
             out = self._osc_run(req)
             result = MC.osc_result(out, dest, noise=noise, timeout_s=self.timeout_s)
             table = _table(out, result)
-            if job is None and req['known'] and out['points'][0].get('cached') and OSC_CHARGE_KNOWN_POINT:
-                # the point cache of the entry had the result before this request and answered without a solver run:
-                # a point that failed before for a reason of the design (the entry keeps such a result; this executor
-                # never reuses a failed one), or a measured one whose record directory is gone. The earlier path
-                # simulated such a request again; it is charged as the HB run it replaces, so both paths spend the
-                # run budget at the same requests (prefetch never starts such a point: it is always dealt with here)
-                self._used += 1
-                known = True
+            # the point cache of the entry had the result before this request: a point that failed before for a reason
+            # of the design (the entry keeps such a result; this executor never reuses a failed one), or a measured
+            # one whose record directory is gone. No solver run, so nothing is charged
+            known = job is None and bool(out['points'][0].get('cached'))
         except MT.MeasureError as exc:
             result = {'status': 'failed', 'error': 'measure entry: %s' % str(exc)[:300], 'failure_class': 'infrastructure'}
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -723,8 +733,6 @@ class Executor:
 
         def again(f_hz):
             out = self._osc_run(dict(req, point=dict(req['point'], f_hz=f_hz)))
-            if out['points'][0].get('cached') and OSC_CHARGE_KNOWN_POINT:
-                self._used += 1          # the recheck of a request asked again: known to the entry, charged as its run
             second = MC.osc_result(out, dest, noise=True, timeout_s=self.timeout_s)
             if table is not None:
                 extra = _table(out, second)
@@ -752,6 +760,7 @@ class Executor:
             guess = float(project['parameters'].get('frequency_guess_ghz') or 0) * 1e9 or None
             res = MS.scan(gen, [int(project['registers']['main']['value'])], out_dir=gen / 'dc' / 'measure',
                           lock=self.lock_command or False, f_hint=guess, timeout_s=300, **_entry_hooks(self))
+            ended(res)
             value = MC.dc_power_mw(res['codes'][0])
             if r.get('path'):
                 # the scan goes to the long table; its power_dc row completes the hb.csv row of the failed point
@@ -759,6 +768,8 @@ class Executor:
                 _evidence(self, 'add_hb_dc_power', str(Path(r['path']) / 'result.json'), value, table=evidence_pack.table_of(res))
         except BudgetExhausted:
             value = None
+        except SolverInterrupted:
+            raise
         except Exception as exc:  # noqa: BLE001 - as the earlier fallback: no DC power, never a failed measurement
             self.log('%s DC power of the failed point not measured: %s' % (r.get('_label'), str(exc)[:160]))
         r['dc_power_mw'] = value
@@ -767,10 +778,6 @@ class Executor:
 
 Executor.measure._vco_real = True
 OSC_ENTRY_DIR = 'measure'          # <design directory>/measure: the point cache of the entry for the states of a sizing point
-# A request the point cache of the entry answers without a solver run (a failure of the design asked again) is charged
-# to the run budget of the executor as the earlier path charged the run it made for it. The ledger counts solver
-# processes and has none for it.
-OSC_CHARGE_KNOWN_POINT = True
 
 
 def _table(out, result=None):
@@ -1476,7 +1483,7 @@ def _realize(ex, project, cell, knob, split=0.5, max_iter=5, label='mid', p_frac
 
 def _entry_on(ex, name, cell=None):
     """Does the measurement `name` of this cell go through the measure-layer entries (flow option measure_entry,
-    flowopts.py; default: no)?"""
+    flowopts.py; default: yes)?"""
     from . import flowopts
     if cell is None:
         cell = getattr(ex, 'cell', None)
@@ -1580,9 +1587,10 @@ def _scan_entry(ex, project, dest, codes, f_hint):
     try:
         out = MS.scan(dest / 'design', codes, out_dir=dest / 'measure', lock=ex.lock_command or False, f_hint=f_hint,
                       timeout_s=300, **_entry_hooks(ex))
+        ended(out)
     except MS.MeasureError as exc:
         raise tankscan_lab.ScanError(str(exc))
-    broken = [c for c in out['codes'] if c['status'] != 'measured' and c['failure_class'] in MS.NOT_CACHED + ('cancelled',)]
+    broken = [c for c in out['codes'] if c['status'] != 'measured' and c['failure_class'] in MS.NOT_CACHED]
     if broken:
         raise tankscan_lab.ScanError('tank scan failed (%s) in %s' % (broken[0]['failure_class'], broken[0].get('run_dir') or dest))
     records = MC.scan_records(out, dest / 'design')
@@ -1703,14 +1711,9 @@ def _scan(ex, project, code, f_hint, label, gm_given=None, off_only=False):
     try:
         r = loopgain.run(dest, dest / 'scan', f_hz=f_hint, timeout_s=300, span=4.0, points=300, at_peak=True, merge_rule=True,
                          gm_given=gm_given, off_only=off_only)
-    except (KeyboardInterrupt, SystemExit):
-        raise
-    except BudgetExhausted:
+    except (KeyboardInterrupt, SystemExit, BudgetExhausted, SolverInterrupted):
         raise
     except Exception as exc:          # a scan failure must not stop sizing; HB takes over
-        from ..kernel.runner import SolverInterrupted
-        if isinstance(exc, SolverInterrupted):
-            raise
         ex.log('%s scan failed: %s' % (label, str(exc)[:160]))
         return None
     finally:
@@ -1753,7 +1756,7 @@ def _scan_tsl(ex, project, code, f_hint, label):
             out = _scan_entry(ex, _set_code(project, main=code, guess_hz=f_hint), dest / 'scan', codes, f_hint)
         else:
             out = tankscan_lab.scan(_set_code(project, main=code, guess_hz=f_hint), dest / 'scan', codes, lo, hi, timeout_s=300)
-    except (KeyboardInterrupt, SystemExit, BudgetExhausted):
+    except (KeyboardInterrupt, SystemExit, BudgetExhausted, SolverInterrupted):
         raise
     except tankscan_lab.ScanError as exc:
         if 'legacy' in str(exc) or 'changes the circuit' in str(exc):  # structure outside the engine's scope
@@ -1769,9 +1772,6 @@ def _scan_tsl(ex, project, code, f_hint, label):
         ex.log('%s scan failed: %s' % (label, str(exc)[:160]))
         return None
     except Exception as exc:
-        from ..kernel.runner import SolverInterrupted
-        if isinstance(exc, SolverInterrupted):
-            raise
         ex.log('%s scan failed: %s' % (label, str(exc)[:160]))
         return None
     finally:
@@ -1919,13 +1919,14 @@ def _bank_pretune(ex, project, cell, tag):
                 from ..measure import compat as MC, tb as MT
                 out = MT.run_tests(d / 'gen', 'BANK_AC', [{'f_hz': f} for f in (0.9 * f0, f0, 1.1 * f0)], out_dir=d / 'measure',
                                    lock=ex.lock_command or False, timeout_s=180, **_entry_hooks(ex))
+                ended(out)
                 _table_keep(ex, out)
                 res = {'rows': MC.bank_rows(out, 'main', codes)}
             else:
                 res = bank_ac(d / 'gen', d / 'bankac', bank='main', codes=list(codes), frequencies_hz=[0.9 * f0, f0, 1.1 * f0],
                               timeout_s=180, lock_command=ex.lock_command)
             summ = bankpre.summarize(res.get('rows') or [], 'main', bits, f0)
-        except (KeyboardInterrupt, SystemExit, BudgetExhausted):
+        except (KeyboardInterrupt, SystemExit, BudgetExhausted, SolverInterrupted):     # a cancel is not a failed trial
             raise
         except Exception as exc:
             row['error'] = str(exc)[:200]
@@ -3167,7 +3168,7 @@ def _cm_table(ex, r, label, aux='all', cal=None, hb=True):
             t = value
         else:
             t = _cm_run(ex, gen, out, r['metrics']['frequency_hz'], aux, hb, cal)
-    except BudgetExhausted:
+    except (BudgetExhausted, SolverInterrupted):
         raise
     except Exception as exc:     # a failed CM test falls back to the PN-only search
         ex.log('%s cm-test failed: %s' % (label, str(exc)[:160]))
@@ -3272,7 +3273,7 @@ def _aux_size(ex, project, cell, codes):
             continue
         try:
             sh = sum(_shortness(_trial_table(ex, trial, c, codes[c], tabs[c], 'aux%.3f' % applied)) for c in ends)
-        except BudgetExhausted:
+        except (BudgetExhausted, SolverInterrupted):
             raise
         except Exception as exc:
             ex.log('aux size trial x%.2f failed: %s' % (applied, str(exc)[:120]))
@@ -3425,7 +3426,7 @@ def _ratio_design(ex, project, cell, codes, knobs, grid=None, keep_aligned=None)
     def trial(fac):
         try:
             return _ratio_worst(evaluate(fac))
-        except BudgetExhausted:
+        except (BudgetExhausted, SolverInterrupted):
             raise
         except Exception as exc:
             ex.log('ratio trial %s failed: %s' % (fac, str(exc)[:120]))
@@ -3468,7 +3469,7 @@ def _cmr(ex, project, cell, knob, ev, codes, judge=None, p_frac=1.0):
             lo, hi = sweep_range(band)
             kw.update(_cm_source(ex, r['_generated'], run_dir, f0, analysis={'cm2f_lo': lo / f0, 'cm2f_hi': hi / f0}))
         d = design(r['_generated'], run_dir, band, lock=ex.lock_command, **kw)
-    except BudgetExhausted:
+    except (BudgetExhausted, SolverInterrupted):
         raise
     except Exception as exc:
         ex.log('cmr design failed: %s' % str(exc)[:160])
@@ -3940,6 +3941,7 @@ def _gain_entry_run(ex, gen, f_hz, hooks, f_hint=None):
     try:
         res = MS.scan(gen, [code], f_eval=f_hz, out_dir=out / 'measure', lock=ex.lock_command or False,
                       f_hint=f_hz if f_hz is not None else f_hint, timeout_s=GAIN_TIMEOUT_S, **hooks)
+        ended(res)
     except MS.MeasureError as exc:
         write_json(out / 'failure.json', {'error': str(exc)[:400]})
         return None
@@ -5095,7 +5097,7 @@ def _probe_pvt(ex, project, cell, e, cds, label, attempt):
         e['pvt'] = P.measure(ex, project, cell, e, cds, label + '-pvt', tr_target=cell.get('tr_min'))
         e['pvt_probe'] = True
         _gain_check(e, cell)
-    except BudgetExhausted:
+    except (BudgetExhausted, SolverInterrupted):
         raise
     except (ValueError, RuntimeError, OSError, KeyError) as exc:
         attempt['pvt_error'] = str(exc)[:160]
@@ -5349,7 +5351,7 @@ def cli_register(sub):
     c.add_argument('--flow-opt', action='append', default=[], metavar='NAME=VALUE',
                    help='flow option of the cell design, all on by default (vco_studio/autodesign/flowopts.py): pvt_prior, checks_first, '
                         'recover_prune, redesign_warm, hb_dedupe, cmr_device_caps, variant_power_keep, variant_2f_quick; '
-                        'e.g. --flow-opt checks_first=false. Also measure_entry=NAME[,NAME...] (default none): the '
+                        'e.g. --flow-opt checks_first=false. Also measure_entry=NAME[,NAME...] (default all): the '
                         'measurements that go through the measure-layer entries (bank, bias, scan, cm, gain)')
     c.add_argument('--skip', metavar='STEP[,STEP...]',
                    help='cell steps to skip (flow table: skippable steps only, `launch step list`), e.g. --skip twof,multistart; '

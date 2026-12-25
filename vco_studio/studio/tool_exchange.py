@@ -54,7 +54,8 @@ EXCHANGE = {
     'to_layout': ('Design hand-off > Save layout profile…',
                   [_in(DESIGN, '--design', 'ds', required=True), _in('vco.interface.v1', '--interface', 'layout-gen', 'flux')],
                   [_out('vco.run.profile.v1', '--profile-out', 'lrcopt', 'ds'),
-                   _out('ds.packaged.v1', 'packaged.json beside the profile', 'layout-gen')]),
+                   _out('ds.packaged.v1', 'packaged.json beside the profile', 'layout-gen'),
+                   _out('ic.artifacts.v1', 'artifacts.json beside the profile', 'icx')]),
     'schematic_cdl': ('Design hand-off > LVS source…',
                       [_in(DESIGN, 'family', 'ds', required=True),
                        _in('vco.interface.v1', '--decap-from', 'layout-gen', note='or its DECAP receipt')],
@@ -72,12 +73,16 @@ EXCHANGE = {
                        _in('vco.interface.v1', '--decap-from', 'layout-gen', note='or its DECAP receipt')],
                       [_out('oa', '--library/--cell', 'rc-annot', 'user'),
                        _out('ds.active_cells.v1', '--output/active-cells.json', 'rc-annot', note='split export'),
-                       _out('vco.native.v2', '--output/native-receipt.json', 'ds')]),
+                       _out('vco.native.v2', '--output/native-receipt.json', 'ds'),
+                       _out('ic.artifacts.v1', '--output/artifacts.json', 'lrcopt', 'icx')]),
     'native_netlist_post': ('Design hand-off > Post-layout netlist…',
                             [_in('vco.native.v2', 'receipt', 'ds', required=True),
                              _in('vco.interface.v1', '--interface', 'layout-gen', 'flux', required=True),
-                             _in('oa', 'cells named by the receipt', 'rc-annot', required=True, note='av_extracted views')],
-                            [_out('spectre', '--output', 'rc-annot', 'ds', 'user')]),
+                             _in('oa', 'cells named by the receipt', 'rc-annot', required=True, note='av_extracted views'),
+                             _in('rcannot.extract_list.v1', '--extraction', 'rc-annot')],
+                            [_out('spectre', '--output', 'rc-annot', 'ds', 'user'),
+                             _out('vco.post_netlist.v1', '--output/post_netlist/post.json', 'measure', 'user'),
+                             _out('ic.artifacts.v1', '--output/artifacts.json', 'icx', 'lrcopt')]),
     'postcal': ('Design hand-off > Measure codes on a netlist…',
                 [_in('spectre', '--netlist', 'ds', 'rc-annot', required=True),
                  _in('json', '--frequency-guesses', 'user', required=True), _in('vco.lut.v1', '--lut', 'ds', 'autodesign'),
@@ -117,6 +122,7 @@ EXCHANGE = {
     'pack_install': ('Structure packs > Install zip…', [_in('vco.pack.v2', 'source', 'user', 'ds', required=True)], []),
     'pack_export': ('Structure packs > Export zip…', [], [_out('vco.pack.v2', '--out', 'ds', 'user')]),
     'pdk_ids': (None, [], [_out('ic.pdk_ids.v1', '--out', 'user')]),
+    'pdk_profile': (None, [], [_out('json', '--out', 'user', 'lrcopt', note='native runtime profile')]),
     'pdk_onboard': ('Library and PDK detection > Re-discover devices of the workspace (Virtuoso)', [_in('oa', '--workspace', 'pdk', 'user', note='Virtuoso workspace with the PDK library')],
                     [_out('vco.binding.v1', '--out', 'ds', 'user')]),
 }
@@ -169,7 +175,7 @@ def _call(commands, command):
 
 
 TWO_WORDS = ('schematic_cdl', 'schematic_packaged', 'native_export', 'native_netlist_post', 'passive_handoff', 'passive_import_snp',
-             'passive_adopt', 'passive_fit', 'pack_install', 'pack_export', 'pdk_ids', 'pdk_onboard')
+             'passive_adopt', 'passive_fit', 'pack_install', 'pack_export', 'pdk_ids', 'pdk_profile', 'pdk_onboard')
 
 
 def main(argv=None):

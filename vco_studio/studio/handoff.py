@@ -638,7 +638,8 @@ COMMANDS = {
     'to_layout': {'usage': 'launch to-layout --design D [--layout-variant V] [--interface I] '
                            '[--out-root O | --profile-out P] [--run-root R] [--page P] [--no-launch] [--no-emx]',
                   'inputs': ['generated design directory', 'interface.json (vco.interface.v1, optional)'],
-                  'outputs': ['profile.json (vco.run.profile.v1)', 'packaged.json (ds.packaged.v1)']},
+                  'outputs': ['profile.json (vco.run.profile.v1)', 'packaged.json (ds.packaged.v1)',
+                              'artifacts.json (ic.artifacts.v1)']},
     'schematic_cdl': {'usage': 'launch schematic cdl GENERATED --out F [--cell C] [--hierarchy flat|split] [--decap-from R]',
                       'inputs': ['generated design directory', 'DECAP receipt or interface.json (optional)'],
                       'outputs': ['F (CDL)', 'F stem .lvsbox.svrf', '.hcells', '.names.json', '.mos_models.json']},
@@ -650,13 +651,18 @@ COMMANDS = {
                                '[--flux-interface F] [--decap-from R] [--magnet-views V] [--no-layout] [--execute]',
                       'inputs': ['generated design directory', 'interface.json (vco.interface.v1)', 'Touchstone',
                                  'segmented-fit model.json', 'DECAP receipt'],
-                      'outputs': ['O/native-receipt.json', 'O/active-cells.json (split)', 'O/status.json'],
+                      'outputs': ['O/native-receipt.json', 'O/active-cells.json (split)', 'O/status.json',
+                                  'O/artifacts.json (ic.artifacts.v1)'],
                       'status': True},
-    'native_netlist_post': {'usage': 'launch native netlist-post RECEIPT --interface I --output O [--dry-run]',
+    'native_netlist_post': {'usage': 'launch native netlist-post RECEIPT --interface I --output O [--extraction E] [--dry-run]',
                             'inputs': ['native-receipt.json (verified split export)',
                                        'interface.json with the Active extraction and Passive nport',
-                                       'Active_TOP av_extracted view (written by the extraction tool)'],
-                            'outputs': ['O (Spectre netlist of config_post)']},
+                                       'Active_TOP av_extracted view (written by the extraction tool)',
+                                       'extract_list.json of the extraction (optional)'],
+                            'outputs': ['O/netlist-post.json', 'O/post_netlist/dut.scs',
+                                        'O/post_netlist/post.json (vco.post_netlist.v1)', 'O/status.json',
+                                        'O/artifacts.json (ic.artifacts.v1)'],
+                            'status': True},
     'native_workspace': {'usage': 'launch native workspace RECEIPT [--output O] [--workspace W] [--profile P]',
                          'inputs': ['native-receipt.json'], 'outputs': ['O (Virtuoso workspace entry)']},
     'postcal': {'usage': 'launch postcal --netlist N --frequency-guesses G --main K... --vdd V --output O '
@@ -744,6 +750,10 @@ COMMANDS = {
     'tool_run': {'usage': 'launch tool-run ACTION', 'inputs': ['action.json (vco.tool-action.v1; caplab, isf)'],
                  'outputs': ['result.json beside it (vco.tool-result.v1)']},
     'pdk_ids': {'usage': 'launch pdk ids [--out F]', 'inputs': [], 'outputs': ['F (ic.pdk_ids.v1)']},
+    'pdk_profile': {'usage': 'launch pdk profile [--runtime-root DIR] [--out F]', 'inputs': [],
+                    'outputs': ['F (native runtime profile for native export --profile)']},
+    'pack_resolve': {'usage': 'launch pack resolve REF [REF ...]', 'inputs': [],
+                     'outputs': ['paths of the references (vco.pack.resolve.v1, stdout JSON)']},
 }
 
 # contract v1.5 items 1 and 4: the lock resource of the external tool a command runs, and who applies the command
@@ -859,6 +869,26 @@ def add_to_layout_arguments(p):
     return p
 
 
+def record_profile(path, profile):
+    """``artifacts.json`` beside the profile: (path or None, warning or None)."""
+    from ..kernel import artifacts
+    from ..kernel.common import read_json
+    generated = Path(profile['design']['generated_dir'])
+    manifest, structure = read_json(generated / 'manifest.json'), profile['structure']
+    packaged = profile['design'].get('packaged') or {}
+    try:
+        row = artifacts.file_row(path.parent, 'run_profile', 'run_profile', path, schema=PROFILE_SCHEMA, stage='to_layout',
+                                 made_from=[artifacts.design_source(generated)],
+                                 facts={'packaged': {k: packaged.get(k) for k in ('path', 'sha256', 'error') if packaged.get(k)},
+                                        'freeze': profile['freeze'], 'f_max_hz': profile['emx']['f_max_hz']})
+    except (OSError, ValueError) as exc:
+        return None, 'artifacts.json was not written: %s' % exc
+    written, problem = artifacts.write_beside(path, 'to-layout', [row], about={
+        'family': manifest.get('family'), 'variant': manifest.get('variant'), 'pdk': profile['design'].get('pdk'),
+        'design_id': manifest.get('physical_identity'), 'graph_hash': manifest.get('graph_hash')})
+    return str(written) if written else None, problem
+
+
 def cli_to_layout(args):
     path, profile = write_profile(args.design, out_root=args.out_root, profile_out=args.profile_out,
                                   run_root=args.run_root, variant=args.layout_variant, interface=args.interface,
@@ -873,6 +903,9 @@ def cli_to_layout(args):
         out['warnings'].append('The packaged graph file was not written: %s' % profile['design']['packaged']['error'])
     if profile.get('forced'):
         out['forced'] = profile['forced']
+    out['artifacts'], problem = record_profile(path, profile)
+    if problem:
+        out['warnings'].append(problem)
     if not args.no_launch:
         try:
             record = launch_rcopt(path, args.page)

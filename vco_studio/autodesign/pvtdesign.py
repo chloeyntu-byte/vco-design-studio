@@ -29,6 +29,7 @@ import math
 from pathlib import Path
 
 from ..kernel.common import read_json, write_json, evaluate_expression
+from ..kernel.runner import SolverInterrupted
 from ..kernel.solver_budget import BudgetExhausted, executor_scope
 from .coefficients import CoefficientTable
 from ..measure.pvtcond import GRID, POINTS, condition, derive_corner, tail_code, _INVENTORY, _resolved
@@ -356,6 +357,7 @@ class Mirror:
         try:
             out = MT.run_tests(self.gen, 'BIAS_DC', [point], out_dir=dest / 'measure', pvt=pvt, lock=lock or False,
                                timeout_s=self.timeout_s, **A._entry_hooks(self.ex))
+            MC.ended(out)
             A._table_keep(self.ex, out)
         except MT.MeasureError as exc:
             if 'is not part of the testbench' not in str(exc):
@@ -848,7 +850,7 @@ def measure(ex, project, cell, e, cds, label, tr_target=None, mirror_runner=None
         pc, regs_rec = _code_project(A, project, code, tt.get(code), aux_map)
         try:
             p = condition(pc, pt['corner'], pt['temp_c'], pt['vdd_pct'], mirror=mirror)
-        except BudgetExhausted:
+        except (BudgetExhausted, SolverInterrupted):
             raise
         except (ValueError, RuntimeError, OSError, KeyError) as exc:
             if mirror is None:

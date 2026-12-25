@@ -1046,13 +1046,19 @@ def onboard(out, workspace=None, base=None, roles=None, model_includes=None, pro
 
 # ------------------------------------------------------------------------------------------------ CLI
 def cli_register(sub):
-    c = sub.add_parser('pdk', help='PDK registry and bindings: list / ids / check / onboard (docs/NEW_PDK.md)',
+    c = sub.add_parser('pdk', help='PDK registry and bindings: list / ids / profile / check / onboard (docs/NEW_PDK.md)',
                        description='PDK registry (bindings in $VCO_BINDINGS_PATH, site binding_dirs, data/pdk_bindings), '
                                    'the binding capability validator and onboarding of a new PDK.')
     ps = c.add_subparsers(dest='pdk_command', metavar='<pdk command>')
     ps.required = True
     ps.add_parser('list', help='registered PDKs (id, aliases, supply, binding file, source) and shadowed bindings')
     x = ps.add_parser('ids', help='table of PDK ids and aliases for other tools (ic.pdk_ids.v1; no paths)')
+    x.add_argument('--out', help='JSON file to write (default: print)')
+    x = ps.add_parser('profile', help='the native runtime profile of this machine (Virtuoso, environment script, runtime '
+                      'folder) as `native export --profile` takes it')
+    x.add_argument('--profile', help='profile JSON to start from (default: $VCO_STUDIO_NATIVE_PROFILE, else the site '
+                   'native_profile, else the Virtuoso on PATH)')
+    x.add_argument('--runtime-root', metavar='DIR', help='folder for the native run files instead of the one in the profile')
     x.add_argument('--out', help='JSON file to write (default: print)')
     x = ps.add_parser('check', help='capability report of a binding: per capability ok / missing / warning with what to fill')
     x.add_argument('binding', help='binding JSON file or a registered PDK id / alias')
@@ -1094,6 +1100,16 @@ def id_table():
     return {'schema': IDS_SCHEMA, 'match': 'id or alias; case, spaces, "_", "-" and "nm" are ignored', 'pdks': rows}
 
 
+def runtime_profile(profile=None, runtime_root=None):
+    """The native runtime profile the exports of this machine use (``pdk.load_profile``), with another run folder when
+    ``runtime_root`` is given (made absolute)."""
+    from .pdk import load_profile
+    out = load_profile(profile)
+    if runtime_root:
+        out['runtime_root'] = str(Path(runtime_root).expanduser().resolve())
+    return out
+
+
 def cli_dispatch(args):
     if getattr(args, 'command', None) != 'pdk':
         return None
@@ -1106,6 +1122,12 @@ def cli_dispatch(args):
             write_json(args.out, table)
             return {'status': 'written', 'path': str(args.out), 'pdks': len(table['pdks'])}, 0
         return table, 0
+    if c == 'profile':
+        profile = runtime_profile(args.profile, args.runtime_root)
+        if args.out:
+            write_json(args.out, profile)
+            return {'status': 'written', 'path': str(args.out)}, 0
+        return profile, 0
     if c == 'check':
         data, path = load_binding(args.binding)
         rep = check(data, path=path, purposes=args.purpose)

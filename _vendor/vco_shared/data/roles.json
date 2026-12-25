@@ -43,5 +43,31 @@
   "ft_array": "fine-tuning array",
   "tank_inductor": "tank magnet (inductor or transformer)",
   "tail_inductor": "tail or head magnet"
+ },
+ "part_role": {
+  "gm": "cross-coupled pair",
+  "bank": "main tuning bank",
+  "aux_bank": "auxiliary bank",
+  "tail_r": "tail resistor array",
+  "ft_array": "fine-tuning array",
+  "tank_inductor": "tank magnet",
+  "tail_inductor": "tail or head magnet, common-mode inductor",
+  "bias": "current source and its bias devices",
+  "fixed_cap": "fixed capacitor",
+  "tie": "AC tie or merge connection",
+  "other": "a part no other word fits"
+ },
+ "supply_role": {
+  "core": "supply of the core",
+  "array_logic": "supply of the array logic",
+  "bias": "source of a bias control",
+  "register_bit": "source of a control bit"
+ },
+ "result_flag": {
+  "retried": "measured again after a failure",
+  "cached": "taken from an earlier run",
+  "degraded": "measured with a reduced setup",
+  "warned": "the solver warned",
+  "unsteady": "the periodic steady state was not confirmed"
  }
 }

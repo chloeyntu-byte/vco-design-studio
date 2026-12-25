@@ -91,6 +91,27 @@ class Registry(unittest.TestCase):
         self.assertEqual(packs.resolve('core:data/schematic/naming.json'), ROOT / 'data/schematic/naming.json')
         self.assertEqual(packs.ref_of(packs.get('class_b').path('topologies/nmos.json')), 'pack:class_b/topologies/nmos.json')
 
+    def test_resolve_command_gives_the_good_references_beside_a_bad_one(self):
+        from vco_studio import cli
+        run = lambda *refs: cli.dispatch(cli.build_parser().parse_args(['pack', 'resolve', *refs]))
+        good = 'pack:class_b/topologies/nmos.json'
+        out, code = run(good, 'core:VERSION')
+        self.assertEqual((code, out['status'], out['schema']), (0, 'ok', 'vco.pack.resolve.v1'))
+        self.assertEqual([(r['path'], r['exists']) for r in out['refs']],
+                         [(str(packs.resolve(good)), True), (str(ROOT / 'VERSION'), True)])
+        with mock.patch.object(packs, 'alias_table', lambda: {'data/old/': 'pack:class_b/topologies/'}):
+            out, code = run('/elsewhere/ds/data/old/nmos.json', '/elsewhere/none.json')
+        self.assertEqual(code, 0)
+        self.assertEqual(out['refs'][0]['legacy_ref'], good)
+        self.assertEqual(out['refs'][0]['path'], str(packs.resolve(good)))
+        self.assertEqual((out['refs'][1]['path'], out['refs'][1]['exists']), ('/elsewhere/none.json', False))
+        out, code = run('pack:nosuch/x.json', 'pack:class_b/../../x', good)
+        self.assertEqual((code, out['status']), (1, 'error'))
+        self.assertIn('not installed', out['refs'][0]['error'])
+        self.assertIn('escapes', out['refs'][1]['error'])
+        self.assertIsNone(out['refs'][2]['error'])
+        self.assertTrue(out['refs'][2]['exists'])
+
     def test_collect_core_first_then_packs(self):
         packs.register_core('unit_test_rows', lambda: [([{'row': 'core'}], None)])
         self.addCleanup(packs.CORE_RESOURCES.pop, 'unit_test_rows', None)

@@ -188,6 +188,30 @@ class Rows(unittest.TestCase):
         self.assertEqual({r['state_label'] for r in rows if not r['state']}, {'all'})
 
 
+class RegisterCoding(Harness):
+    def test_a_register_the_testbench_cannot_drive_is_refused(self):
+        facts = F.facts()
+        facts['registers']['aux']['style'] = 'thermometer'
+        solver = F.Solver()
+        with mock.patch('vco_studio.measure.points.design_facts', lambda design_dir: facts):
+            with self.assertRaisesRegex(tb.MeasureError, 'register aux is thermometer coded'):
+                self.run_tests(solver, [{'state': {'main': 0}}])
+        self.assertEqual(solver.calls, [])
+
+
+class GeneratedCoding(unittest.TestCase):
+    def test_the_coding_of_a_generated_tail_array(self):
+        import fixture_env  # noqa: F401 - the shipped demo binding
+        from vco_studio.kernel.catalog import default_project
+        from vco_studio.kernel.generator import generate
+        out = Path(tempfile.mkdtemp(prefix='measure-tb-'))
+        for style in ('binary', 'thermometer'):
+            project = default_project('guo')
+            project['tail_r'] = {'r_lsb_ohm': 8.0, 'style': style, 'code': 3}
+            generate(project, out / style)
+            self.assertEqual(P.design_facts(out / style)['registers']['tail'].get('style'), None if style == 'binary' else style)
+
+
 class CrashDetection(unittest.TestCase):
     def test_crash_signs_in_logs_and_exit_status(self):
         root = Path(tempfile.mkdtemp(prefix='measure-tb-'))

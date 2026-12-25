@@ -5,6 +5,14 @@ the repository root.
 
 ## Unreleased
 
+- `measure_entry` is on by default: every name (`bank, bias, scan, cm, gain, osc, pvt, chain`). `cell.measure_entry=none`
+  (`--measure-entry none`) keeps the earlier measurement code. `flow_options.measure_entry` is always recorded. The tools
+  this needs: VCO TB Generator 1.5.8, Tank Scan Lab API 1.3.
+- A cancel ends the step that measures. The bank pre-tune, the trials of the 2f step, the ranking of recovery probes and a
+  few other places read it as a failed trial and went on with one result less. A cancelled call of the measure layer is a
+  cancel too, not a failed point (`measure.compat.ended`).
+- A measurement of a point that was started ahead (`prefetch`) waits for that point only, not for the group it was started
+  with, and a request the point cache answers is not charged to the HB budget.
 - A window, `./autodesign ui` ([docs/AUTODESIGN_UI.md](../../docs/AUTODESIGN_UI.md)): new task, run with progress, cancel and
   continue, results, the delivery steps, and the files for the next tool. It only starts the commands and reads
   `status.json` and the records. It opens without Design Studio; what is not installed is not shown.

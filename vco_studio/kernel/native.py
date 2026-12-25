@@ -676,7 +676,10 @@ def main(argv=None):
     c=commands.add_parser('netlist-post')
     c.add_argument('receipt')
     c.add_argument('--interface', required=True, help='Interface with Active extraction and Passive nport identities')
-    c.add_argument('--output', required=True)
+    c.add_argument('--output', required=True, help='new folder: status.json, netlist-post.json, the netlister\'s run '
+                   '(netlist-worker/) and the netlist as a device under test (post_netlist/: dut.scs, post.json)')
+    c.add_argument('--extraction', metavar='JSON', help='extract_list.json of the extraction tool: who extracted, from '
+                   'which geometry and at which parasitic corner, recorded in post.json')
     c.add_argument('--dry-run', action='store_true', help='Validate the frozen interface, views and models offline')
     c=commands.add_parser('workspace');c.add_argument('receipt');c.add_argument('--output');c.add_argument('--workspace');c.add_argument('--library-path');c.add_argument('--profile')
     args=parser.parse_args(argv)
@@ -697,9 +700,12 @@ def main(argv=None):
             raise ValueError('no workspace: give --workspace (or set site pdk_workspaces.<pdk>)')
         if args.profile:target['profile']=args.profile
         if args.overwrite:target['overwrite']=True
+        from . import artifacts
         from .toolstatus import Run
         # contract v1.5: <output>/status.json with heartbeat; SIGTERM or <output>/control/cancel cancels (exit 3)
-        with Run(args.output,'native export',stages=[('native_export','Native schematic export','schematic')]) as run:
+        with artifacts.Recorder(args.output) as made, \
+                Run(args.output,'native export',stages=[('native_export','Native schematic export','schematic')]) as run:
+            made.run=run
             run.stage('native_export','running',execute=bool(args.execute))
             result=export_generated(generated,target,args.output,args.execute,decap_from=args.decap_from,
                                     hierarchy=args.hierarchy, interface=args.interface, snp=args.snp,
@@ -709,9 +715,28 @@ def main(argv=None):
             run.stage('native_export','done',status=result.get('status'))
             receipt=Path(args.output)/'native-receipt.json'
             run.output(receipt=receipt if receipt.is_file() else None)
+            if args.execute:
+                _record_export(made,receipt,generated,args)
     elif args.command == 'netlist-post':
         # an invalid input raises ValueError: `launch native` prints the JSON error of every command, exit 2
-        result = netlist_post(args.receipt, args.interface, args.output, dry_run=args.dry_run)
+        if args.dry_run:
+            result = netlist_post(args.receipt, args.interface, args.output, dry_run=True)
+        else:
+            from . import artifacts
+            from .toolstatus import Run
+            output = Path(args.output).resolve()
+            if output.exists() and any(output.iterdir()):
+                raise FileExistsError('netlist-post writes into a new folder; %s is not empty' % output)
+            stages = [('netlist_post', 'Post-layout netlist (config_post)', 'sim')]
+            with artifacts.Recorder(output) as made, Run(output, 'native netlist-post', stages=stages) as run:
+                made.run = run
+                run.stage('netlist_post', 'running')
+                result = netlist_post(args.receipt, args.interface, output, extraction=args.extraction)
+                run.stage('netlist_post', 'done', status=result['status'])
+                package = result['package']
+                run.output(receipt=output / 'netlist-post.json', netlist=result['path'],
+                           post_netlist=package.get('folder'))
+                _record_post(made, result)
     else:
         result=prepare_workspace(args.receipt,args.profile,args.output,args.workspace,args.library_path)
     print(json.dumps(result,indent=2,ensure_ascii=False))
@@ -2132,8 +2157,76 @@ def _post_interface_changes(new, old, touchstone=False):
     return changed, notes
 
 
-def netlist_post(receipt_file, interface_file, output, *, dry_run=False):
-    from .common import read_json
+def _record_export(made, path, generated, args):
+    """The artifacts of an executed export: its receipt, which stands for the OA library, and the Active cells the
+    extraction reads (the hash covers their CDL files; the index beside them names folders)."""
+    from . import artifacts
+    receipt = receiptio.load(path)
+    made.about = receipt.get('design')
+    if receipt.get('status') != 'verified':
+        made.result = str(receipt.get('status'))
+        return
+    target, origin = receipt['target'], [artifacts.design_source(generated)]
+    origin += [artifacts.source(kind, given) for kind, given in
+               (('layout_interface', args.interface), ('passive_nport', args.snp)) if given]
+    row = artifacts.file_row(made.folder, 'native_export', 'native_export', path, schema=receipt['schema'],
+                             stage='native_export', made_from=origin,
+                             facts={'lib': target['library'], 'cell': target['cell'],
+                                    'cds_lib': (receipt.get('workspace_entry') or {}).get('cds_lib'),
+                                    'library_path': target.get('library_path'), 'configs': receipt.get('configs')})
+    made.rows.append(row)
+    if receipt.get('active_cells'):
+        index = Path(receipt['active_cells'])
+        listed = json.loads(index.read_text())
+        folder = Path(listed['cdl']).parent
+        made.rows.append(artifacts.files_row(
+            made.folder, 'active_cells', 'active_cells', folder, [Path(m['cdl']).name for m in listed['modules']],
+            schema=listed['schema'], stage='native_export',
+            made_from=[{'kind': row['kind'], 'hash': row['hash'], 'id': row['id']}],
+            facts={'index': artifacts.relative(index, made.folder), 'lib': listed['lib'], 'top': listed['top']}))
+
+
+def _record_post(made, result):
+    """The package of a netlist-post run as its artifact. Its hash covers what is simulated (dut.scs and the Touchstone
+    files); post.json, which names model files of this machine, has its own hash in ``facts``."""
+    from . import artifacts
+    from .common import read_json, sha256
+    if result['package']['status'] != 'written':
+        made.result = 'failed'
+        return
+    folder, inputs = Path(result['package']['folder']), result['inputs']
+    post = read_json(folder / 'post.json')
+    made.about = post['design']
+    origin = [artifacts.source('native_export', inputs['receipt']), artifacts.source('layout_interface', inputs['interface'])]
+    if inputs.get('touchstone'):
+        origin.append(artifacts.source('passive_nport', inputs['touchstone']))
+    if inputs.get('extraction'):
+        origin.append(artifacts.source('extraction', inputs['extraction']))
+    made.rows.append(artifacts.files_row(
+        made.folder, 'post_netlist', 'post_netlist', folder, [post['dut']['file']] + [n['file'] for n in post['nport']],
+        schema=post['schema'], stage='netlist_post', made_from=origin, identity={'design_id': post['design'].get('design_id')},
+        facts={'subckt': post['dut']['subckt'], 'post': artifacts.relative(folder / 'post.json', made.folder),
+               'post_sha256': sha256(folder / 'post.json'), 'em_status': post['em_status'],
+               'corners': sorted(post['pvt']['process']), 'extraction_corner': (post['extraction'].get('corner') or {}).get('name'),
+               'warnings': result['warnings']}))
+
+
+def _post_design(receipt, interface):
+    """Identity of the design a post-layout netlist belongs to: the generated folder the export was made from; for an
+    export that did not record it, the design the layout interface names."""
+    if receipt.get('design'):
+        return dict(receipt['design'])
+    family, _, variant = str(receipt.get('packaging') or '').partition('/')
+    return {'design_id': (interface.get('versions') or {}).get('physical_identity'), 'source': 'layout interface',
+            'graph_hash': receipt.get('design_graph_hash') or receipt.get('source_graph_hash'),
+            'family': family or None, 'variant': variant or None, 'pdk': None}
+
+
+def netlist_post(receipt_file, interface_file, output, *, dry_run=False, extraction=None):
+    """The post-layout netlist of a verified split export whose Active view is extracted. ``output`` gets the
+    netlister's run (``netlist-worker``), the netlist as a device under test (``post_netlist``, kernel/postpack.py) and
+    the result as ``netlist-post.json``."""
+    from .common import read_json, sha256
     from .identities import graph_hashes
     from .nport_presim import freeze_open_model
     from .split_schematic import passive_open_ports, post_status, validate_active_identity, verify_frozen_touchstone
@@ -2183,7 +2276,9 @@ def netlist_post(receipt_file, interface_file, output, *, dry_run=False):
                 'active': str(active), 'reduction': reduction, **cross}
     binding = {'model_includes': receipt.get('model_includes', [])}
     target = dict(target, cds_lib=_recorded_workspace(receipt))
-    listing, path = _netlist_layout(Path(output).resolve(), 'config_post', packaged, binding,
+    output = Path(output).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    listing, path = _netlist_layout(output / 'netlist-worker', 'config_post', packaged, binding,
                                     target, libpath, receipt['profile'], None,
                                     receipt.get('config_model_overrides', {}).get('av_extracted', ()))
     _require_views(path, 'av_extracted', [receipt['hierarchy']['ACTIVE']])
@@ -2198,6 +2293,25 @@ def netlist_post(receipt_file, interface_file, output, *, dry_run=False):
         magnetic_view = receipt.get('fit_verification', {}).get('magnetic_view')
         if selected == 'schematic_fit' and magnetic_view:
             _require_views(path, magnetic_view, receipt['flux_inductors'])
+    from . import postpack
+    folder = output / postpack.FOLDER
+    try:
+        record = postpack.write(path, folder, packaged, _post_design(receipt, interface),
+                                nport={'port_order': reduction['kept_ports'], 'reference': split['nport_reference']}
+                                if reduction else None, em_status=em['em_status'],
+                                extraction=postpack.extraction_record(extraction, receipt['hierarchy']['ACTIVE']) if extraction else None)
+        result['package'] = {'status': 'written', 'folder': str(folder), 'dut': str(folder / 'dut.scs'),
+                             'post': str(folder / 'post.json'), 'sha256': record['dut']['sha256']}
+    except (ValueError, OSError) as exc:
+        # the netlist itself is good; without the package the measurements cannot take it as their circuit
+        result['package'] = {'status': 'failed', 'error': str(exc)}
+        result['warnings'].append('no post-layout netlist package: ' + str(exc))
+    result['inputs'] = {'receipt': str(receipt_file), 'receipt_sha256': sha256(receipt_file),
+                        'interface': str(interface_file), 'interface_sha256': sha256(interface_file),
+                        **({'touchstone': str(post['snp']), 'touchstone_sha256': sha256(post['snp'])} if post['snp'] else {}),
+                        **({'extraction': str(Path(extraction).resolve()), 'extraction_sha256': sha256(extraction)}
+                           if extraction else {})}
+    receiptio.dump(output / 'netlist-post.json', result)
     return result
 
 
@@ -2303,7 +2417,10 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
     project = json.loads((generated / 'project.json').read_text())
     # the design the caller named, whatever the preflight does (source_graph_hash is the graph actually exported)
     manifest = generated / 'manifest.json'
-    design_hash = json.loads(manifest.read_text()).get('graph_hash') if manifest.is_file() else None
+    recorded = json.loads(manifest.read_text()) if manifest.is_file() else {}
+    design_hash = recorded.get('graph_hash')
+    named_design = {'design_id': recorded.get('physical_identity'), 'graph_hash': design_hash, 'family': graph.get('family'),
+                    'variant': graph.get('variant'), 'pdk': (binding.get('pdk') or {}).get('id') or project.get('pdk')}
     adjusted = None
     source_hashes = set()           # graph hashes of the design as generated, accepted when the preflight changed no layout
     layout_changes, other_changes = [], []
@@ -2505,6 +2622,7 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
                                               'the PDK device (MODEL_OVERRIDES.txt)' % len(over))
     if isinstance(res, dict):
         res['design_graph_hash'] = design_hash
+        res['design'] = named_design
         res['preflight_changes'] = {'layout': layout_changes, 'other': other_changes}
     if isinstance(res, dict) and preflight_notes:
         res.setdefault('warnings', []).extend(preflight_notes)

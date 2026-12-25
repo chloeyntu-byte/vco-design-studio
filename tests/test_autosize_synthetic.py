@@ -124,7 +124,7 @@ class ReviewRegressions(unittest.TestCase):
 
         class Ex:
             used, budget = 0, 99
-            def measure(self, project, label, noise=True):
+            def measure(self, project, label, noise=True, condition=None):
                 self.used += 1
                 r = synthetic(project)
                 r['metrics']['frequency_hz'] *= 1.2   # never converges -> loop exhausts max_iter
@@ -231,7 +231,7 @@ class NoStartup(unittest.TestCase):
 
         class Ex:
             used, budget = 0, 99
-            def measure(self, project, label, noise=True):
+            def measure(self, project, label, noise=True, condition=None):
                 self.used += 1
                 seen.append((project['parameters']['vdc'], project['parameters']['L_scale']))
                 if len(seen) <= 3:
@@ -373,7 +373,7 @@ class GainRecovery(unittest.TestCase):
                 self.budget = 80
             def log(self, msg):
                 pass
-            def measure(self, p, label, noise=True):
+            def measure(self, p, label, noise=True, condition=None):
                 if self.used >= self.budget:
                     raise autosize.BudgetExhausted('mock budget')
                 self.used += 1
@@ -531,7 +531,7 @@ class GainRecovery(unittest.TestCase):
         project = autosize._project(cell)
         class Ex:
             used = 0
-            def measure(self, p, label, noise=True):
+            def measure(self, p, label, noise=True, condition=None):
                 self.used += 1
                 r = synthetic(p)
                 r['metrics']['power_mw'] = 4.4 * p['parameters']['core_width_scale']
@@ -644,7 +644,7 @@ class PowerKnobRegression(unittest.TestCase):
         cell, p, knob = self.project()
         widths = []
         class Ex:
-            def measure(self, project, label, noise=True):
+            def measure(self, project, label, noise=True, condition=None):
                 width = project['parameters']['core_width_scale']
                 widths.append(width)
                 if width < 3:
@@ -667,7 +667,11 @@ _TROFS = mock.patch.object(autosize, '_tr_scan_offset', lambda *a, **k: 0.0)
 
 def setUpModule():
     _TROFS.start()
+    from vco_studio.autodesign import flowopts
+    flowopts.MEASURE_DEFAULT = ()            # these tests cover the earlier measurement code
 
 
 def tearDownModule():
     _TROFS.stop()
+    from vco_studio.autodesign import flowopts
+    flowopts.MEASURE_DEFAULT = flowopts.MEASURE_NAMES

@@ -1,0 +1,194 @@
+{
+ "$schema": "http://json-schema.org/draft-07/schema#",
+ "title": "ic.artifacts.v1",
+ "description": "Finished artifacts of one run. Written last and atomically; registered kinds in artifacts.json.",
+ "type": "object",
+ "required": [
+  "schema",
+  "tool",
+  "command",
+  "run_id",
+  "created",
+  "state",
+  "result",
+  "design",
+  "artifacts"
+ ],
+ "properties": {
+  "schema": {
+   "const": "ic.artifacts.v1"
+  },
+  "tool": {
+   "type": "object",
+   "required": [
+    "name",
+    "version",
+    "commit",
+    "dirty"
+   ]
+  },
+  "command": {
+   "type": "string"
+  },
+  "run_id": {
+   "type": "string"
+  },
+  "created": {
+   "type": "string"
+  },
+  "state": {
+   "enum": [
+    "done",
+    "failed",
+    "cancelled"
+   ]
+  },
+  "result": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "description": "the tool's own conclusion in its own words (pass, fail, incomplete, infeasible ...); null: none"
+  },
+  "design": {
+   "type": "object",
+   "properties": {
+    "block": {
+     "type": "string"
+    },
+    "structure": {
+     "type": "string"
+    },
+    "pdk": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "design_id": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "graph_hash": {
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   }
+  },
+  "artifacts": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "id",
+     "kind",
+     "path",
+     "hash",
+     "hash_of"
+    ],
+    "oneOf": [
+     {
+      "required": [
+       "schema"
+      ]
+     },
+     {
+      "required": [
+       "format"
+      ]
+     }
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string"
+     },
+     "path": {
+      "type": "string"
+     },
+     "hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+     },
+     "hash_of": {
+      "enum": [
+       "file",
+       "files"
+      ]
+     },
+     "files": {
+      "type": "string"
+     },
+     "schema": {
+      "type": "string"
+     },
+     "format": {
+      "type": "string"
+     },
+     "stage": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "from": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "required": [
+        "kind",
+        "hash"
+       ],
+       "properties": {
+        "kind": {
+         "type": "string"
+        },
+        "hash": {
+         "type": "string",
+         "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "id": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "path": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "run_id": {
+         "type": [
+          "string",
+          "null"
+         ]
+        }
+       }
+      }
+     },
+     "verdict": {
+      "enum": [
+       "pass",
+       "fail",
+       null
+      ]
+     },
+     "identity": {
+      "type": "object"
+     },
+     "facts": {
+      "type": "object"
+     }
+    }
+   }
+  }
+ }
+}

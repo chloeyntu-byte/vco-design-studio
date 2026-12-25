@@ -470,7 +470,7 @@ def _child_error(r):
 
 def measure_entry(flow):
     """The names of the cell option measure_entry of this flow (autodesign/flowopts.py; set with `launch run --set
-    cell.measure_entry=...`): () by default or when the value is not valid. Every delivery step reads the option
+    cell.measure_entry=...`): all of them by default, () when the value is not valid. Every delivery step reads the option
     here: regress, calibrate, converge and the model check follow the name `chain` (their HB/PN measurements become
     points of the measure-layer entry on the candidate directory, flow.by_entry); calibrate also follows `cm` for
     its CM table; verify hands all the names to `launch verify` (pvt, gain, bias)."""
@@ -486,7 +486,7 @@ def _entry_args(flow):
     """(the `--measure-entry` arguments of a `launch flow-*` child, does the step measure through the entry)."""
     names = measure_entry(flow)
     on = 'chain' in names
-    return (['--measure-entry', ','.join(names)] if on else []), on
+    return ['--measure-entry', ','.join(names) or 'none'], on
 
 
 def _run_flow(flow, cmd_tail, d, name, timeout_s, attempts, lock=True):
@@ -582,7 +582,8 @@ def regress(flow, codes=None, evidence=None, timeout_s=300):
             continue
         f = d / ('codes-%s.json' % _tag(code))
         write_json(f, [code])
-        r = _run_flow(flow, ['flow-sweep', tdir, cand, '--codes', f, '--timeout', timeout_s], d, 'sweep-' + _tag(code), timeout_s, attempts)
+        r = _run_flow(flow, ['flow-sweep', tdir, cand, '--codes', f, '--timeout', timeout_s] + entry_args, d, 'sweep-' + _tag(code),
+                      timeout_s, attempts)
         res = (r['data'].get('results') or [None])[0]
         rg['results'][k] = res
         rg['calls'].append({'code': code, 'result': res, 'returncode': r['returncode'], 'elapsed_s': r['elapsed_s']})
@@ -891,7 +892,7 @@ def converge(flow, harmonics=None, tstab_ns=120, timeout_s=300, picks=None):
         f = d / ('pick-%s.json' % tag)
         write_json(f, [f0])
         r = _run_flow(flow, ['flow-converge', tdir, cand, '--results', f] + (['--harmonics', harmonics] if harmonics else [])
-                      + ['--tstab-ns', tstab_ns, '--timeout', timeout_s], d, 'conv-' + tag, timeout_s * 2, attempts)
+                      + ['--tstab-ns', tstab_ns, '--timeout', timeout_s] + entry_args, d, 'conv-' + tag, timeout_s * 2, attempts)
         pair = (r['data'].get('pairs') or [{}])[0]
         row = (r['data'].get('table') or [{}])[0]
         cv['pairs'][f0] = {'check': pair.get('check'), 'status': row.get('status'), 'delta': row.get('delta'), 'code': _code_of(p),
@@ -1141,7 +1142,7 @@ def per_code_bias_variables(project, spec_tb):
 def match_delivery_hb(spec_tb, project, cdir):
     """The delivery Maestro test with the HB/HBNOISE numerics of the candidate's CLI netlists:
     one-tier HB with the candidate's harmonics (= hbnoise maxsideband; a flow candidate measures with at least
-    flow.MEASURE_HARMONICS), tstab / gear2only, oscic, reltol, and the CLI start-up kick in the oscillating mode as
+    flow.MEASURE_HARMONICS) and HB oversampling (a flow candidate has none: 1, not written), tstab / gear2only, oscic, reltol, and the CLI start-up kick in the oscillating mode as
     expressions of the testbench variables, so every code starts at its own bias (Guo: VDC is per code). The frequency
     guess is the CLI one (tb: delivery_options frequency_guess_hz). Returns the settings used."""
     from ..kernel import naming
@@ -1151,6 +1152,7 @@ def match_delivery_hb(spec_tb, project, cdir):
     settings = project.get('simulation') or {}
     harms = str(int(settings.get('harmonics', 15)))
     tstab = str(settings.get('tstab_ns', 60)) + 'n'
+    oversample = int(settings.get('oversample', 1))
     for analysis in spec_tb.get('analyses') or []:
         params = analysis['parameters']
         if analysis['kind'] == 'hb':
@@ -1159,6 +1161,10 @@ def match_delivery_hb(spec_tb, project, cdir):
             params.update(HBHarm1=harms, maxharms=[harms], oscic=str(settings.get('oscic', 'lin')),
                           oscmethod='onetier', tstab=tstab, tstabmethod='gear2only', autosteady='yes',
                           errpreset='conservative', saveinit='yes' if settings.get('save_startup_waveform') else 'no')
+            for name in ('HBSample1', 'oversample'):
+                params.pop(name, None)
+            if oversample > 1:
+                params.update(HBSample1=str(oversample), oversample=[str(oversample)])
         elif analysis['kind'] == 'hbnoise':
             params['maxsideband'] = harms
     if 'simulator_options' in spec_tb:
@@ -1183,7 +1189,7 @@ def match_delivery_hb(spec_tb, project, cdir):
                                          for node, (base, sign) in rule.items()}
     elif not settings.get('initial_conditions'):
         spec_tb['initial_conditions'] = {'OUTP': cm + '+0.0005', 'OUTN': cm + '-0.0005'}
-    return {'harmonics': int(harms), 'maxsideband': int(harms), 'oscmethod': 'onetier', 'tstab': tstab,
+    return {'harmonics': int(harms), 'maxsideband': int(harms), 'oversample': oversample, 'oscmethod': 'onetier', 'tstab': tstab,
             'tstabmethod': 'gear2only', 'reltol': settings.get('reltol', 1e-4),
             'initial_conditions': spec_tb.get('initial_conditions')}
 
@@ -1500,7 +1506,7 @@ def tb_differences(cdir, spec_tb, overrides=None, netlist=None):
         hb = (re.search(r'^hb .*$', tbs, re.M) or [''])[0]
     mh = next((a['parameters'] for a in spec_tb.get('analyses', []) if a.get('kind') == 'hb'), {})
     out.append({'item': 'HB analysis', 'spectre': hb.split(' hb ', 1)[-1][:300],
-                'maestro': ', '.join('%s=%s' % (k, mh.get(k)) for k in ('oscmethod', 'oscic', 'errpreset', 'maxharms', 'fundfreqs',
+                'maestro': ', '.join('%s=%s' % (k, mh.get(k)) for k in ('oscmethod', 'oscic', 'errpreset', 'maxharms', 'oversample', 'fundfreqs',
                                                                         'autosteady', 'tstab', 'tstabmethod') if k in mh),
                 'effect': 'compare actual HB and HBNOISE settings in the point netlists'})
     ic = (re.search(r'^ic .*$', tbs, re.M) or [''])[0]
@@ -2154,13 +2160,12 @@ def verify(flow, stage='pvt', codes='representative', gain='h1', timeout_s=300, 
     cmd = [_launch(), 'verify', str(tdir), '--stage', 'pvt', '--max-runs', int(max_runs), '--timeout', int(timeout_s),
            '--gain', gain, '--resume']
     # the cell option measure_entry of the design (flowopts): the grid is measured the way the design steps measured
-    # (stages._pvt: pvt, gain, bias); an empty option adds nothing to the command
+    # (stages._pvt: pvt, gain, bias)
     cell = flow.st.get('cell') or {}
     names = measure_entry(flow)
-    if names:
-        cmd += ['--measure-entry', ','.join(names)]
-        if cell.get('h1_no_osc_gain'):
-            cmd += ['--h1-no-osc-gain', str(cell['h1_no_osc_gain'])]
+    cmd += ['--measure-entry', ','.join(names) or 'none']
+    if names and cell.get('h1_no_osc_gain'):
+        cmd += ['--h1-no-osc-gain', str(cell['h1_no_osc_gain'])]
     frozen = (tdir / 'freeze.json').is_file()
     if isinstance(codes, (list, tuple)):
         how = 'adopted'

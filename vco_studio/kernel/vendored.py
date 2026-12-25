@@ -11,13 +11,13 @@ import os
 import sys
 
 VENDOR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), '_vendor')
-VCO_SHARED_VERSION = '0.2.2'
+VCO_SHARED_VERSION = '0.3.2'
 
 if VENDOR not in sys.path:
     sys.path.insert(0, VENDOR)
 
 import vco_shared  # noqa: E402
-from vco_shared import packkit, vcoif  # noqa: E402,F401
+from vco_shared import artifacts, packkit, vcoif  # noqa: E402,F401
 from vco_shared.edautil import cdslib  # noqa: E402,F401
 from vco_shared.edautil import command_wrapper  # noqa: E402,F401
 from vco_shared.edautil import fileio, gitid, nograph_display  # noqa: E402,F401

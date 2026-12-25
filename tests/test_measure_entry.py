@@ -14,12 +14,15 @@ from vco_studio.kernel import solver_budget as SB  # noqa: E402
 
 
 class Option(unittest.TestCase):
-    def test_default_is_the_earlier_measurement_code(self):
-        for cell in (None, {}, {'measure_entry': None}, {'measure_entry': ''}, {'measure_entry': []}, {'measure_entry': 'none'},
-                     {'measure_entry': False}):
+    def test_default_is_every_name_and_none_the_earlier_measurement_code(self):
+        options = dict.fromkeys(O.NAMES, True)
+        for cell in (None, {}, {'measure_entry': None}, {'measure_entry': 'all'}):
+            self.assertEqual(O.measure_entry(cell), O.MEASURE_NAMES)
+            self.assertEqual(O.record(cell), dict(options, measure_entry=list(O.MEASURE_NAMES)))
+        for cell in ({'measure_entry': ''}, {'measure_entry': []}, {'measure_entry': 'none'}, {'measure_entry': False}):
             self.assertEqual(O.measure_entry(cell), ())
             self.assertFalse(any(O.measure_on(cell, name) for name in O.MEASURE_NAMES))
-            self.assertEqual(O.record(cell), dict.fromkeys(O.NAMES, True))        # the record of a cell is what it was
+            self.assertEqual(O.record(cell), dict(options, measure_entry=[]))
         self.assertNotIn(O.MEASURE_ENTRY, O.DEFAULTS)
         self.assertNotIn(O.MEASURE_ENTRY, O.NAMES)
 
@@ -72,11 +75,11 @@ class Option(unittest.TestCase):
         self.assertTrue(A._entry_on(ex, 'scan'))
         self.assertFalse(A._entry_on(ex, 'bank'))
         self.assertTrue(A._entry_on(ex, 'bank', {'measure_entry': 'bank'}))          # an explicit cell wins
-        self.assertFalse(A._entry_on(types.SimpleNamespace(), 'scan'))
-        # an executor whose cell is not a set of options (a stand-in object) measures as before
+        # an executor without cell options, or whose cell is not a set of options (a stand-in object): the default
         from unittest import mock
-        self.assertFalse(A._entry_on(mock.Mock(), 'cm'))
-        self.assertFalse(A._entry_on(types.SimpleNamespace(cell=None), 'gain'))
+        self.assertTrue(A._entry_on(types.SimpleNamespace(), 'scan'))
+        self.assertTrue(A._entry_on(mock.Mock(), 'cm'))
+        self.assertTrue(A._entry_on(types.SimpleNamespace(cell=None), 'gain'))
 
 
 class ExecutorLedger(unittest.TestCase):

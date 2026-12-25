@@ -12,7 +12,8 @@ measurement.  These functions build that record from an entry result, with the d
     z2_record(out)                  run_tests(OSC_HB)   -> the large-signal 2f impedance record of ``cmtest.z2_return``
     osc_result(out, generated_dir)  run_tests(OSC_HB / OSC_PN) -> the result.json record of ``launch simulate``
     probe_record(out)               run_tests(OSC_START) -> the record of ``simulator.probe_frequency``
-    osc_settings(project)           the analysis settings of a project (harmonics, tstab, oscic) as ``fidelity`` / ``analysis``
+    osc_settings(project)           the analysis settings of a project (harmonics, tstab, oversample, oscic) as
+                                    ``fidelity`` / ``analysis``
 
 They go when the flow reads the rows themselves.
 """
@@ -20,6 +21,7 @@ import math
 from pathlib import Path
 
 from ..kernel.common import read_json
+from ..kernel.runner import SolverInterrupted
 from . import results as R
 
 LOOPGAIN = 'vco.loopgain.v3'
@@ -27,6 +29,13 @@ LOOPGAIN = 'vco.loopgain.v3'
 
 class CompatError(RuntimeError):
     """An entry result does not hold what the earlier record needs."""
+
+
+def ended(out):
+    """Raise SolverInterrupted when an entry call (run_tests, scan) was cancelled. The points it returns as ``cancelled`` are not
+    failed measurements: the cancel has to reach the caller of the flow, which ends the step as interrupted."""
+    if out.get('cancelled'):
+        raise SolverInterrupted('the measurement was cancelled')
 
 
 # ------------------------------------------------------------------------------------------------- bank
@@ -151,9 +160,10 @@ PROFILE_HARMONICS = {'design': 7, 'delivery': 21, 'converge': 31}     # the anal
 
 def osc_settings(project):
     """(fidelity, analysis) of ``run_tests(OSC_HB / OSC_PN / OSC_START)`` for the analysis settings a project states
-    (``simulation``: harmonics, tstab_ns, oscic), so the entry simulates with the numerics `launch simulate` netlists
+    (``simulation``: harmonics, tstab_ns, oversample, oscic), so the entry simulates with the numerics `launch simulate` netlists
     for it.  The fidelity is the profile of the suite with that number of harmonics (7 design, 21 delivery, 31
-    converge; another number: the next profile below it), restated with the project's harmonics and tstab; ``oscic``
+    converge; another number: the next profile below it), restated with the project's harmonics, tstab and,
+    from 2 on, its HB oversampling (the generated testbench writes it from 2 on too); ``oscic``
     is passed when it is not the default ``lin``."""
     sim = project.get('simulation') or {}
     harmonics = int(sim.get('harmonics', 15))
@@ -161,7 +171,10 @@ def osc_settings(project):
     for name in ('design', 'delivery', 'converge'):
         if harmonics >= PROFILE_HARMONICS[name]:
             fidelity = name
-    analysis = {'profiles': {fidelity: {'harmonics': harmonics, 'tstab_ns': sim.get('tstab_ns', 60)}}}
+    profile = {'harmonics': harmonics, 'tstab_ns': sim.get('tstab_ns', 60)}
+    if sim.get('oversample', 1) != 1:
+        profile['oversample'] = sim['oversample']
+    analysis = {'profiles': {fidelity: profile}}
     if str(sim.get('oscic', 'lin')) != 'lin':
         analysis['oscic'] = str(sim['oscic'])
     return fidelity, analysis

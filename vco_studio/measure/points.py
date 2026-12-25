@@ -137,6 +137,8 @@ def design_facts(design_dir):
         name = row['name']
         registers[name] = {'bits': int(row['bits']), 'default': int(row['default']), 'variable': code_variable(name),
                            'role': row.get('role'), 'pins': [str(pin) for pin in row.get('pins_msb_first') or []]}
+        if row.get('style') not in (None, 'binary'):
+            registers[name]['style'] = str(row['style'])          # not a binary code on the pins (a thermometer tail array)
     ports = {port['name'] for port in graph['ports']}
     codes = {row['variable'] for row in registers.values()}
     # the fixture drives a supply or bias port from the parameter of the same name

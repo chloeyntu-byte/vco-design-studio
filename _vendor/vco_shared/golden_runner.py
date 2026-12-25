@@ -10,7 +10,7 @@ import zipfile
 from goldenlib import golden_files, load_json, materialize
 
 import vco_shared
-from vco_shared import packkit, roles, vcoif
+from vco_shared import artifacts, packkit, roles, vcoif
 from vco_shared.edautil import cdslib
 from vco_shared.expr import evaluate_expression
 
@@ -303,11 +303,29 @@ def part_roles(golden):
     return {'ok': not fails, 'checked': len(doc['cases']), 'failures': fails}
 
 
+def part_artifacts(golden):
+    doc = load_json(os.path.join(golden, 'artifacts', 'cases.json'))
+    fails = []
+    for i, case in enumerate(doc['lists']):
+        try:
+            got = artifacts.files_hash(case['files'])
+        except ValueError as e:
+            got = str(e)
+        if got != case['hash'] if 'hash' in case else case['error'] not in got:
+            fails.append('list %d: %s' % (i, got))
+    for i, case in enumerate(doc['documents']):
+        got = artifacts.check(case['doc'])
+        if len(got) != len(case['errors']) or not all(t in e for t, e in zip(case['errors'], got)):
+            fails.append('document %d: %s != %s' % (i, got, case['errors']))
+    return {'ok': not fails, 'checked': len(doc['lists']) + len(doc['documents']), 'failures': fails}
+
+
 def main():
     golden = sys.argv[1]
     parts = {}
     for name, fn in (('interface', part_interface), ('naming', part_naming), ('cdslib', part_cdslib),
-                     ('touchstone', part_touchstone), ('expr', part_expr), ('packs', part_packs), ('roles', part_roles)):
+                     ('touchstone', part_touchstone), ('expr', part_expr), ('packs', part_packs), ('roles', part_roles),
+                     ('artifacts', part_artifacts)):
         try:
             parts[name] = fn(golden)
         except Exception as e:     # noqa: BLE001

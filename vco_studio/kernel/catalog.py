@@ -93,6 +93,9 @@ DEFAULT_BANK_STYLE = 'replicate_mcap'
 # HB harmonics of new projects (default: maxharms = hbnoise maxsideband = 7). Templates and
 # frozen projects keep their stored value; a project without the key still reads as 15 (generator legacy default).
 DEFAULT_HARMONICS = 7
+# HB oversampling of new projects: with 7 harmonics and Spectre's default of 1 the time samples alias and a result can land
+# on another solution. A project without the key keeps the testbench it was simulated with.
+DEFAULT_OVERSAMPLE = 2
 LEGACY_BANK_STYLE = 'replicate'
 # capacitor kind (fabrication.capacitor_kinds, docs/SCHEMATIC.md "Capacitor kind"): new projects MOM, no key = MIM
 from .fabrication import DEFAULT_CAPACITOR  # noqa: E402
@@ -152,6 +155,7 @@ def default_project(family, variant=None, binding=None, spec=None, naming='v2'):
            'workspace': '', 'target_library': '', 'target_cell': 'VCO_' + family + '_' + v['id'],
            'bank_style': DEFAULT_BANK_STYLE, 'capacitor': DEFAULT_CAPACITOR}
     out['simulation']['harmonics'] = DEFAULT_HARMONICS
+    out['simulation']['oversample'] = DEFAULT_OVERSAMPLE
     from .naming import normalize_initial_conditions, version
     out['naming'] = version({'naming': naming})
     normalize_initial_conditions(out, warn=False)

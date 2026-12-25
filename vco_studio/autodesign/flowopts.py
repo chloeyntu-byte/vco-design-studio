@@ -22,7 +22,7 @@ that repair two defects of the 2f step and the explore variants.
 Set with `launch run --set cell.<name>=false`, `launch step run --set cell.<name>=false` (managed) or
 `launch autosize --flow-opt <name>=false`.
 
-One more cell option is not a switch but a set of names, empty by default (T5b 2026-12-25):
+One more cell option is not a switch but a set of names, all of them by default (T5b 2026-12-25):
 
   measure_entry  which measurements of the flow go through the two entries of the measure layer (measure.tb.run_tests,
                  measure.scan.scan) instead of the earlier measurement code. Names: bank (bank pre-tune -> BANK_AC),
@@ -40,8 +40,8 @@ One more cell option is not a switch but a set of names, empty by default (T5b 2
                  calibrate, the convergence checks, flow-measure and the Spectre side of the model check -> points of
                  OSC_PN on the candidate directory, at the delivery fidelity (21 harmonics) and the converge fidelity
                  restated with the harmonics of the check (32); a state the test does not qualify for SPCRTRF-15311
-                 is a failed point there; T5b-2c 2026-12-25). `all` = every name. Empty: every measurement as before,
-                 the record and the step fingerprints unchanged.
+                 is a failed point there; T5b-2c 2026-12-25). `all` = every name (the default); `none`: every measurement
+                 by the earlier code.
 
 A measurement that goes through an entry keeps its rows in the result long table of the cell
 (`<workdir>/evidence/results.csv`, ic.results.v1), and the files of the evidence pack are formed from them
@@ -59,6 +59,7 @@ NAMES = tuple(DEFAULTS)
 _OFF = ('0', 'false', 'no', 'off', '')
 MEASURE_ENTRY = 'measure_entry'
 MEASURE_NAMES = ('bank', 'bias', 'scan', 'cm', 'gain', 'osc', 'pvt', 'chain')
+MEASURE_DEFAULT = MEASURE_NAMES                  # what a cell that states nothing uses
 MEASURE_WIRED = ('bank', 'bias', 'scan', 'cm', 'gain', 'osc', 'pvt', 'chain')    # the measurements that follow the option today
 
 
@@ -77,10 +78,13 @@ def on(cell, name):
 
 def measure_names(value):
     """The names of a measure_entry value in the order of MEASURE_NAMES: a comma / space / plus separated string, a list
-    or a set; `all` is every name; nothing, false or `none` is the empty set. An unknown name is refused."""
-    if value is None or value is False:
+    or a set; `all` is every name; nothing stated (None) is the default, every name; an empty value, false or `none` is the empty set. An
+    unknown name is refused."""
+    if value is False:
         return ()
-    if value is True:
+    if value is None:
+        value = MEASURE_DEFAULT
+    elif value is True:
         value = 'all'
     if isinstance(value, str):
         words = [w for w in value.replace(',', ' ').replace('+', ' ').split() if w]
@@ -103,7 +107,7 @@ def measure_names(value):
 
 
 def measure_entry(cell):
-    """The measurements of this cell that go through the measure-layer entries (default: none)."""
+    """The measurements of this cell that go through the measure-layer entries (default: all of them)."""
     return measure_names((cell or {}).get(MEASURE_ENTRY))
 
 
@@ -115,17 +119,8 @@ def measure_on(cell, name):
 
 
 def record(cell):
-    """{option: bool} as the cell runs them (autosize.json `flow_options`); with a non-empty measure_entry also
-    `measure_entry`: the names in effect (and `measure_entry_reserved`: names given that change nothing yet; none
-    today)."""
-    out = {k: on(cell, k) for k in NAMES}
-    names = measure_entry(cell)
-    if names:
-        out[MEASURE_ENTRY] = [n for n in names if n in MEASURE_WIRED]
-        reserved = [n for n in names if n not in MEASURE_WIRED]
-        if reserved:
-            out['measure_entry_reserved'] = reserved
-    return out
+    """{option: bool} as the cell runs them (autosize.json `flow_options`), and `measure_entry`: the names in effect."""
+    return dict({k: on(cell, k) for k in NAMES}, **{MEASURE_ENTRY: [n for n in measure_entry(cell) if n in MEASURE_WIRED]})
 
 
 def parse(items):

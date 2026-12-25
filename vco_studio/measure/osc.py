@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 
 from ..kernel.common import read_json, write_json
+from ..kernel.runner import SolverInterrupted
 from . import compat as MC
 from . import points as MP
 from . import tb as MT
@@ -224,6 +225,7 @@ def run_requests(reqs, *, lock=None, parallel=None, timeout_s=None, before_run=N
                            fidelity=first['fidelity'], analysis=first['analysis'], lock=lock, parallel=parallel,
                            timeout_s=timeout_s, keep_raw=first['keep_raw'], cancel_event=cancel_event, before_run=before_run,
                            after_run=after_run, log=log, runner=runner, cache=cache, **extra)
+        MC.ended(out)
         for i, record in zip(members, out['points']):
             outs[i] = _single(out, record)
     return outs
@@ -299,6 +301,8 @@ def pn_recheck(result, rerun, log=None):
         info['recheck'] = {'path': where, 'status': r2.get('status'), 'error': r2.get('error')}
         if r2.get('status') == 'measured':
             second = r2
+    except SolverInterrupted:
+        raise
     except Exception as exc:  # noqa: BLE001 - a refused or failed recheck leaves the anomaly standing
         info['recheck'] = dict(info.get('recheck') or {}, error=str(exc)[:200])
     if second is not None:
@@ -350,6 +354,7 @@ def probe(generated_dir, out_dir=None, *, lock=None, before_run=None, after_run=
         out = MT.run_tests(gen, 'OSC_START', [{}], out_dir=out_dir / ENTRY_DIR, fidelity=fidelity, analysis=analysis, lock=lock,
                            timeout_s=timeout_s, before_run=before_run, after_run=after_run, cancel_event=cancel_event,
                            runner=runner, **extra)
+        MC.ended(out)
         if on_rows is not None:
             on_rows(out['rows'], out, {'test': 'OSC_START', 'design': str(gen), 'generated': str(gen)})
         record = MC.probe_record(out)

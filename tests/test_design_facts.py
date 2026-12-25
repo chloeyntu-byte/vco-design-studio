@@ -23,6 +23,13 @@ def rows(doc, key='name', table='modules'):
     return {row[key]: row for row in doc[table]}
 
 
+class Words(unittest.TestCase):
+    def test_supply_roles_are_the_shared_words(self):
+        from vco_shared import roles
+        from vco_studio.kernel.design_facts import RAILS
+        self.assertEqual(set(RAILS.values()) | {'register_bit'}, set(roles.load()['supply_role']))
+
+
 class ElectricalFacts(unittest.TestCase):
     def test_every_structure_states_its_facts_outside_the_recipe(self):
         for family, variant in STRUCTURES:

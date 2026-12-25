@@ -29,6 +29,7 @@ import time
 from pathlib import Path
 
 from ..kernel.common import read_json, write_json
+from ..kernel.runner import SolverInterrupted
 
 DM_MODE = ('dm', {'OUTP': .5, 'OUTN': -.5}, None)
 
@@ -271,25 +272,26 @@ class EntrySource:
 
     DM_WITHOUT_SWEEP = '1.5.6'           # TB Generator version with analysis.cm2f_dm
 
-    def __init__(self, gen, dest, f0_hz, lock=None, hooks=None, timeout_s=600, log=None, dm=False, analysis=None, osc=None):
+    def __init__(self, gen, dest, f0_hz, lock=None, hooks=None, timeout_s=600, log=None, dm=False, analysis=None):
         import threading
         self.gen, self.dest, self.f0 = Path(gen).resolve(), Path(dest).resolve(), float(f0_hz)
         self.lock, self.hooks, self.timeout_s, self.log, self.dm = lock, dict(hooks or {}), timeout_s, log, dm
-        # fidelity / analysis of the OSC_HB runs (the Z2 of the design): default the design profile of the suite; a
-        # caller whose design states other HB settings (a delivery candidate: 21 harmonics) passes them
-        # ({'fidelity': ..., 'analysis': ...}, compat.osc_settings), as the earlier Z2 run read them from the testbench
-        self.osc = dict(osc or {})
         self.outs = []                       # every result of the entry this source asked for (the rows for a long table)
         self.analysis = dict(analysis or {})         # further analysis fields of the CM2F_AC request (cm2f_lo, cm2f_hi)
-        self.main = int(read_json(self.gen / 'project.json')['registers']['main']['value'])
+        project = read_json(self.gen / 'project.json')
+        self.main = int(project['registers']['main']['value'])
+        # the OSC_HB runs (the Z2 of the design) take the HB settings the design states
+        from .compat import osc_settings
+        self.osc = dict(zip(('fidelity', 'analysis'), osc_settings(project)))
         self._mutex = threading.Lock()
         self._curves = None
         self.entry = 'measure.tb CM2F_AC + OSC_HB'
 
     def _run(self, test, point, **kw):
-        from . import tb as MT
+        from . import compat as MC, tb as MT
         out = MT.run_tests(self.gen, test, [point], out_dir=self.dest / 'measure', lock=self.lock or False,
                            timeout_s=self.timeout_s, log=self.log, **dict(self.hooks, **kw))
+        MC.ended(out)
         self.outs.append(out)
         return out
 
@@ -322,6 +324,8 @@ class EntrySource:
         from . import compat as MC
         try:
             r = MC.z2_record(self._run('OSC_HB', {'state': {'main': self.main, 'aux': int(aux)}}, **self.osc))
+        except SolverInterrupted:
+            raise
         except RuntimeError as exc:
             # as _hb_at_aux: the check at another aux code is optional; whatever keeps it from being measured (a failed
             # HB, and also a refused process: the HB budget of the cell is spent) leaves the table without the check
@@ -454,9 +458,9 @@ def _together(jobs):
     with ThreadPoolExecutor(max_workers=len(jobs), thread_name_prefix='vco-cm') as pool:
         futs = [pool.submit(propagate(guarded), j) for j in jobs]
         outs = [f.result() for f in futs]
-    for kind, value in outs:
-        if kind == 'exc':
-            raise value
+    failed = [value for kind, value in outs if kind == 'exc']
+    if failed:
+        raise next((x for x in failed if isinstance(x, SolverInterrupted)), failed[0])       # a cancel before any failure
     return [value for _, value in outs]
 
 
@@ -488,6 +492,8 @@ def _hb_at_aux(gen, dest, aux, lock, before_run=None, timeout_s=400):
     generate(p, g)
     try:
         r = z2_return(g, g / 'z2', lock=lock, before_run=before_run, timeout_s=timeout_s)
+    except SolverInterrupted:
+        raise
     except RuntimeError as exc:
         return {'aux': aux, 'error': str(exc)[:200]}
     r['aux'] = aux

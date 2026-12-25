@@ -73,6 +73,7 @@ SOLVER_KINDS = {'OSC_HB': 'hb_pn', 'OSC_PN': 'hb_pn', 'OSC_START': 'probe'}
 LOCK_WAIT_S = 3600                 # a lock prefix may queue this long on top of the time limit of the solver
 TBGEN_POWER = '1.5.2'              # outputs of the bias sources and registers (power, fom)
 TBGEN_CONTROL = '1.5.4'            # cancellable runs, the admission callback, log codes and all noise rows
+TBGEN_OVERSAMPLE = '1.5.8'         # analysis.profiles.<name>.oversample
 NOISE_TOP = 20
 MODEL_WARNING = 'Model warning: inspect iterative recovery and final device stress'
 STEADY_WARNING = 'Transient steady state not detected; HB alone does not prove startup'
@@ -786,6 +787,11 @@ def _prepare(design_dir, test, points, *, backend, fidelity, lock, parallel, out
     out_dir = Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     facts = P.design_facts(design_dir)
+    for name, register in facts['registers'].items():
+        if register.get('style'):
+            raise MeasureError('register %s is %s coded: the testbench of the VCO TB Generator drives every register with the '
+                               'binary digits of its code, so it would simulate another state (a tail array: '
+                               'tail_r.style=binary)' % (name, register['style']))
     identity = tools.identity('tbgen')
     try:
         if str(test) in ('OSC_HB', 'OSC_PN'):
@@ -793,6 +799,8 @@ def _prepare(design_dir, test, points, *, backend, fidelity, lock, parallel, out
                           found=identity)
         if before_run is not None or cancel_event is not None or after_run is not None:
             tools.require('tbgen', TBGEN_CONTROL, 'the admission callback and the cancellation of solver runs', found=identity)
+        if any('oversample' in row for row in ((analysis or {}).get('profiles') or {}).values()):
+            tools.require('tbgen', TBGEN_OVERSAMPLE, 'the HB oversampling of a profile (simulation.oversample)', found=identity)
     except tools.ToolTooOld as exc:
         raise MeasureError(str(exc)) from exc
     tool = {k: identity.get(k) for k in ('tool', 'version', 'commit', 'entry_sha256') if identity.get(k)}
@@ -913,7 +921,7 @@ def solver_files(record):
 def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design', lock=None, parallel=None, out_dir,
               pvt=None, work=None, hierarchy=None, request=None, offsets_hz=OFFSETS, analysis=None, view='schematic',
               cache=True, keep_raw=False, runner=None, log=None, before_run=None, cancel_event=None, timeout_s=None,
-              after_run=None):
+              after_run=None, on_point=None):
     """Run one named test of the suite testbench at several points; see the module docstring.
 
     design_dir: generated directory of Design Studio.
@@ -940,6 +948,9 @@ def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design',
         ``before_run``: same kind and run directory), after the run of its point has ended or was interrupted;
         ``record`` is ``process_record``: state, exit_code, stop_reason, start_epoch, elapsed_s, pid.  A process that
         ``before_run`` refused, or a point taken from the cache, has none.  What the callback raises is logged only.
+    on_point: ``on_point(record)`` is called as soon as a point has ended, measured, failed or cancelled (from the
+        worker thread of the point; ``record['run_dir']`` names it), while other points may still run.  Its result is in
+        the cache then: a caller that started several points ahead can take each one when it is there.
     cancel_event: a ``threading.Event``; once set, the running solver processes are ended, points that have not
         started do not start, and those points come back with status ``cancelled``, without rows and without a result
         to reuse.  Results that were already complete are returned as usual.
@@ -956,9 +967,16 @@ def run_tests(design_dir, test, points, *, backend='spectre', fidelity='design',
         keep_raw=keep_raw, runner=runner, log=log, before_run=before_run, cancel_event=cancel_event, timeout_s=timeout_s,
         after_run=after_run)
     todo = list(jobs.values())
+
+    def one(job):
+        record = _run_point(job, ctx)
+        if on_point is not None:
+            on_point(record)
+        return record
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(ctx['inner_parallel'], len(todo) or 1)) as pool:
         try:
-            done = dict(zip([job['key'] for job in todo], pool.map(lambda job: _run_point(job, ctx), todo)))
+            done = dict(zip([job['key'] for job in todo], pool.map(one, todo)))
         except Exception:
             raise
         except BaseException:

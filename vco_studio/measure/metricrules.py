@@ -76,9 +76,10 @@ def _code_identity(registers):
 def _solver_settings(tb):
     """Only actual numerical HB/PN settings count, not comments or code changes.  A setting given as a testbench
     parameter (the netlist of the measure entry: ``maxharms=[VCO_HB_HARMS]`` with ``parameters VCO_HB_HARMS=21``) counts
-    with the value of the parameter; the options statement may be named ``opts`` or ``simulatorOptions``."""
+    with the value of the parameter; the options statement may be named ``opts`` or ``simulatorOptions``.  An hb line
+    without ``oversample`` counts as 1, the default of Spectre."""
     settings={}
-    keys='reltol|vabstol|iabstol|tstab|maxharms|maxsideband|errpreset|oscmethod|autosteady|fundfreqs'
+    keys='reltol|vabstol|iabstol|tstab|maxharms|oversample|maxsideband|errpreset|oscmethod|autosteady|fundfreqs'
     variables={}
     for line in tb.splitlines():
         if line.startswith('parameters '):
@@ -88,6 +89,7 @@ def _solver_settings(tb):
         if not line or not re.match(r'^(?:hb|hbnoise|opts|simulatorOptions)\s',line):continue
         analysis=line.split()[0]
         if analysis=='simulatorOptions':analysis='opts'
+        if analysis=='hb':settings.setdefault('hb.oversample',1.0)
         for key,value in re.findall(r'\b('+keys+r')\s*=\s*(\[[^\]]*\]|[^\s]+)',line):
             text=value.strip('[]')
             text=variables.get(text,text)

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Passive preview: an empty PGS or ring extent is drawn 10 um or 30 um outside the winding, as Flux builds it.
+- Measure layer: a design with a register the testbench would drive with the wrong bits (a thermometer-coded tail array) is
+  refused by `measure.tb.run_tests` instead of being simulated at another state.
+- HB oversampling reaches every measurement of the design stage: `simulation.oversample` is stated in the testbench of the
+  measure layer (profile field of the VCO TB Generator, 1.5.8 or newer: a project with it is refused by an older one),
+  and the large-signal Z2 of a CM table takes the HB settings of its design. The delivery measurements (21 harmonics) and
+  the independent check run without it.
+- `launch to-layout`, `launch native export` and `launch native netlist-post` write `artifacts.json` (`ic.artifacts.v1`): what they produced, its
+  content hash and what it was made from. vco-shared 0.3.2.
+- `launch native netlist-post` also writes the netlist as a device under test (`post_netlist/dut.scs` and `post.json`,
+  `vco.post_netlist.v1`, docs/INTERFACE_V1.md): one subcircuit with the name and ports of the design, with the model
+  sections of each process corner. The command writes `status.json` and `netlist-post.json`, and the netlister's run
+  moved to `netlist-worker/` of the output folder (`path` in the result names the netlist as before). An output folder
+  that is not empty is refused. A native export receipt records the design it was made from (`design`).
+- `launch pdk profile [--runtime-root DIR] [--out F]` gives the native runtime profile `launch native export --profile`
+  takes, and `launch pack resolve REF ...` the path of a pack reference or of an old repository path, so that another
+  tool needs no import of Design Studio for them.
 - A `control/cancel` file left in a run directory by an earlier run no longer cancels the next one: a file older than
   the new process is removed at the start.
 - Design Studio opened from a desktop takes the variables of the site key `ui_environment` that are not set.

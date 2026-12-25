@@ -441,7 +441,7 @@ def converge(workspace,candidate_id,result_files,harmonics=None,tstab_ns=120,tim
         h1=converge_harmonics(h0) if harmonics is None else int(harmonics)
         if h1<=h0:
             raise ValueError('Convergence check needs more HB harmonics than the original (harmonics=%s; tstab alone does not test the HB/hbnoise truncation): use --harmonics >= %s'%(h0,converge_harmonics(h0)))
-        sim['harmonics']=h1;sim['tstab_ns']=float(tstab_ns);p['simulation']=sim
+        sim['harmonics']=h1;sim['tstab_ns']=float(tstab_ns);sim.pop('oversample',None);p['simulation']=sim
         yield file,r,p,h0,h1
     ahead=[];plan=checks()
     if entry:
@@ -527,9 +527,12 @@ def converge_harmonics(original):
 
 
 def measurement_settings(project):
-    """The project with its HB harmonics raised to the delivery level (a copy, and the raise or None)."""
+    """The project with the HB settings of the delivery measurements (a copy when something changes, and the raise of
+    the harmonics or None): at least MEASURE_HARMONICS, and no oversampling, which belongs to the seven harmonics of the
+    design stage (catalog.DEFAULT_OVERSAMPLE)."""
     sim=dict(project.get('simulation') or {});h0=int(sim.get('harmonics',15))
-    if h0>=MEASURE_HARMONICS:return project,None
+    over=sim.pop('oversample',None)
+    if h0>=MEASURE_HARMONICS:return (project if over is None else dict(project,simulation=sim)),None
     sim['harmonics']=MEASURE_HARMONICS;out=dict(project,simulation=sim)
     return out,{'from':h0,'to':MEASURE_HARMONICS}
 

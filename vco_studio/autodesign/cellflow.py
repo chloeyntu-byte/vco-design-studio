@@ -37,6 +37,7 @@ from . import autosize as A
 from . import flowtable as T
 from . import strategies as X
 from ..kernel.common import optional, read_json, write_json
+from ..kernel.runner import SolverInterrupted
 from ..kernel.solver_budget import BudgetExhausted, DEFAULT_TOTAL
 
 # The steps, their order and their transitions are the flow table's (vco_studio/autodesign/flowtable.py); the names below are views
@@ -476,16 +477,12 @@ class CellFlow:
         try:
             # the step returns a decision; the flow table gives the next step (call / return through the return stack)
             nxt = self._route(name, self._dispatch(name, params, skip))
-        except (KeyboardInterrupt, SystemExit):
+        except (KeyboardInterrupt, SystemExit, SolverInterrupted):
             self._rec_close('interrupted', next_step=name)
             raise
         except StepBlocked as exc:
             return self._blocked(exc, name)
         except Exception as exc:  # noqa: BLE001 - mapped like autosize's outer handlers
-            from ..kernel.runner import SolverInterrupted
-            if isinstance(exc, SolverInterrupted):
-                self._rec_close('interrupted', next_step=name)
-                raise
             return self._fail(exc, name, pre_text)
         st.pop('blocked', None)
         if skip:
@@ -635,7 +632,7 @@ class CellFlow:
                                   override={'verdict': exc.verdict, 'diagnosis': exc.diagnosis, 'output': exc.output})
             self.save()
             return rec
-        except (KeyboardInterrupt, SystemExit):
+        except (KeyboardInterrupt, SystemExit, SolverInterrupted):
             self._rec_close('interrupted', next_step=nxt)
             raise
         except Exception as exc:  # noqa: BLE001 - a side step never changes the flow position
@@ -2588,6 +2585,8 @@ class CellFlow:
             if gain and kb.get('status') != 'failed' and 'gain' not in (kb.get('checks') or {}):
                 try:
                     kb['gain'] = A._gain_min(ex, keep.get('codes') or {}, 'final')
+                except SolverInterrupted:
+                    raise
                 except Exception as e2:  # noqa: BLE001
                     kb['gain'] = {'error': str(e2)[:200]}
                 A._gain_check(kb, cell)

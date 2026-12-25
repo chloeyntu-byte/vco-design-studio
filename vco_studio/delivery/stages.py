@@ -19,6 +19,7 @@ from pathlib import Path
 from ..kernel.common import read_json, write_json, sha256, electrical_hash
 from ..kernel.identities import matches_physical
 from ..kernel.receiptio import qualification
+from ..kernel.runner import SolverInterrupted
 from ..measure.metricrules import band_ok
 from ..measure.pvtcond import PASSIVE, derive_corner, model_sections, _section_options
 from ..autodesign.autosize import Executor, BudgetExhausted
@@ -539,10 +540,9 @@ def _pvt(root, state, freeze, candidate, project, codes, corners, temps, vdd_pct
     # candidate design in measure.tb.run_tests (OSC_PN), gain / bias / osc as in the design steps
     from ..autodesign import flowopts
     names = flowopts.measure_names(measure_entry)
-    if names:
-        ex.cell = {flowopts.MEASURE_ENTRY: list(names)}
-        if h1_no_osc_gain:
-            ex.cell['h1_no_osc_gain'] = h1_no_osc_gain
+    ex.cell = {flowopts.MEASURE_ENTRY: list(names)}
+    if h1_no_osc_gain:
+        ex.cell['h1_no_osc_gain'] = h1_no_osc_gain
     by_entry = flowopts.measure_on(getattr(ex, 'cell', None) or {}, 'pvt')
     bases = _baseline(root, candidate, freeze)
     points = []
@@ -566,6 +566,8 @@ def _pvt(root, state, freeze, candidate, project, codes, corners, temps, vdd_pct
         base = _with_code(project, row['code'])
         try:
             p = pvtdesign.condition(base, row['corner'], row['temp_c'], row['vdd_pct'], mirror=mirror)
+        except SolverInterrupted:
+            raise
         except (RuntimeError, ValueError, OSError) as exc:
             if mirror is None:
                 raise
@@ -638,6 +640,8 @@ def _pvt(root, state, freeze, candidate, project, codes, corners, temps, vdd_pct
         todo = [(i, row) for i, row, _, _ in reqs if id(row) in want]
         try:
             A.prefetch_gain(ex, [results[i] for i, _ in todo])
+        except SolverInterrupted:
+            raise
         except Exception:  # noqa: BLE001 - prefetch is an optimisation; the sequential path measures the same
             pass
         for i, row in todo:
@@ -1260,7 +1264,7 @@ def cli_register(sub):
     p.add_argument('--measure-entry', default=None,
                    help='PVT: the measurements that go through the measure-layer entries, comma separated (the cell option '
                         'measure_entry of the design: pvt = the grid points as condition points of measure.tb.run_tests, '
-                        'gain = the H1 loop gain by the tank scan, bias = the bias replica by BIAS_DC); default: none')
+                        'gain = the H1 loop gain by the tank scan, bias = the bias replica by BIAS_DC); default: all; none: the earlier code')
     p.add_argument('--h1-no-osc-gain', choices=('resonance', 'z21_peak'), default=None,
                    help='PVT with --measure-entry gain: where the loop gain of a point that does not oscillate is read '
                         '(the cell option h1_no_osc_gain; default: the rule, the tank resonance)')

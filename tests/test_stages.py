@@ -22,6 +22,17 @@ from vco_studio.generator import generate
 
 FIXTURES = Path(__file__).parent / 'fixtures/stages_psf'
 
+# these tests cover the earlier measurement code (measure_entry: none)
+def setUpModule():
+    from vco_studio.autodesign import flowopts
+    flowopts.MEASURE_DEFAULT = ()
+
+
+def tearDownModule():
+    from vco_studio.autodesign import flowopts
+    flowopts.MEASURE_DEFAULT = flowopts.MEASURE_NAMES
+
+
 
 class StageTests(unittest.TestCase):
     def setUp(self):

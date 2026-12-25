@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import flow
 from ..kernel.common import read_json, write_json, sha256
+from ..kernel.runner import SolverInterrupted
 
 OFFSETS = (10000, 100000, 1000000, 10000000)
 SCORE = 'maximize worst-code four-offset mean FoM, then mean across codes; all spec constraints mandatory'
@@ -416,12 +417,11 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
                 g = Path(anchor_result['receipt']['generated_dir'])
                 source = {}
                 if entry and 'cm' in names:
-                    from ..measure import compat as MC, osc as MO, tb as MT
+                    from ..measure import osc as MO, tb as MT
                     from ..measure.cmtest import EntrySource
-                    fidelity, analysis = MC.osc_settings(read_json(g / 'project.json'))
                     source = {'source': EntrySource(g, outdir / ('main_%d' % main), anchor_result['metrics']['frequency_hz'],
                                                     lock=MT.site_lock(), hooks=MO.process_hooks(lambda kind, cwd: guard()),
-                                                    timeout_s=timeout_s, osc={'fidelity': fidelity, 'analysis': analysis})}
+                                                    timeout_s=timeout_s)}
                 cm = code_table(g, outdir / ('main_%d' % main), anchor_result['metrics']['frequency_hz'],
                                 hb=True, before_run=guard, timeout_s=timeout_s, **source)
                 # Require both the classic and HB-verified views; incomplete CM => PN fallback.
@@ -429,7 +429,7 @@ def calibrate(workspace, candidate_id, codes='all', timeout_s=300, max_joint_sta
                     raise ValueError('CM table lacks HB-verified calibrated view')
                 bracket = _aux_bracket(cm, amax)
                 report['cm'] = dict(bracket, table=str(outdir / ('main_%d' % main) / 'cmtable.json'))
-            except CalibrationBudget:
+            except (CalibrationBudget, SolverInterrupted):
                 raise
             except (RuntimeError, OSError, ValueError, KeyError, ZeroDivisionError) as exc:
                 report['cm_error'] = str(exc)[:400]
@@ -525,7 +525,7 @@ def cli_register(sub):
     c.add_argument('--measure-entry', default=None,
                    help='names of the cell option measure_entry (autodesign/flowopts.py): chain = the (main, aux) states as '
                         'points of the measure-layer entry (OSC_PN) on the candidate directory; with cm as well the CM table '
-                        'through the entry (CM2F_AC + OSC_HB); default: as before')
+                        'through the entry (CM2F_AC + OSC_HB); default: all; none: the earlier code')
 
 
 def cli_dispatch(args):

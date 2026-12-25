@@ -7,7 +7,7 @@ import os
 import re
 
 SECTIONS = ('register_role', 'register_encoding', 'register_polarity', 'module_kind', 'magnet_role', 'net_class',
-            'slot_role')
+            'slot_role', 'part_role', 'supply_role', 'result_flag')
 SLOT_FIELDS = ('slot', 'role', 'interface', 'impl', 'params', 'registers', 'modules', 'nets')
 
 

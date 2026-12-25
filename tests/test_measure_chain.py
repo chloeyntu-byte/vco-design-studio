@@ -31,8 +31,19 @@ from vco_studio.common import read_json, sha256, write_json  # noqa: E402
 from vco_studio.delivery import calibration  # noqa: E402
 from vco_studio.measure import compat as MC, metricrules, osc as MO, points as P, results as R, tb as MT  # noqa: E402
 
-TBGEN = {'tool': 'vco-tb-generator', 'version': '1.5.6', 'commit': 'abc', 'root': '/nonexistent/tbgen'}
+TBGEN = {'tool': 'vco-tb-generator', 'version': '1.5.8', 'commit': 'abc', 'root': '/nonexistent/tbgen'}
 OFFSETS = (10000, 100000, 1000000, 10000000)
+
+# these tests cover the earlier measurement code (measure_entry: none)
+def setUpModule():
+    from vco_studio.autodesign import flowopts
+    flowopts.MEASURE_DEFAULT = ()
+
+
+def tearDownModule():
+    from vco_studio.autodesign import flowopts
+    flowopts.MEASURE_DEFAULT = flowopts.MEASURE_NAMES
+
 
 
 class Harness(unittest.TestCase):
@@ -265,6 +276,18 @@ class Converge(Harness):
         self.assertIsNone(chain._measured_harmonics(self.root / 'nothing.json'))
         with self.assertRaisesRegex(ValueError, 'more HB harmonics'):
             flow.converge(rn, cn, new['results'], harmonics=21, measure_entry='chain')
+
+    def test_the_check_has_no_oversampling(self):
+        root, cand, _dir = self.pair()[1]
+        out = flow.sweep(root, cand, [{'main': 2}], measure_entry='chain')
+        state = Path(read_json(out['results'][0])['receipt']['generated_dir']) / 'project.json'
+        project = read_json(state)
+        self.assertNotIn('oversample', project['simulation'])          # a flow candidate measures without
+        project['simulation']['oversample'] = 2
+        write_json(state, project)
+        self.backend.calls.clear()
+        flow.converge(root, cand, out['results'], measure_entry='chain')
+        self.assertEqual([c['analysis']['profiles'] for c in self.backend.calls], [{'converge': {'harmonics': 32, 'tstab_ns': 120.0}}])
 
 
 class MeasureAndRecovery(Harness):

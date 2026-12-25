@@ -118,6 +118,10 @@ class EmFreshness(unittest.TestCase):
                                               interface=em_interface())
         self.assertEqual(receipt['status'], 'prepared')
         self.assertEqual(receipt['em_status'], 'unknown')
+        manifest = json.loads((design / 'manifest.json').read_text())
+        self.assertEqual({k: receipt['design'][k] for k in ('design_id', 'graph_hash', 'family', 'variant')},
+                         {'design_id': manifest['physical_identity'], 'graph_hash': manifest['graph_hash'],
+                          'family': 'class_b', 'variant': 'cmos'})
         self.assertIn('EM freshness not checked', receipt['warnings'])
         saved = json.loads((self.root / 'out' / 'native-request.json').read_text())
         self.assertEqual(saved['em_status'], 'unknown')

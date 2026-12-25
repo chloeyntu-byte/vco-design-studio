@@ -296,6 +296,13 @@ class Selection(unittest.TestCase):
                                                        'pgs_enabled': True, 'ring_enabled': True}, lay)
         self.assertEqual(sorted(p['text'] for p in prims if p['kind'] == 'text'), ['N', 'P'])
         self.assertEqual(sum(p['kind'] == 'poly' for p in prims), 4)                     # 2 turns + PGS + ring
+        # an empty extent is the edge of the winding + 10 for the PGS, + 30 for the ring
+        reach = [max(p[1] for p in q['points']) for q in prims if q['kind'] == 'poly']
+        given = ui_passive.outline(self.lib, 'sym_l', {'inner_diameter': 100, 'width': 8, 'turns': 2, 'pgs_enabled': True,
+                                                       'ring_enabled': True, 'pgs_extent': reach[2], 'ring_extent': reach[3]}, lay)
+        self.assertEqual(given, prims)
+        self.assertAlmostEqual(reach[3] - reach[2], 20)
+        self.assertAlmostEqual(reach[2] - (reach[1] + 4), 10)
         a = {'ports': {'P': ['bottom', 1], 'N': ['bottom', -1]}}
         b = {'ports': {'P': ['bottom', -1], 'N': ['bottom', 1]}}
         c = {'ports': {'P': ['top', -1], 'N': ['bottom', -1]}}

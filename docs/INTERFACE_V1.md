@@ -172,6 +172,27 @@ Active_TOP cell into the export's target library (`<library>/<cell>_ACTIVE/av_ex
 `config_post` binds Active_TOP to that view; until it exists the receipt reports it as pending, and netlist-post is
 blocked with that reason.
 
+### The post-layout netlist as a device under test
+
+`native netlist-post` writes into a new folder: `status.json`, `netlist-post.json` (its result, also printed), the
+netlister's run in `netlist-worker/`, and `post_netlist/`, which a testbench uses in place of the generated
+`circuit.scs`:
+
+| File | Content |
+|---|---|
+| `dut.scs` | subcircuit definitions only (no model include, options or global parameters). The last one has the name and the ports, in their order, of the design's `graph.json`. The S-parameter model of the Passive is named without a folder; Spectre finds it beside `dut.scs` when the file is included. A program that copies the text elsewhere calls `kernel.postpack.absolute_files(text, folder)` |
+| `<name>.sNp` | the Touchstone file the netlist uses, for an export with `--snp` |
+| `post.json` | `vco.post_netlist.v1`: `dut` (file, sha256, subcircuit, ports, internal nets), `design` (`design_id` = `physical_identity` of the generated folder, graph hash, structure, PDK), `nport` (file, sha256, port order, reference), `models` (files and sections the netlist needs), `pvt.process` (the same files with the sections of each process corner they have; `corners_missing` gives the reason for the others), `parameters_written` (design parameters a cell used, written with their value), `em_status`, `extraction` |
+
+`artifacts.json` (`ic.artifacts.v1`) of the output folder lists the package for another program, with a hash over
+`dut.scs` and the Touchstone files: the same extraction and EM result give the same hash in any folder. It is written
+last, also for a failed run. `launch native export` writes one for its receipt and its Active cells, `launch to-layout`
+one beside the profile.
+
+`--extraction extract_list.json` records the extraction in `post.json` (tool, fingerprint, parasitic `corner` with
+`name`, `source` and `rules_sha256`; null when the list does not state it, which means unknown). When the package cannot be written, the netlist is still given and
+`package.status` is `failed` with the reason.
+
 ## Design Studio to Flux
 
 A per-magnet hand-off uses `ds.flux_handoff.v1` and carries no geometry: the structure, its PGS / GND ring and tap

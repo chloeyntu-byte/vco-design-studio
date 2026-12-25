@@ -150,6 +150,7 @@ drawing.
 ```
 launch pack list                              installed packs (root, source, shadows), roots, duplicates, warnings, errors
 launch pack info <id>                         manifest, file count, files_sha256 digest, packs that require it
+launch pack resolve <ref> [<ref> ...]         path of pack:<id>/<file>, core:<file> or an old repository path
 launch pack verify <id> [--write-manifest] [--no-selftest] [--write-selftest]
 launch pack install <dir|zip> [--to ROOT] [--trust-code] [--force]
 launch pack remove <id> [--from ROOT] [--force]

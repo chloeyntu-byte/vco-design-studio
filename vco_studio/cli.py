@@ -26,9 +26,9 @@ from .kernel.common import read_json, write_json, ROOT
 from .kernel.runner import SolverInterrupted
 
 
-MEASURE_ENTRY_HELP = ('names of the cell option measure_entry (autodesign/flowopts.py): with `chain` the HB/PN measurements of this '
+MEASURE_ENTRY_HELP = ('names of the cell option measure_entry (autodesign/flowopts.py), default all: with `chain` the HB/PN measurements of this '
                       'command are points of the measure-layer entry (measure.tb.run_tests, OSC_PN) on the candidate directory '
-                      'instead of one `launch simulate` per state; default: as before')
+                      'instead of one `launch simulate` per state (`none`)')
 
 
 def build_parser():

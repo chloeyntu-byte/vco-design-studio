@@ -384,7 +384,7 @@ for _steps, _name, _text in (
                                            'factors while its own detune stays within the bound (ratio: no grid search; default on)')):
     for _s in _steps:
         CONTRACTS[_s]['options']['cell.' + _name] = _text
-# which measurements go through the entries of the measure layer (flowopts.measure_entry; empty by default)
+# which measurements go through the entries of the measure layer (flowopts.measure_entry; all of them by default)
 _OSC = ('osc: every HB / PN measurement is the OSC_PN (with noise) / OSC_HB test of the testbench (measure.tb.run_tests), '
         'the states of one sizing point as points of one design directory; the start-up probe is OSC_START')
 for _s, _text in (('bank', 'bank: the bank pre-tune measures with the BANK_AC test of the testbench (measure.tb.run_tests)'),
@@ -420,7 +420,7 @@ for _s, _text in (('bank', 'bank: the bank pre-tune measures with the BANK_AC te
         continue
     CONTRACTS[_s]['options']['cell.measure_entry'] = (
         'names of the measurements that go through the measure-layer entries instead of the earlier measurement code, '
-        'comma separated (default: none). Here: ' + _text)
+        'comma separated (default: all; `none`: the earlier code). Here: ' + _text)
 DELIVERY = ['launch flow-add <task> --project <task>/design/chosen_project.json --reason "design flow (launch run)" --evidence <id>',
             '<site sim_lock_command> launch flow-sweep / flow-calibrate <task> <cand> --codes all ... (regress)',
             'launch flow-converge / flow-freeze / verify / deliver (see the flow table)']
@@ -1115,7 +1115,7 @@ def cli_register(sub):
                         'cell.recover_prune=false, cell.redesign_warm=false, cell.hb_dedupe=false, cell.cmr_device_caps=false, '
                         'cell.variant_power_keep=false, cell.variant_2f_quick=false (all on by default); '
                         'cell.measure_entry=bank,bias,scan,cm,gain sends these measurements through the measure-layer entries '
-                        '(default: none)')
+                        '(default: all of them; none = the earlier measurement code)')
     c.add_argument('--skip', metavar='STEP[,STEP...]',
                    help='steps the flow skips from now on (kept in the design state; `none` clears the list): skippable '
                         'steps only (launch step list), e.g. --skip twof,multistart. A skipped step is recorded (status '

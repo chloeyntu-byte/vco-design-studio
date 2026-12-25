@@ -18,8 +18,7 @@ def environment():
     for example the holder name the site's lock command asks for)."""
     env = dict(os.environ)
     env.setdefault('VCO_STUDIO_PYTHON', sys.executable)
-    for k, v in (site.load().get('ui_environment') or {}).items():
-        env.setdefault(k, str(v))
+    site.fill_environment(env)
     return env
 
 

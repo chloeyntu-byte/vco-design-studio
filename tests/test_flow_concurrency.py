@@ -31,8 +31,8 @@ def worker(operation,workspace,project,ready,reply,gate=None):
     if gate is not None:gate.wait(10)
     try:
         if operation=='add':result=flow.add_candidate(workspace,project)
-        elif operation=='measure':result=flow.measure(workspace,'candidate_001',timeout_s=15)
-        elif operation=='sweep':result=flow.sweep(workspace,'candidate_001',[{'main':2}],timeout_s=15)
+        elif operation=='measure':result=flow.measure(workspace,'candidate_001',timeout_s=15,measure_entry='none')
+        elif operation=='sweep':result=flow.sweep(workspace,'candidate_001',[{'main':2}],timeout_s=15,measure_entry='none')
         elif operation=='bad-add':result=flow.add_candidate(workspace,dict(project,parameters={'vdd':.8}))
         else:raise AssertionError(operation)
         reply.put({'operation':operation,'status':'ok','result':result})

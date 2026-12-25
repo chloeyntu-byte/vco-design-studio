@@ -93,13 +93,15 @@ def outline(lib, structure, values, layout=None):
                           'scale_width': True, 'dash': None if shape == 'inductor_symmetric' or k == 0 else (6, 2)})
             r += w + sp
         outer = r - sp
+    # an empty extent follows the winding, by the margins Flux draws with (its parameters pgs_extent and ring_extent)
+    pgs, ring = _f(v.get('pgs_extent'), outer + 10), _f(v.get('ring_extent'), outer + 30)
     if v.get('pgs_enabled'):
-        prims.append({'kind': 'poly', 'points': _octagon(_f(v.get('pgs_extent'), outer), shape=v.get('pgs_shape') or 'octagon'),
+        prims.append({'kind': 'poly', 'points': _octagon(pgs, shape=v.get('pgs_shape') or 'octagon'),
                       'color': fw.DIM, 'width': 1, 'dash': (2, 3)})
     if v.get('ring_enabled'):
-        prims.append({'kind': 'poly', 'points': _octagon(_f(v.get('ring_extent'), outer + 20), shape=v.get('ring_shape') or 'square'),
+        prims.append({'kind': 'poly', 'points': _octagon(ring, shape=v.get('ring_shape') or 'square'),
                       'color': fw.MUTED, 'width': max(1.0, _f(v.get('ring_width'), 5)), 'scale_width': True})
-    ring_out = max([outer] + [_f(v.get('ring_extent'), 0) for _ in [0] if v.get('ring_enabled')])
+    ring_out = max(outer, ring) if v.get('ring_enabled') else outer
     leg_len = max(_f(v.get('leg_length'), 20), 0.45 * outer) + (ring_out - outer)
     pitch = max(_f(v.get('terminal_gap'), 12), 6)
     for port, (side, order) in ((layout or {}).get('ports') or {}).items():

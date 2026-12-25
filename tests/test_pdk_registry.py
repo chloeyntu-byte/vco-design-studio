@@ -254,6 +254,24 @@ class IdTable(unittest.TestCase):
                 self.assertEqual(pdkreg.canonical(name), row['id'], name)
 
 
+class RuntimeProfile(unittest.TestCase):
+    def test_profile_command_is_the_profile_the_export_loads(self):
+        from vco_studio import cli
+        from vco_studio.pdk import load_profile
+        run = lambda *args: cli.dispatch(cli.build_parser().parse_args(['pdk', 'profile', *args]))
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'site-profile.json'
+            source.write_text(json.dumps({'name': 'x', 'virtuoso': '/opt/virtuoso', 'runtime_root': '/old'}))
+            with mock.patch.dict(os.environ, VCO_STUDIO_NATIVE_PROFILE=str(source)):
+                self.assertEqual(run(), (load_profile(), 0))
+                out = Path(tmp) / 'profile.json'
+                res, code = run('--runtime-root', str(Path(tmp) / 'rt'), '--out', str(out))
+            self.assertEqual((code, res['status']), (0, 'written'))
+            self.assertEqual(load_profile(str(out)), {'name': 'x', 'virtuoso': '/opt/virtuoso',
+                                                      'runtime_root': str((Path(tmp) / 'rt').resolve())})
+            self.assertEqual(read_json(source)['runtime_root'], '/old')
+
+
 class Onboard(unittest.TestCase):
     def test_merge_keeps_engineered_fields(self):
         base = read_json(DEMO)
