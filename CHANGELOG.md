@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- New Hegazi projects with tail bias state an octagonal tail inductor (`magnetics`, from `new_projects` of the pack's
+  `magnets.json`). A project without a selection keeps the stock magnets, and its EM results stay valid.
 - Tests, tools, documents and data name every module of `vco_studio` by its present place (`vco_studio.<layer>.<module>`).
   `tools/check_imports.py` refuses a mention of an old place, or of a module that does not exist, anywhere in the
   repository; histories, archived evidence and test records are left as they were written.

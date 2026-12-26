@@ -88,12 +88,14 @@ class WithoutAutodesignPacks(Roots):
     """Structure packs that carry no recipe: Design Studio, the testbench request and the measurements are the same with
     and without the autodesign packs; the design commands name the missing pack before they do anything."""
 
-    def generated(self, root, family, variant):
-        """{file: bytes} of the generated default design, made at one fixed place."""
+    def generated(self, root, family, variant, omit=()):
+        """{file: bytes} of the generated default design (without the project keys ``omit``), made at one fixed place."""
         target = self.work / 'generated'
         with self.installed(root):
             project = catalog.default_project(family, variant)
             project.update(target_cell='DUT')
+            for key in omit:
+                project.pop(key, None)
             generator.generate(project, target)
             graph = read_json(target / 'graph.json')
             ports = [dict(port, suggested_role={'VDD': 'supply', 'VDDB': 'supply', 'VDC': 'bias'}.get(port['name'], 'external'),
@@ -128,10 +130,14 @@ class WithoutAutodesignPacks(Roots):
                 for name in with_packs[0]:
                     self.assertEqual(with_packs[0][name], without[0][name], name)
                 self.assertEqual(with_packs[1:], without[1:])
-        # and the structure packs 1.0.0, which carried the recipes, give the same design folder
+        # and the structure packs 1.0.0, which carried the recipes, give the same design folder for the same project (they do
+        # not state the inductor structures of new projects); that choice leaves the circuit files alone
         old = old_packs.install(self.work / 'old')
         for family, variant in STRUCTURES:
-            then, now = self.generated(old, family, variant), self.generated(self.bare, family, variant)
+            then, now = self.generated(old, family, variant), self.generated(self.bare, family, variant, omit=('magnetics',))
+            current = self.generated(self.bare, family, variant)[0]
+            for name in ('circuit.scs', 'graph.json', 'tb.scs'):
+                self.assertEqual(then[0][name], current[name], (family, variant, name))
             for name in sorted(set(then[0]) | set(now[0])):
                 if not name.startswith('native/'):                  # the export request records the pack version
                     self.assertEqual(then[0].get(name), now[0].get(name), (family, variant, name))

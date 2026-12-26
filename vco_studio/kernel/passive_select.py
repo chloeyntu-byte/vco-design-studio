@@ -133,6 +133,18 @@ def pilot_magnets():
     return {k: v[0] for k, v in _pilot_sources().items()}
 
 
+def new_project_selection(family, variant):
+    """``magnetics`` a new project of a structure states ({} for the stock magnets): ``new_projects`` of the pack's
+    magnets.json. The recipe there stays what a project without a selection means, so that the EM results of the
+    projects written before keep their identity."""
+    from . import packs
+    for c in packs.collect('magnets', 'schematic'):
+        chosen = (c.value.get('new_projects') or {}).get('%s/%s' % (family, variant)) if isinstance(c.value, dict) else None
+        if chosen and (c.pack is None or c.pack.family == family):
+            return json.loads(json.dumps(chosen))
+    return {}
+
+
 def stock(family, variant, name, cls=None, lib=None):
     """Resolve the stock magnet from the schematic recipe or its winding role."""
     recipe = (pilot_magnets().get('%s/%s' % (family, variant)) or {}).get(name)

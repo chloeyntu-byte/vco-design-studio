@@ -156,6 +156,10 @@ def default_project(family, variant=None, binding=None, spec=None, naming='v2'):
            'bank_style': DEFAULT_BANK_STYLE, 'capacitor': DEFAULT_CAPACITOR}
     out['simulation']['harmonics'] = DEFAULT_HARMONICS
     out['simulation']['oversample'] = DEFAULT_OVERSAMPLE
+    from .passive_select import KEY, new_project_selection
+    chosen = new_project_selection(family, v['id'])
+    if chosen:
+        out[KEY] = chosen
     from .naming import normalize_initial_conditions, version
     out['naming'] = version({'naming': naming})
     normalize_initial_conditions(out, warn=False)

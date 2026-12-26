@@ -1,0 +1,77 @@
+{
+  "schema": "vco.flux-pilot-magnets.v1",
+  "source": {
+    "id": "flux-pilot-select-20261130",
+    "sha256_of_all_magnets": "e6700b85b79681b14b63e7fb3f6f33e9e263f88772369cdc0a5ba428f36179bd",
+    "file": "data/flux-pilot-selection.json (split per structure pack, 2026-12-14)"
+  },
+  "magnets": {
+    "hegazi/tail": {
+      "L_TANK": {
+        "case": "F1_htA",
+        "model": "differential_inductor",
+        "parameters": {
+          "turns": 1,
+          "inner_diameter": 149.97,
+          "width": 11,
+          "spacing": 8,
+          "leg_length": 130.46,
+          "terminal_gap": 40.0,
+          "center_tap": true,
+          "pgs_enabled": true,
+          "pgs_width": 1.0,
+          "pgs_spacing": 3.0,
+          "pgs_shape": "octagon",
+          "pgs_extent": 85.985,
+          "ring_enabled": true,
+          "ring_extent": 115.985,
+          "ring_width": 10.0,
+          "ring_shape": "square",
+          "pgs_connect_ring": true,
+          "rule_policy": "warn",
+          "tap_lead": "routed"
+        },
+        "layers": {
+          "body": "M9",
+          "crossing": "M8",
+          "tap": "M7",
+          "pgs": "M1",
+          "ground_route": "M2",
+          "ring": "AP"
+        }
+      },
+      "L_TAIL": {
+        "case": "tlA2",
+        "model": "differential_inductor",
+        "parameters": {
+          "turns": 1,
+          "inner_diameter": 40.0,
+          "width": 10,
+          "spacing": 8,
+          "leg_length": 11.0,
+          "terminal_gap": 6.4,
+          "center_tap": false,
+          "pgs_enabled": true,
+          "pgs_width": 1.0,
+          "pgs_spacing": 3.0,
+          "pgs_shape": "octagon",
+          "pgs_extent": 30.0,
+          "ring_enabled": false,
+          "ring_extent": 76.945,
+          "ring_width": 10.0,
+          "ring_shape": "square",
+          "pgs_connect_ring": false,
+          "rule_policy": "warn"
+        },
+        "layers": {
+          "body": "M9",
+          "crossing": "M8",
+          "tap": "M7",
+          "pgs": "M1",
+          "ground_route": "M2",
+          "ring": "AP"
+        }
+      }
+    }
+  }
+}

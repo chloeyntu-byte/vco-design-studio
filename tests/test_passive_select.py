@@ -171,6 +171,22 @@ class Selection(unittest.TestCase):
             got = ps.magnets('class_b', variant)
             self.assertEqual([(m['name'], m['class'], m['ports']) for m in got], [('L_TANK', 'inductor', ['P', 'N', 'CT'])])
 
+    def test_new_projects_choose_a_magnet_old_ones_keep_theirs(self):
+        from vco_studio.kernel import catalog, generator, passive_model
+        new = catalog.default_project('hegazi', 'tail')
+        self.assertEqual(new['magnetics'], {'L_TAIL': {'class': 'inductor', 'structure': 'octagonal_inductor'}})
+        old = {k: v for k, v in new.items() if k != 'magnetics'}
+        # a project written before states nothing: it resolves to the stock magnets, and its EM models stay valid
+        self.assertNotIn('magnetics', generator.resolve_project(old))
+        stock = ps.stock('hegazi', 'tail', 'L_TAIL')['structure']
+        self.assertEqual(stock, 'differential_inductor')
+        self.assertEqual(passive_model.selection_digest(old, 'L_TAIL'),
+                         passive_model.canonical_sha({'L_TAIL': {'stock': stock}}))
+        self.assertNotEqual(passive_model.selection_digest(new, 'L_TAIL'), passive_model.selection_digest(old, 'L_TAIL'))
+        self.assertEqual(passive_model.selection_digest(new, 'L_TANK'), passive_model.selection_digest(old, 'L_TANK'))
+        for structure in (('hegazi', 'top'), ('class_b', 'cmos')):
+            self.assertNotIn('magnetics', catalog.default_project(*structure))
+
     def test_stock_from_the_pack_recipe(self):
         st = ps.stock('class_b', 'nmos', 'L_TANK', 'inductor', self.lib)
         self.assertEqual(st['structure'], 'differential_inductor')

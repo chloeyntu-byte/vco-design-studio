@@ -977,6 +977,7 @@ def _schematic_case(p, case, work):
     project = catalog.default_project(p.family, case['variant'], case.get('binding', _default_binding()))
     project['simulation'].pop('oversample', None)  # an analysis setting of new projects, no part of the structure: packs
                                                    # recorded before it verify as they did
+    project.pop('magnetics', None)      # the choice of new projects, no part of the structure's circuit
     for k, v in (case.get('project_overrides') or {}).items():
         project[k] = v
     binding = project.get('binding')

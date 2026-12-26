@@ -5,6 +5,9 @@
     "sha256_of_all_magnets": "e6700b85b79681b14b63e7fb3f6f33e9e263f88772369cdc0a5ba428f36179bd",
     "file": "data/flux-pilot-selection.json (split per structure pack, 2026-12-14)"
   },
+  "new_projects": {
+    "hegazi/tail": {"L_TAIL": {"class": "inductor", "structure": "octagonal_inductor"}}
+  },
   "magnets": {
     "hegazi/tail": {
       "L_TANK": {

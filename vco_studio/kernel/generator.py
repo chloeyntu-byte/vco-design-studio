@@ -48,6 +48,8 @@ def resolve_project(project):
     if 'bank_style' not in project:base['bank_style']=LEGACY_BANK_STYLE
     # the same for the capacitor kind (fabrication.capacitor_kinds): no key = MIM everywhere, as simulated
     if 'capacitor' not in project:base['capacitor']=LEGACY_CAPACITOR
+    # and for the magnets: no selection = the stock structures the EM results were made with
+    if 'magnetics' not in project:base.pop('magnetics',None)
     base['parameters'].update(project.get('parameters',{}))
     incoming=project.get('registers',{})
     if isinstance(incoming,list):incoming={r['name']:r for r in incoming}
