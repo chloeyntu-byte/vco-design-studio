@@ -214,13 +214,11 @@ def _context_row(made, target):
 
 
 def _context_manifest(out, doc, rows, made):
-    """artifacts.json of the command.  The kind layout_context is not yet in the registry of vco-shared, so it is added
-    to the check here."""
+    """artifacts.json of the command."""
     import datetime as dt
     from ..kernel import artifacts as A
     from ..kernel.receiptio import producer
     from ..kernel.vendored import artifacts as shared, fileio
-    from . import layoutfile
     state = doc['state']
     if state == 'running':              # written before the block of the status ends
         error = sys.exc_info()[1]
@@ -232,7 +230,7 @@ def _context_manifest(out, doc, rows, made):
             'command': doc['command'], 'run_id': doc['run_id'], 'created': dt.datetime.now().astimezone().isoformat(timespec='seconds'),
             'state': state, 'result': None,
             'design': A.design({k: facts[k] for k in ('family', 'variant', 'pdk', 'design_id', 'graph_hash')}), 'artifacts': rows}
-    problems = shared.check(body, kinds=dict(shared.registry()['kinds'], **{layoutfile.KIND: layoutfile.KIND_MEANING}))
+    problems = shared.check(body)
     if problems:
         print('artifacts.json was not written: %s' % '; '.join(problems[:5]), file=sys.stderr)
     else:

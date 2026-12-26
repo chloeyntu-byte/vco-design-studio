@@ -2,9 +2,14 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "vco.run.profile.v1",
   "title": "Run profile of the tool contract v1 (DS / Layout RCopt / console)",
-  "description": "One file that lets a tool start configured on one design (CONTRACT §1). Paths are absolute. layout.template can reference an externally registered layout pack. A null template delegates resolution to the external layout tool. Fields are only added, never removed; readers ignore unknown fields (e.g. console.*). Paths never enter any hash.",
+  "description": "One file that lets a tool start configured on one design (CONTRACT §1, §1.1). Paths are absolute. layout.template can reference an externally registered layout pack. A null template delegates resolution to the external layout tool. Fields are only added, never removed; readers ignore unknown fields (e.g. console.*). Paths never enter any hash.",
   "type": "object",
-  "required": ["schema", "created_by", "created", "structure", "design", "layout", "emx", "run", "tools", "contract"],
+  "required": ["schema", "created_by", "created", "structure", "design", "layout", "run", "tools", "contract"],
+  "anyOf": [
+    {"required": ["emx"]},
+    {"description": "a block without magnets: neither emx nor passive, the drawn cell and how it is drawn, extracted and put back instead",
+     "properties": {"design": {"required": ["core_cell", "core_instance", "generate", "extract", "cdl_command", "netlist_post_command"]}}}
+  ],
   "properties": {
     "schema": {"const": "vco.run.profile.v1"},
     "created_by": {"enum": ["ds", "lrcopt", "console", "user"]},
@@ -29,6 +34,16 @@
       "type": "object",
       "required": ["generated_dir"],
       "properties": {"generated_dir": {"type": "string"}, "graph_hash": {"type": ["string", "null"]},
+                     "design_id": {"type": ["string", "null"], "description": "identity of the generated design (its manifest)"},
+                     "block": {"type": "string", "description": "id of the block (ic.block.v1); a record, tools do not branch on it"},
+                     "core_cell": {"type": "string", "description": "the drawn cell of a block without magnets"},
+                     "core_instance": {"type": ["string", "null"], "description": "its instance in the design under test"},
+                     "generate": {"type": "object", "required": ["tool", "command"], "description": "how the cell is drawn: a tool of the contract and one of the commands its describe lists",
+                                  "properties": {"tool": {"type": "string"}, "command": {"type": "string"}}},
+                     "extract": {"type": "object", "required": ["tool", "form"], "description": "how it is extracted; form rc: parasitic extraction, em: field solver; parasitics (rc): c to ground, cc with coupling, rcc with resistance",
+                                 "properties": {"tool": {"type": "string"}, "form": {"enum": ["rc", "em"]}, "parasitics": {"enum": ["c", "cc", "rcc", null]}}},
+                     "cdl_command": {"$ref": "#/definitions/command", "description": "writes the netlist LVS compares with: {design}, {out}"},
+                     "netlist_post_command": {"$ref": "#/definitions/command", "description": "puts the extracted cell into the design: {design}, {extraction}, {out}"},
                      "pdk": {"type": ["string", "null"], "description": "PDK registry id of the design (vco_studio/kernel/pdkreg.py)"},
                      "control_ports": {"type": "object", "description": "OA control port to ordered CDL members, MSB first",
                                        "additionalProperties": {"type": "array", "items": {"type": "string"}}},
@@ -112,6 +127,10 @@
     }
   },
   "definitions": {
+    "command": {
+      "type": "array", "minItems": 1, "items": {"type": "string"},
+      "description": "an argument list, run without a shell; the first entry is <tools.ds.root>/launch, the host of the block; {design}, {extraction} and {out} each stand for a whole entry (CONTRACT §1.1)"
+    },
     "repo": {
       "type": "object",
       "required": ["root"],

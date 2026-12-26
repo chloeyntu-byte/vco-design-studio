@@ -16,7 +16,6 @@ from pathlib import Path
 from ..kernel.common import read_json, write_json
 from .elements import SCHEMA
 KIND = 'layout_context'
-KIND_MEANING = 'extracted parasitics as elements, each fixed or a function of a device size (ic.layout_context.v1)'
 
 
 def read_table(path):

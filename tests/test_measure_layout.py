@@ -92,7 +92,7 @@ class Context(unittest.TestCase):
         self.assertEqual((status['state'], status['command']), ('done', 'measure layout-context'))
         listed = json.loads((out.parent / artifacts.NAME).read_text())
         self.assertEqual([r['kind'] for r in listed['artifacts']], ['layout_context'])
-        self.assertEqual(shared.check(listed, kinds=dict(shared.registry()['kinds'], layout_context='')), [])
+        self.assertEqual(shared.check(listed), [])
         bare = F.package(self.design, self.tmp / 'bare2', nport=False)
         refused = self.measure('--elements', self.table, '--design', self.design, '--post', bare, '-o', self.tmp / 'no' / 'x.json')
         self.assertEqual(refused.returncode, 2, refused.stderr[-2000:])
