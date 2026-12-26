@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- vco-shared 0.3.3: `artifacts.json` knows the kind `layout_context`.
+- vco-shared 0.3.4: `artifacts.json` knows the kinds `layout_context` and `layout_targets`; net classes `clock`, `output`, `supply`.
 - A PDK binding can name a model file of pre-layout options (`pre_layout_models`, docs/NEW_PDK.md section 7), for models that
   leave a parasitic to the extraction. The project key of the same name turns it on or off; new projects of such a PDK have it
   on, a project without the key stays as it was, and a PDK without the block is not affected. Extracted views and the

@@ -249,7 +249,7 @@ Studio 提供六个原理图结构包。原生导出支持 Active_TOP、Passive_
 
 ## 内置共用库（Vendored libraries）
 
-`_vendor/vco_shared` 是 **vco-shared 0.3.3** 的原样拷贝：`vco.interface.v1` 的哈希规则与分离命名（`vcoif`）、
+`_vendor/vco_shared` 是 **vco-shared 0.3.4** 的原样拷贝：`vco.interface.v1` 的哈希规则与分离命名（`vcoif`）、
 cds.lib 解析（`edautil.cdslib`）、Touchstone 无源性判据（`touchstone`）、包规则（`packkit`）和界面主题（`uikit`），与版图工具、Flux 等共用。DS 经
 `vco_studio/kernel/vendored.py` 导入（只把 `_vendor` 加入一次 `sys.path`，拒绝其他来源的副本）。金标向量不随仓库发布；
 设置 `VCO_SHARED_GOLDEN` 指向 vco-shared 的 `golden/` 后 `tests/test_vendored.py` 会逐条核对，否则跳过。

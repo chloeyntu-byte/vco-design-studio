@@ -34,7 +34,10 @@
   "dc": "supply, ground or a node that carries bias current",
   "bias": "bias voltage",
   "ctrl": "control bit or switch gate",
-  "rf": "unclassified net of an old naming version"
+  "rf": "unclassified net of an old naming version",
+  "clock": "clock, trigger or sampling edge",
+  "output": "signal that leaves the block",
+  "supply": "supply or ground rail; the narrower word for files that tell it from other dc nodes"
  },
  "slot_role": {
   "bank": "main tuning bank",
