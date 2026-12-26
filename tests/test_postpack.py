@@ -6,8 +6,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
-from vco_studio.kernel import native, postpack
-from vco_studio.kernel.common import electrical_hash, read_json, write_json
+from vco_studio.kernel import catalog, generator, native, postpack
+from vco_studio.kernel.common import ROOT, electrical_hash, read_json, write_json
 from vco_studio.kernel.vendored import artifacts
 
 NETLIST = r'''
@@ -113,7 +113,8 @@ class Package(unittest.TestCase):
 class Command(Package):
     """`native netlist-post` with a stand-in for the netlister."""
 
-    def run_command(self, graph=GRAPH, output='out'):
+    def run_command(self, graph=GRAPH, output='out', models=None):
+        """``models``: the model includes of the native receipt; the stand-in then writes what it is given to input.scs."""
         lib = self.root / 'oa'
         (lib / 'TOP_ACTIVE' / 'av_extracted').mkdir(parents=True, exist_ok=True)
         (lib / 'TOP_ACTIVE' / 'av_extracted' / 'master.tag').touch()
@@ -123,15 +124,20 @@ class Command(Package):
             'status': 'verified', 'hierarchy_mode': 'split', 'interface': str(self.root / 'interface.json'),
             'packaged_graph_hash': electrical_hash(graph), 'post': {'snp': ''}, 'profile': {},
             'design': {'design_id': 'design-1', 'family': 'f'}, 'target': {'library_path': str(lib), 'library': 'LIB', 'cell': 'TOP'},
-            'hierarchy': {'ACTIVE': 'TOP_ACTIVE', 'PASSIVE': 'TOP_PASSIVE'}, 'configs': {'config_post': 'schematic_fit'}})
+            'hierarchy': {'ACTIVE': 'TOP_ACTIVE', 'PASSIVE': 'TOP_PASSIVE'}, 'configs': {'config_post': 'schematic_fit'},
+            **({} if models is None else {'model_includes': models})})
         extraction = self.root / 'extract_list.json'
         write_json(extraction, {'producer': {'tool': 'rc-annot'}, 'scopes': [
             {'cell': 'TOP_ACTIVE', 'fingerprint': {'geometry': 'g', 'gds': '/x/y.gds'}}]})
 
-        def netlister(folder, *args, **kw):
+        def netlister(folder, design, packaged, binding, *args, **kw):
             self.assertEqual(folder, self.root / output / 'netlist-worker')
             folder.mkdir()
-            return {'returncode': 0}, self.netlist(output + '/netlist-worker/netlist')
+            path = self.netlist(output + '/netlist-worker/netlist')
+            if models is not None:
+                path.with_name('input.scs').write_text(''.join('include "%s"%s\n' % (
+                    m['path'], ' section=' + m['section'] if m.get('section') else '') for m in binding['model_includes']))
+            return {'returncode': 0}, path
         with mock.patch.object(native, '_netlist_layout', side_effect=netlister), \
                 mock.patch.object(native, '_post_interface_changes', return_value=([], [])), \
                 mock.patch.object(native, '_recorded_workspace', return_value=str(self.root)), \
@@ -170,6 +176,30 @@ class Command(Package):
         with self.assertRaisesRegex(FileExistsError, 'not empty'):
             self.run_command()
         self.assertEqual(read_json(out / 'artifacts.json'), listed)
+
+    def test_the_package_has_no_pre_layout_model_options(self):
+        # from a design simulated with them (kernel/prelayout.py) through the split export to the package: a double count of
+        # the parasitic is no error anywhere, it only moves the numbers
+        models, options = self.root / 'models.scs', self.root / 'options.scs'
+        models.write_text(SECTIONS)
+        options.write_text('parameters flag=1\n')
+        write_json(self.root / 'binding.json', dict(
+            read_json(ROOT / 'data/pdk_bindings/demo_a.json'), model_includes=[{'path': str(models), 'section': 'tt'}],
+            pre_layout_models={'include': str(options)}))
+        project = catalog.default_project('class_b', 'cmos', str(self.root / 'binding.json'))
+        self.assertIs(project['pre_layout_models'], True)
+        design = self.root / 'design'
+        self.assertTrue(generator.generate(project, design)['pre_layout_models']['applied'])
+        self.assertIn(str(options), (design / 'models.scs').read_text())
+        receipt = native.export_generated(design, {'library': 'Private', 'cell': 'VCO', 'workspace': str(self.root)},
+                                          self.root / 'export', hierarchy='split')
+        out = self.run_command(models=receipt['model_includes'])
+        post = read_json(out / 'post_netlist' / 'post.json')
+        self.assertEqual(post['models'], [{'path': str(models), 'section': 'tt'}])
+        self.assertEqual(post['pvt']['process'], {'ss': [{'path': str(models), 'section': 'ss'}]})
+        for file in out.rglob('*'):
+            if file.is_file():
+                self.assertNotIn(options.name, file.read_text(), file)
 
     def test_a_refused_run_leaves_a_list_without_artifacts(self):
         write_json(self.root / 'native.json', {'status': 'prepared'})
