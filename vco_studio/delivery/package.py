@@ -342,6 +342,16 @@ def _report_sections(data, missing, steps=()):
             L += ['', 'Testbench differences (CLI netlist testbench vs delivery testbench):', '', '| Item | Spectre CLI | Maestro | Effect |', '|---|---|---|---|']
             for t in cmpd['tb_differences']:
                 L.append('| %s | %s | %s | %s |' % tuple(str(t.get(k) or '').replace('|', '/')[:240] for k in ('item', 'spectre', 'maestro', 'effect')))
+    layout = data.get('layout_estimate')
+    if layout:
+        L += ['', '## After layout (estimate)', '',
+              'The design was judged on the band the layout will leave (%s%s); every table of this package is measured before layout.' % (
+                  layout.get('source'), ': `%s`' % layout['file']['path'] if layout.get('file') else ', from the switch sizes: an order of magnitude')]
+        for name, b in ((n, layout.get(n)) for n in ('typical', 'guaranteed')):
+            if b:
+                L.append('- %s band: %s to %s GHz, TR %s %% (before layout: %s to %s GHz, TR %s %%)' % (
+                    name, *(_g(x.get(k), s) for x in (b, b['pre_layout']) for k, s in (('f_lo_hz', 1e9), ('f_hi_hz', 1e9), ('tr_pct', 1)))))
+        L += ['- ' + n for n in layout.get('notes') or ()]
     pv = (data.get('verify') or {}).get('pvt') or {}
     if pv:
         j = pv.get('judgement') or {}
@@ -432,6 +442,10 @@ def build(task, flow=None, isf=False, output=None):
     tail = tailres.summary(project)
     if tail:
         data['tail_r'] = tail
+    from ..autodesign import layout_estimate
+    layout = layout_estimate.summary(record.get('evaluation'))
+    if layout:
+        data['layout_estimate'] = layout
     # netlist package
     nd = dest / 'netlist'
     nd.mkdir()

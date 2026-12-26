@@ -30,6 +30,7 @@ from ..kernel.common import read_json, write_json, evaluate_expression
 from ..kernel.runner import SolverInterrupted
 from ..kernel.solver_budget import BudgetExhausted, executor_scope
 from . import components as C
+from . import layout_estimate
 from .coefficients import CoefficientTable
 from ..measure.bias import (MIRROR_STEP_V, Mirror as _Mirror, _device_line, _interp, _invert, _replica_array,  # noqa: F401
                             bias_device, clip_replica, run_replica)
@@ -413,7 +414,7 @@ def brief(p):
     b = p.get('band') or {}
     return {'gain_h1': p.get('gain_h1'), 'gain_tt0': p.get('gain_tt0'), 'ratio': p.get('ratio'), 'f_lo_hz': b.get('f_lo_hz'),
             'f_hi_hz': b.get('f_hi_hz'), 'tr_pct': b.get('tr_pct'), 'tt_tr_pct': p.get('tt_tr_pct'), 'band_ok': b.get('ok'),
-            'gain_ok': p.get('gain_ok'), 'tr_target': p.get('tr_target'),
+            'gain_ok': p.get('gain_ok'), 'tr_target': p.get('tr_target'), **({'pre_layout': b['pre_layout']} if b.get('pre_layout') else {}),
             **({'gain_h1_codes': p['gain_h1_codes'], 'tail_codes': p.get('tail_codes')} if p.get('gain_h1_codes') else {})}
 
 
@@ -667,7 +668,17 @@ def measure(ex, project, cell, e, cds, label, tr_target=None, mirror_runner=None
                 rc[c] = round(h / t, 4)
         out['ratio_codes'] = rc
     out['gain_ok'] = isinstance(out['gain_h1'], (int, float)) and out['gain_h1'] >= float(opt(cell, 'pvt_gain_min')) - 1e-9
-    out['band'] = band(out['points']['H3'].get('f_hz'), out['points']['H2'].get('f_hz'), cell)
+    f_lo, f_hi = (out['points'][n].get('f_hz') for n in ('H3', 'H2'))
+    out['band'] = band(f_lo, f_hi, cell)
+    if f_lo and f_hi:
+        # judged as the layout will leave it when the cell has a layout estimate
+        after, layout = layout_estimate.frequencies(cell, [(p.get('generated'), p['code'], p['f_hz'], p.get('f_tt_hz'))
+                                                           for p in (out['points'][n] for n in ('H3', 'H2'))])
+        if layout is not None:
+            out['layout_estimate'] = layout
+        if after:
+            pre = out['band']
+            out['band'] = dict(band(*after, cell), pre_layout={k: pre.get(k) for k in layout_estimate.BAND})
     out['h1_oscillates'] = A._ok(res['H1'])
     _evidence(ex, project, out, cell)
     return out

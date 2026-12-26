@@ -74,6 +74,8 @@ SETTINGS = {
     'tr_design_margin': _number, 'tr_scan_offset': _number, 'f_tol': _number, 'p_tol': _number, 'p_target_frac': _number,
     'p_floor_frac': _number, 'gain_min': _number, 'gain_target': _number, 'gain_unified': _switch, 'vdd_alternatives': _count,
     'h1_no_osc_gain': _choice('resonance', 'z21_peak'),
+    # judge the band as the layout will leave it (layout_estimate.py; on for a new task, taken when the design starts)
+    'layout_estimate': _switch,
     # stops and budgets
     'infeasible_power_ratio': _number, 'infeasible_gain_ratio': _number, 'infeasible_measured_ratio': _number, 'gain_budget': _count,
     'recovery_verify': _count, 'recover_prune_margin': _number, 'recover_prune_plan_margin': _number,

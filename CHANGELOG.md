@@ -2,12 +2,15 @@
 
 ## Unreleased
 
+- vco-shared 0.3.3: `artifacts.json` knows the kind `layout_context`.
 - A PDK binding can name a model file of pre-layout options (`pre_layout_models`, docs/NEW_PDK.md section 7), for models that
   leave a parasitic to the extraction. The project key of the same name turns it on or off; new projects of such a PDK have it
   on, a project without the key stays as it was, and a PDK without the block is not affected. Extracted views and the
   post-layout netlist package never contain it.
 - New Hegazi projects with tail bias state an octagonal tail inductor (`magnetics`, from `new_projects` of the pack's
   `magnets.json`). A project without a selection keeps the stock magnets, and its EM results stay valid.
+- The automatic design judges tuning range and band center as the layout will leave them (docs/METHODS.md "Layout estimate";
+  changelog of `vco_studio/autodesign`).
 - Tests, tools, documents and data name every module of `vco_studio` by its present place (`vco_studio.<layer>.<module>`).
   `tools/check_imports.py` refuses a mention of an old place, or of a module that does not exist, anywhere in the
   repository; histories, archived evidence and test records are left as they were written.

@@ -40,6 +40,7 @@ from pathlib import Path
 
 from ..kernel.common import ROOT, read_json, write_json
 from . import components as C
+from . import layout_estimate
 
 def _recipe(family, variant):
     from .recipes import recipe
@@ -812,6 +813,45 @@ def _project(cell, params=None, regs=None):
     return p
 
 
+def with_models_of(project, other):
+    """``project`` (made anew for a cell) with the choice of pre-layout model options another project of the cell has: a design
+    begun without them goes on without them."""
+    from ..kernel.prelayout import KEY
+    project.pop(KEY, None)
+    if KEY in (other or {}):
+        project[KEY] = other[KEY]
+    return project
+
+
+def _models_said(record):
+    """The record of the pre-layout model options of a design with what to do when they are asked for and not applied: a
+    project that carries its own copy of a binding without them simulates without them."""
+    if not record or record.get('applied') or record.get('reason') == 'off in the project':
+        return record
+    return dict(record, hint='the project asks for them but its binding has none: a project with its own copy of an earlier binding '
+                             'does not get them. Start from the registered binding of the PDK (a new task)')
+
+
+def models_record(project):
+    """What the pre-layout model options of a project come to (kernel/prelayout.py), None when it states no choice."""
+    from ..kernel import prelayout
+    from ..kernel.generator import resolve_project
+    if not project or prelayout.chosen(project) is None:
+        return None
+    return _models_said(prelayout.record(project, resolve_project(copy.deepcopy(project))['binding']))
+
+
+def _models_missing(results):
+    """The same from the manifest of a measured design, only when they were asked for and are not in its netlist."""
+    from ..kernel.prelayout import KEY
+    for r in results:
+        path = Path(r.get('_generated') or '') / 'manifest.json'
+        said = _models_said(read_json(path).get(KEY)) if r.get('_generated') and path.is_file() else None
+        if said and 'hint' in said:
+            return said
+    return None
+
+
 def _set_code(project, main=None, aux=None, guess_hz=None):
     p = copy.deepcopy(project)
     from ..kernel.generator import set_codes
@@ -966,10 +1006,9 @@ def _scan_tr(ex, project, f_hint, label):
         hi = _scan(ex, project, top, f_hint, '%s-c%d' % (label, top))
     except DesignInvalid:
         return None
-    fl, fh = (lo or {}).get('f_hz'), (hi or {}).get('f_hz')
-    if not fl or not fh:
+    if not (lo or {}).get('f_hz') or not (hi or {}).get('f_hz'):
         return None
-    fl, fh = float(fl), float(fh)
+    fl, fh = (float(f) for f in _after_layout(getattr(ex, 'cell', None), lo, hi, (low, top)))
     return abs(fh - fl) / ((fh + fl) / 2)
 
 
@@ -1168,13 +1207,17 @@ def _realize(ex, project, cell, knob, split=0.5, max_iter=5, label='mid', p_frac
         t = float(cell.get('f_tol', 0.15))
         return min(t, float(cell.get('ladder_f_tol', REALIZE_LADDER_F_TOL))) if ladder else t
 
+    def f_of(r):
+        # the mid code as the design is judged (after layout where the cell has a layout estimate)
+        return layout_estimate.frequency(cell, r.get('_generated'), mid, r['metrics']['frequency_hz'])
+
     def fallback(r, prj):
         # a later step that did not start must not discard a usable oscillating state measured earlier
         if not good:
             if loose:
-                g = min(loose, key=lambda g: abs(g[0]['metrics']['frequency_hz'] / f0 - 1))
+                g = min(loose, key=lambda g: abs(f_of(g[0]) / f0 - 1))
                 ex.log('%s: no centered state after the ladder; the nearest oscillating one (%.4g GHz) is kept'
-                       % (label, g[0]['metrics']['frequency_hz'] / 1e9))
+                       % (label, f_of(g[0]) / 1e9))
                 return g
             return r, prj
         within = [g for g in good if g[0]['metrics']['power_mw'] <= accept]
@@ -1274,7 +1317,7 @@ def _realize(ex, project, cell, knob, split=0.5, max_iter=5, label='mid', p_frac
             continue
         last, last_project = r, measured_project
         m = r['metrics']
-        f, pw = m['frequency_hz'], m['power_mw']
+        f, pw = f_of(r), m['power_mw']
         knob.record(knob.get(project), pw, project=project)
         f_ok = abs(f / f0 - 1) <= f_tol()
         if f_ok:
@@ -1305,7 +1348,7 @@ def _realize(ex, project, cell, knob, split=0.5, max_iter=5, label='mid', p_frac
                 _lc_scale(project, (f / f0) ** 2, split)
     if last is not None:
         # never pair a result with parameters changed after it was measured
-        if (good or loose) and (last['metrics']['power_mw'] > accept or abs(last['metrics']['frequency_hz'] / f0 - 1) > f_tol()):
+        if (good or loose) and (last['metrics']['power_mw'] > accept or abs(f_of(last) / f0 - 1) > f_tol()):
             return fallback(last, last_project)
         return last, last_project
     return fallback(r, project)
@@ -1486,6 +1529,19 @@ def _label_parts(label):
     return (int(m.group(2)) if m else None), (label.split('-')[0] if label else None)
 
 
+def _note_layout(ex, project, records):
+    """The tank a scan measured, for the layout estimate of the cell (layout_estimate.note_scan)."""
+    low, _, top = _codes3(project)
+    layout_estimate.note_scan(getattr(ex, 'cell', None), project, records.get(low), records.get(top))
+
+
+def _after_layout(cell, low, high, codes):
+    """The resonances of the two end codes of a tank scan as the design is judged: after layout where the cell has a layout
+    estimate, else as scanned."""
+    out, _ = layout_estimate.frequencies(cell, [(r.get('generated_dir'), c, r['f_hz']) for r, c in zip((low, high), codes)])
+    return out or [low['f_hz'], high['f_hz']]
+
+
 @executor_scope
 def _scan(ex, project, code, f_hint, label):
     """Small-signal tank scan of one bank code (Tank Scan Lab through measure.scan): resonance, Rp and startup
@@ -1501,6 +1557,7 @@ def _scan(ex, project, code, f_hint, label):
     if hit is not None and code in hit['codes'] and hit['lo'] <= f_hint <= hit['hi']:
         r = hit['codes'][code]
         ex.log('%s scan: served by %s (same design, one Spectre run for its codes)' % (label, hit['label']))
+        _note_layout(ex, project, hit['codes'])
         return r
     low, _, top = _codes3(project)
     cell = getattr(ex, 'cell', None) or {}
@@ -1537,6 +1594,7 @@ def _scan(ex, project, code, f_hint, label):
     write_json(dest / 'scan' / 'loopgain.json', out['codes'][int(code)])   # the requested code, beside the scan
     cache[key] = {'codes': recs, 'lo': lo / 4 * 1.5, 'hi': hi * 4 / 1.5, 'label': label}
     _tsl_store(ex, dest / 'scan', key, cache[key])
+    _note_layout(ex, project, recs)
     it, step = _label_parts(label)
     # the rows of the scan go to the long table of the cell and the three tank-scan files are formed from them
     _evidence(ex, 'add_tank', project, out['codes'], label=label, iteration=it, step=step, f_hint=f_hint, table=out['table'])
@@ -1669,7 +1727,7 @@ def _presize(ex, project, cell, max_scans=8, knob=None):
         hi = _scan(ex, project, top, f0 * (1 + tr_min / 2), 'pre%d-hi' % it)
         if not hi:
             break
-        f_lo, f_hi = lo['f_hz'], hi['f_hz']
+        f_lo, f_hi = _after_layout(cell, lo, hi, (low, top))
         if f_hi <= f_lo:
             ex.log('presize %d: highest code resonates below the lowest (%.3f <= %.3f GHz); left to HB' % (it, f_hi / 1e9, f_lo / 1e9))
             break
@@ -1704,6 +1762,8 @@ def _presize(ex, project, cell, max_scans=8, knob=None):
                       'gm_rp_lowest': lo.get('gm_Rp_ext'), 'gm_z21_lowest': lo.get('gm_Z21_ext'), 'gm_z21_highest': hi.get('gm_Z21_ext'),
                       'rp_lowest_ohm': lo.get('Rp_diff_ohm'), 'dc_power_mw': pdc, 'power_target_mw': p_target,
                       'params': {k: project['parameters'].get(k) for k in ('L_scale', 'bank_cap_scale', 'core_width_scale', 'vdc')}})
+        if layout_estimate.view_of(cell):
+            steps[-1]['pre_layout_ghz'] = [round(r['f_hz'] / 1e9, 4) for r in (lo, hi)]
         if osc is not None:
             steps[-1].update(p_osc_pred_mw=osc['p_osc_pred_mw'], osc_power=osc)
             ex.log('presize %d: predicted oscillating power %.2f mW (%s, %.1f x DC), plan width x%.2f, min power to start %.2f / '
@@ -2248,6 +2308,12 @@ def _evaluate(codes, cell):
                      'fom': {str(o): m['fom_%d_db' % o] for o in (10000, 100000, 1000000, 10000000)},
                      'warnings': r.get('warnings', []), 'result': str(Path(r['path']) / 'result.json')})
     fs = [x['f_hz'] for x in rows]
+    # the band is judged as the layout will leave it when the cell has a layout estimate; the measured one is kept beside it
+    after, layout = layout_estimate.frequencies(cell, [(codes[x['code']].get('_generated'), x['code'], x['f_hz']) for x in rows])
+    pre = layout_estimate.band(fs) if after else None
+    for x, f in zip(rows, after or ()):
+        x['f_layout_hz'] = f
+    fs = after or fs
     lo, hi = min(fs), max(fs)
     center = (lo + hi) / 2
     tr = (hi - lo) / center
@@ -2268,6 +2334,16 @@ def _evaluate(codes, cell):
             'fom_score_worst': min(sum(x['fom'][o] for o in ('10000', '100000', '1000000', '10000000')) / 4 for x in rows),
             'codes_evaluated': [x['code'] for x in rows],
             'steady_warnings': sum(1 for x in rows if any('steady' in w.lower() for w in x['warnings']))}
+    missing = _models_missing(codes.values())
+    if missing:
+        out['pre_layout_models'] = missing
+    if layout is not None:
+        out['layout_estimate'] = layout
+    if pre:
+        out['pre_layout'] = pre
+        if checks['center'] and abs(pre['center_hz'] / cell['f0_hz'] - 1) > cell.get('f_tol', 0.15):
+            layout['notes'] = (layout.get('notes') or []) + ['the band center before layout, %.4g GHz, is outside the tolerance: the one '
+                                                            'after layout is judged' % (pre['center_hz'] / 1e9)]
     # a code whose PN is far from the other codes of the same design (pn_check.cross_code, diagnostic only; the curve
     # check with its recheck runs on every measurement, simulator.run)
     from ..kernel.pn_check import cross_code
@@ -2552,6 +2628,8 @@ def _codes_rest(ex, cell, mid, prj, eq, lab):
         _retable_endpoints(ex, prj, cds, raised, lab)
         if eq is not None:
             eq = dict(eq, raised_for_start=raised)
+    if layout_estimate.needs_scan(cell):
+        _scan_tr(ex, prj, cell['f0_hz'], '%s-tank' % lab)          # no presize ran: the estimate needs the tank of the design
     e = _evaluate(cds, cell)
     if eq:
         e['equalize'] = eq
@@ -2966,7 +3044,8 @@ def _cmr(ex, project, cell, knob, ev, codes, judge=None, p_frac=1.0):
     r = codes.get(mid) if _ok(codes.get(mid)) else next((x for x in codes.values() if _ok(x)), None)
     if not r or not r.get('_generated'):
         return {'skipped': 'no measured design'}
-    band = (2 * ev['f_lo_hz'], 2 * ev['f_hi_hz'])
+    now = layout_estimate.measured(ev)             # the network is tuned on the circuit that is measured
+    band = (2 * now['f_lo_hz'], 2 * now['f_hi_hz'])
     ex.cmr_used = getattr(ex, 'cmr_used', 0) + 1
     run_dir = _trial_dir(ex, project, 'cmr')
     try:
@@ -3460,7 +3539,8 @@ def _tr_scan_offset(ex, project, cell, ev):
         hi = _scan(ex, _set_code(project, main=top), top, f0 * (1 + tr_min / 2), 'trofs-hi')
         if not lo or not hi or not lo.get('f_hz') or not hi.get('f_hz') or ev.get('tr_pct') is None:
             return 0.0
-        tr_scan = (hi['f_hz'] - lo['f_hz']) / ((hi['f_hz'] + lo['f_hz']) / 2)
+        f_lo, f_hi = _after_layout(cell, lo, hi, (low, top))
+        tr_scan = (f_hi - f_lo) / ((f_hi + f_lo) / 2)
         return round(min(0.08, max(-0.05, ev['tr_pct'] / 100 - tr_scan)), 4)
     except (DesignInvalid, KeyError, TypeError, ZeroDivisionError):
         return 0.0

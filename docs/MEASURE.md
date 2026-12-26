@@ -11,6 +11,7 @@ post-layout netlist. It measures and writes a table; whether the design is good 
 ./measure run   --plan P --design GEN --post POST --view extracted --bias O/bias.json --out O2      # after layout only
 ./measure run   ... --dry-run                                              # check everything, list the points, no solver
 ./measure check                                                            # tools, versions, site
+./measure layout-context --elements E.json --design GEN --post POST -o C/layout_context.json   # no solver
 ```
 
 `GEN` is a generated design directory, `POST` the folder `post_netlist` of `launch native netlist-post`
@@ -74,3 +75,22 @@ the lowest code at H1; after layout min, mid and max at TT, the band and the sta
 
 Exit code: 0 every point measured, 1 a point failed (`last_failure.kind` in `status.json` is `retryable` for a crash, a time
 limit or a missing solver), 2 invalid input or a missing tool, 3 cancelled.
+
+## Layout context (`ic.layout_context.v1`)
+
+What the layout did to a design, for the next design round. `measure layout-context` takes the table of parasitic
+elements the annotation of the extraction wrote (`--elements`), checks it, and adds the inductance between the points the
+tank inductor is contacted at, from the S-parameters of the post-layout package. It starts no solver and makes no element
+of its own.
+
+| Field | Content |
+|---|---|
+| `structure`, `pdk`, `design` | the design the data were taken from (`design_id`, `layout_id`, `graph_hash`) |
+| `elements[]` | the elements of the table (format: `vco_studio/measure/elements.py`): real two-terminal elements under the names of the schematic. A contact of the split schematic (`OUTP__B3`) is turned into that name (`CT_MAIN/IB3/P`, `GM_N/DP`, `C0/p`) by `split.contacts` of packaged.json; ids and values are unchanged |
+| `includes[]` | what the values already contain (`contact_gate`), unchanged; other fields of the table (`source`, `ground`, `cell`, `width_forms`, `fits`, `warnings`) are kept |
+| `tank.f_hz`, `tank.taps[]`, `tank.l_diff_h` | contacts `{net, slot, bit}` and the differential inductance (H) between any two of them. `net` is the name the elements at that contact carry, its port left off (`CT_MAIN/IB3`, `GM_N`); `slot` is the register of a bank (with `bit`), else the slot or the kind of the module (`gm`, `fixed_cap`) |
+| `from`, `notes[]` | `{name: {file, sha256}}`: what the table was made from, plus `elements` (the table) and `passive_nport`; remarks of the table, then those of the check (resistors kept and unused, device sizes other than those the data were taken at) |
+
+The command refuses (exit code 2, nothing written) a package without S-parameters of the tank inductor, a table whose
+structure or PDK is another, and names the design does not have (all of them listed). Its folder takes `status.json` and `artifacts.json`
+(kind `layout_context`); a folder that holds the records of another command is refused.

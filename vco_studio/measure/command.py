@@ -24,6 +24,13 @@ def cli_register(sub):
     r.add_argument('--timeout', type=_positive_float, help='limit of one solver process in seconds (default 1800; post-layout 10800)')
     r.add_argument('--parallel', type=int, help='points running at the same time (default: site sim_parallel)')
     r.add_argument('--dry-run', action='store_true', help='check everything and list the points; no solver')
+    x = s.add_parser('layout-context', help='check a table of parasitic elements against a design and add the inductance '
+                                            'between the contacts of its tank (ic.layout_context.v1); no solver')
+    x.add_argument('--elements', required=True, help='element table of the annotated extraction')
+    x.add_argument('--design', required=True, help='generated design directory')
+    x.add_argument('--post', required=True, help='post-layout netlist package of the design (with the S-parameters)')
+    x.add_argument('-o', '--output', required=True, help='the file to write; its folder takes status.json and artifacts.json')
+    x.add_argument('--f-ghz', type=_positive_float, help='frequency of the inductances (default: design centre)')
     p = s.add_parser('plan', help='the standard measurement plan of a frozen task')
     p.add_argument('--task', required=True, help='task folder with freeze.json and delivery/lut.json')
     p.add_argument('--code-table', help='code table (vco.lut.v1; default T/delivery/lut.json)')
@@ -37,7 +44,7 @@ def cli_register(sub):
 def cli_dispatch(args):
     if args.command != 'measure':
         return None
-    return {'run': _run, 'plan': _plan, 'check': _check, 'describe': _describe}[args.measure_command](args)
+    return {'run': _run, 'layout-context': _layout_context, 'plan': _plan, 'check': _check, 'describe': _describe}[args.measure_command](args)
 
 
 def _describe(_args):
@@ -154,3 +161,79 @@ def _artifacts(ex, out):
                            facts=dict(facts, manifest=A.relative(execute.R.manifest_path(table), out), views=list(ex.views),
                                       points=ex.summary()['points'], plan=ex.plan['id'])))
     return rows
+
+
+def _layout_context(args):
+    from ..kernel import artifacts
+    from ..kernel.toolstatus import Run
+    from . import describe, layoutctx, layoutfile
+    command = 'measure layout-context'
+    target = Path(args.output).resolve()
+    out = target.parent
+    if target.name in ('status.json', artifacts.NAME) or target.is_dir():
+        raise layoutctx.LayoutError('--output names a file of its own, not %s' % target.name)
+    _own_folder(out, command)
+    # everything is read and checked here: invalid input is refused before anything is written
+    doc, made = layoutctx.build(args.elements, args.design, args.post, args.f_ghz)
+    rows = []
+    with Run(out, command, tool='measure', tool_version=describe.version()) as status:
+        try:
+            layoutfile.write(target, doc)
+            rows = [_context_row(made, target)]
+            status.output(layout_context=target, artifacts=out / artifacts.NAME)
+        finally:
+            _context_manifest(out, status.doc, rows, made)
+    return {'status': 'done', 'output': str(target), 'elements': len(doc['elements']),
+            'contacts': [t['net'] for t in doc['tank']['taps']], 'notes': doc['notes'],
+            'artifacts': str(out / artifacts.NAME)}, EXIT_OK
+
+
+def _own_folder(out, command):
+    """One folder holds the records of one command: refuse to replace those of another."""
+    from ..kernel.common import read_json
+    for name in ('status.json', 'artifacts.json'):
+        path = out / name
+        if path.exists():
+            try:
+                other = read_json(path).get('command')
+            except (OSError, ValueError, AttributeError):
+                other = None
+            if other != command:
+                raise ValueError('%s belongs to another run (%s): give --output a folder of its own' % (path, other or 'unreadable'))
+
+
+def _context_row(made, target):
+    from ..kernel import artifacts as A
+    from . import layoutfile
+    package, facts = made['package'], made['facts']
+    sources = [A.design_source(facts['design_dir']), A.source('post_netlist', package['folder'], digest=package['content']),
+               A.source('passive_nport', Path(package['folder']) / made['nport']['file']), A.source('config', made['table'])]
+    return A.file_row(target.parent, layoutfile.KIND, layoutfile.KIND, target, made_from=sources, schema=layoutfile.SCHEMA,
+                      stage='measure', identity={'design_id': facts['design_id'],
+                                                 'layout_id': package['layout_id'] or package['content']})
+
+
+def _context_manifest(out, doc, rows, made):
+    """artifacts.json of the command.  The kind layout_context is not yet in the registry of vco-shared, so it is added
+    to the check here."""
+    import datetime as dt
+    from ..kernel import artifacts as A
+    from ..kernel.receiptio import producer
+    from ..kernel.vendored import artifacts as shared, fileio
+    from . import layoutfile
+    state = doc['state']
+    if state == 'running':              # written before the block of the status ends
+        error = sys.exc_info()[1]
+        state = 'done' if error is None else 'cancelled' if isinstance(error, KeyboardInterrupt) else 'failed'
+    who = producer()
+    facts = made['facts']
+    body = {'schema': shared.SCHEMA,
+            'tool': dict(name=doc['tool'], version=doc['tool_version'], commit=who['commit'], dirty=who['dirty']),
+            'command': doc['command'], 'run_id': doc['run_id'], 'created': dt.datetime.now().astimezone().isoformat(timespec='seconds'),
+            'state': state, 'result': None,
+            'design': A.design({k: facts[k] for k in ('family', 'variant', 'pdk', 'design_id', 'graph_hash')}), 'artifacts': rows}
+    problems = shared.check(body, kinds=dict(shared.registry()['kinds'], **{layoutfile.KIND: layoutfile.KIND_MEANING}))
+    if problems:
+        print('artifacts.json was not written: %s' % '; '.join(problems[:5]), file=sys.stderr)
+    else:
+        fileio.atomic_write_json(str(out / A.NAME), body)

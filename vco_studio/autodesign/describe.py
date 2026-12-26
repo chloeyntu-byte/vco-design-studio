@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from ..kernel.common import ROOT, optional
+from ..measure.elements import SCHEMA as LAYOUT_CONTEXT
 from . import flowtable as T
 from . import strategies
 
@@ -77,14 +78,15 @@ _LIST = _out('ic.artifacts.v1', 'T/artifacts.json', 'icx', 'user', note='the fin
 _ACCEPT = [_out('ic.results.v1', 'T/accept/results.csv', 'signoff', 'user', note='what the delivery chain measured on the frozen design'),
            _out('ic.measure.plan.v1', 'T/accept/plan.json', 'measure', note='with T/accept/bias.json'),
            _out('ic.checks.v1', 'T/accept/checks.json', 'signoff')]
+_CONTEXT = _in(LAYOUT_CONTEXT, '--layout-context', 'measure', note='what a layout of the structure adds; default: a general estimate')
 _SPEC = 'spec JSON (launch spec-fields)'
 _EDA = ['spectre', 'virtuoso']
 
 # describe key (the command words joined with _): the command. The test compares the keys with the argument parser.
 COMMANDS = {
     'run': _cmd('run (--task T | --design D) [--until STEP] [--from STEP] [--skip STEP,...] [--use SLOT=STRATEGY] '
-                '[--set cell.KEY=VALUE]', _FLOW,
-                [_task(False, 'a task of launch flow-init; or --design'),
+                '[--set cell.KEY=VALUE] [--layout-context FILE]', _FLOW,
+                [_task(False, 'a task of launch flow-init; or --design'), _CONTEXT,
                  _in('vco.design.state.v1', '--design', 'autodesign', note='design directory of an autosize cell; or --task')],
                 _RUN_OUT + [_out('vco.delivery.v1', 'T/delivery/delivery.json', 'signoff', 'user', note='full chain, with the delivery chain'),
                             _out('vco.lut.v1', 'T/delivery/lut.json', 'ds', 'measure', 'lrcopt', 'user', note='full chain, with the delivery chain')]
@@ -106,6 +108,9 @@ COMMANDS = {
     'step_artifacts': _cmd('step artifacts --task T [--measure-missing]',
                            'write T/accept and T/artifacts.json of a delivered task (or a copy of one) from its records',
                            [_task()], _ACCEPT + [_LIST], ['spectre'], 'tool', group=_STEP),
+    'step_layout': _cmd('step layout --task T [--post RESULTS.csv] [--layout-context FILE]',
+                        'the layout estimate of the chosen design beside the frequencies measured after layout',
+                        [_task(), _in('ic.results.v1', '--post', 'user', note='of ./measure run --post'), _CONTEXT], group=_STEP),
     'step_mode': _cmd('step mode unmanaged|managed --task T --why W', 'switch the mode (recorded)', [_task()], group=_STEP),
     'step_prune': _cmd('step prune --task T [--dry-run]', 'remove step input snapshots no rerun needs', [_task()], group=_STEP),
     'step_init': _cmd('step init --task T [--family F] [--chain full|design]', 'create the design state of a task', [_task()],

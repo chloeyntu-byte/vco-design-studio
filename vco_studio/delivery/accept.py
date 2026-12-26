@@ -405,6 +405,13 @@ def _one(values):
     return next(iter(values.values())) if len(set(values.values())) == 1 else dict(values)
 
 
+def _layout_estimate(root):
+    """The band after layout the design was judged on (autodesign/layout_estimate.py), None when it was not."""
+    from ..autodesign import layout_estimate
+    path = root / 'design' / 'work' / 'autosize.json'
+    return layout_estimate.summary(read_json(path).get('evaluation')) if path.is_file() else None
+
+
 def artifact_rows(root):
     """(design record, rows of ``T/artifacts.json``): the finished artifacts of a task, with what each was made from."""
     from ..kernel.fabrication import capacitor_kinds
@@ -425,10 +432,12 @@ def artifact_rows(root):
     def add(ident, kind, path, *idents, **more):
         if path.is_file():
             rows.append(A.file_row(root, ident, kind, path, made_from=made(*idents), identity=dict(identity, **more.pop('identity', {})), **more))
+    layout = _layout_estimate(root)
+    used = (layout or {}).get('file')
     rows.append(A.files_row(root, 'design_dir', 'design_dir', task.design, read_json(task.design / 'manifest.json')['files'],
-                            made_from=made('spec'), format='ds.generated', stage='regress', identity=dict(identity, graph_hash=facts['graph_hash']),
+                            made_from=made('spec') + ([A.source('layout_context', used['path'], digest=used['hash'])] if used else []), format='ds.generated', stage='regress', identity=dict(identity, graph_hash=facts['graph_hash']),
                             facts={'candidate': task.freeze['candidate'], 'bank_style': _one(bank_styles(project)),
-                                   'capacitor': _one(capacitor_kinds(project))}))
+                                   'capacitor': _one(capacitor_kinds(project)), **({'layout_estimate': layout} if layout else {})}))
     add('freeze', 'freeze', root / 'freeze.json', 'design_dir', schema='vco.freeze.v1', stage='freeze',
         facts={k: task.freeze.get(k) for k in ('provisional', 'qualification', 'candidate')})
     delivery = root / 'delivery'

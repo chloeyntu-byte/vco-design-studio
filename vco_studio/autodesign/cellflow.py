@@ -36,6 +36,7 @@ from pathlib import Path
 from . import autosize as A
 from . import components as C
 from . import flowtable as T
+from . import layout_estimate
 from . import strategies as X
 from ..kernel.common import optional, read_json, write_json
 from ..kernel.runner import SolverInterrupted
@@ -741,6 +742,8 @@ class CellFlow:
                 from .flowopts import REMOVED
                 if k[5:] in REMOVED:
                     raise StepRefused('%s: %s' % (k, REMOVED[k[5:]]))
+                if k == 'cell.layout_estimate':
+                    raise StepRefused('%s is taken when the design starts (launch run --set on a new task)' % k)
                 continue
             if k.startswith('param.'):
                 if name in TASK_STEPS:
@@ -890,7 +893,7 @@ class CellFlow:
             # is not: start from the template
             record['seed_rejected'] = {'source': seed.get('source'), 'reason': 'illegal starting design with the seed'}
             record['seed'] = None
-            project = A._project(cell)
+            project = A.with_models_of(A._project(cell), project)
             if cell.get('params'):
                 project['parameters'].update(cell['params'])
             fixes = A._legalize(project)
@@ -956,7 +959,7 @@ class CellFlow:
         # template_candidate; right after the seed it would preempt the recipe order)
         from . import multistart as M
         if seed and record.get('seed') and cands and M.option(cell, 'seed_template_candidate'):
-            tp = A._project(cell)
+            tp = A.with_models_of(A._project(cell), project)
             if cell.get('params'):
                 tp['parameters'].update(cell['params'])
             tc = M.template_candidate(project['parameters'], tp['parameters'], cands, cell.get('params'))
@@ -2346,6 +2349,8 @@ class CellFlow:
         X.activate(cell['family'], cell['variant'], st.get('use'))                        # this run's strategy overrides
         part, ex, log = _setup(cell, self.workdir, task.get('budget', 64), seed, None, task.get('timeout_s', 300), None,
                                True, True, task.get('solver_budget', DEFAULT_TOTAL))
+        layout_estimate.attach(part['cell'], part['project'], task.get('layout_estimate'))
+        layout_estimate.settle_models(part['cell'], part['project'])
         keep = {k: st[k] for k in ('task', 'mode', 'n', 'history', 'last_failure', 'return_stack', 'skip', 'use') if k in st}
         st.clear()
         st.update(part)
@@ -2402,6 +2407,13 @@ class CellFlow:
         st, record = self.st, self.st.get('record') or {}
         out = {'q': record.get('q'), 'legalized': record.get('legalized'), 'seed': record.get('seed'), 'seed_rejected': record.get('seed_rejected'),
                'power_knob': record.get('power_knob'), 'recipe': record.get('recipe'), 'candidates': st.get('variants_in'), 'start': _params(st.get('project'))}
+        models = A.models_record(st.get('project'))
+        if models:
+            if models['applied'] and record.get('seed'):
+                models['seed'] = 'the readings of the seed (lookup table) were taken without them'
+            if layout_estimate.holds_contacts(st.get('cell')):
+                models['why'] = 'the elements of the layout context hold the contacts against the gate already'
+            out['pre_layout_models'] = models
         return 'legal', ['SEED_REJECTED'] if record.get('seed_rejected') else [], out
 
     def _o_bank(self):
@@ -2918,7 +2930,8 @@ def _ev_brief(e):
     if not e:
         return None
     return {k: e.get(k) for k in ('status', 'reason', 'failure_class', 'checks', 'center_hz', 'tr_pct', 'p_center_mw', 'pn_1m_worst',
-                                  'fom_1m_worst', 'fom_score_worst', 'variant', 'gain_shortfall', 'budget_stopped') if e.get(k) is not None} | (
+                                  'fom_1m_worst', 'fom_score_worst', 'variant', 'gain_shortfall', 'budget_stopped', 'pre_layout',
+                                  'layout_estimate', 'pre_layout_models') if e.get(k) is not None} | (
         {'gain_min': A._valid_loop(e.get('gain'))} if e.get('gain') is not None else {}) | (
         {'pvt': _pvt_brief(e)} if _pvt_brief(e) else {})
 

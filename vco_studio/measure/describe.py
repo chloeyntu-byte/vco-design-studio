@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ..kernel.common import optional
 from . import bias, plan, postnet
+from .elements import SCHEMA
 from .scan import TSL_CONTROL
 from .tb import TBGEN_OVERSAMPLE, TBGEN_POST
 
@@ -51,6 +52,17 @@ COMMANDS = {
                  _out(bias.SCHEMA, 'O/bias.json', 'measure', 'user'),
                  _out('ic.artifacts.v1', 'O/artifacts.json', 'icx'), _out(STATUS_SCHEMA, 'O/status.json', 'user', 'console')],
                 ['spectre'], status=True),
+    'layout-context': _cmd('layout-context --elements FILE --design GEN --post DIR -o FILE [--f-ghz F]',
+                           'check a table of parasitic elements against a design and add the inductance between the contacts '
+                           'of its tank',
+                           [_in(SCHEMA, '--elements', 'rc-annot', 'lrcopt', 'user', required=True,
+                                note='element table of the annotated extraction'),
+                            _in('ds.generated', '--design', 'ds', required=True, note='generated design directory'),
+                            _in(postnet.SCHEMA, '--post', 'ds', 'lrcopt', required=True)],
+                           [_out(SCHEMA, '--output', 'autodesign', 'user'),
+                            _out('ic.artifacts.v1', '<folder of --output>/artifacts.json', 'icx'),
+                            _out(STATUS_SCHEMA, '<folder of --output>/status.json', 'user', 'console')],
+                           status=True),
     'plan': _cmd('plan --task T [--code-table LUT] [-o FILE]', 'the standard plan of a frozen task',
                  [_in('vco.task.v2', '--task', 'ds', required=True, note='with freeze.json'),
                   _in(plan.TABLE_SCHEMA, '--code-table', 'autodesign', 'ds', note='default T/delivery/lut.json')],
@@ -121,11 +133,12 @@ def describe():
             'commands': COMMANDS, 'stages': [{'id': 'measure', 'label': 'Measurements of a plan', 'kind': 'sim', 'command': 'run'}],
             'pages': [], 'requires': {'profile_fields': []},
             'capabilities': {'backends': ['spectre'], 'tests': list(plan.TESTS), 'post_layout_tests': list(postnet.TESTS),
-                             'vocabulary': results.VOCABULARY, 'request_builder': optional('studio.tb_launch') is not None, 'status_file': ['run']},
+                             'vocabulary': results.VOCABULARY, 'request_builder': optional('studio.tb_launch') is not None, 'status_file': ['run', 'layout-context']},
             'exit_codes': {'0': 'every point measured (whether the design is good enough is not judged)', '1': 'a point failed',
                            '2': 'invalid input or missing dependency', '3': 'cancelled (SIGTERM, control/cancel, Ctrl-C)'},
             'resources': ['spectre'],
-            'status': {'schema': STATUS_SCHEMA, 'heartbeat_s': 5, 'files': {'run': '<--out>/status.json'},
+            'status': {'schema': STATUS_SCHEMA, 'heartbeat_s': 5,
+                       'files': {'run': '<--out>/status.json', 'layout-context': '<folder of --output>/status.json'},
                        'cancel': ['SIGTERM to pgid', '<--out>/control/cancel']},
             'command_wrapper': {'option': '--command-wrapper', 'env': COMMAND_WRAPPER_ENV, 'site_fallback': 'sim_lock_command',
                                 'wraps': ['spectre'], 'placeholders': ['{resource}', '{library}'],

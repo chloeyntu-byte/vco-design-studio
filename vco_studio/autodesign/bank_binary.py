@@ -14,6 +14,7 @@ from ..kernel.solver_budget import BudgetExhausted, executor_scope
 from ..measure.flow_records import ended
 from . import autosize as A
 from . import components as C
+from . import layout_estimate
 from . import strategies
 
 MIN_BITS = 3              # the bank is never made coarser than this
@@ -61,6 +62,13 @@ def _bank_pretune(ex, project, cell, tag):
     from . import flowopts
     mcache = ex.__dict__.setdefault('_bank_ac_cache', {}) if flowopts.on(cell, 'redesign_warm') else None
 
+    def after_layout(summ, label, row):
+        # the array as the layout will leave it (layout_estimate): a wide switch costs its own wiring in the off state
+        out = layout_estimate.bank_summary(cell, ex.workdir / label / 'gen', bank, summ)
+        if out is not summ:
+            row.update(c_ratio_layout=round(out['c_ratio'], 4), q_top_layout=round(out['q'][top], 3) if out['q'].get(top) else None)
+        return out
+
     def measure(s, r, codes=(0, top)):
         n = len(list(ex.workdir.glob('b[0-9][0-9][0-9]*'))) + 1
         d = ex.workdir / ('b%03d-%s-bank-s%.3g-r%.3g' % (n, tag, s, r))
@@ -79,6 +87,7 @@ def _bank_pretune(ex, project, cell, tag):
             if hit is not None:
                 summ = copy.deepcopy(hit['summ'])
                 row.update(hit['row'], label=hit['label'], reused=1)
+                summ = after_layout(summ, hit['label'], row)
                 rel = bankpre.rp_rel(summ, tr_model, q_l)
                 row['rp_rel'] = round(rel, 4) if rel is not None else None
                 rows.append(row)
@@ -110,13 +119,15 @@ def _bank_pretune(ex, project, cell, tag):
                 'cmax_ff', 'cmin_ff', 'c_ratio', 'dc_lsb_ff', 'q_min', 'q_max', 'q_ratio')})
             row.update(q_code0=round(q.get(0), 3) if q.get(0) else None, q_top=round(q.get(top), 3) if q.get(top) else None,
                        q_mid=round(q.get(mid), 3) if q.get(mid) else None)
+            measured, summ = summ, after_layout(summ, d.name, row)
             rel = bankpre.rp_rel(summ, tr_model, q_l)
             row['rp_rel'] = round(rel, 4) if rel is not None else None
             if mkey is not None:
                 # the measured part of the row (unit devices, C, Q); the target columns are those of the asking search
                 keep = {k: v for k, v in row.items() if k not in ('label', 'c_ratio_target', 'c_ratio_window_max', 'tr_model',
-                                                                 'q_inductor_model', 'rp_rel', 'chosen', 'vdd')}
-                mcache[mkey] = {'summ': copy.deepcopy(summ), 'row': keep, 'label': d.name}
+                                                                 'q_inductor_model', 'rp_rel', 'chosen', 'vdd',
+                                                                 'c_ratio_layout', 'q_top_layout')}
+                mcache[mkey] = {'summ': copy.deepcopy(measured), 'row': keep, 'label': d.name}
         rows.append(row)
         ex.log('%s bank pre-tune s=%.3g r=%.3g: C ratio %s, Q %s..%s, Rp/ideal %s at TR %.1f %%' % (
             tag, s, r, row.get('c_ratio'), row.get('q_min'), row.get('q_max'), row.get('rp_rel'), 100 * tr_model))
@@ -157,7 +168,7 @@ def _bank_pretune(ex, project, cell, tag):
                                                          'switch_m', 'switch_w_total_um', 'bias_r_ohm', 'cap_model',
                                                          'cap_geometry', 'cap_series', 'dc_lsb_ff')},
                     c_ratio=full.get('c_ratio'), q_min=full.get('q_min'), q_max=full.get('q_max'), q_ratio=full.get('q_ratio'),
-                    rp_rel=bankpre.rp_rel(full, tr_model, q_l),
+                    rp_rel=bankpre.rp_rel(full, tr_model, q_l), **({'pre_layout': full['pre_layout']} if full.get('pre_layout') else {}),
                     meets={'c_ratio': bool(full.get('c_ratio') and full['c_ratio'] >= target),
                            'q_flat': bool(full.get('q_ratio') and full['q_ratio'] <= bankpre.Q_RATIO_MAX)})
     else:

@@ -370,6 +370,8 @@ def write_rows(path, rows):
             'switch_nf', 'switch_m', 'switch_w_total_um', 'bias_r_ohm', 'bias_r_geometry', 'cap_model', 'cap_geometry',
             'cap_series', 'dc_lsb_ff', 'cmax_ff', 'cmin_ff', 'c_ratio', 'c_ratio_target', 'c_ratio_window_max', 'q_code0', 'q_mid', 'q_top',
             'q_min', 'q_max', 'q_ratio', 'tr_model', 'q_inductor_model', 'rp_rel', 'p_bank_switch_scale', 'p_bank_bias_r_scale', 'p_bank_cap_scale', 'error']
+    if any('c_ratio_layout' in r for r in rows):
+        cols += ['c_ratio_layout', 'q_top_layout']           # a cell with a layout estimate: what the search judged
     new = not path.exists()
     with open(path, 'a', newline='') as fh:
         w = csv.DictWriter(fh, fieldnames=cols, extrasaction='ignore')

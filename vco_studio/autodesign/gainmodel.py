@@ -25,6 +25,7 @@ from __future__ import annotations
 import copy
 import math
 
+from . import layout_estimate
 from .coefficients import CoefficientTable
 
 U_MAX = 4.0               # widest relative core the supply plan considers (search bound, not a physical limit)
@@ -179,14 +180,15 @@ def _parts(rec):
     return {'g_ind': g_ind, 'g_arr': g_arr, 'g_rest': g_rest, 'c_arr': c_arr}
 
 
-def tr_resolve(lo, hi, f0_hz, tr_target, h1=None):
+def tr_resolve(lo, hi, f0_hz, tr_target, h1=None, cell=None, codes=None):
     """The tank a TR-solved presize would hold: from the
     lowest/highest-code scans of one state (u = 1, TT) the inductance L = (X_lo - X_hi) / (C_on - C_off) and the fixed tank
     capacitance (X = 1/w^2; C_on/C_off the arrays' capacitance at the end codes, Tank Scan Lab breakdown) give the
     inductor factor lam and the array factor b (switch width per capacitance kept: the arrays' C ratio holds) that put
     the band center at f0 with TR = tr_target. The tank conductance at the lowest code then scales by
     gamma = (G_ind w/(w' lam) + (G_arr b + G_rest) w'/w) / (G_ind + G_arr + G_rest) (inductor and capacitor Q held; the
-    core's own loading G_d is not part of the tank). Returns {'lam', 'b', 'gamma', 'gamma_h1', 'w_ratio', 'tr_state',
+    core's own loading G_d is not part of the tank). cell, codes (the two end codes): the band after layout where the cell has a
+    layout estimate. Returns {'lam', 'b', 'gamma', 'gamma_h1', 'w_ratio', 'tr_state',
     'center_state_hz'} or None (no breakdown, or the arrays' C ratio cannot reach tr_target)."""
     pl, ph = _parts(lo), _parts(hi)
     try:
@@ -195,8 +197,10 @@ def tr_resolve(lo, hi, f0_hz, tr_target, h1=None):
         return None
     if pl is None or ph is None or f_lo <= 0 or f_hi <= f_lo or pl['c_arr'] <= ph['c_arr']:
         return None
-    x_lo, x_hi = 1.0 / (2 * math.pi * f_lo) ** 2, 1.0 / (2 * math.pi * f_hi) ** 2
     c_on, c_off = pl['c_arr'], ph['c_arr']
+    if codes:
+        f_lo, f_hi, c_on, c_off = layout_estimate.scan_pair(cell, lo.get('generated_dir'), codes, f_lo, f_hi, c_on, c_off)
+    x_lo, x_hi = 1.0 / (2 * math.pi * f_lo) ** 2, 1.0 / (2 * math.pi * f_hi) ** 2
     L = (x_lo - x_hi) / (c_on - c_off)
     c_f = x_hi / L - c_off
     if L <= 0 or c_f <= 0:
@@ -537,7 +541,7 @@ def level_row(v, lo_a, hi_a, lo_b, h_a, h_b, cell, top, f0, p_target, g_req, yr,
     state = _predict(m_tt, m_g, x, p_target, g_req, cal, sh)
     # TR-resolved prediction: the stops need the tank whose L the TR target allows; the presize state is rarely that tank
     # (its ranking puts centering, power and a credible start before the TR), so the scans' own breakdown re-solves it
-    rs = tr_resolve(lo_a, hi_a, f0, stop_tr_target(cell), h1=h_a) if hi_a else None
+    rs = tr_resolve(lo_a, hi_a, f0, stop_tr_target(cell), h1=h_a, cell=cell, codes=(0, top)) if hi_a else None
     res = None
     if rs is not None and not (1 / RESOLVE_LAM <= rs['lam'] <= RESOLVE_LAM and 1 / RESOLVE_B <= rs['b'] <= RESOLVE_B):
         rs = dict(rs, rejected='outside the re-solve range (L x%.3g, arrays x%.3g; allowed x%.2f-%.2f / x%.2f-%.2f): the '

@@ -499,11 +499,27 @@ def skip_setting(names, by='user', source='launch run --skip', reason=None):
     return {n: {'by': by, 'source': source, 'reason': reason} for n in names}
 
 
+def _layout_setting(task, cell_options, path, family, variant):
+    """The layout estimate of a new design (layout_estimate.setting); a file that is not for the task is refused."""
+    from . import layout_estimate as L
+    try:
+        out = L.setting(cell_options, path, pdk=(read_json(task / 'task.json').get('spec') or {}).get('pdk'))
+    except L.ContextError as exc:
+        raise StepRefused(str(exc)) from exc
+    made_for = ((out or {}).get('data') or {}).get('structure')
+    if made_for and (family != made_for.split('/')[0] or variant not in (None, made_for.split('/')[1])):
+        raise StepRefused('the layout context is for %s, the task designs %s (--family F --variant V)' % (
+            made_for, '%s/%s' % (family, variant or '?') if family else 'a structure still to be chosen'))
+    return out
+
+
 def init(task, family=None, variant=None, mode='unmanaged', budget=64, solver_budget=None, gain_budget=48, no_seed=False,
-         timeout_s=300, q_target=20, chain='full', cell_options=None, skip=None, use=None):
+         timeout_s=300, q_target=20, chain='full', cell_options=None, skip=None, use=None, layout_context=None):
     """Create <task>/design/state.json (next step: spec). Options are the cell settings of `launch autosize`; chain
     'full' (default) runs A-G (spec -> select -> pdk -> design -> delivery chain -> learn), 'design' stops the chain
-    after the cell design (spec -> select -> seed ... explore -> learn)."""
+    after the cell design (spec -> select -> seed ... explore -> learn). layout_context: a layout context file; the band
+    is then judged with its elements instead of the general layout estimate (layout_estimate.py; cell option
+    layout_estimate=false: neither)."""
     from ..kernel.solver_budget import DEFAULT_TOTAL
     if mode not in MODES:
         raise StepRefused('mode must be one of %s' % (MODES,))
@@ -518,6 +534,12 @@ def init(task, family=None, variant=None, mode='unmanaged', budget=64, solver_bu
     opts = {'dir': str(t), 'family': family, 'variant': variant, 'mode': mode, 'budget': int(budget),
             'solver_budget': int(solver_budget or DEFAULT_TOTAL), 'gain_budget': int(gain_budget), 'no_seed': bool(no_seed),
             'timeout_s': int(timeout_s), 'q_target': float(q_target), 'chain': chain}
+    cell_options = dict(cell_options or {})
+    layout = _layout_setting(t, cell_options, layout_context, family, variant)
+    if layout:
+        opts['layout_estimate'] = layout
+        if layout.get('data'):
+            opts['family'], opts['variant'] = family, variant = layout['data']['structure'].split('/')
     if cell_options:
         # cell settings of the task's design (launch run --set cell.<key>=v): applied when the seed step sets the cell up
         opts['cell_options'] = dict(cell_options)
@@ -877,7 +899,7 @@ def _cell_change(st, cell_set):
 
 
 def conduct(task=None, until=None, start=None, design=None, executor='program', cell_set=None, skip=None, use=None,
-            status_dir=None):
+            status_dir=None, layout_context=None):
     """`launch run`: the default policy from the current state (or from the input state of `start`) until the flow ends,
     a step fails, or the step `until` has run. cell_set: cell settings (flow options, ...) written into the cell before
     the first step of this call (a task whose cell is not set up yet keeps them for its seed step). skip: the flow's
@@ -888,6 +910,14 @@ def conduct(task=None, until=None, start=None, design=None, executor='program', 
     if start:
         flow = _rollback(flow, start)
     behind = not start and reached(flow, until)
+    cell_set = dict(cell_set or {})
+    from . import layout_estimate as L
+    try:
+        if not L.unchanged((flow.st.get('task') or {}).get('layout_estimate'), cell_set, layout_context):
+            raise StepRefused('the layout estimate is taken when the design starts (cell.layout_estimate, --layout-context): another '
+                              'one is a new task')
+    except L.ContextError as exc:
+        raise StepRefused(str(exc)) from exc
     cell_set = _cell_change(flow.st, cell_set)
     if behind and (cell_set or skip is not None or use is not None):
         raise StepRefused('the design has already run %s: %s would change nothing (--from STEP starts again from a step)' % (
@@ -1179,6 +1209,10 @@ def cli_register(sub):
     x.add_argument('--task', required=True)
     x.add_argument('--measure-missing', action='store_true', help='also simulate what the checks need and the delivery did not '
                                                                   'measure (the start-up transient at H1)')
+    x = ss.add_parser('layout', help='the layout estimate of the chosen design, beside the frequencies measured after layout')
+    x.add_argument('--task', required=True)
+    x.add_argument('--post', metavar='RESULTS.csv', help='result table of the post-layout run (ic.results.v1, view extracted)')
+    x.add_argument('--layout-context', metavar='FILE', help='estimate with this layout context file')
     x = ss.add_parser('init', help='create the design state of a task (launch run does it on first use)')
     _init_args(x)
     x = ss.add_parser('tool', help='managed: run a local script between steps as one step record (launch step tool '
@@ -1201,6 +1235,10 @@ def cli_register(sub):
                    help='cell setting of the design, e.g. a flow option: cell.pvt_prior=false, cell.checks_first=false, '
                         'cell.recover_prune=false, cell.redesign_warm=false, cell.hb_dedupe=false, cell.cmr_device_caps=false, '
                         'cell.variant_power_keep=false, cell.variant_2f_quick=false (all on by default)')
+    c.add_argument('--layout-context', metavar='FILE',
+                   help='what a layout of this structure adds (a layout context file): the band is judged after layout with it '
+                        'instead of the general estimate; taken when the design starts, kept with the task '
+                        '(--set cell.layout_estimate=false: judge the band before layout)')
     c.add_argument('--skip', metavar='STEP[,STEP...]',
                    help='steps the flow skips from now on (kept in the design state; `none` clears the list): skippable '
                         'steps only (launch step list), e.g. --skip twof,multistart. A skipped step is recorded (status '
@@ -1293,12 +1331,12 @@ def cli_dispatch(args):
                 from . import strategies
                 use = strategies.parse_use(args.use)
             if args.task and not (Path(args.task) / 'design' / 'state.json').is_file() and (Path(args.task) / 'task.json').is_file():
-                init(args.task, cell_options=cell_set, skip=skip, use=use, **_init_kw(args))
-                cell_set = use = None
+                init(args.task, cell_options=cell_set, skip=skip, use=use, layout_context=args.layout_context, **_init_kw(args))
+                cell_set = use = args.layout_context = None
             else:
                 _same_structure(args.task or args.design, args.family, args.variant)
             out = conduct(task=args.task, design=args.design, until=args.until, start=args.start, cell_set=cell_set,
-                          skip=skip, use=use, status_dir=args.task or args.design)
+                          skip=skip, use=use, status_dir=args.task or args.design, layout_context=args.layout_context)
             failed = not out.get('reached') and (
                 bool(out.get('last_failure')) and not out['done'] or bool(out.get('blocked'))
                 or any(s and s.get('status') in ('failed', 'blocked') for s in out['steps']))
@@ -1326,6 +1364,12 @@ def cli_dispatch(args):
             return prune_snapshots(args.task, dry_run=args.dry_run), EXIT_OK
         if cmd == 'artifacts':
             return artifacts(args.task, args.measure_missing), EXIT_OK
+        if cmd == 'layout':
+            from . import layout_compare, layout_estimate
+            try:
+                return layout_compare.compare(args.task, args.post, args.layout_context), EXIT_OK
+            except (layout_estimate.ContextError, OSError, KeyError, ValueError) as exc:
+                raise StepRefused('%s: %s' % (type(exc).__name__, exc))
         if cmd == 'status':
             return status(args.task), EXIT_OK
         if cmd == 'mode':

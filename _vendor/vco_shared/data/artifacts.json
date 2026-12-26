@@ -19,6 +19,7 @@
   "em_status": "state of the EM result: fresh, trusted, process file, inductance against design",
   "extraction": "parasitic extraction of the active part",
   "extraction_signoff": "checks of the extracted views",
+  "layout_context": "extracted parasitics as elements, each fixed or a function of a device size (ic.layout_context.v1)",
   "post_netlist": "post-layout netlist package",
   "verdict": "verdict of a gate",
   "report": "table or report for a reader",

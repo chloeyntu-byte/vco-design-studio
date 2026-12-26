@@ -5,6 +5,20 @@ the repository root.
 
 ## Unreleased
 
+- A new design task is judged on the band its layout will leave: `layout_estimate.py` predicts the frequency after layout from the
+  measured one and the parasitic elements of the array switches, by default a general estimate from their width and length
+  ([docs/METHODS.md](../../docs/METHODS.md), "Layout estimate"). It is used by the array pre-tune, presize, the three codes, the
+  PVT band and its raises, and the ranking of variants; the measured band stays beside it (`pre_layout`). The delivery chain is
+  unchanged. `run --layout-context FILE` (`ic.layout_context.v1`) uses the elements of a layout instead,
+  `--set cell.layout_estimate=false` switches it off. A task begun before keeps its judgement, and so does `autosize`.
+  `step layout --task T [--post RESULTS.csv]` compares it with a post-layout measurement; the design folder in `artifacts.json`
+  has it in `facts.layout_estimate`, the delivery report in "After layout (estimate)".
+- A new design of a PDK with pre-layout model options (docs/NEW_PDK.md section 7) uses them, a design with a layout context whose
+  elements hold the contacts against the gate (`includes: ["contact_gate"]`) does not. **Its readings differ from those of an
+  earlier design of the same PDK**: disconnected array units have more capacitance, so the band is narrower before layout too.
+  A design begun before keeps what it had. The seed step records what was applied (`pre_layout_models`) and that the lookup
+  readings of a seed were taken without the options; an evaluation says when they were asked for and are not in the netlist.
+  `cell.layout_estimate` does not touch them.
 - The replaceable parts of a design (`slots[]` of `packaged.json`: main bank, aux bank, tail resistor array) are designed by
   strategies too: the slots `component:bank`, `component:aux_bank` and `component:tail_r`, one strategy per implementation
   (`bank.binary`, `aux_bank.binary`, `tail_r.binary`). Another kind of array needs a registered strategy and no change of
