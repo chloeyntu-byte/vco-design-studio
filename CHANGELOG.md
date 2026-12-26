@@ -4,8 +4,11 @@
 
 - Tests, tools, documents and data name every module of `vco_studio` by its present place (`vco_studio.<layer>.<module>`).
   `tools/check_imports.py` refuses a mention of an old place, or of a module that does not exist, anywhere in the
-  repository; histories, archived evidence and test records are left as they were written. The forwarding files at the
-  top of the package are still there for callers outside; they go in a later version.
+  repository; histories, archived evidence and test records are left as they were written.
+- **Import paths:** the 122 forwarding files at the top of `vco_studio` are gone. A program that imports Design Studio uses
+  `vco_studio.<layer>.<module>`, for example `vco_studio.kernel.generator` instead of `vco_studio.generator` (the same for
+  `python -m`). The commands `launch`, `autodesign` and `measure` are unchanged. VCO TB Generator reads the present place
+  from 1.5.10 on.
 - `./measure` (also `launch measure`): a measurement plan (`ic.measure.plan.v1`) carried out on a generated design and, with
   `--post`, on the package of `launch native netlist-post`, with one result table, a bias record, `status.json` and
   `artifacts.json` (docs/MEASURE.md). `measure plan` writes the standard plan of a frozen task. The post-layout part needs
@@ -137,8 +140,8 @@
   pack window can export a pack.
 - A native export started with a relative `--workspace` records the full path: `launch native netlist-post` and
   `launch native workspace` on its receipt work from any folder, also for receipts written before.
-- The modules of `vco_studio` are in folders by layer (`kernel`, `measure`, `studio`, `autodesign`, `delivery`). The old
-  import paths and `python -m vco_studio.<module>` still work: a forwarding file at each old place is the same module.
+- The modules of `vco_studio` are in folders by layer (`kernel`, `measure`, `studio`, `autodesign`, `delivery`);
+  the old import paths are gone (see above).
 - A project with an older stored binding that lacks the low-Vt bank switch says how to load the PDK again.
 - With only the automatic design left out, the commands of the delivery parts built on it say so; everything else runs.
 - A Virtuoso job of the Studio (CDF check, discovery, schematic export) times out when it stops writing output, not after a
