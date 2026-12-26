@@ -755,6 +755,8 @@ def _postsim(root, state, freeze, candidate, directory, project, codes, netlist,
     if re.search(r'^\s*(?:\.?include|\.lib)\s', text, re.M | re.I):
         raise ValueError('Extracted netlist must be self-contained (flatten/include dependencies before postsim)')
     _limit(len(codes), max_runs)
+    from ..kernel import prelayout
+    project = prelayout.for_extracted(project)
     dest = _invocation(root, 'postsim')
     ex = _ModifiedExecutor(dest, max_runs, timeout_s=timeout)
     bases = _baseline(root, candidate, freeze)

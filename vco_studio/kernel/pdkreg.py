@@ -637,6 +637,13 @@ def check(binding, path=None, purposes=None, used_roles=None):
                   '' if st == 'ok' else 'bank_switch {model, include} with an existing model file, or drop the block (RF NMOS switch)')
         else:
             _item(items, 'switch.bank', ['netlist'], 'ok', 'RF NMOS of roles.nmos (no low-Vt bank_switch declared)')
+    # ---- pre-layout model options (optional: a binding without them has no row)
+    from . import prelayout
+    if prelayout.available(b):
+        p = prelayout.path(b)
+        _item(items, 'models.pre_layout', ['netlist'], 'ok' if p.is_file() else 'missing', '%s (%s)' % (
+              prelayout.KEY, b[prelayout.KEY]['include']), '' if p.is_file() else
+              '%s {include} with an existing model file, or drop the block (docs/NEW_PDK.md)' % prelayout.KEY)
     # ---- model files
     incs = b.get('model_includes') or []
     if not incs:
@@ -863,6 +870,9 @@ def relocate_models(binding, mapping):
     sw = out.get('bank_switch')
     if isinstance(sw, dict) and sw.get('include') and Path(str(sw['include'])).is_absolute():
         sw['include'] = move(str(sw['include']))
+    options = out.get('pre_layout_models')
+    if isinstance(options, dict) and options.get('include') and Path(str(options['include'])).is_absolute():
+        options['include'] = move(str(options['include']))
     return out
 
 

@@ -575,6 +575,13 @@ def prepare(generated, output, folder, *, open_ui=False, cancel=None, log=None):
     request_path = output / 'tb-request.json'
     write_json(request_path, request)
     result = dict(tool='tbgen', status='ready', request=str(request_path))
+    options = read_json(generated / 'manifest.json').get('pre_layout_models') or {}
+    if options.get('applied'):
+        result['notes'] = ['The testbench uses the pre-layout model options of the PDK (model file %s). Take that file out of '
+                           'the model files before the test simulates an extracted view: it would count the extracted '
+                           'parasitics twice' % Path(options['file']).name]
+        if log:
+            log(result['notes'][0])
     if open_ui:
         logfile = output / 'tbgen-ui.log'
         with logfile.open('w') as stream:

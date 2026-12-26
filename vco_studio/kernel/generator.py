@@ -4,7 +4,7 @@ from pathlib import Path
 from .common import ROOT,read_json,write_json,sha256,electrical_hash,evaluate_expression,format_number
 from .catalog import get_variant,default_project,electrical_section,LEGACY_BANK_STYLE
 from .fabrication import LEGACY_CAPACITOR,refresh_binding
-from . import array_scaling, bank_device, ideal_passive, naming, overlay, pdkparams, resistors
+from . import array_scaling, bank_device, ideal_passive, naming, overlay, pdkparams, prelayout, resistors
 from . import modules as _modules
 from . import packs as _packs
 from .identities import binding_identity, physical_hash, binding_hash as _binding_hash, model_identity as _model_identity
@@ -50,6 +50,7 @@ def resolve_project(project):
     if 'capacitor' not in project:base['capacitor']=LEGACY_CAPACITOR
     # and for the magnets: no selection = the stock structures the EM results were made with
     if 'magnetics' not in project:base.pop('magnetics',None)
+    if prelayout.KEY not in project:base.pop(prelayout.KEY,None)          # no key = off, as simulated
     base['parameters'].update(project.get('parameters',{}))
     incoming=project.get('registers',{})
     if isinstance(incoming,list):incoming={r['name']:r for r in incoming}
@@ -80,7 +81,7 @@ def resolve_project(project):
                 if isinstance(value, str):
                     path = Path(value)
                     binding['layout'][key] = str(resolve_path(value) if value.startswith('@') else location.parent / path)
-    base['binding']=bank_device.resolve(base, refresh_binding(expand_model_paths(binding)))
+    base['binding']=prelayout.resolve_binding(base, bank_device.resolve(base, refresh_binding(expand_model_paths(binding))))
     if 'simulation' in base:
         base['simulation'] = copy.deepcopy(base['simulation'])
         naming.normalize_initial_conditions(base)
@@ -494,6 +495,7 @@ def _model_sources(binding):
     """{logical model reference: path} of the PDK model includes (program models excluded; sections are corners of
     the same source, as before)."""
     from .identities import model_ref
+    binding=prelayout.strip(binding)
     return {model_ref(x['path'],x):str(x['path']) for x in (binding.get('model_includes',[]) if isinstance(binding,dict) else []) if not _is_program_model(x['path'])}
 
 def _model_source_changed(source,target):
@@ -1131,6 +1133,9 @@ def generate(project,output_dir):
             manifest['passive_nport'] = passive_identity
         if model_identity:
             manifest['passive_model'] = model_identity
+        pre_layout = prelayout.record(project, binding)
+        if pre_layout is not None:
+            manifest[prelayout.KEY] = pre_layout
         if selection is not None:
             # magnetic structure selection (docs/PASSIVE.md): recorded with its own digest, never in graph_hash /
             # physical_identity (the ideal L / k come from the graph)

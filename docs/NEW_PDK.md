@@ -55,6 +55,7 @@ has no paths and no binding content, so every tool can resolve a PDK name to the
 | `limits.<role>` | netlist (warning) | `roles.<role>.limits` from the model domain |
 | `switch.bank` | netlist | the bank switch device (section 6) |
 | `models.includes`, `models.sections`, `models.file` | netlist | `model_includes [{path, section}]`: every file readable (paths resolved like the generator: `@repo/`, site `path_map` tokens, `pack:` / `core:`), every section defined |
+| `models.pre_layout` | netlist | only when the binding states `pre_layout_models`: its model file is readable (section 7) |
 | `models.content` | simulate | the model files define device models (`model` / `subckt` / `section` / `include` statements); a comment-only placeholder such as the demo's is readable for `netlist` but missing here |
 | `fabrication.grid`, `fabrication.fixed_cap`, `fabrication.decap` | fabrication | `fabrication {pdk, grid, rails, fixed_cap, decap_default}`; without it fixed capacitors stay ideal, no DECAP is added and the design is not an LVS source |
 | `fabrication.mom` | mom | `fabrication.mom {role, model, w, s, stm, spm, n_range, bank_unit_nh}` and its role, for MOM capacitor arrays (the default array kind of new projects) |
@@ -290,7 +291,32 @@ auxiliary switch, `module_roles.aux_array.switch`. The default falls back to `ro
 a stored `switch_device` when opening a project. Legacy command-line generation still accepts `nmos`, `switch_lvt`
 with a dedicated `bank_switch_role`, or `rf_lvt_constructed` with the historical `bank_switch` block.
 
-## 7. Model identity is path-independent
+## 7. Pre-layout model options (optional)
+
+Some PDKs have device models that leave a parasitic to the layout extraction and offer an option that estimates it before
+there is a layout. Put the option in a small model file and name it in the binding:
+
+```json
+"pre_layout_models": {"include": "data/pdk_models/<file>.scs", "note": "what it adds, and where the PDK states it"}
+```
+
+`include` is an absolute path, a site token (`@repo/...`) or a path in the repository or overlay root. The file is included
+without a section after every other model file, by the command-line solver and by Maestro alike. When the PDK models define
+the parameter already, the file needs `<name> options redefinedparams=warning`; Spectre then takes the last definition, but it
+also accepts any other parameter that is defined twice (with a warning, of which the log shows the first few).
+
+The project key `pre_layout_models` (`true` / `false`) decides per design:
+
+- New projects of a PDK with the block get `true`. No key means off, so earlier projects and frozen designs stay as simulated.
+  A PDK without the block ignores the key: same netlist, same identities.
+- Set `false` when the circuit carries back-annotated or extracted parasitics; the option would count them twice.
+- `manifest.json` and `result.json` record `pre_layout_models`: applied or not, the file, its hash and its parameter values.
+- `physical_identity` and `binding_hash` differ between on and off; `graph_hash` does not, the circuit is the same.
+- Native schematic exports, `config_post`, the package of `launch native netlist-post` and `launch verify --stage postsim`
+  never contain the file. A Maestro testbench made by `launch tb` does: take the file out of its model files before it
+  simulates an extracted view.
+
+## 8. Model identity is path-independent
 
 `graph_hash`, `physical_identity` and `binding_hash` contain no file-system paths. A model file enters by its logical
 reference (`include.id` when the binding states one, else its file name) and section, plus its content SHA-256 in

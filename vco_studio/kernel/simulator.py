@@ -193,6 +193,7 @@ def run(generated_dir,output_dir=None,timeout_s=180,solver=None,env_script=None,
         result['error']=str(exc)
         if 'failure_class' not in result:
             result['failure_class']='no_oscillation' if 'oscillation' in str(exc) else 'parse_error'
+    if 'pre_layout_models' in manifest:result['pre_layout_models']=manifest['pre_layout_models']
     result['graph_hash']=manifest['graph_hash'];result['physical_identity']=manifest.get('physical_identity');result['conditions']={'vdd':project['parameters']['vdd'],'vdc':project['parameters']['vdc'],'temp_c':project['parameters']['temp_c']};result['evidence']={str(f.relative_to(dest)):sha256(f) for f in [dest/'tb.scs',dest/'circuit.scs',dest/'spectre.log',dest/'psf/hb.fd.pss_hb',dest/'psf/hbnoise.pm.pnoise_hbnoise',
         dest/'pn-recheck/tb.scs',dest/'pn-recheck/spectre.log',dest/'pn-recheck/psf/hb.fd.pss_hb',dest/'pn-recheck/psf/hbnoise.pm.pnoise_hbnoise'] if f.exists()}
     if edited:

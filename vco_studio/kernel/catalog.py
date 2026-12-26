@@ -145,9 +145,10 @@ def default_project(family, variant=None, binding=None, spec=None, naming='v2'):
         from .site import resolve as _resolve
         bpath = _resolve(ref)
         bpath = bpath if bpath.is_absolute() else ROOT / bpath
-        switch_default = bank_device.project_default(read_json(bpath) if bpath.is_file() else None)
+        chosen_binding = read_json(bpath) if bpath.is_file() else None
+        switch_default = bank_device.project_default(chosen_binding)
     except (OSError, ValueError, TypeError):
-        switch_default = bank_device.RF
+        chosen_binding, switch_default = None, bank_device.RF
     out = {'schema': bank_device.PROJECT_SCHEMA, 'family': family, 'variant': v['id'], 'binding': ref,
            'switch_device': switch_default,
            'parameters': params, 'registers': regs,
@@ -160,6 +161,9 @@ def default_project(family, variant=None, binding=None, spec=None, naming='v2'):
     chosen = new_project_selection(family, v['id'])
     if chosen:
         out[KEY] = chosen
+    from . import prelayout
+    if prelayout.available(chosen_binding):
+        out[prelayout.KEY] = True
     from .naming import normalize_initial_conditions, version
     out['naming'] = version({'naming': naming})
     normalize_initial_conditions(out, warn=False)

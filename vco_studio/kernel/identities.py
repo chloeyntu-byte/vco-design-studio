@@ -21,6 +21,7 @@ from pathlib import Path, PurePosixPath
 
 from .common import electrical_hash, legacy_electrical_hash, read_json, sha256
 from .fabrication import identity_view
+from .prelayout import strip
 
 # binding fields that describe the host or the record, not the realized devices
 _HOST_FIELDS = {'workspace', 'cds_lib', 'profile', 'identity', 'pdk', 'limits_source', 'provenance', 'qualification',
@@ -57,8 +58,9 @@ def portable_view(binding):
     if not isinstance(binding, dict):
         return binding
     # module_roles (modules.py) is not identity by itself: the devices it realizes enter as their derived roles
-    # ('<role>@<module>') in roles, so a module entry that changes nothing changes no identity
-    out = {k: v for k, v in binding.items() if k not in _HOST_FIELDS and k not in ('module_roles', 'layout')}
+    # ('<role>@<module>') in roles, so a module entry that changes nothing changes no identity. The same for
+    # pre_layout_models (prelayout.py): a design that uses it has its file in model_includes
+    out = {k: v for k, v in binding.items() if k not in _HOST_FIELDS and k not in ('module_roles', 'layout', 'pre_layout_models')}
     out['model_includes'] = [{'model': model_ref(i.get('path'), i), 'section': i.get('section')}
                              for i in binding.get('model_includes') or []]
     if isinstance(binding.get('roles'), dict):
@@ -134,8 +136,9 @@ def binding_view(binding, graph):
 
 
 def binding_identity(binding, graph):
-    """graph['binding_identity']: the portable view (no paths) of the binding of the realized devices."""
-    return electrical_hash(portable_view(binding_view(identity_view(_without_registry(binding), graph), graph)))
+    """graph['binding_identity']: the portable view (no paths) of the binding of the realized devices. The circuit is the
+    same with and without the PDK's pre-layout model options: their file is no part of it (physical_identity has it)."""
+    return electrical_hash(portable_view(binding_view(identity_view(_without_registry(strip(binding)), graph), graph)))
 
 
 def path_binding_identity(binding, graph):

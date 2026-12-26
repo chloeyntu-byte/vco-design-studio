@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from . import bank_device, cdfprobe, cellguard, pdkparams, receiptio, symcheck
+from . import bank_device, cdfprobe, cellguard, pdkparams, prelayout, receiptio, symcheck
 from .common import si_text
 from .vendored import cdslib
 from .pdk import NativeWorkerError, ROOT, sq, load_profile, inspect_masters, workspace_mapping
@@ -326,6 +326,7 @@ def _recorded_workspace(receipt):
 
 
 def export(graph, binding, target, output_dir, execute=False, cancel_event=None, confirm=None):
+    binding=prelayout.strip(binding)          # native views are what the layout is extracted into
     target=_with_workspace(target,binding)
     ind=binding.get('roles',{}).get('ind')
     if ind and (ind.get('library'),ind.get('cell'))!=('analogLib','ind'):
@@ -1859,7 +1860,7 @@ def export_layout(prep, target, output_dir, execute=False, cancel_event=None, co
 def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
     """Native export of schematic.prepare() output; netlist is verified against the packaged graph
     and the packaged graph is proven equivalent to the electrical graph."""
-    packaged, layout, binding = prep['packaged'], prep['layout'], prep['binding']
+    packaged, layout, binding = prep['packaged'], prep['layout'], prelayout.strip(prep['binding'])
     if not prep['equivalence']['equivalent']:
         raise ValueError('Packaged hierarchy is not equivalent to the electrical graph: ' + json.dumps(prep['equivalence'])[:400])
     if not prep['connectivity']['ok']:
@@ -2413,7 +2414,8 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
     if not runner._LIBRARY['name'] and target.get('library'):
         runner.set_lock_library(target['library'])      # {library} of the site lock in CLI runs
     graph = json.loads((generated / 'graph.json').read_text())
-    binding = json.loads((generated / 'binding.json').read_text())
+    # the extracted layout is netlisted from these views: never with the PDK's pre-layout model options
+    binding = prelayout.strip(json.loads((generated / 'binding.json').read_text()))
     project = json.loads((generated / 'project.json').read_text())
     # the design the caller named, whatever the preflight does (source_graph_hash is the graph actually exported)
     manifest = generated / 'manifest.json'
@@ -2472,7 +2474,7 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
                         preflight_info.append('CDF preflight adopted PDK values that do not change the layout (%s); '
                                               'a layout interface of the generated design is accepted'
                                               % ', '.join(other_changes))
-            binding = resolved['binding']
+            binding = prelayout.strip(resolved['binding'])
             if binding.get('cdf_limits'):
                 write_json(out / 'resolved-binding.json', binding)
     from .resistors import require_faithful_export

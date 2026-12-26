@@ -235,6 +235,18 @@ Path('spectre.log').write_text('Offline PSF replay stub; no circuit was solved.\
             self.assertEqual(row['delta_presim']['power_mw'], 0)
         self.assertTrue(list((self.task / 'verification/postsim').rglob('comparison.csv')))
 
+    def test_postsim_runs_without_the_pre_layout_model_options(self):
+        options = self.root / 'options.scs'
+        options.write_text('parameters flag=1\n')
+        binding = dict(self.project['binding'], pre_layout_models={'include': str(options)})
+        c = flow.add_candidate(self.task, dict(self.project, binding=binding, pre_layout_models=True))
+        design = Path(c['directory'])
+        self.assertIn(str(options), (design / 'models.scs').read_text())
+        data = stages.verify(self.task, 'postsim', candidate=c['id'], codes=self.codes, netlist=design / 'circuit.scs')
+        for row in data['points']:
+            self.assertNotIn(str(options), (Path(row['generated']) / 'models.scs').read_text())
+            self.assertEqual(read_json(Path(row['generated']) / 'manifest.json')['pre_layout_models']['applied'], False)
+
     def test_mc_defaults_to_prepared_and_enforces_sample_budget(self):
         data = stages.verify(self.task, 'mc', candidate=self.cid, codes=self.codes, runs=3, max_runs=6)
         self.assertFalse((self.root / 'calls').exists())
