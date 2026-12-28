@@ -565,9 +565,9 @@ class SharedDisplayServerTests(unittest.TestCase):
         for session in (False, True):
             with self.subTest(own_session=session), tempfile.TemporaryDirectory() as tmp:
                 server = Path(tmp) / 'cdsXvnc'
-                server.symlink_to('/bin/sleep')
+                server.symlink_to(os.path.realpath(sys.executable))     # not sleep: a multi-call binary refuses the name
                 script = ("import subprocess, time\n"
-                          "a = subprocess.Popen([%r, '60'], start_new_session=%r)\n"
+                          "a = subprocess.Popen([%r, '-c', 'import time; time.sleep(60)'], start_new_session=%r)\n"
                           "b = subprocess.Popen(['/bin/sleep', '60'])\n"
                           "open(%r, 'w').write('%%d %%d.' %% (a.pid, b.pid))\ntime.sleep(60)\n"
                           % (str(server), session, str(Path(tmp) / 'pids')))

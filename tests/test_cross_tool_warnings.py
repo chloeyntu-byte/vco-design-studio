@@ -144,7 +144,9 @@ class CdfPreflightEscape(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         generator.generate(catalog.default_project('class_b', 'nmos', 'demo_a'), self.root / 'design')
-        self.target = {'library': 'L', 'cell': 'C', 'workspace': str(self.root)}
+        profile = self.root / 'profile.json'               # no Cadence installation needed: nothing is started
+        profile.write_text(json.dumps({'virtuoso': '/bin/false'}))
+        self.target = {'library': 'L', 'cell': 'C', 'workspace': str(self.root), 'profile': str(profile)}
 
     def run_export(self, **kw):
         out = self.root / 'out'
