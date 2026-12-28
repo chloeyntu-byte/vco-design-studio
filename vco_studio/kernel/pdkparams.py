@@ -79,6 +79,48 @@ def cdf_parameters(b):
     return dict(meta.get('cdf') or {})
 
 
+# a Spectre componentName that names the netlisting method, not a model: the netlister then writes the model name of the
+# instance's ``macro`` / ``model`` CDF parameter
+PLACEHOLDER_MODELS = ('subcircuit', 'subckt')
+
+
+def is_placeholder(model):
+    return str(model or '').strip().lower() in PLACEHOLDER_MODELS
+
+
+def component_model(spectre, cdf, cell=None):
+    """Spectre model / subcircuit name of a master from its CDF simulation info: componentName, or for a placeholder the
+    default of the CDF's ``macro`` (which may refer to another parameter, ``iPar("model")``) or ``model``, or the cell."""
+    name = (spectre or {}).get('componentName')
+    placeholder = is_placeholder(name)
+    if name and name != 'nil' and not placeholder:
+        return name
+
+    def default(key, seen=()):
+        value = (cdf.get(key) or {}).get('default')
+        value = str(value).strip() if value not in (None, True, False) else ''
+        link = re.search(r'\b[ip]Par\(\s*"([^"]+)"\s*\)', value)
+        if link:
+            return default(link[1], (*seen, key)) if link[1] not in (*seen, key) else None
+        return value if re.fullmatch(r'[A-Za-z_]\w*', value) and value != 'nil' and not is_placeholder(value) else None
+
+    return next((v for v in map(default, ('macro', 'model') if placeholder else ('model',)) if v),
+                cell if placeholder else None)
+
+
+def heal_models(binding):
+    """A binding whose devices were recorded with a placeholder as their model (:func:`component_model`; before the
+    placeholder was recognized) with the master's model name instead; the binding itself when there is none."""
+    from .modules import entries
+    if not any(is_placeholder(b.get('model')) for _, b in entries(binding)):
+        return binding
+    out = copy.deepcopy(binding)
+    for _, b in entries(out):
+        if is_placeholder(b.get('model')):
+            b['model'] = component_model({'componentName': b['model']}, cdf_parameters(b), b.get('cell')) or b['model']
+    return out
+
+
 def _spectre(b):
     meta = b.get('provenance', {}).get('metadata', {}) if 'provenance' in b else b
     return meta.get('spectre') or {}

@@ -56,21 +56,24 @@ holds the differential L, the winding Q and **Recompute L**, which restores the 
 frequency. See [project fields and estimate assumptions](SCHEMATIC.md#array-sizing-and-ideal-passives).
 
 **Settings…** opens the device settings dialog (one window per device). **Binary scaling** (array devices only):
-the first parameter (or **Auto** for the construction's sizing rules) with its bit-0 value, and the **Second**
-parameter from the master's count fields (default: the multiplier). Only these change per bit. **CDF parameters**
-lists every CDF parameter of the bound master with its prompt, units and the value the generator writes for bit 0;
-the per-bit scaling parameters are read-only. Edit a field to fix it for every bit of the module (marked ●;
+the first parameter (or **Auto** for the construction's sizing rules), whether it gets **larger or smaller as the bit
+grows** (Auto: a resistor's length, resistance and segments shrink, everything else grows), and the **Second**
+parameter from the master's count fields (default: the multiplier). Only these change per bit; the line below shows
+the first parameter bit by bit. **CDF parameters** lists every CDF parameter of the bound master with its prompt,
+units and the value the generator writes for bit 0. The first and second parameter are edited there, in their own rows
+(marked 1st / 2nd): the value is that of bit 0. Edit any other field to fix it for every bit of the module (marked ●;
 **Reset** returns to the generated value). With a Virtuoso workspace attached, the PDK's CDF callbacks run on the
-edited values in the background; the **PDK value** column shows what the PDK keeps and a clamp is shown as a
-warning. Nothing blocks: the PDK value is used at export. **Apply** / **OK** store the settings in the project
+edited values in the background; fields the callbacks compute (the total C or R) then show the new value, the **PDK
+value** column shows what the PDK keeps and a clamp is shown as a warning. Nothing blocks: the PDK value is used at
+export. **Apply** keeps the window open; **Apply** / **OK** store the settings in the project
 (`device_parameters`, [SCHEMATIC.md](SCHEMATIC.md#fixed-device-parameters)); **Cancel** drops them.
 
 **Tuning controls** holds the register widths and, for a structure with a tail attachment, the **Tail resistor
-array** checkbox with its style (binary or thermometer); see
+array** checkbox with its style (binary or thermometer) and connection (parallel or series); see
 [which structures support it](SCHEMATIC.md#tail-resistor-array). The array uses PDK devices; its ideal LSB stays a
 project / CLI value. Unticking it removes the array, its sizing and its fixed device parameters. The Passive
 structures dialog leaves it unchanged. With `tail_r` enabled, **Tail R array** lists the bypass MOS and resistor
-devices and reports the resistor LSB and the resistance of the selected series segments for all eight codes, per
+devices and reports the resistor LSB and the resistance of the network for all eight codes, per
 side, labelling the CDF source or the sizing estimate. See [tail weighting and estimates](SCHEMATIC.md#tail-resistor-array).
 
 The **Device binding** page, top to bottom:

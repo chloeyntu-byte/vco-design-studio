@@ -230,6 +230,9 @@ def check_context(doc, structure=None, pdk=None):
     """A layout context document that can be used for a structure on a PDK; ContextError names what is wrong."""
     if not isinstance(doc, dict) or doc.get('schema') != SCHEMA:
         raise ContextError('not a %s document' % SCHEMA)
+    refused = E.unsupported(doc)
+    if refused:
+        raise ContextError(refused)
     if doc.get('structure') is None:
         raise ContextError('the file names no structure: it still has the port names of the extraction. Make the file for the design '
                            'first: measure layout-context --elements FILE --design GEN --post DIR -o OUT')

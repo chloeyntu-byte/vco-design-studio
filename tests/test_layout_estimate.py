@@ -265,6 +265,14 @@ class Annotated(unittest.TestCase):
         self.assertNotIn('notes', self.tank(rows[:1])['record'])
         self.assertIn('CT_MAIN/IB3/INV/MP were taken at another size (now x0.50)', self.tank(rows[1:])['record']['notes'][0])
 
+    def test_fields_that_are_not_applied_are_refused(self):
+        row = {'id': 'a', 'type': 'C', 'nodes': ['x', 'y'], 'value': 1e-15, 'source': 'annotated'}
+        self.assertTrue(L.check_context(context([row], corrections=[], devices=[])))
+        for doc in (context([dict(row, coupled=True)]), context([row], corrections=[{'source': 'unshielded'}]),
+                    context([row], devices=[{'instance': 'x', 'ad': 1e-13}])):
+            with self.assertRaisesRegex(L.ContextError, 'coupled / corrections / devices'):
+                L.check_context(doc)
+
     def test_a_file_that_is_refused(self):
         good = context([self.inner()], tank_section())
         L.check_context(good, 'class_b/cmos', 'demo_a')

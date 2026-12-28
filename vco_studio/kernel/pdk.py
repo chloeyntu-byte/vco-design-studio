@@ -486,9 +486,8 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
             if found:
                 parameter_map[key] = found
         sim = info.get('spectre', {})
-        model = sim.get('componentName')
-        if not model or model == 'nil':
-            model = params.get('model', {}).get('default')
+        from . import pdkparams
+        model = pdkparams.component_model(sim, params, selection.get('cell'))
         if not model:
             result['unresolved'].append({'role':role,'reason':'No Spectre componentName/model in CDF'})
         net_params = sim.get('instParameters', [])
@@ -508,7 +507,6 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
                     netmap[key] = left
         # widened recognition (data/pdk_param_aliases.json): adds canonical parameters the exact aliases above did
         # not find (fins, total width, MOM layers, resistor segments ...); never replaces one they found
-        from . import pdkparams
         rec = pdkparams.recognize(kind, info)
         review = []
         for key, hit in rec['params'].items():

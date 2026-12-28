@@ -8,6 +8,7 @@ Versions of the measurement tool (`./measure --version`). Design Studio and the 
   size), its check, its values at another design, and the circuit netlist with the elements in it.
 - `./measure layout-context --elements E --design GEN --post POST -o FILE`: checks a table of parasitic elements against a
   design and adds the inductance between the contacts of its tank (`ic.layout_context.v1`, docs/MEASURE.md). No solver.
+- A layout context with `coupled` elements, `corrections` or `devices` is refused wherever it is read: none is applied here yet.
 - A plan may name the bias record it is delivered with (`bias`). `measure run --post` then measures the post-layout netlist only
   and reads the bias there, without `--bias` and `--view`. A plan without it runs as before.
 

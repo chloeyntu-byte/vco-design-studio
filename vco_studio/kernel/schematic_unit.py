@@ -265,7 +265,11 @@ def tail_unit(cell, binding, geo, shapes):
     Each column, top to bottom: the access point (the control word tap and, on the NMOS side, the gate inverter), the
     bit's series resistors, the bypass switch. The switches sit on one horizontal row that carries the series chain
     R -> MSB ... LSB -> S; each bit's resistors bridge their switch through a left (upper node) and a right (lower
-    node) lane. The inverter output reaches the switch gate by its net label (the resistors lie between them)."""
+    node) lane. The inverter output reaches the switch gate by its net label (the resistors lie between them).
+
+    A parallel array (every switch has its source on the rail R) draws one branch per column between two horizontal
+    lines instead: S, the resistor, the switch, R from top to bottom on the NMOS side; R (the supply), the switch, the
+    resistor, S on the PMOS side."""
     import re
     from collections import defaultdict
     from .schematic_bus import BIT, BUS
@@ -302,6 +306,7 @@ def tail_unit(cell, binding, geo, shapes):
         return x0, y0, x1, y1
 
     bits = sorted({int(m[1]) for n in source if (m := re.fullmatch(r'MSW(\d+)', n))}, reverse=True)   # MSB first
+    parallel = all(source['MSW%d' % k]['nodes']['s'] == 'R' for k in bits)
     columns = []
     for k in bits:
         sw = source['MSW%d' % k]
@@ -309,7 +314,7 @@ def tail_unit(cell, binding, geo, shapes):
         # follow the series resistors from the switch source (the node towards the rail R, drawn on the left) to
         # its drain (the node towards the core source S, on the right)
         chain, node = [], sw['nodes']['s']
-        pool = {n: source[n] for n in resistors}
+        pool = {} if parallel else {n: source[n] for n in resistors}
         while pool:
             nxt = next((n for n, i in pool.items() if node in (i['nodes'].get('p'), i['nodes'].get('n'))), None)
             if nxt is None:
@@ -318,11 +323,13 @@ def tail_unit(cell, binding, geo, shapes):
             flip = inst['nodes'].get('n') == node and inst['nodes'].get('p') != node
             chain.append((nxt, 'n' if flip else 'p', 'p' if flip else 'n'))
             node = inst['nodes']['p' if flip else 'n']
-        columns.append({'bit': k, 'switch': 'MSW%d' % k, 'chain': chain,
+        columns.append({'bit': k, 'switch': 'MSW%d' % k, 'chain': chain, 'copies': resistors if parallel else [],
                         'inverter': 'I%d' % k if 'I%d' % k in source else None})
 
-    sw_orient = {c['bit']: _oriented(source[c['switch']], binding, geo, {'s': 'left', 'd': 'right', 'g': 'bottom'})
-                 for c in columns}
+    p_side = any(source[c['switch']]['role'] == 'pmos' for c in columns)
+    sides = {'s': 'left', 'd': 'right', 'g': 'bottom'} if not parallel else \
+        {'s': 'top', 'd': 'bottom', 'g': 'left'} if p_side else {'d': 'top', 's': 'bottom', 'g': 'left'}
+    sw_orient = {c['bit']: _oriented(source[c['switch']], binding, geo, sides) for c in columns}
     inv_orient = {c['bit']: _oriented(source[c['inverter']], binding, geo, {'IN': 'top', 'OUT': 'bottom'})
                   for c in columns if c['inverter']}
 
@@ -343,6 +350,11 @@ def tail_unit(cell, binding, geo, shapes):
         for name, top, bottom in c['chain']:
             x0, _, x1, _ = size(source[name], res_orient(name, top, bottom))
             widths.append(x1 - x0)
+        if c['copies']:
+            ends = ('n', 'p') if p_side else ('p', 'n')
+            x0, _, x1, _ = size(source[c['copies'][0]], res_orient(c['copies'][0], *ends))
+            c['step'] = sch.snap(x1 - x0 + .5)
+            widths.append(c['step'] * len(c['copies']))
     lane = sch.snap(max(widths) / 2 + .5)
     pitch = sch.snap(2 * lane + 1.25)
 
@@ -386,6 +398,52 @@ def tail_unit(cell, binding, geo, shapes):
         _label(drawing, bus_port, trunk[0], trunk[1])
         drawing['bus_taps'] = taps
 
+    if parallel:
+        # two rows of devices between the S and R lines; the rails run through every column
+        first_bus = sch.snap(min(floor or [y_bus]) - .875)
+
+        def row_of(entries, top_edge):
+            """Place [(name, orient, top terminal, x)] with their upper edges on ``top_edge``; returns the items."""
+            out = []
+            for name, orient, terminal, x in entries:
+                _, _, _, y1 = size(source[name], orient)
+                rel = sch._mk(source[name], binding, geo, (0, 0), orient)['pins'][terminal]
+                out.append(place(name, orient, terminal, x, top_edge - (y1 - rel[1])))
+            return out
+
+        def resistors_of(c, top, bottom):
+            n = len(c['copies'])
+            return [(name, res_orient(name, top, bottom), top, sch.snap(c['x'] + (j - (n - 1) / 2) * c['step']))
+                    for j, name in enumerate(c['copies'])]
+
+        upper_rows = [[(c['switch'], sw_orient[c['bit']], 's', c['x'])] if p_side else resistors_of(c, 'p', 'n')
+                      for c in columns]
+        lower_rows = [resistors_of(c, 'n', 'p') if p_side else [(c['switch'], sw_orient[c['bit']], 'd', c['x'])]
+                      for c in columns]
+        upper = [row_of(entries, sch.snap(first_bus - .5)) for entries in upper_rows]
+        joint = sch.snap(min(i['bbox'][1] for items_ in upper for i in items_) - .375)
+        lower = [row_of(entries, sch.snap(joint - .375)) for entries in lower_rows]
+        last_bus = sch.snap(min(i['bbox'][1] for items_ in lower for i in items_) - .5)
+        # terminals: (to the first line, to the middle node) of the upper row, (middle node, last line) of the lower
+        t1, t2, t3, t4 = ('s', 'd', 'n', 'p') if p_side else ('p', 'n', 'd', 's')
+        for bus_y, rows_, term in ((first_bus, upper, t1), (last_bus, lower, t4)):
+            joints = sorted({i['pins'][term] for items_ in rows_ for i in items_})
+            net = rows_[0][0]['nodes'][term]
+            line = [(sch.snap(joints[0][0] - 1.0), bus_y)] + [(x, bus_y) for x, _ in joints]
+            wire(net, *line)
+            _label(drawing, net, line[0], line[1])
+            for x, y in joints:
+                wire(net, (x, bus_y), (x, y))
+        for above, below in zip(upper, lower):
+            net = above[0]['nodes'][t2]
+            ends = [i['pins'][t2] for i in above] + [i['pins'][t3] for i in below]
+            xs = sorted({x for x, _ in ends})
+            wire(net, *[(x, joint) for x in xs])
+            for x, y in ends:
+                wire(net, (x, y), (x, joint))
+        row = first_bus
+        columns = []
+
     # the series resistors of every bit, top-aligned below the access row
     top_y = sch.snap(min(floor or [y_bus]) - .875)
     lowest = top_y
@@ -410,7 +468,7 @@ def tail_unit(cell, binding, geo, shapes):
         rel = sch._mk(source[c['switch']], binding, geo, (0, 0), orient)['pins']['s']
         _, _, _, y1 = size(source[c['switch']], orient)
         sw_top.append(y1 - rel[1])
-    row = sch.snap(y_esc - .875 - max(sw_top or [0]))
+    row = sch.snap(y_esc - .875 - max(sw_top)) if columns else row
     previous = None
     for c in columns:
         xc = c['x']
@@ -474,6 +532,8 @@ def tail_unit(cell, binding, geo, shapes):
                 if item['role'] in ('nmos', 'pmos'):
                     # the switch: gate below, bulk above, long enough to clear the device's parameter text
                     order = ('down', 'up', 'left', 'right') if term == 'g' else ('up', 'down', 'left', 'right')
+                    if parallel:
+                        order = ('left', 'right', 'down', 'up') if term == 'g' else ('right', 'left', 'down', 'up')
                     _free_stub(drawing, items, item, term, stub, order=order, length=.625)
                 else:
                     _free_stub(drawing, items, item, term, stub, order='nearest')

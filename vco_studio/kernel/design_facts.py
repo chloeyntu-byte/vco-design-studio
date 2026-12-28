@@ -240,6 +240,8 @@ def _tail_slot(project, facts, registers, modules):
     params = {'attach': points, 'knobs': {'r_lsb_ohm': _knob('tail_r.r_lsb_ohm')}}
     if cfg:
         params.update({k: cfg[k] for k in ('style', 'r_lsb_ohm', 'r_lsb_ohm_p', 'ron_frac', 'resistor')})
+        if cfg['connection'] != tailres.LEGACY_CONNECTION:
+            params['connection'] = cfg['connection']
     nets = sorted({m['ports']['S'] for m in mine} or {p['net'] for p in points.values()})
     return _slot('tail_r', 'tail_r', cfg['style'] if cfg else None, params,
                  [_register(r) for r in registers if r['role'] == 'tail_resistor'], mine, nets)

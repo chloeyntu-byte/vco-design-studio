@@ -46,8 +46,9 @@ def rules(binding):
 
 
 def refresh_binding(binding):
-    """Bindings are used as stored (no built-in historical snapshots to migrate in this release)."""
-    return binding
+    """Bindings are used as stored, except a model name that is only the netlister's placeholder ``subcircuit``."""
+    from .pdkparams import heal_models
+    return heal_models(binding) if isinstance(binding, dict) else binding
 
 
 def effective_kinds(project, binding):

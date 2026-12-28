@@ -1146,22 +1146,29 @@ def shielded(params):
     return bool((params or {}).get('pgs_enabled', True)) or bool((params or {}).get('ring_enabled', True))
 
 
+def magnet_record(sub):
+    """What is known about the magnet a cell stands for: the layout's Flux design (``flux_inductor``), else the
+    structure the project selects (``magnet``, prepare(magnets=...)), else {}."""
+    return sub.get('flux_inductor') or sub.get('magnet') or {}
+
+
 def attach_ground(graph, net, *, scope=None):
-    """Give every Flux magnet cell with ``flux_inductor.ground_port`` its GND port and connect it on the instances of
+    """Give every magnet cell whose record has a ``ground_port`` its GND port and connect it on the instances of
     ``scope`` (default the graph's top) to ``net``. Returns the instance names connected."""
     subs = {g['name']: g for g in graph.get('subcircuits', [])}
-    grounded = {n for n, g in subs.items() if (g.get('flux_inductor') or {}).get('ground_port')}
+    grounded = {n for n, g in subs.items() if magnet_record(g).get('ground_port')}
     for n in grounded:
         g = subs[n]
-        port = g['flux_inductor']['ground_port']
+        port = magnet_record(g)['ground_port']
         if port not in [p['name'] for p in g['ports']]:
             g['ports'].append({'name': port, 'direction': 'inputOutput'})
-            g['flux_inductor']['ports'] = list(g['flux_inductor']['ports']) + [port]
+            if 'flux_inductor' in g:
+                g['flux_inductor']['ports'] = list(g['flux_inductor']['ports']) + [port]
     holder = graph if scope is None else subs[scope]
     done = []
     for inst in holder['instances']:
         if inst.get('master') in grounded:
-            inst['nodes'][subs[inst['master']]['flux_inductor']['ground_port']] = net
+            inst['nodes'][magnet_record(subs[inst['master']])['ground_port']] = net
             done.append(inst['name'])
     return done
 
@@ -1176,6 +1183,11 @@ def _add_ground_pin(sym, name=GROUND_PORT):
     taken = {(round(v[0], 6), round(v[1], 6)) for v in s['pins'].values()}
     for (ax, bx, anchor) in ((x1, snap(x1 + 0.25), 'centerLeft'), (x0, snap(x0 - 0.25), 'centerRight')):
         if (round(bx, 6), round(cy, 6)) not in taken:
+            for sh in s['shapes']:
+                # a label beside the body at the height of the new pin (the instance name) moves below it
+                x, y = sh.get('xy') or (None, None)
+                if sh.get('t') == 'label' and x is not None and abs(y - cy) < 0.12 and (x - ax) * (bx - ax) > 0:
+                    sh['xy'] = [x, snap(cy - 0.1875)]
             s['shapes'].append({'t': 'line', 'pts': [[ax, cy], [bx, cy]], 'layer': 'device'})
             s['shapes'].append(_lbl(bx + (0.05 if anchor == 'centerLeft' else -0.05), cy + 0.06, name, 0.05,
                                     anchor, 'pin'))
@@ -1473,6 +1485,12 @@ def cell_symbol(sub, spec):
             s['shapes'].append(sh)
         if flux.get('ground_port') in ports and flux['ground_port'] not in s['pins']:
             s = _add_ground_pin(s, flux['ground_port'])
+    elif 'magnet' in sub:
+        magnet = sub['magnet']
+        if magnet.get('switched') and magnet.get('symbol_shape'):
+            s = restyle_magnet(s, magnet['symbol_shape'])
+        if magnet.get('ground_port') in ports and magnet['ground_port'] not in s['pins']:
+            s = _add_ground_pin(s, magnet['ground_port'])
     extra = set(s['pins']) - set(ports)
     if extra and extra <= set(sub.get('removed_ports') or ()):
         s = drop_symbol_pins(s, extra)          # a port the graph removed (an unused VDC): no pin on the symbol
@@ -2267,12 +2285,14 @@ def render_cell(layout, cell_name, path, scale=110, margin=1.0, view='schematic'
 # ---------------------------------------------------------------- one-call entry
 
 def prepare(family, variant, project=None, spec=None, binding=None, geometry=None, graph=None,
-            magnetic_requests=None, decap=None, split_interface=None, logical_split_cell=None):
+            magnetic_requests=None, decap=None, split_interface=None, logical_split_cell=None, magnets=None):
     """Electrical graph -> packaged graph + layout + checks for one variant.
 
     Pass graph and binding to package an already generated design.
     magnetic_requests maps cell suffixes to Flux requests for native views.
     decap applies the layout DECAP after verifying equivalence to the input graph.
+    magnets ({magnet cell: record}, passive_select.drawn_magnets) gives the cells without a Flux request the symbol
+    shape and the GND pin of the structure the project selects; their electrical content stays the ideal winding.
     """
     from .generator import make_graph
     from .catalog import default_project
@@ -2309,6 +2329,10 @@ def prepare(family, variant, project=None, spec=None, binding=None, geometry=Non
                 for winding in sub['instances']:
                     winding['nodes'] = {term: 'TAP' if node == 'CT' else node for term, node in winding['nodes'].items()}
             _flux_inductor(sub, request, hidden_tap=hidden_tap)
+        elif sub['name'] in (magnets or {}):
+            sub['magnet'] = dict(magnets[sub['name']])
+            if sub['magnet'].pop('ground'):
+                sub['magnet']['ground_port'] = GROUND_PORT
     # magnetic port revision 2: a shielded magnet's GND pin on the chip ground (flat); a split moves it onto
     # Passive_TOP's PGS_GND (layout.hier.split_packaged, which also decides whether PGS_GND exists)
     attach_ground(packaged, 'VSS')
@@ -2323,7 +2347,12 @@ def prepare(family, variant, project=None, spec=None, binding=None, geometry=Non
         # Compare with the flat graph after applying the same intentional DECAP
         # override; still require the original packaging proof above.
         flat = packaged
-        packaged, split = split_schematic.package(flat, split_interface, cell=logical_split_cell)
+        shielded_magnets = None
+        if magnets and split_interface is None:
+            shielded_magnets = {i['name']: bool(magnets[i['master']]['ground']) for i in flat['instances']
+                                if i.get('master') in magnets}
+        packaged, split = split_schematic.package(flat, split_interface, cell=logical_split_cell,
+                                                  shielded=shielded_magnets)
         split_schematic.attach_passive_ground(packaged, split, from_interface=split_interface is not None)
         split_layout_spec = split_schematic.schematic_spec(packaged, full, split)
         split_eq = equivalence(flat, packaged, {})
@@ -2352,8 +2381,8 @@ def prepare(family, variant, project=None, spec=None, binding=None, geometry=Non
 def magnet_ports(packaged, note=None):
     """Record of the magnetic port revision: {revision, ground: {cell: port}, note}."""
     out = {'revision': MAGNET_PORT_REVISION,
-           'ground': {g['name']: g['flux_inductor']['ground_port'] for g in packaged.get('subcircuits', [])
-                      if (g.get('flux_inductor') or {}).get('ground_port')}}
+           'ground': {g['name']: magnet_record(g)['ground_port'] for g in packaged.get('subcircuits', [])
+                      if magnet_record(g).get('ground_port')}}
     if note:
         out['note'] = note
     return out

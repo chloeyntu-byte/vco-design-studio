@@ -686,7 +686,8 @@ class StudioApp:
             return
         on = tk.BooleanVar(value=False)
         style = tk.StringVar(value='binary')
-        self.tail_vars = (on, style)
+        connection = tk.StringVar(value='parallel')
+        self.tail_vars = (on, style, connection)
         box = ttk.Frame(self.register_frame)
         box.grid(row=10, column=0, columnspan=2, sticky='ew', pady=(8, 0))
         check = ttk.Checkbutton(box, text='Tail resistor array (3 bit)', variable=on)
@@ -695,7 +696,17 @@ class StudioApp:
         ttk.Label(box, text='style').grid(row=1, column=0, sticky='w', padx=(18, 4))
         style_box = ttk.Combobox(box, textvariable=style, values=list(tailres.STYLES), state='readonly', width=11)
         style_box.grid(row=1, column=1, sticky='w')
-        self.tail_widgets = (style_box,)
+        ttk.Label(box, text='connection').grid(row=2, column=0, sticky='w', padx=(18, 4), pady=(2, 0))
+        connection_box = ttk.Combobox(box, textvariable=connection, values=list(tailres.CONNECTIONS), state='readonly',
+                                      width=11)
+        connection_box.grid(row=2, column=1, sticky='w', pady=(2, 0))
+        Tooltip(connection_box, 'parallel: every bit is one resistor in series with its own switch, all bits in parallel '
+                                '(the switch is at the rail). Code 0 turns every branch on (smallest R); code 7 would open '
+                                'the source path and is refused.\n'
+                                'series: the segments are in series and a switch bypasses each of them; code 0 = 0 Ω.\n'
+                                'Changing it restarts from the default LSB of the connection.')
+        self.tail_widgets = (style_box, connection_box)
+        connection.trace_add('write', lambda *_: self._tail_edited())
         on.trace_add('write', lambda *_: self._tail_edited())
         style.trace_add('write', lambda *_: self._tail_edited())
         self._sync_tail_fields()
@@ -704,12 +715,14 @@ class StudioApp:
         """Show the project's tail_r option in the Tuning controls fields (without writing it back)."""
         if not getattr(self, 'tail_vars', None):
             return
-        on, style = self.tail_vars
+        from ..kernel import tailres
+        on, style, connection = self.tail_vars
         cfg = self.extra_project.get('tail_r') or {}
         self._tail_quiet = True
         try:
             on.set(bool(cfg))
             style.set(cfg.get('style', 'binary'))
+            connection.set(cfg.get('connection', tailres.LEGACY_CONNECTION if cfg else tailres.CONNECTIONS[0]))
         finally:
             self._tail_quiet = False
         for widget in self.tail_widgets:
@@ -722,13 +735,18 @@ class StudioApp:
         from ..kernel import tailres
         if getattr(self, '_tail_quiet', False) or not getattr(self, 'tail_vars', None):
             return
-        on, style = self.tail_vars
+        on, style, connection = self.tail_vars
         if not on.get():
             self.extra_project.pop('tail_r', None)
             self.array_panel.drop_module(tailres.MODULE)
         else:
             cfg = dict(self.extra_project.get('tail_r') or {})
-            cfg.setdefault('r_lsb_ohm', tailres.DEFAULT_R_LSB_OHM)
+            chosen = connection.get()
+            if chosen != cfg.get('connection', tailres.LEGACY_CONNECTION if cfg else None):
+                # the LSB, the codes and the per-bit sizing of one connection mean something else in the other
+                cfg = {k: v for k, v in cfg.items() if k in ('style', 'resistor', 'link_c_f')}
+                cfg.update(tailres.new_array(chosen))
+                self.array_panel.drop_module(tailres.MODULE)
             cfg['style'] = style.get() or 'binary'
             self.extra_project['tail_r'] = cfg
         for widget in self.tail_widgets:
@@ -1101,6 +1119,8 @@ class StudioApp:
         if not isinstance(binding, dict):
             from ..kernel.generator import resolve_project
             binding = resolve_project({'family': self.family_id, 'variant': self.variant_id.get(), 'binding': binding})['binding']
+        from ..kernel.fabrication import refresh_binding
+        binding = refresh_binding(binding)
         self.binding = copy.deepcopy(binding)
         old_loading = self._loading
         self._loading = True

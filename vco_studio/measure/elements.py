@@ -44,6 +44,19 @@ class ElementError(ValueError):
     """An element table, or a row of it, that cannot be used."""
 
 
+def unsupported(doc):
+    """What a layout context document holds that nothing here applies, as an error text; None when it can be used.
+    ``coupled`` on an element: coupling between units of a cell that is there several times in parallel. ``corrections``:
+    corrections of a cell from an extraction without shields. ``devices``: extracted layout parameters of devices (ad, as,
+    sa, sb). Left out silently, each would give wrong numbers."""
+    rows = doc.get('elements')
+    ids = [str(r.get('id')) for r in rows if isinstance(r, dict) and 'coupled' in r] if isinstance(rows, list) else []
+    found = (['coupled (%s%s)' % (', '.join(ids[:3]), ', ...' if len(ids) > 3 else '')] if ids else []) + [
+        key for key in ('corrections', 'devices') if doc.get(key)]
+    return 'the table of parasitics holds %s, which the VCO side does not support yet (coupled / corrections / devices): it cannot be used' % (
+        ' and '.join(found)) if found else None
+
+
 class Hierarchy:
     """The devices and nets of a design under the hierarchical names of its schematic (``CT_MAIN/IB3/MSW``, names.json), and what
     they are in its circuit (graph.json, circuit.scs: ``ICT/IB3/M0``). Without ``names`` the names of the circuit are used.
@@ -224,6 +237,8 @@ def check(rows, design=None):
             at_ref = sum(_number(scale[k], '%s scale.%s' % (what, k)) * f for k, f in (('fixed', 1.0), ('per_unit', float(scale['ref']))))
             if abs(at_ref - value) > REF_TOLERANCE * abs(value) + 1e-18 * (row['type'] == 'C'):
                 raise ElementError('%s: value %g is not fixed + per_unit x ref = %g' % (what, value, at_ref))
+        if 'coupled' in row:
+            raise ElementError('%s: %s' % (what, unsupported({'elements': [row]})))
         if design:
             for node in nodes:
                 design.net(node)

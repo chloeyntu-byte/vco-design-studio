@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Tail resistor array:** a new array is parallel (`tail_r.connection`): one resistor in series with one switch per bit, the
+  switch at the rail (NMOS side to VSS, PMOS side to VDD). A project whose `tail_r` has no `connection` keeps the series
+  array and its hashes. In a parallel array code 7 opens the source path and is refused.
+- **Device settings window:** Apply keeps the window and the device lines (nothing closes or flickers); fields the PDK
+  callbacks compute, such as the total C or R, follow every edit, the first scaling parameter included; the first and second
+  parameter are edited in their own rows; a new choice states whether the first parameter gets larger or smaller as the bit
+  grows (`array_scaling.<module>.<slot>.direction`), and the second parameter can have its own bit-0 value (`second.value`).
+- **Inductor symbols:** a native export without a layout gives a magnet the GND pin of its PGS / GND ring and the symbol of the
+  selected structure, flat and split. Before, only an export with a layout did.
+- A device whose CDF names the placeholder `subcircuit` as its Spectre component gets the model name of the CDF's `macro` /
+  `model` parameter; bindings stored with the placeholder are repaired when they are read.
+- The native netlist check accepts a resistor with several series segments that the PDK's netlister writes as a chain of
+  instances with internal nets, and the LVS source CDL states the total length (or width) of such a resistor.
 - vco-shared 0.3.4: `artifacts.json` knows the kinds `layout_context` and `layout_targets`; net classes `clock`, `output`, `supply`.
 - A PDK binding can name a model file of pre-layout options (`pre_layout_models`, docs/NEW_PDK.md section 7), for models that
   leave a parasitic to the extraction. The project key of the same name turns it on or off; new projects of such a PDK have it

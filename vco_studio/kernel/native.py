@@ -467,6 +467,58 @@ def _record_generation(libpath, top, written, previous, folder):
         pass                                  # no record: no removal is ever offered
 
 
+def _fold_series(devices, graph, binding):
+    """Undo the PDK netlister's series expansion of a segmented resistor: a schematic resistor ``R`` with N series
+    segments is written as N instances named ``R_...`` in a chain whose middle nets only they touch. Returns the
+    instances with each such chain as one device ``R`` between the ends of the chain (parameter ``segments`` = N),
+    and the middle nets dropped. A group that is not exactly such a chain is left as written, so the comparison
+    reports it."""
+    wanted = {i['name'] for i in graph['instances']}
+    out, dropped = dict(devices), set()
+    for inst in graph['instances']:
+        name = inst['name']
+        if inst['role'] != 'res' or inst.get('ideal') or name in devices:
+            continue
+        parts = {n: d for n, d in out.items() if n.startswith(name + '_') and n not in wanted}
+        if len(parts) < 2:
+            continue
+        first = next(iter(parts.values()))
+        if any((d['model'], d['parameters'], len(d['nets']), d['nets'][2:]) !=
+               (first['model'], first['parameters'], len(first['nets']), first['nets'][2:]) for d in parts.values()):
+            continue
+        uses = {}
+        for d in out.values():
+            for net in d['nets']:
+                uses[net] = uses.get(net, 0) + 1
+        names = role_binding(inst, binding)
+        order = names.get('netlist_terminal_order') or list(names['terminals'])
+        if len(order) != len(first['nets']) or not {'p', 'n'} <= set(order[:2]):
+            continue
+        ends = [inst['nodes'][t] for t in order[:2]]
+        # walk from the first terminal's net to the second's through every part once
+        left, node, middle = dict(parts), ends[0], set()
+        while left:
+            step = [n for n, d in left.items() if node in d['nets'][:2]]
+            if len(step) != 1:
+                break
+            a, b = left.pop(step[0])['nets'][:2]
+            node = b if node == a else a
+            if left:
+                middle.add(node)
+        if left or node != ends[1] or any(uses[n] != 2 or n in graph_nets(graph) for n in middle):
+            continue
+        for n in parts:
+            del out[n]
+        out[name] = {'nets': ends + first['nets'][2:], 'model': first['model'],
+                     'parameters': dict(first['parameters'], segments=str(len(parts))), 'series_parts': sorted(parts)}
+        dropped |= middle
+    return out, dropped
+
+
+def graph_nets(graph):
+    return {net for i in graph['instances'] for net in i['nodes'].values()} | {p['name'] for p in graph['ports']}
+
+
 def verify_netlist(path, graph, binding, mapping, names=None, model_overrides=False, cdf_actual=None):
     """Compare native emitted devices, ordered nets, models and explicit values."""
     from .schematic import _evaluate, _resolve_env
@@ -502,6 +554,8 @@ def verify_netlist(path, graph, binding, mapping, names=None, model_overrides=Fa
     top_env = _resolve_env(graph.get('parameters', {}), {})
     for g in _graphs(graph):
         cell=mapping[g['name']]
+        if cell in actual:
+            actual[cell], _ = _fold_series(actual[cell], g, binding)
         if name_sets:
             found = set(headers.get(cell, ()))
             for item in actual.get(cell, {}).values():
@@ -1939,9 +1993,10 @@ def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
         # docs/PASSIVE.md: the magnetic structure selection, its own digest (not in any identity)
         receipt['passive_selection'] = prep['passive_selection']
         if prep['passive_selection'].get('applied') == 'not_applied':
-            receipt['limitations'].append('Passive structure selection recorded only (flat or logical split): the '
-                                          'magnet cells keep the template / ideal magnets; the structure switch is a '
-                                          'layout step (per-magnet model views: --magnet-views).')
+            receipt['limitations'].append('Passive structure selection without a layout (flat or logical split): the '
+                                          'magnet symbols and GND pins follow the selected structure, their electrical '
+                                          'content is the ideal winding; the structure switch is a layout step '
+                                          '(per-magnet model views: --magnet-views).')
     magnet_models = prep.get('magnet_models')
     magnet_cells = {}
     if magnet_models:
@@ -2343,6 +2398,17 @@ def _magnetic_requests(report):
     return requests
 
 
+def _drawn_magnets(project, graph):
+    """passive_select.drawn_magnets of a generated design; {} when the magnets cannot be told (the cells then keep the
+    symbol of the structure pack, without a GND pin)."""
+    from . import naming, passive_select
+    try:
+        return passive_select.drawn_magnets(dict(project, naming=naming.version(graph)),
+                                            passive_select._lib_or_none(project))
+    except (ValueError, KeyError, OSError):
+        return {}
+
+
 def _passive_selection(project):
     """Return the selection record and the specs used to check an external interface."""
     if not project.get('magnetics'):
@@ -2415,7 +2481,7 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
         runner.set_lock_library(target['library'])      # {library} of the site lock in CLI runs
     graph = json.loads((generated / 'graph.json').read_text())
     # the extracted layout is netlisted from these views: never with the PDK's pre-layout model options
-    binding = prelayout.strip(json.loads((generated / 'binding.json').read_text()))
+    binding = pdkparams.heal_models(prelayout.strip(json.loads((generated / 'binding.json').read_text())))
     project = json.loads((generated / 'project.json').read_text())
     # the design the caller named, whatever the preflight does (source_graph_hash is the graph actually exported)
     manifest = generated / 'manifest.json'
@@ -2579,7 +2645,7 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
                 provenance = inst.setdefault('provenance', {})
                 provenance['cdf_source'] = [cell['name'], inst['name']]
         prep = prepare(fam, var, graph=graph, binding=binding, magnetic_requests=requests, decap=decap,
-                       split_interface=interface, logical_split_cell=target['cell'] if logical_split else None)
+                       magnets=None if interface else _drawn_magnets(project, graph), split_interface=interface, logical_split_cell=target['cell'] if logical_split else None)
         if prep['split']:
             from . import bank_device
             switch = bank_device.selection(project)

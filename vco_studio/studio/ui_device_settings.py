@@ -1,8 +1,10 @@
 """Device settings dialog of the Design tab (one window per device of a circuit module).
 
 Top: the first and second scaling parameter of an array device (binary scaling changes only these per bit; Auto
-lets the array construction decide). Below: every CDF parameter of the bound master (name, prompt and units from
-the CDF, the value the generator writes for bit 0, editable). Edited fields are the device's fixed parameters
+lets the array construction decide) and whether the first grows or shrinks as the bit weight grows. Below: every CDF
+parameter of the bound master (name, prompt and units from the CDF, the value the generator writes for bit 0,
+editable). The first and second parameter are edited in their own rows, marked 1st / 2nd: that is the value of bit 0.
+The other edited fields are the device's fixed parameters
 (project ``device_parameters``, device_params.py): every bit of the module gets them. The PDK's CDF callbacks run
 on the edited values in a background Virtuoso job when a workspace is attached; the dialog shows the values the PDK
 keeps and any clamp as a warning. Nothing here blocks: the PDK value is used. Apply / OK store the settings in the
@@ -13,7 +15,7 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 
-from ..kernel import pdk, pdkparams
+from ..kernel import array_scaling, pdk, pdkparams
 from ..kernel.vendored import fieldwork_tk as fw
 from ..kernel.common import si_text
 from .ui_widgets import dialog_header
@@ -63,13 +65,16 @@ class DeviceSettingsDialog:
         self.cdf = {name: info for name, info in pdkparams.cdf_parameters(self.device).items() if name not in HIDDEN}
         for name in self.written:
             self.cdf.setdefault(name, {'type': 'string'})
+        for table in panel.rows[key]['data'][3:] if key in panel.rows else ():
+            for name, _value in table.values():
+                self.cdf.setdefault(name, {'type': 'string'})
         self.fixed = dict((panel.fixed.get(module) or {}).get(slot) or {})
         self.events = queue.SimpleQueue()
         self.probe_after = None
         self.probe_thread = None
         self.probe_cancel = None
         self.result = None
-        self.second_touched = False
+        self.last_writes = None
 
         top = self.top = tk.Toplevel(self.app.root)
         top.title('Device settings — %s · %s' % (MODULE_NAMES.get(module, module), device_label(module, slot)))
@@ -85,9 +90,11 @@ class DeviceSettingsDialog:
         self.scaling = None
         if key in panel.rows:
             self._build_scaling(body)
-        ttk.Label(body, text='CDF parameters (edited fields are fixed for every bit; ● = fixed)',
+        ttk.Label(body, text='CDF parameters (● = fixed for every bit; 1st / 2nd = scaling, the value is bit 0)',
                   style='Section.TLabel').grid(row=1, column=0, sticky='w', pady=(8, 2))
         self._build_table(body)
+        self.opened_roles = set(self.roles())
+        self._show_roles()
         self.status = tk.StringVar()
         ttk.Label(body, textvariable=self.status, wraplength=720, style='Dim.TLabel', justify='left').grid(
             row=3, column=0, sticky='ew', pady=(6, 0))
@@ -107,43 +114,53 @@ class DeviceSettingsDialog:
 
     # ------------------------------------------------------------------ scaling
     def _build_scaling(self, parent):
-        panel, key = self.panel, self.key
-        style, default, description, choices, _ = panel.rows[key]['data']
+        """First / second parameter and direction. Their bit-0 values are edited in their own rows of the table."""
         frame = ttk.LabelFrame(parent, text='Binary scaling (only these change per bit)', padding=8)
         frame.grid(row=0, column=0, sticky='ew')
-        frame.columnconfigure(1, weight=1)
-        actual, unit = default or (description, '')
-        self.auto = 'Auto · ' + actual
-        self.labels = {name: param for param, (name, _) in choices.items()}
-        param, stored, second = panel.edits.get(key, (None, '', None))
-        chosen = choices.get(param, (param, None))[0] if param else self.auto
-        if chosen != self.auto and chosen not in self.labels:
-            self.labels[chosen] = param
-        self.first_var = tk.StringVar(value=chosen)
-        self.value_var = tk.StringVar(value=stored if param else si_text(unit))
-        self.second_var = tk.StringVar()
+        frame.columnconfigure(3, weight=1)
+        self.first_var, self.second_var, self.direction_var = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        self.labels, self.second_labels = {}, {}
         ttk.Label(frame, text='First parameter').grid(row=0, column=0, sticky='w')
-        self.first_box = ttk.Combobox(frame, textvariable=self.first_var, values=[self.auto, *self.labels],
-                                      state='readonly', width=24)
+        self.first_box = ttk.Combobox(frame, textvariable=self.first_var, state='readonly', width=24)
         self.first_box.grid(row=0, column=1, sticky='w', padx=4)
-        ttk.Label(frame, text='bit-0 value').grid(row=0, column=2, sticky='w', padx=(8, 4))
-        self.value_entry = ttk.Entry(frame, textvariable=self.value_var, width=10)
-        self.value_entry.grid(row=0, column=3, sticky='w')
-        if not default and not param:
-            self.value_entry.configure(state='disabled')
+        ttk.Label(frame, text='as the bit grows').grid(row=0, column=2, sticky='w', padx=(8, 4))
+        self.direction_box = ttk.Combobox(frame, textvariable=self.direction_var, state='readonly', width=30)
+        self.direction_box.grid(row=0, column=3, sticky='w')
         ttk.Label(frame, text='Second parameter').grid(row=1, column=0, sticky='w', pady=(4, 0))
         self.second_box = ttk.Combobox(frame, textvariable=self.second_var, state='readonly', width=24)
         self.second_box.grid(row=1, column=1, sticky='w', padx=4, pady=(4, 0))
+        ttk.Label(frame, text='takes over when the first reaches a PDK limit', style='Dim.TLabel').grid(
+            row=1, column=2, columnspan=2, sticky='w', padx=(8, 0), pady=(4, 0))
+        self.preview = tk.StringVar()
+        ttk.Label(frame, textvariable=self.preview, wraplength=760, justify='left').grid(
+            row=2, column=0, columnspan=4, sticky='w', pady=(6, 0))
         self.scaling_note = tk.StringVar()
-        ttk.Label(frame, textvariable=self.scaling_note, style='Dim.TLabel', wraplength=700, justify='left').grid(
-            row=2, column=0, columnspan=4, sticky='w', pady=(4, 0))
-        self.explicit_second = second
-        self._fill_second(second)
+        ttk.Label(frame, textvariable=self.scaling_note, style='Dim.TLabel', wraplength=760, justify='left').grid(
+            row=3, column=0, columnspan=4, sticky='w', pady=(4, 0))
+        self.scaling = frame
+        self._load_scaling()
         self.first_box.bind('<<ComboboxSelected>>', lambda _e: self._first_chosen())
         self.second_box.bind('<<ComboboxSelected>>', lambda _e: self._second_chosen())
-        self.value_var.trace_add('write', lambda *_: self._value_edited())
-        self.scaling = frame
-        self._quiet = False
+        self.direction_box.bind('<<ComboboxSelected>>', lambda _e: self._direction_chosen())
+
+    def _load_scaling(self):
+        """The panel's stored choice in the three boxes; the bit-0 texts wait for their table rows."""
+        from .ui_array import NO_EDIT, Edit
+        _style, default, description, choices, _ = self.panel.rows[self.key]['data']
+        edit = Edit(*self.panel.edits.get(self.key, NO_EDIT))
+        self.auto = 'Auto · ' + (default or (description, ''))[0]
+        self.labels = {name: param for param, (name, _) in choices.items()}
+        chosen = choices.get(edit.param, (edit.param, None))[0] if edit.param else self.auto
+        if chosen != self.auto and chosen not in self.labels:
+            self.labels[chosen] = edit.param
+        self.first_box.configure(values=[self.auto, *self.labels])
+        self.first_var.set(chosen)
+        self.first_text = edit.value if edit.param else None        # None = the generated value
+        self.second_text = edit.second_value or None
+        self.explicit_second, self.second_touched = edit.second, False
+        self._fill_second(edit.second)
+        self._fill_direction(edit.direction)
+        self.stored_choice = self.scaling_choice()
 
     def _primary(self):
         selected = self.first_var.get()
@@ -151,6 +168,26 @@ class DeviceSettingsDialog:
             default = self.panel.rows[self.key]['data'][1]
             return self.labels.get(default[0]) if default else None
         return self.labels.get(selected)
+
+    def first_name(self):
+        """CDF name of the first parameter (Auto: the one the construction starts from), or None."""
+        param = self._primary()
+        return next((name for name, canon in self.labels.items() if canon == param), None) if param else None
+
+    def second_name(self):
+        name = self.second_var.get()
+        return name if name in self.second_labels else None
+
+    def roles(self):
+        """{CDF name: 'first' | 'second'} of the rows that carry the scaling."""
+        if self.scaling is None:
+            return {}
+        return {name: role for name, role in ((self.second_name(), 'second'), (self.first_name(), 'first')) if name}
+
+    @property
+    def value_var(self):
+        """The entry of the first parameter (its own row in the table)."""
+        return self.fields[self.first_name()]['var']
 
     def _fill_second(self, second):
         primary = self._primary()
@@ -164,51 +201,70 @@ class DeviceSettingsDialog:
         self.second_var.set(next((name for name, param in self.second_labels.items() if param == second),
                                  next(iter(self.second_labels), 'Unavailable')))
 
+    def _fill_direction(self, direction):
+        param = self._primary()
+        words = {'up': 'larger (×2 per bit)', 'down': 'smaller (÷2 per bit)'}
+        auto = self.panel.automatic_direction(self.key, param) if param else 'up'
+        self.directions = {'Auto · ' + words[auto]: None, words['up']: 'up', words['down']: 'down'}
+        self.direction_box.configure(values=list(self.directions), state='readonly' if param else 'disabled')
+        self.direction_var.set(next(k for k, v in self.directions.items() if v == direction))
+
+    def direction(self):
+        return self.directions.get(self.direction_var.get())
+
     def _first_chosen(self):
-        data = self.panel.rows[self.key]['data']
-        _, default, _, choices, _ = data
         selected = self.first_var.get()
         param = self.labels.get(selected)
         second = self.second_param() if self.second_touched else self.explicit_second
         if second == param or selected == self.auto:
             second = None                   # Auto restores the construction's sizing, second included
-            self.explicit_second, self.second_touched = None, False
+            self.explicit_second, self.second_touched, self.second_text = None, False, None
+        self.first_text = None
         self._fill_second(second)
-        self._quiet = True
-        try:
-            if selected == self.auto:
-                self.value_entry.configure(state='normal' if default else 'disabled')
-                self.value_var.set(si_text(default[1]) if default else '')
-            elif param in choices:
-                self.value_entry.configure(state='normal')
-                self.value_var.set(si_text(choices[param][1]))
-        finally:
-            self._quiet = False
+        self._fill_direction(None)
+        self._show_roles()
         self._schedule_probe()
 
     def _second_chosen(self):
         self.second_touched = True
+        self.second_text = None
+        self._show_roles()
         self._schedule_probe()
 
-    def _value_edited(self):
-        if self._quiet:
-            return
-        default = self.panel.rows[self.key]['data'][1]
-        if self.first_var.get() == self.auto and default:
-            self.first_var.set(default[0])
-        self._schedule_probe()
+    def _direction_chosen(self):
+        if self.direction() and self.first_var.get() == self.auto:
+            self._make_explicit()
+        self._show_preview()
+
+    def _make_explicit(self):
+        """An edit of the first parameter's value or direction leaves Auto: the same parameter, chosen explicitly."""
+        name, direction = self.first_name(), self.direction()
+        if name:
+            self.first_var.set(name)
+            self._fill_direction(direction)
 
     def second_param(self):
         return self.second_labels.get(self.second_var.get())
 
+    def _generated(self, name):
+        """Generated bit-0 value of a scaling parameter as text."""
+        data = self.panel.rows[self.key]['data']
+        for table in (data[3], data[4]):
+            for actual, value in table.values():
+                if actual == name:
+                    return si_text(value)
+        return ''
+
     def scaling_choice(self):
-        """(param or None for Auto, value text, second or None) as stored in the panel's edits."""
+        """(param or None for Auto, value text, second or None, direction or None, second value text) as stored in the
+        panel's edits."""
         if self.scaling is None:
             return None
         param = None if self.first_var.get() == self.auto else self.labels.get(self.first_var.get())
         # an explicit first parameter keeps the second shown with it; in Auto only a chosen second is stored
-        second = self.second_param() if (param or self.second_touched or self.explicit_second) else None
-        return param, (self.value_var.get() if param else ''), second
+        second = self.second_param() if (param or self.second_touched or self.explicit_second or self.second_text) else None
+        value = (self.first_text if self.first_text is not None else self._generated(self.first_name())) if param else ''
+        return param, value, second, self.direction() if param else None, (self.second_text or '') if second else ''
 
     def refresh_scaling(self):
         if self.scaling is None or not self.alive():
@@ -217,6 +273,71 @@ class DeviceSettingsDialog:
         if row is not None:
             self.scaling_note.set('\n'.join(x for x in (row['scaling_note'].get(), row['readback'].get(),
                                                        row['pdk_note'].get()) if x))
+        self._show_preview()
+
+    def _show_preview(self):
+        """Which way the first parameter goes, bit by bit."""
+        name, param = self.first_name(), self._primary()
+        if not param:
+            self.preview.set('')
+            return
+        realized = self.panel.bit_values(self.key, param)
+        if self.scaling_choice() == self.stored_choice and realized:
+            values = realized                       # as generated, PDK limits and the second parameter included
+        else:
+            value = pdkparams._number(self.scaling_choice()[1] or self._generated(name))
+            if value is None:
+                self.preview.set('')
+                return
+            down = (self.direction() or self.panel.automatic_direction(self.key, param)) == 'down'
+            bits = self.panel.bits(self.key)
+            values = [(k, value / 2 ** k if down else value * 2 ** k) for k in range(bits)]
+        texts = [si_text(v) for _, v in values]
+        if len(values) < 2:
+            self.preview.set('%s = %s in the unit cell; bit k uses 2^k units.' % (name, texts[0]))
+        elif len(set(texts)) == 1:
+            self.preview.set('%s = %s in every bit: the array construction carries the weight.' % (name, texts[0]))
+        else:
+            self.preview.set('%s, bit 0 to bit %d: %s' % (name, values[-1][0], '  →  '.join(texts)))
+
+    def _show_roles(self):
+        """Marks and states of the table rows for the current first / second choice. A row that stops being one of them
+        shows its generated value again."""
+        roles = self.roles()
+        for name, field in self.fields.items():
+            role, was = roles.get(name), field['role']
+            field['role'] = role
+            blocked = role is None and name in self.owned and name not in self.opened_roles
+            if role:
+                self.fixed.pop(name, None)
+                text = {'first': self.first_text, 'second': self.second_text}[role]
+                if text is None and was != role:
+                    text = self._generated(name)
+                if text is not None and text != field['var'].get():
+                    self._put(name, text)
+            elif was:
+                self._put(name, field['base'])
+            if blocked != field['blocked']:
+                field['blocked'] = blocked
+                field['widget'].configure(state='disabled' if blocked else 'normal')
+                field['reset'].configure(state='disabled' if blocked else 'normal')
+                field['pdk'].set('per bit (scaling)' if blocked else '')
+            self._mark(name)
+        self._show_preview() if self.scaling is not None else None
+
+    def _mark(self, name):
+        field = self.fields[name]
+        field['mark'].set({'first': '1st', 'second': '2nd'}.get(field['role']) or ('●' if name in self.fixed else ''))
+
+    def _put(self, name, value):
+        """Show a value without taking it for an edit."""
+        field = self.fields[name]
+        self._resetting = True
+        try:
+            field['var'].set((value if isinstance(value, bool) else _truth(value)) if _is_bool(field['info'])
+                             else _text(value))
+        finally:
+            self._resetting = False
 
     # ------------------------------------------------------------------ CDF table
     def _build_table(self, parent):
@@ -256,13 +377,12 @@ class DeviceSettingsDialog:
             self.empty_note.destroy()
             self.empty_note = None
         mark = tk.StringVar(value='●' if name in self.fixed else '')
-        ttk.Label(table, textvariable=mark, foreground=fw.WARN, width=2).grid(row=line, column=0)
+        ttk.Label(table, textvariable=mark, foreground=fw.WARN, width=4).grid(row=line, column=0)
         prompt = info.get('prompt')
         ttk.Label(table, text=('%s (%s)' % (prompt, name)) if prompt and prompt != name else name,
                   wraplength=260).grid(row=line, column=1, sticky='w', padx=3)
         base = self.written.get(name, info.get('default'))
         value = self.fixed.get(name, base)
-        owned = name in self.owned
         if _is_bool(info):
             var = tk.BooleanVar(value=value if isinstance(value, bool) else _truth(value))
             widget = ttk.Checkbutton(table, variable=var)
@@ -270,19 +390,15 @@ class DeviceSettingsDialog:
             var = tk.StringVar(value=_text(value))
             widget = ttk.Entry(table, textvariable=var, width=16)
         widget.grid(row=line, column=2, sticky='w', padx=3, pady=1)
-        if owned:
-            widget.configure(state='disabled')
         units = tk.StringVar(value=_units(info.get('units')))
         ttk.Label(table, textvariable=units, style='Dim.TLabel').grid(row=line, column=3, sticky='w', padx=3)
-        pdk_value = tk.StringVar(value='per bit (scaling)' if owned else '')
+        pdk_value = tk.StringVar()
         ttk.Label(table, textvariable=pdk_value, style='Dim.TLabel', wraplength=170).grid(
             row=line, column=4, sticky='w', padx=3)
         reset = ttk.Button(table, text='Reset', width=6, command=lambda n=name: self.reset(n))
         reset.grid(row=line, column=5, padx=3)
-        if owned:
-            reset.configure(state='disabled')
         self.fields[name] = {'var': var, 'mark': mark, 'units': units, 'pdk': pdk_value, 'widget': widget,
-                             'info': info, 'base': base, 'owned': owned, 'prompt': prompt}
+                             'info': info, 'base': base, 'role': None, 'blocked': False, 'reset': reset, 'prompt': prompt}
         var.trace_add('write', lambda *_, n=name: self.edited(n))
 
     def value(self, name):
@@ -295,11 +411,23 @@ class DeviceSettingsDialog:
             return
         field = self.fields[name]
         value = self.value(name)
+        if field['role']:
+            # the value of a scaling parameter: bit 0, not a value fixed for every bit
+            text = str(value) or None
+            if field['role'] == 'first':
+                self.first_text = text
+                if text and self.first_var.get() == self.auto:
+                    self._make_explicit()
+            else:
+                self.second_text = text
+            self._show_preview()
+            self._schedule_probe()
+            return
         if value == '' and not _is_bool(field['info']):
             self.fixed.pop(name, None)
         else:
             self.fixed[name] = value
-        field['mark'].set('●' if name in self.fixed else '')
+        self._mark(name)
         self._schedule_probe()
 
     def set_value(self, name, value):
@@ -308,32 +436,46 @@ class DeviceSettingsDialog:
 
     def reset(self, name):
         field = self.fields[name]
-        self._resetting = True
-        try:
-            base = field['base']
-            if _is_bool(field['info']):
-                field['var'].set(base if isinstance(base, bool) else _truth(base))
+        if field['role']:
+            if field['role'] == 'first':
+                self.first_text = None
             else:
-                field['var'].set(_text(base))
-        finally:
-            self._resetting = False
-        self.fixed.pop(name, None)
-        field['mark'].set('')
+                self.second_text = None
+            self._put(name, self._generated(name))
+            self._show_preview()
+        else:
+            self._put(name, field['base'])
+            self.fixed.pop(name, None)
+            self._mark(name)
         self._schedule_probe()
 
     def reset_all(self):
         for name in list(self.fields):
-            if not self.fields[name]['owned']:
+            if not self.fields[name]['blocked']:
                 self.reset(name)
 
     # ------------------------------------------------------------------ PDK callbacks (background, never blocking)
     def writes(self):
         """What the native export would write for bit 0 with this dialog's settings."""
         out = dict(self.written)
-        for name, value in self.fixed.items():
-            if name not in self.owned:
-                out[name] = value
+        # the scaling parameters through the canonical values, so that a field derived from them follows
+        inst = dict(self.inst, parameters=dict(self.inst['parameters']))
+        choice = self.scaling_choice()
+        changed = False
+        for param, text in ((choice[0], choice[1]), (choice[2], choice[4])) if choice else ():
+            number = pdkparams._number(text) if param and text else None
+            if number is not None:
+                array_scaling._write(inst, self.device, param, number)
+                changed = True
+        if changed:
+            out.update(self.dp.written_values(inst, self.device))
+        out.update({name: value for name, value in self.fixed.items() if not self._scaled(name)})
         return out
+
+    def _scaled(self, name):
+        """The scaling sets this field (per bit): it takes no fixed value."""
+        field = self.fields.get(name)
+        return bool(field and (field['blocked'] or field['role']))
 
     def _probe_target(self):
         project_binding = self.panel._probe_binding(self.panel.realized[1], self.binding)
@@ -363,6 +505,8 @@ class DeviceSettingsDialog:
             self._schedule_probe()          # one job at a time; the latest edit runs next
             return
         writes = self.writes()
+        if writes == self.last_writes:
+            return                                  # these values are on screen already
         role = self.inst['role']
         self.probe_cancel = cancel = threading.Event()
         runtime = self.app.runtime / 'cdf-probe'
@@ -392,7 +536,10 @@ class DeviceSettingsDialog:
             self.status.set('PDK callback preview unavailable: ' + error)
             self.app._log('WARN', 'Device settings PDK preview: ' + error)
             return
+        self.last_writes = writes
         self.show_result(writes, row)
+        if self.writes() != writes and self.probe_after is None:
+            self._schedule_probe()                  # edited while the callbacks ran
 
     def show_result(self, writes, row):
         """Show a probe readback: the PDK's value of every field, prompts / units from the CDF, clamps as warnings."""
@@ -413,16 +560,14 @@ class DeviceSettingsDialog:
                 field['prompt'] = entry['prompt']
             if entry.get('units'):
                 field['units'].set(_units(entry['units']))
-            if not field['owned']:
+            if not field['blocked']:
                 field['pdk'].set(_text(entry.get('value')))
-                if name not in self.written and name not in self.fixed and entry.get('value') is not None:
-                    # a field the export does not write (a callback total, a PDK default): show the PDK's value
-                    field['base'] = entry['value']
-                    self._resetting = True
-                    try:
-                        field['var'].set(_truth(entry['value']) if _is_bool(field['info']) else _text(entry['value']))
-                    finally:
-                        self._resetting = False
+                if not field['role'] and name not in self.fixed and entry.get('value') is not None:
+                    # a field nobody set here (a callback result such as the total C or R, a PDK default, a generated
+                    # value the PDK snapped): show what the PDK makes of the current edits
+                    if name not in self.written:
+                        field['base'] = entry['value']
+                    self._put(name, entry['value'])
         clamps = self.dp.clamps(row)
         lines = ['Warning: PDK changed %s %s → %s (the PDK value is used)' % (name, req, act)
                  for name, req, act in clamps]
@@ -432,17 +577,49 @@ class DeviceSettingsDialog:
             self.app._log('WARN', 'Device settings %s.%s: %s' % (self.key[0], self.key[1], '; '.join(lines)))
         self.status.set('PDK values after the CDF callbacks (%d fields).' % len(row.get('fields') or {}))
 
+    # ------------------------------------------------------------------ after the panel redrew the design
+    def sync(self):
+        """Follow the design the panel just realized. The window stays as it is: only values the generator changed are
+        shown again, nothing the user set is touched, and the PDK callbacks run only when the values differ from those
+        already shown."""
+        if not self.alive():
+            return
+        graph, resolved = self.panel.realized
+        group = self.panel.members.get(self.key) or []
+        if not group or resolved is None:
+            return
+        device = self.dp.device_of(group[0][1], resolved['binding'])
+        if any(device.get(k) != self.device.get(k) for k in ('library', 'cell', 'view')):
+            self.close()                            # another master is bound: other parameters
+            return
+        self.inst, self.binding, self.device = group[0][1], resolved['binding'], device
+        self.owned = self.dp.scaled_names(group, self.binding) if self.key[0] in self.dp.SCALED else set()
+        before, self.written = self.written, self.dp.written_values(self.inst, self.device)
+        for name, value in self.written.items():
+            field = self.fields.get(name)
+            if field is None:
+                self.cdf.setdefault(name, {'type': 'string'})
+                self._add_field(name, self.cdf[name])
+            elif value != before.get(name):
+                field['base'] = value
+                if name not in self.fixed and not field['role']:
+                    self._put(name, value)
+        if self.scaling is not None and self.key in self.panel.rows:
+            if self.scaling_choice() == self.stored_choice:
+                self.opened_roles = set(self.roles())
+            self._show_roles()
+        self.refresh_scaling()
+        if self.last_writes is not None and self.writes() != self.last_writes:
+            self._schedule_probe()
+
     # ------------------------------------------------------------------ store
     def apply(self):
         module, slot = self.key
         choice = self.scaling_choice()
         if choice is not None:
-            param, value, second = choice
-            if param is None and not second:
-                self.panel.edits.pop(self.key, None)
-            else:
-                self.panel.edits[self.key] = (param, value, second)
-        fixed = {name: value for name, value in self.fixed.items() if name not in self.owned}
+            self.panel.store_scaling(self.key, *choice)
+            self.stored_choice = choice
+        fixed = {name: value for name, value in self.fixed.items() if not self._scaled(name)}
         self.panel.set_fixed(module, slot, fixed)
         self.app._log('INFO', 'Device settings %s.%s applied: %s' % (
             module, slot, ', '.join('%s=%s' % (k, _text(v)) for k, v in fixed.items()) or 'no fixed parameters'))

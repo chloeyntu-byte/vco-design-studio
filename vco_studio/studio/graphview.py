@@ -93,8 +93,9 @@ def from_prepared(family, variant, prepared, *, reference=False, error=None):
             'family': family, 'variant': variant}
 
 
-def package(family, variant, graph, binding=None):
-    """Prepare the display hierarchy and schematic once, without mutating the inputs."""
+def package(family, variant, graph, binding=None, project=None):
+    """Prepare the display hierarchy and schematic once, without mutating the inputs. ``project``: its magnet selection
+    gives the inductor symbols their shape and GND pin, as the native export does."""
     from ..kernel import schematic
     from ..kernel.hierarchy import SPLIT, mode_of
 
@@ -108,11 +109,22 @@ def package(family, variant, graph, binding=None):
     split = graph.get('name', 'TOP') if mode_of(graph) == SPLIT else None
     error = None
     try:
-        prepared = schematic.prepare(family, variant, graph=graph, binding=draw_binding, logical_split_cell=split)
+        prepared = schematic.prepare(family, variant, graph=graph, binding=draw_binding, logical_split_cell=split,
+                                     magnets=_magnets(family, variant, graph, project))
     except Exception as exc:  # noqa: BLE001 - retain the raw graph when a pack cannot be loaded
         error = '%s: %s' % (type(exc).__name__, exc)
         prepared = {'packaged': graph, 'layout': schematic.build_layout(graph, {}, draw_binding)}
     return from_prepared(family, variant, prepared, reference=reference, error=error)
+
+
+def _magnets(family, variant, graph, project):
+    if project is None:
+        return None
+    from ..kernel import naming, passive_select
+    try:
+        return passive_select.drawn_magnets(dict(project, family=family, variant=variant, naming=naming.version(graph)))
+    except (ValueError, KeyError, OSError):
+        return None
 
 
 def cell_label(design, path, inst, cell):
@@ -1126,7 +1138,7 @@ def app_design(app, generated=None):
     if prepared:
         design = from_prepared(family, variant, prepared, reference=not binding_complete(graph, binding))
     else:
-        design = package(family, variant, graph, binding)
+        design = package(family, variant, graph, binding, project)
     ctx = {'binding': binding, 'reference': design['reference'], 'magnets': magnet_context(project, models),
            'family': design['family'], 'variant': design['variant']}
     if design['reference']:

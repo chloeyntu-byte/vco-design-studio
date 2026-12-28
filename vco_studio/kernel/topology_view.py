@@ -402,6 +402,8 @@ def tail_overlay(spec, attach, cfg=None, nets=None, links=None, packaged=None):
         style = cfg.get('style', 'binary')
         r = cfg.get('r_lsb_ohm_p' if side == 'p' else 'r_lsb_ohm') or cfg.get('r_lsb_ohm')
         label = '%s · TR_%s %d-bit %s' % (inst, side.upper(), 3, style)
+        if cfg.get('connection') == 'parallel':
+            label += ' parallel'
         if r:
             label += ' · LSB %g Ω' % r
         at = [xm, y_bus + down * 30]

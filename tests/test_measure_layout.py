@@ -12,7 +12,7 @@ import numpy as np
 import layout_fakes as F
 from vco_studio.kernel import artifacts
 from vco_studio.kernel.vendored import artifacts as shared
-from vco_studio.measure import describe, layoutctx, layoutfile
+from vco_studio.measure import describe, elements, layoutctx, layoutfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -82,6 +82,24 @@ class Context(unittest.TestCase):
         self.assertEqual((doc['ground'], doc['source']), ('VSS', 'annotated'))
         lost = [dict(rows[0], nodes=['OUTP__B9', 'NOWHERE'])]
         self.refused(r'2 node name\(s\).*NOWHERE.*OUTP__B9', table=F.table(self.tmp / 'lost.json', elements=lost))
+
+    def test_fields_that_are_not_applied_are_refused(self):
+        """Fields this side does not apply stop the command; empty ones say that there are none."""
+        plain = json.loads(self.table.read_text())
+        coupled = [dict(plain['elements'][0], coupled={'cell': 'X'})] + plain['elements'][1:]
+        for name, more in (('coupled', dict(elements=coupled)), ('corrections', dict(corrections=[{'source': 'unshielded'}])),
+                           ('devices', dict(devices=[{'instance': 'X', 'ad': 1e-13}]))):
+            with self.subTest(name):
+                given = F.table(self.tmp / (name + '.json'), **more)
+                self.refused(name + '.*not support', table=given)
+                done = self.measure('--elements', given, '--design', self.design, '--post', self.post, '-o', self.tmp / name / 'x.json')
+                self.assertEqual(done.returncode, 2, done.stderr[-2000:])
+                self.assertIn('coupled / corrections / devices', done.stderr)
+                self.assertFalse((self.tmp / name).exists())
+        with self.assertRaisesRegex(elements.ElementError, 'coupled'):
+            elements.check(coupled)
+        self.assertEqual(layoutctx.build(F.table(self.tmp / 'none.json', corrections=[], devices=[]), self.design, self.post)[0]['elements'],
+                         layoutctx.build(self.table, self.design, self.post)[0]['elements'])
 
     def test_command_and_exit_codes(self):
         out = self.tmp / 'run' / 'ctx.json'

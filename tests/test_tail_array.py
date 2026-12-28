@@ -192,7 +192,7 @@ class TailOptionTests(unittest.TestCase):
         from vco_studio.cli import InvalidRequest, _set_overrides
         p = catalog.default_project('murphy', 'nmos', binding())
         _set_overrides(p, ['tail_r=on', 'tail_r.style=thermometer', 'tail_r.r_lsb_ohm=12'])
-        self.assertEqual(p['tail_r'], {'r_lsb_ohm': 12, 'style': 'thermometer'})
+        self.assertEqual(p['tail_r'], {'connection': 'parallel', 'r_lsb_ohm': 12, 'style': 'thermometer'})
         generator.make_graph(p)
         p['array_scaling'] = {'tail_array': {'res': {'param': 'l', 'value': 3e-6}},
                               'array': {'cap': {'param': 'c', 'value': 1e-13}}}
@@ -375,12 +375,12 @@ class TailArrayUI(unittest.TestCase):
                 p = catalog.default_project('murphy', 'nmos', binding())
                 app = StudioApp(root, project=p, runtime=Path(tmp) / 'runtime')
                 root.update_idletasks()
-                on, style = app.tail_vars       # no ideal LSB field on the Design tab (PDK devices)
+                on, style, _connection = app.tail_vars       # no ideal LSB field on the Design tab (PDK devices)
                 self.assertFalse(on.get())
                 on.set(True)
                 style.set('thermometer')
                 self.assertEqual(app.collect_project()['tail_r'],
-                                 {'r_lsb_ohm': tailres.DEFAULT_R_LSB_OHM, 'style': 'thermometer'})
+                                 dict(tailres.NEW_ARRAY, style='thermometer'))
                 self.assertTrue(app.device_rows.groups['tail_array']['frame'].winfo_manager())
                 app.set_magnetics({})        # Passive structures dialog OK with the defaults
                 self.assertIn('tail_r', app.collect_project())

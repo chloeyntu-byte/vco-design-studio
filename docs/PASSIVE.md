@@ -81,7 +81,15 @@ A magnet cell has a `GND` pin only when its design has a patterned ground shield
 `pgs_enabled` / `ring_enabled` means on. In the packaged (flat) native schematic the magnet instance's `GND` goes to
 `VSS`. In `schematic_ideal` the pin is open (ideal windings have no ground); in a per-magnet model view the model's
 substrate / reference goes to the cell's `GND` when shielded, else to `gnd!`. The symbol gets the GND pin on a free
-side, and the receipt records `magnet_ports {revision: 2, ground: {cell: GND}}`. The electrical graph, `graph_hash`
+side, and the receipt records `magnet_ports {revision: 2, ground: {cell: GND}}`.
+
+A native export without a layout follows the project's magnets the same way, in the flat and in the split hierarchy
+(split: `GND` goes to Passive_TOP's `PGS_GND`, which exists only when a magnet has the pin): the entry in `magnetics`,
+else the stock magnet, decides the switches and, for another structure than the stock one, the symbol shape. Untick
+both the PGS and the GND ring in **Passive structures…** to get a magnet without the pin. The electrical content is
+still the ideal winding.
+
+The electrical graph, `graph_hash`
 and `physical_identity` do not change; the packaged graph and the native CDL / OA of shielded magnet cells gain the
 port.
 

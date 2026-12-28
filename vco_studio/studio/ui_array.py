@@ -1,5 +1,6 @@
 """Design controls for tuning bank sizing and ideal tank passives."""
 
+import collections
 import json
 import queue
 import threading
@@ -14,6 +15,11 @@ from ..kernel.common import format_number, si_text
 
 def _nh(henry):
     return '%.4g' % (float(henry) * 1e9)
+
+# scaling choice of one array device as the panel holds it: canonical first parameter (None = Auto) and its bit-zero
+# text, canonical second parameter (None = the generated one) and its text, direction (None = automatic)
+Edit = collections.namedtuple('Edit', 'param value second direction second_value', defaults=(None, ''))
+NO_EDIT = Edit(None, '', None)
 
 STYLE_LABELS = {'replicate_mcap': 'replicate-mcap'}
 SLOT_LABELS = {'switch': 'MOS switch', 'switch_p': 'PMOS switch', 'cap': 'Capacitor', 'res': 'Bias resistor'}
@@ -59,7 +65,7 @@ def _source_label(sources):
 
 def explicit_note(edits):
     """UI text when explicit unit values decide the bits (they override the array construction)."""
-    explicit = sorted({SLOT_LABELS.get(slot, slot) for (module, slot), (param, _, _) in edits.items() if param})
+    explicit = sorted({SLOT_LABELS.get(slot, slot) for (module, slot), edit in edits.items() if edit[0]})
     if not explicit:
         return ''
     return ('Explicit sizing (%s): the value is bit 0 and every bit scales it by its weight, so it overrides the '
@@ -241,8 +247,9 @@ class ArrayPanel:
 
     def load(self, project):
         scaling = array_scaling.options(project)
-        self.edits = {(module, slot): (setting.param, format_number(setting.value) if setting.param else '',
-                                       setting.second)
+        self.edits = {(module, slot): Edit(setting.param, format_number(setting.value) if setting.param else '',
+                                           setting.second, setting.direction,
+                                           '' if setting.second_value is None else format_number(setting.second_value))
                       for module, slots in scaling.items() for slot, setting in slots.items()}
         self.fixed = self._device_params.settings(project)
         passive = ideal_passive.settings(project)
@@ -283,12 +290,15 @@ class ArrayPanel:
                 self._device_params.store(project, module, slot, values)
         if include_scaling and self.edits:
             edits = {}
-            for (module, slot), (param, value, second) in self.edits.items():
+            for (module, slot), edit in self.edits.items():
+                param, value, second, direction, second_value = Edit(*edit)
                 if module == tailres.MODULE and not project.get('tail_r'):
                     continue            # no tail array: stale tail sizing never reaches the project
                 setting = {'param': param, 'value': value} if param else {}
+                if param and direction:
+                    setting['direction'] = direction
                 if second:
-                    setting['second'] = {'param': second}
+                    setting['second'] = {'param': second, **({'value': second_value} if second_value else {})}
                 edits.setdefault(module, {})[slot] = setting
             project['array_scaling'] = {
                 mod: {slot: setting.record() for slot, setting in slots.items()}
@@ -450,8 +460,6 @@ class ArrayPanel:
             warning = self._pdk_changes(summaries[key], binding)
             row['pdk_note'].set(warning)
             self._line(key)
-        for dialog in list(self.dialogs.values()):
-            dialog.refresh_scaling()
 
     def _pdk_changes(self, members, binding):
         """Warning text of the parameters the PDK's CDF callbacks changed on this row's devices (probe readback:
@@ -502,9 +510,9 @@ class ArrayPanel:
 
     def refresh(self):
         self.cancel_refresh()
-        self.tail_detail.pack_forget()
         if not self.app.binding.get('roles'):
             self._show_rows({})
+            self.tail_detail.pack_forget()
             self._show_gm(None, None)
             for key in ('array', 'aux_array', tailres.MODULE):
                 self.sections[key].summary.set('no binding')
@@ -516,6 +524,8 @@ class ArrayPanel:
             base_graph, base_project, rows = self._baseline(project)
             self._show_sections(base_graph)
             self._show_rows(rows)
+            if not base_graph.get('tail_r'):
+                self.tail_detail.pack_forget()
             self._show_mom_fields(fabrication.uses_mom(base_graph))
             self.explicit_note.set(explicit_note(self.edits))
         except (ValueError, KeyError, OSError, ArithmeticError) as error:
@@ -530,6 +540,8 @@ class ArrayPanel:
             self._probe(graph, self._probe_binding(resolved, resolved['binding']))
             self._device_values(graph, resolved['binding'])
             self._show_tail(graph, resolved['binding'])
+            for dialog in list(self.dialogs.values()):
+                dialog.sync()
             estimate = self._estimate(project, (graph, resolved))
         except (ValueError, KeyError, OSError, ArithmeticError) as error:
             if base_graph.get('tail_r') and not self.tail_detail.winfo_manager():
@@ -594,15 +606,21 @@ class ArrayPanel:
             if different_units:
                 lines.append('Bit 0: ' + ', '.join('%s=%s' % (name, si_text(value))
                                                   for name, value in bit_zero[side].values()))
-            code_values = ['%d: %s' % (code, '—' if value is None else '%.4g' % value)
+            code_values = ['%d: %s' % (code, '—' if value is None else 'open' if value == float('inf') else '%.4g' % value)
                            for code, value in enumerate(values['code_ohm'])]
             lines.extend('   '.join(code_values[start:start + 2]) for start in range(0, len(code_values), 2))
         lines.append('Resistor network codes in Ω (%s).' %
                      _source_label({source for values in bank.values() for source in values['sources']}))
         self.tail_note.set('\n'.join(lines))
-        self.tail_detail.pack(fill='x', pady=(4, 0))
+        if not self.tail_detail.winfo_manager():
+            self.tail_detail.pack(fill='x', pady=(4, 0))
         first = bank.get('n') or next(iter(bank.values()))
         if first.get('lsb_ohm') is not None:
+            if graph['tail_r'].get('connection') == 'parallel':
+                usable = [v for v in first['code_ohm'] if v not in (None, float('inf'))]
+                self.sections[tailres.MODULE].summary.set(
+                    'parallel · R %s – %s' % (_ohm(min(usable)), _ohm(max(usable))) if usable else 'parallel')
+                return
             total = next((v for v in reversed(first['code_ohm']) if v is not None), None)
             self.sections[tailres.MODULE].summary.set(
                 'R_LSB %s · R_total %s' % (_ohm(first['lsb_ohm']), _ohm(total) if total is not None else '—'))
@@ -649,15 +667,17 @@ class ArrayPanel:
                     if slot is None or (module, slot) in rows:
                         continue
                     choices = array_scaling.device_options(inst, project['binding'], slot, module)
+                    chain = tail.get('connection') != 'parallel'
                     if slot == 'res':
-                        default = next((choices[key] for key in ('r', 'l', 'w', 'segments', 'm', 'parallel')
+                        default = next((choices[key] for key in (('r', 'l', 'w', 'segments', 'm', 'parallel') if chain
+                                                                 else ('m', 'parallel', 'r', 'l', 'w', 'segments'))
                                         if key in choices), None)
-                        desc = 'Series copies'
+                        desc = 'Series copies' if chain else 'Parallel units'
                     else:
                         default = next(iter(choices.values()), None)
-                        desc = 'Uniform in Auto; explicit sizing follows bit weight'
+                        desc = 'Uniform in Auto; explicit sizing follows bit weight' if chain else 'Total width per bit'
                     secondary = array_scaling.device_options(inst, project['binding'], slot, module,
-                                                               series_copies=True)
+                                                               series_copies=chain)
                     rows[module, slot] = (tail['style'], default, desc, choices, secondary)
         return rows
 
@@ -696,11 +716,24 @@ class ArrayPanel:
         device = self._device_params.device_of(inst, binding)
         return device.get('cell', '') or ''
 
+    @staticmethod
+    def _shape(data):
+        """What a device line is built from: the construction and the names of its parameters, not their values."""
+        style, default, description, choices, secondary = data
+        return (style, default and default[0], description, {k: v[0] for k, v in choices.items()},
+                {k: v[0] for k, v in secondary.items()})
+
     def _show_rows(self, rows):
+        if rows and {key: self._shape(row['data']) for key, row in self.rows.items()} == \
+                {key: self._shape(data) for key, data in rows.items()}:
+            # an edit changed values only: the lines (and an open settings dialog) stay, their data follows
+            for key, data in rows.items():
+                self.rows[key]['data'] = data
+            return
         if {key: row['data'] for key, row in self.rows.items()} != rows:
             for key, dialog in list(self.dialogs.items()):
-                if key in self.rows:
-                    dialog.close()          # its scaling choices belong to the old construction
+                if key in self.rows and key not in rows:
+                    dialog.close()          # the design has no such device any more
             for module in ('array', 'aux_array', tailres.MODULE):
                 for child in self.module_devices[module].winfo_children():
                     child.destroy()
@@ -721,7 +754,9 @@ class ArrayPanel:
             descriptions = [SLOT_LABELS[key[1]] + ': ' + row[2].lower() for key, row in rows.items()
                             if row[0] != 'replicate' and key[0] != tailres.MODULE]
             if (tailres.MODULE, 'res') in rows:
-                descriptions.append('Tail: series copies and uniform switches in Auto')
+                descriptions.append('Tail: ' + ('parallel units, switch width by bit weight in Auto'
+                                                if rows[tailres.MODULE, 'res'][2] == 'Parallel units' else
+                                                'series copies and uniform switches in Auto'))
             descriptions.append('Values are for bit 0')
             self.style_note.set('. '.join(dict.fromkeys(descriptions)) + '.')
 
@@ -762,9 +797,13 @@ class ArrayPanel:
         primary = self.primary(key)
         label = (data[3].get(primary) or (primary,))[0] if primary else None
         auto = key not in self.edits or not self.edits[key][0]
-        first = ('first %s%s' % (label, ' (Auto)' if auto else '=' + str(self.edits[key][1]))) if label else 'Auto'
+        edit = Edit(*self.edits.get(key, NO_EDIT))
+        first = ('first %s%s' % (label, ' (Auto)' if auto else '=' + str(edit.value))) if label else 'Auto'
+        if label and not auto:
+            first += ' ↓ per bit' if self.direction(key) == 'down' else ' ↑ per bit'
         second = self.second(key)
-        parts = [first] + (['second %s' % data[4].get(second, data[3].get(second, (second,)))[0]] if second else [])
+        parts = [first] + (['second %s%s' % (data[4].get(second, data[3].get(second, (second,)))[0],
+                                             '=' + edit.second_value if edit.second_value else '')] if second else [])
         if row['readback'].get():
             parts.append(row['readback'].get())
         text = ' · '.join(parts)
@@ -779,7 +818,7 @@ class ArrayPanel:
     # ------------------------------------------------------------------ scaling choice of one device (dialog API)
     def primary(self, key):
         """Canonical first parameter of an array device: the explicit choice, else the Auto default."""
-        param = self.edits.get(key, (None, '', None))[0]
+        param = self.edits.get(key, NO_EDIT)[0]
         if param:
             return param
         data = self.rows[key]['data'] if key in self.rows else None
@@ -795,15 +834,47 @@ class ArrayPanel:
 
     def second(self, key):
         """Canonical second parameter: the explicit choice, else the first mapped count (as the generator)."""
-        chosen = self.edits.get(key, (None, '', None))[2]
+        chosen = self.edits.get(key, NO_EDIT)[2]
         return chosen or next(iter(self.second_options(key)), None) if key in self.rows else chosen
 
-    def set_scaling(self, key, param, value, second):
+    def chain(self, key):
+        """The device is a resistor of a series tail array (its bit weight is the resistance itself)."""
+        tail = (self.realized[0] or {}).get('tail_r') or {}
+        return key == (tailres.MODULE, 'res') and tail.get('connection') != 'parallel'
+
+    def automatic_direction(self, key, param):
+        return array_scaling.automatic_direction(key[1], param, self.chain(key))
+
+    def direction(self, key, param=None):
+        """'up' | 'down': how the first parameter goes as the bit weight grows."""
+        return Edit(*self.edits.get(key, NO_EDIT)).direction or self.automatic_direction(key, param or self.primary(key))
+
+    def bit_values(self, key, param):
+        """[(bit, value)] of a canonical parameter in the realized array (the P side and copies left out)."""
+        values = {}
+        for cell, inst, info in array_scaling.instances(self.realized[0]) if self.realized[0] else ():
+            if (info['module'], info['slot']) == key and param in inst['parameters'] and cell.get('side') in (None, 'n'):
+                values.setdefault(info['bit'], inst['parameters'][param])
+        return sorted(values.items())
+
+    def bits(self, key):
+        """Number of bits of the array the device belongs to."""
+        graph = self.realized[0] or {}
+        if key[0] == tailres.MODULE:
+            return len((graph.get('tail_r') or {}).get('control_pins') or ()) or 1
+        return next((int(r['bits']) for r in graph.get('registers', ())
+                     if r['name'] in graph.get('bank_style', {}) and array_scaling.module_for(r['name']) == key[0]), 1)
+
+    def store_scaling(self, key, param, value, second, direction=None, second_value=''):
         """Store a device's scaling choice: ``param`` None = Auto (with an optional second)."""
         if param is None and not second:
             self.edits.pop(key, None)
         else:
-            self.edits[key] = (param, value if param else '', second)
+            self.edits[key] = Edit(param, value if param else '', second, direction if param else None,
+                                   second_value if second else '')
+
+    def set_scaling(self, *choice):
+        self.store_scaling(*choice)
         self.app._changed()
 
     def set_fixed(self, module, slot, values):

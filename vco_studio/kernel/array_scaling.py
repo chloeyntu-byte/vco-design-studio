@@ -33,16 +33,38 @@ def positive(raw, label):
     return value
 
 
+DIRECTIONS = ('up', 'down')
+
+
+def automatic_direction(slot, param, chain=False):
+    """Which way a first parameter goes as the bit weight grows. A bit with twice the weight has twice the capacitance
+    and half the bias resistance, so a resistor's length-like parameters go down and every other one goes up. In a
+    series resistor chain (``chain``) the bit weight is the resistance itself: up."""
+    return 'down' if slot == 'res' and param in SERIES and not chain else 'up'
+
+
+def bit_factor(weight, slot, setting, chain=False):
+    """Factor of the bit-zero value for a bit of ``weight``."""
+    direction = setting.direction or automatic_direction(slot, setting.param, chain)
+    return 1 / weight if direction == 'down' else weight
+
+
 @dataclass(frozen=True)
 class Setting:
     param: str | None = None
     value: float | None = None
     second: str | None = None
+    direction: str | None = None            # 'up' | 'down' as the bit weight grows; None = automatic_direction()
+    second_value: float | None = None       # bit-zero value of the second parameter; None = the generated one
 
     def record(self):
         result = {'param': self.param, 'value': self.value} if self.param else {}
+        if self.param and self.direction:
+            result['direction'] = self.direction
         if self.second:
             result['second'] = {'param': self.second}
+            if self.second_value is not None:
+                result['second']['value'] = self.second_value
         return result
 
 
@@ -57,19 +79,28 @@ def options(project):
             raise ValueError('Invalid array_scaling device slots for ' + module)
         for slot, setting in slots.items():
             path = 'array_scaling.' + module + '.' + slot
-            if not isinstance(setting, dict) or set(setting) not in (
+            if not isinstance(setting, dict) or set(setting) - {'direction'} not in (
                     {'param', 'value'}, {'param', 'value', 'second'}, {'second'}):
                 raise ValueError(path + ' requires param and value, second, or both')
+            direction = setting.get('direction')
+            if 'direction' in setting and ('param' not in setting or direction not in DIRECTIONS):
+                raise ValueError(path + '.direction must be up or down, with a param')
             param, value = setting.get('param'), None
             if 'param' in setting:
                 if not isinstance(param, str) or not param:
                     raise ValueError(path + '.param requires a parameter name')
                 value = positive(setting['value'], path + '.value')
             second = setting.get('second')
-            if 'second' in setting and (not isinstance(second, dict) or set(second) != {'param'}
+            if 'second' in setting and (not isinstance(second, dict) or set(second) - {'value'} != {'param'}
                                         or not isinstance(second['param'], str) or second['param'] not in COUNTS or second['param'] == param):
                 raise ValueError(path + '.second requires a different count parameter')
-            result.setdefault(module, {})[slot] = Setting(param, value, second and second['param'])
+            base = None
+            if second and 'value' in second:
+                base = positive(second['value'], path + '.second.value')
+                if not _valid_count(second['param'], base):
+                    raise ValueError('%s.second.value: %s requires a positive %s' % (
+                        path, second['param'], 'even integer' if second['param'] in ('nv', 'nh') else 'integer'))
+            result.setdefault(module, {})[slot] = Setting(param, value, second and second['param'], direction, base)
     return result
 
 
@@ -311,15 +342,26 @@ def _write(inst, device, param, value):
         inst['parameters'][param] = round(value) if param in COUNTS else value
 
 
-def set_unit(inst, binding, module, slot, setting, factor, cell, bit=0, *, switch_max=None):
-    """Apply sizing to one device. Return the number of series devices for a tail resistor."""
+def set_second_base(inst, binding, module, slot, setting):
+    """Write the explicit bit-zero value of the second parameter (a count of the device itself)."""
+    if setting.second_value is None:
+        return
+    if setting.second not in device_options(inst, binding, slot, module):
+        raise ValueError('array_scaling.%s.%s: %s is not a mapped second sizing parameter' % (module, slot, setting.second))
+    device = binding.get('roles', {}).get(inst.get('binding_role') or inst['role'], {})
+    _write(inst, device, setting.second, setting.second_value)
+
+
+def set_unit(inst, binding, module, slot, setting, factor, cell, bit=0, *, switch_max=None, chain=False):
+    """Apply sizing to one device. Return the number of series devices for a tail resistor of a series array
+    (``chain``); every other device stays one device."""
     param, unit = setting.param, setting.value
     choices = device_options(inst, binding, slot, module)
     path = 'array_scaling.' + module + '.' + slot + ' (' + cell + '/' + inst['name'] + ')'
     if param not in choices:
         raise ValueError('%s: %s is not a mapped sizing parameter' % (path, param))
     actual = choices[param][0]
-    secondary = device_options(inst, binding, slot, module, series_copies=param in SERIES)
+    secondary = device_options(inst, binding, slot, module, series_copies=chain and param in SERIES)
     second_options = second_choices(secondary, param)
     second = setting.second or next(iter(second_options), None)
     if second is not None and second not in second_options:
@@ -355,7 +397,7 @@ def set_unit(inst, binding, module, slot, setting, factor, cell, bit=0, *, switc
             # A resistor multiplier is parallel. A length-limited series array needs real series copies
             # when the chosen count, as a device parameter, would move the resistance in the wrong direction.
             opposite = slot == 'res' and ((param in SERIES) != (second in SERIES))
-            series_copies = module == 'tail_array' and slot == 'res' and param in SERIES and opposite
+            series_copies = chain and slot == 'res' and param in SERIES and opposite
             second_limits = bounds(inst, binding, second, second_name)
             split = _split(requested, param, domain, second, base, second_limits,
                            divide=not opposite or series_copies, copies=series_copies, step=step,
@@ -533,14 +575,13 @@ def apply(graph, binding, overrides, sw_unit):
                 setting = slots.get(slot, Setting())
                 if slot in slots:
                     applied.add((module, slot))
+                    set_second_base(inst, binding, module, slot, setting)
                 choices = device_options(inst, binding, slot, module)
                 if setting.second and setting.second not in choices:
                     raise ValueError('array_scaling.%s.%s: %s is not a mapped second sizing parameter' %
                                      (module, slot, setting.second))
                 if setting.param:
-                    factor = 2 ** bit
-                    inverse = slot == 'res' and setting.param in SERIES
-                    factor = 1 / factor if inverse else factor
+                    factor = bit_factor(2 ** bit, slot, setting)
                 else:
                     candidates = automatic_parameters(slot, graph['bank_style'][register]['style'])
                     setting = automatic_setting(inst, binding, module, slot, candidates, setting.second)

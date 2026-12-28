@@ -15,8 +15,20 @@ Project option (absent = the old circuit, graph_hash unchanged)::
                "table": {"0": 0, "8": 3, "15": 6},   # main code -> tail code (rounded linear between points)
                "r_lsb_ohm_p": 8.0,             # PMOS side LSB (default r_lsb_ohm)
                "ron_frac": 0.8}                # bypass switch Ron (TT) as a fraction of r_lsb_ohm; one size for every bit
+                                               # (parallel: of the branch's own resistance, default 0.2)
 
-Code k means k LSB units in series (R = k * r_lsb); code 0 bypasses every segment. Register `tail`
+``"connection"`` selects the circuit of the array:
+
+* ``series`` (no key: every project written before the option): the segments are in series, each bypassed by its
+  switch. Code k means k LSB units in series (R = k * r_lsb); code 0 bypasses every segment.
+* ``parallel`` (what a new array gets): one resistor in series with one switch per bit, all branches in parallel
+  between the source node and the rail. The resistor is at the source node and the switch at the rail (NMOS side:
+  resistor on top, switch to ground; PMOS side: switch to the supply on top, resistor below). Branch k has 2^k times
+  the conductance of the LSB branch, so R(code) = r_lsb / (7 - code): code 0 turns every branch on (smallest R), code
+  6 leaves the LSB branch alone (R = r_lsb), code 7 opens the source path and is refused. A control bit at 1 means
+  "branch off", so in both connections a higher code is a larger resistance.
+
+Register `tail`
 (graph['registers'], registers.json) with pins TAIL_B2..B0 (v1: tail_B2..B0); a thermometer array has seven pins
 TAIL_B6..B0 driven with the decoded code (decoder outside the VCO, like the bank register bits).
 """
@@ -32,10 +44,13 @@ from .common import optional
 
 BITS = 3
 STYLES = ('binary', 'thermometer')
+CONNECTIONS = ('parallel', 'series')
+LEGACY_CONNECTION = 'series'     # a tail_r without the key: the circuit it was designed with
 DEFAULT_RON_FRAC = 0.8    # design rule: much smaller switches, coarse steps accepted, still monotone (Ron < r_lsb)
 # triode on-resistance x total width at full gate drive (ohm um), TT 27 C. A binding states the values of its PDK as
 # ``switch_ron_ohm_um`` {nmos, pmos}; without them the order-of-magnitude placeholder below sizes the switches (a
 # generic short-channel figure, not a property of any particular process: state your own).
+PARALLEL_RON_FRAC = 0.2          # the switch is in series with its branch: a small part of the branch resistance
 RON_OHM_UM = {None: {'nmos': 700.0, 'pmos': 1500.0}}
 SWITCH_FINGER_W = 5e-6
 MAX_SWITCH_W = 4e-3
@@ -53,7 +68,7 @@ def config(project):
         return None
     if not isinstance(raw, dict):
         raise ValueError('tail_r must be an object, got %r' % (raw,))
-    known = {'r_lsb_ohm', 'r_lsb_ohm_p', 'style', 'code', 'table', 'ron_frac', 'link_c_f', 'bits', 'switch_w_um',
+    known = {'connection', 'r_lsb_ohm', 'r_lsb_ohm_p', 'style', 'code', 'table', 'ron_frac', 'link_c_f', 'bits', 'switch_w_um',
              'resistor'}
     extra = set(raw) - known
     if extra:
@@ -64,6 +79,9 @@ def config(project):
     style = raw.get('style', 'binary')
     if style not in STYLES:
         raise ValueError('tail_r.style must be one of %s, got %r' % ('|'.join(STYLES), style))
+    connection = raw.get('connection', LEGACY_CONNECTION)
+    if connection not in CONNECTIONS:
+        raise ValueError('tail_r.connection must be one of %s, got %r' % ('|'.join(CONNECTIONS), connection))
     r = float(raw.get('r_lsb_ohm', 0) or 0)
     if not (math.isfinite(r) and r > 0):
         raise ValueError('tail_r.r_lsb_ohm must be a positive resistance (ohm)')
@@ -71,17 +89,19 @@ def config(project):
     if not (math.isfinite(rp) and rp > 0):
         raise ValueError('tail_r.r_lsb_ohm_p must be positive')
     code = int(raw.get('code', 0))
-    top = 2 ** BITS - 1
+    top = max_code(connection)
+    opens = ' (a parallel array has no branch on at code %d: the source path is open)' % (top + 1) \
+        if connection == 'parallel' else ''
     if not 0 <= code <= top:
-        raise ValueError('tail_r.code must be 0..%d' % top)
+        raise ValueError('tail_r.code must be 0..%d%s' % (top, opens))
     table = raw.get('table')
     if table is not None:
         if not isinstance(table, dict) or not table:
             raise ValueError('tail_r.table must map main codes to tail codes')
         table = {str(int(k)): int(v) for k, v in table.items()}
         if any(not 0 <= v <= top for v in table.values()):
-            raise ValueError('tail_r.table codes must be 0..%d' % top)
-    frac = float(raw.get('ron_frac', DEFAULT_RON_FRAC))
+            raise ValueError('tail_r.table codes must be 0..%d%s' % (top, opens))
+    frac = float(raw.get('ron_frac', PARALLEL_RON_FRAC if connection == 'parallel' else DEFAULT_RON_FRAC))
     if not 0 < frac <= 1:
         raise ValueError('tail_r.ron_frac must be in (0, 1]')
     link = raw.get('link_c_f')
@@ -93,7 +113,7 @@ def config(project):
     res = raw.get('resistor', 'auto')
     if res not in ('auto', 'res', 'res_tail'):
         raise ValueError('tail_r.resistor must be auto | res | res_tail')
-    return {'bits': BITS, 'style': style, 'r_lsb_ohm': r, 'r_lsb_ohm_p': rp, 'code': code, 'table': table,
+    return {'bits': BITS, 'connection': connection, 'style': style, 'r_lsb_ohm': r, 'r_lsb_ohm_p': rp, 'code': code, 'table': table,
             'ron_frac': frac, 'switch_w_um': float(sw) if sw is not None else None, 'resistor': res,
             'link_c_f': float(link) if link is not None else None}
 
@@ -114,23 +134,31 @@ def code_at(cfg, main_code):
     return pts[-1][1]
 
 
+def max_code(connection=LEGACY_CONNECTION):
+    """Highest usable code: 7, or 6 for a parallel array (code 7 turns every branch off)."""
+    return 2 ** BITS - (2 if connection == 'parallel' else 1)
+
+
 def segments(style):
     """Units per segment (the segment of control bit k): binary 1/2/4, thermometer seven of 1."""
     return [2 ** k for k in range(BITS)] if style == 'binary' else [1] * (2 ** BITS - 1)
 
 
 def bit_values(style, code):
-    """Control bit values (LSB first) of a code: 1 = segment in series (switch off)."""
+    """Control bit values (LSB first) of a code: 1 = switch off (series: segment in the path; parallel: branch off)."""
     if style == 'binary':
         return [(code >> k) & 1 for k in range(BITS)]
     return [1 if code > j else 0 for j in range(2 ** BITS - 1)]
 
 
 def nominal_r(cfg, code, side='n'):
-    """Nominal resistor network resistance of one side at a code."""
+    """Nominal resistor network resistance of one side at a code (None: a parallel array with every branch off)."""
     r = cfg['r_lsb_ohm_p'] if side == 'p' else cfg['r_lsb_ohm']
     segs = segments(cfg['style'])
     bits = bit_values(cfg['style'], code)
+    if cfg.get('connection') == 'parallel':
+        on = sum(n for n, b in zip(segs, bits) if not b)
+        return r / on if on else None
     return sum(n * r for n, b in zip(segs, bits) if b)
 
 
@@ -221,17 +249,24 @@ def _cell(name, side, cfg, binding, res_role, sw_role, unit, bit_count, scaling)
     fitted = resistor.get('resistance_model') and all(limits.get(key) and all(limits[key]) for key in ('l', 'w'))
     # chain from the source node S to the rail R; segment 0 (LSB) next to the source node, the MSB next to the rail
     top = 'S'
+    if cfg['connection'] == 'parallel':
+        insts = _branches(name, side, binding, unit, r_lsb, scaling, sw_slot, {'res': res_role, 'switch': sw_role}, segs,
+                          lambda n: _switch_geometry(min(MAX_SWITCH_W, total_w * n), sw_device, grid), fitted)
+        segs = ()                       # no chain
     for k, n_units in enumerate(segs):
         bottom = 'R' if k == len(segs) - 1 else 'SEG%d' % (k + 1)
         a = top
         sample = {'name': 'R%d_0' % k, 'role': 'res', 'parameters': dict(unit), 'layout_role': 'res_tail'}
         if res_role != 'res':
             sample['binding_role'] = res_role
+        array_scaling.set_second_base(sample, binding, MODULE, 'res', res_edit)
         edit = res_edit if res_edit.param else array_scaling.automatic_setting(
             sample, binding, MODULE, 'res', ('l', 'r', 'segments', 'w', 'm'), res_edit.second)
         copies = 1 if combine else n_units
         if edit:
-            copies *= array_scaling.set_unit(sample, binding, MODULE, 'res', edit, n_units if combine else 1, name, k)
+            copies *= array_scaling.set_unit(sample, binding, MODULE, 'res', edit,
+                                             array_scaling.bit_factor(n_units, 'res', edit, True) if combine else 1,
+                                             name, k, chain=True)
         elif 'r' in unit or fitted:
             sample['r_ohm'] = r_lsb
         for j in range(copies):
@@ -247,10 +282,12 @@ def _cell(name, side, cfg, binding, res_role, sw_role, unit, bit_count, scaling)
         if sw_role != mos:
             switch['binding_role'] = sw_role
         sw_edit = scaling.get(sw_slot, array_scaling.Setting())
+        array_scaling.set_second_base(switch, binding, MODULE, sw_slot, sw_edit)
         edit = sw_edit if sw_edit.param else array_scaling.automatic_setting(
             switch, binding, MODULE, sw_slot, ('nf', 'nfin', 'w', 'm'), sw_edit.second)
         if edit:
-            array_scaling.set_unit(switch, binding, MODULE, sw_slot, edit, n_units if sw_edit.param else 1, name, k)
+            array_scaling.set_unit(switch, binding, MODULE, sw_slot, edit,
+                                   array_scaling.bit_factor(n_units, sw_slot, edit) if sw_edit.param else 1, name, k)
         insts.append(switch)
         if side == 'n':
             insts.append({'name': 'I%d' % k, 'role': 'subckt', 'master': 'inv',
@@ -259,6 +296,61 @@ def _cell(name, side, cfg, binding, res_role, sw_role, unit, bit_count, scaling)
         top = bottom
     return {'name': name, 'ports': [{'name': p, 'direction': 'inputOutput'} for p in ports], 'parameters': {},
             'instances': insts, 'kind': ROLE, 'side': side}, {'total_w_um': total_w * 1e6, **sw}
+
+
+def _branches(name, side, binding, unit, r_lsb, scaling, sw_slot, roles, weights, switch_geometry, fitted):
+    """Instances of a parallel array: per bit one resistor (source node S -> BR<k>) in series with one switch (BR<k> ->
+    rail R). Both follow the bit weight: the resistor through its device multiplier (copies in parallel when the
+    master has none) and the switch through its total width, or through the explicit first / second parameters."""
+    mos = 'nmos' if side == 'n' else 'pmos'
+    res_edit = scaling.get('res', array_scaling.Setting())
+    sw_edit = scaling.get(sw_slot, array_scaling.Setting())
+    insts = []
+    for k, weight in enumerate(weights):
+        middle = 'BR%d' % k
+        sample = {'name': 'R%d_0' % k, 'role': 'res', 'parameters': dict(unit), 'layout_role': 'res_tail'}
+        if roles['res'] != 'res':
+            sample['binding_role'] = roles['res']
+        array_scaling.set_second_base(sample, binding, MODULE, 'res', res_edit)
+        copies = 1
+        if res_edit.param:
+            array_scaling.set_unit(sample, binding, MODULE, 'res', res_edit,
+                                   array_scaling.bit_factor(weight, 'res', res_edit), name, k)
+        else:
+            edit = array_scaling.automatic_setting(sample, binding, MODULE, 'res', ('l', 'r', 'segments', 'w', 'm'),
+                                                   res_edit.second)
+            if edit:
+                array_scaling.set_unit(sample, binding, MODULE, 'res', edit, 1, name, k)
+            multiplier = array_scaling.device_options(sample, binding, 'res', MODULE).get('m')
+            if multiplier and array_scaling._in_range(multiplier[1] * weight,
+                                                      array_scaling.bounds(sample, binding, 'm', multiplier[0])):
+                sample['parameters']['m'] = multiplier[1] * weight
+            else:
+                copies = weight
+            if not edit and ('r' in unit or fitted):
+                sample['r_ohm'] = r_lsb / (weight / copies)
+        for j in range(copies):
+            insts.append(dict(copy.deepcopy(sample), name='R%d_%d' % (k, j), nodes={'p': 'S', 'n': middle},
+                              position=[4.0 * k, 2.0 * j]))
+        switch = {'name': 'MSW%d' % k, 'role': mos,
+                  'nodes': {'d': middle, 'g': 'SWG%d' % k if side == 'n' else 'B%d' % k, 's': 'R',
+                            'b': 'VSS' if side == 'n' else 'VDD'},
+                  'parameters': switch_geometry(1 if sw_edit.param else weight), 'position': [4.0 * k, -2.0],
+                  'layout_role': 'tail_switch'}
+        if roles['switch'] != mos:
+            switch['binding_role'] = roles['switch']
+        array_scaling.set_second_base(switch, binding, MODULE, sw_slot, sw_edit)
+        edit = sw_edit if sw_edit.param else array_scaling.automatic_setting(
+            switch, binding, MODULE, sw_slot, ('nf', 'nfin', 'w', 'm'), sw_edit.second)
+        if edit:
+            array_scaling.set_unit(switch, binding, MODULE, sw_slot, edit,
+                                   array_scaling.bit_factor(weight, sw_slot, edit) if sw_edit.param else 1, name, k)
+        insts.append(switch)
+        if side == 'n':
+            insts.append({'name': 'I%d' % k, 'role': 'subckt', 'master': 'inv',
+                          'nodes': {'IN': 'B%d' % k, 'OUT': 'SWG%d' % k, 'VDD': 'VDD', 'VSS': 'VSS'}, 'parameters': {},
+                          'position': [4.0 * k, -4.0]})
+    return insts
 
 
 def _resistance_ohm(raw, units=''):
@@ -345,11 +437,13 @@ def _resistor_value(inst, device):
 
 
 def estimate(graph, binding, pdk_results=None):
-    """Per-side resistor LSB and series stack for codes 0–7, from the realized graph."""
+    """Per-side resistor LSB and network resistance for codes 0–7, from the realized graph (a parallel array with every
+    branch off: infinity)."""
     record = graph.get('tail_r')
     if not record:
         return {}
     cells = {cell['name']: cell for cell in graph['subcircuits']}
+    parallel = record.get('connection') == 'parallel'
     roles = binding['roles']
     result = {}
     for side, data in record['sides'].items():
@@ -369,16 +463,19 @@ def estimate(graph, binding, pdk_results=None):
                 if ohms is None:
                     resistances[bit] = None
                 elif resistances[bit] is not None:
-                    resistances[bit] += ohms
+                    # parallel: conductance of the branch (copies of its resistor are in parallel)
+                    resistances[bit] += 1 / ohms if parallel else ohms
                     sources.add(source)
                     if bit == 0:
                         lsb_sources.add(source)
         codes = []
         for code in range(2 ** BITS):
             bits = bit_values(record['style'], code)
-            series = [r for r, bit in zip(resistances, bits) if bit]
-            codes.append(None if None in series else sum(series))
-        result[side] = {'lsb_ohm': resistances[0], 'code_ohm': codes, 'sources': sorted(sources), 'lsb_sources': sorted(lsb_sources)}
+            series = [r for r, bit in zip(resistances, bits) if bool(bit) != parallel]
+            total = None if None in series else sum(series)
+            codes.append(total if not parallel or total is None else 1 / total if total else math.inf)
+        lsb = resistances[0]
+        result[side] = {'lsb_ohm': 1 / lsb if parallel and lsb else lsb, 'code_ohm': codes, 'sources': sorted(sources), 'lsb_sources': sorted(lsb_sources)}
     return result
 
 
@@ -464,6 +561,8 @@ def apply(g, p, par, bit_name, scaling=None):
     vdd_logic = 'VDDB' if any(x['name'] == 'VDDB' for x in g['ports']) else 'VDD'
     record = {'style': cfg['style'], 'bits': BITS, 'control_pins': pins, 'code': code, 'main_code': main_code,
               'table': cfg['table'], 'resistor_role': res_role, 'sides': {}}
+    if cfg['connection'] != LEGACY_CONNECTION:
+        record.update(connection=cfg['connection'], max_code=max_code(cfg['connection']))
     new_subs, new_top = [], []
     for side, spec in sorted(attach.items()):
         rail = 'VSS' if side == 'n' else 'VDD'
@@ -523,6 +622,8 @@ def apply(g, p, par, bit_name, scaling=None):
     reg = {'name': 'tail', 'bits': bit_count, 'code_bits': BITS, 'role': 'tail_resistor',
            'style': cfg['style'], 'default': code, 'controllable': True, 'active_level': 'high',
            'pins_msb_first': pins, 'table': cfg['table']}
+    if cfg['connection'] != LEGACY_CONNECTION:
+        reg.update(connection=cfg['connection'], max_code=max_code(cfg['connection']))
     if cfg['table']:
         # the table expanded over every main code (registers.json: TAIL_CODE follows MAIN_CODE, no interpolation needed)
         reg['follows'] = 'main'
@@ -571,7 +672,14 @@ def attachment(family, variant):
         return None, str(exc)[:200]
 
 
-DEFAULT_R_LSB_OHM = 10.0            # LSB the Design page / `project-edit --set tail_r=on` starts from (edit it)
+DEFAULT_R_LSB_OHM = 10.0            # LSB of a series array written without one
+# what the Design page / `project-edit --set tail_r=on` starts from (edit it): 10 ohm at code 0 to 70 ohm at code 6
+NEW_ARRAY = {'connection': 'parallel', 'r_lsb_ohm': 70.0}
+
+
+def new_array(connection):
+    """The option a new array of ``connection`` starts from."""
+    return dict(NEW_ARRAY) if connection == 'parallel' else {'r_lsb_ohm': DEFAULT_R_LSB_OHM}
 
 
 def supported(family, variant):
@@ -611,7 +719,7 @@ def set_option(project, value):
         project.pop('tail_r', None)
         return drop_tail_scaling(project)
     if value is True or (isinstance(value, str) and value.strip().lower() in ('on', 'true', 'yes', '1')):
-        value = dict(project.get('tail_r') or {}) or {'r_lsb_ohm': DEFAULT_R_LSB_OHM}
+        value = dict(project.get('tail_r') or {}) or dict(NEW_ARRAY)
     if not isinstance(value, dict):
         raise ValueError('tail_r expects on | off | a JSON object {"r_lsb_ohm": ..., "style": ...}, got %r' % (value,))
     ok, why = supported(project.get('family'), project.get('variant'))
@@ -624,7 +732,7 @@ def set_option(project, value):
 
 def set_field(project, field, value):
     """Set one key of the tail_r option (`--set tail_r.r_lsb_ohm=12`); enables the array when it is off."""
-    cur = dict(project.get('tail_r') or {'r_lsb_ohm': DEFAULT_R_LSB_OHM})
+    cur = dict(project.get('tail_r') or NEW_ARRAY)
     if value is None:
         cur.pop(field, None)
     else:
@@ -646,6 +754,8 @@ def summary(project):
     bits = int(((project.get('registers') or {}).get('main') or {}).get('bits', 4))
     out = {'style': cfg['style'], 'r_lsb_ohm': cfg['r_lsb_ohm'], 'r_lsb_ohm_p': cfg['r_lsb_ohm_p'], 'table': cfg['table'],
            'code': None if cfg['table'] else cfg['code'], 'code_map': code_map(cfg, bits),
+           **({'connection': cfg['connection'], 'max_code': max_code(cfg['connection'])}
+              if cfg['connection'] != LEGACY_CONNECTION else {}),
            'rule': 'one tail code per main code (rounded linear between the table points), the same at every PVT condition'}
     side, _ = attachment(project.get('family'), project.get('variant'))
     if side:

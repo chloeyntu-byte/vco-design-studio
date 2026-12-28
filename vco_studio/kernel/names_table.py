@@ -103,7 +103,7 @@ def build_names(graph, packaged, spec, binding, family, variant, top='VCO_DUT'):
             cls, semantic = net_roles[canon]
         elif _bit(canon):
             cls, semantic = 'ctrl', canon.lower()
-        elif suffix.startswith('TR_') and re.fullmatch(r'SEG\d+(?:_\d+)?', canon):
+        elif suffix.startswith('TR_') and re.fullmatch(r'SEG\d+(?:_\d+)?|BR\d+', canon):
             cls, semantic = 'dc', 'tail_segment_node'
         elif suffix.startswith('TR_') and re.fullmatch(r'SWG\d+', canon):
             cls, semantic = 'ctrl', 'switch_gate'

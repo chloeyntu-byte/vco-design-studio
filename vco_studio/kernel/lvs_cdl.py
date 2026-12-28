@@ -61,6 +61,21 @@ def is_magnetic(sub):
     return vcoif.is_magnetic(sub)
 
 
+def _whole_resistor(inst, role, values):
+    """``values`` with the size of the whole resistor. The schematic parameters give one segment and a segment count;
+    the auCdl netlister writes the total: length x segments for segments in series (the CDF default), width x segments
+    for segments in parallel. A mapping that writes the count itself keeps the size of one segment."""
+    names = {'segments', (role.get('parameter_map') or {}).get('segments', 'segments')}
+    if names & set(role['cdl']['parameters'].values()):
+        return values
+    fixed = inst.get('cdf_fixed') or {}
+    count = next((float(source[n]) for source in (fixed, values) for n in sorted(names) if source.get(n) is not None), 1.0)
+    size = 'w' if str(fixed.get('connection', '')).lower().startswith('par') else 'l'
+    if count == 1 or size not in values:
+        return values
+    return dict(values, **{size: float(values[size]) * count})
+
+
 def build(packaged, binding, cell='VCO_DUT'):
     """CDL text + black-box list for a packaged graph (schematic.prepare()['packaged'])."""
     from .bank_device import cdl_parameters
@@ -113,6 +128,8 @@ def build(packaged, binding, cell='VCO_DUT'):
             nets = [inst['nodes'][t] for t in cdl['terminal_order']]
             params = []
             values = cdl_parameters(inst)
+            if inst['role'] == 'res':
+                values = _whole_resistor(inst, roles[inst.get('binding_role') or inst['role']], values)
             for out_name, src in cdl['parameters'].items():
                 if src in values:
                     params.append('%s=%s' % (out_name, eng(values[src])))
@@ -457,7 +474,9 @@ def verify_names(text, names, black_boxes=()):
         if names['naming'] == 'v2':
             bad = sorted(n for n in found if re.match(r'_?NET\d|N_\d+$|X_\d+$', n, re.IGNORECASE) or (
                 not (suffix.startswith('IND_') and n.startswith('z') and n in wanted)
-                and (not (re.fullmatch(r'[A-Z_][A-Z0-9_]{0,23}', n) or BIT.fullmatch(n)) or n == 'GND' or ('__' in n and n not in interface_pins)
+                and (not (re.fullmatch(r'[A-Z_][A-Z0-9_]{0,23}', n) or BIT.fullmatch(n))
+                     # GND is the shield / ring pin of an inductor cell, never a net elsewhere
+                     or (n == 'GND' and not (suffix.startswith('IND_') and n in interfaces[suffix])) or ('__' in n and n not in interface_pins)
                      or n.startswith(('BB_', 'RPEX_', 'CPEX_')) or (n in _RESERVED and n not in interfaces[suffix]))))
             if bad:
                 problems.append('%s: invalid v2 nets %s' % (cell, bad))

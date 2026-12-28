@@ -39,7 +39,9 @@ resistor array cells (TR_N / TR_P) draw one column per bit, MSB on the left and 
 control word tap (and, on the NMOS side, the gate inverter) on top, the bit's series resistors in the middle and the
 bypass switch at the bottom. The switches share one row that carries the series chain R -> MSB ... LSB -> S; each
 bit's resistors bridge their switch through a left and a right lane, and the gate takes its net label (SWG<k>, or
-the control bit on the PMOS side) because the resistors lie between the inverter and the switch.
+the control bit on the PMOS side) because the resistors lie between the inverter and the switch. A parallel array draws
+each branch vertically between two lines: S, resistor, switch, R on the NMOS side and R, switch, resistor, S on the PMOS
+side.
 Cap unit cells put the inverter above the switch and
 mirror the capacitors and bias resistors around the switch. The bias rail connects to SW above the inverter,
 and its output runs vertically to the switch gate. The P wire wraps below the device row and carries the P label.
@@ -114,7 +116,8 @@ another name. The Design tab displays the name of the actual CDF property.
 - `array` addresses the main tuning register. `aux_array` addresses the auxiliary register. Slots are
   `switch`, `switch_p` (where present), `cap` and `res`. The override sets the bit-zero value. For
   `replicate`, every physical unit gets that value. The per-bit styles use the explicit parameter at
-  `value × 2^k` and use `value / 2^k` for a resistor's length, resistance or series segment count. Automatic defaults use the
+  `value × 2^k` and use `value / 2^k` for a resistor's length, resistance or series segment count. `"direction": "up"` or
+  `"down"` beside `param` states the other way round (the value then grows or shrinks by 2 per bit). Automatic defaults use the
   existing legal geometry search, including finger width and multiplier fallbacks for switches, and
   length and multiplier fallbacks for resistors. For automatic capacitor sizing, `replicate_mcap`
   uses the multiplier where the master supports it. `scaled` grows finger count for converted MOM,
@@ -122,7 +125,7 @@ another name. The Design tab displays the name of the actual CDF property.
   MOS `nf` counts gate fingers. `nfin` counts fins per finger and uses the binding's fin rule when present.
 - `second.param` stores a distinct canonical count key. The dropdown shows actual CDF names. When omitted,
   Studio prefers `m`, then another mapped count. A second-only entry such as `{"second": {"param": "nf"}}`
-  keeps the first parameter in Auto. Device limits may be declared on the role or learned from CDF callbacks
+  keeps the first parameter in Auto, and `{"param": "m", "value": 2}` also sets its bit-zero value. Device limits may be declared on the role or learned from CDF callbacks
   ([binding format](BINDINGS.md#callback-limits)). When the requested primary is outside those limits, Studio picks
   the smallest integral split that fits both parameter ranges. A primary target of 8 µm with a 6.8 µm maximum
   can use two units of 4 µm. Counts remain integral and the MOM finger grid stays even. With no known limit,
@@ -171,11 +174,27 @@ device settings dialog. Keys are the actual CDF names of the bound master; value
 
 ## Tail resistor array
 
-On a structure with a declared tail attachment, set `tail_r` to enable the series array. For example, use
-`"tail_r": {"r_lsb_ohm": 8, "style": "binary"}` on Murphy CMOS to create `TR_N` and `TR_P`.
-The Design page has a **Tail resistor array** checkbox with a style field under **Tuning controls** (the array uses
-PDK devices; the ideal LSB `r_lsb_ohm` is a project / CLI value, a new array starts at 10 Ω); from
-the command line use `launch project-edit P --output P2 --set tail_r=on` (LSB 10 Ω, edit it with
+On a structure with a declared tail attachment, set `tail_r` to enable the array. For example, use
+`"tail_r": {"connection": "parallel", "r_lsb_ohm": 70, "style": "binary"}` on Murphy CMOS to create `TR_N` and `TR_P`.
+
+`connection` selects the circuit:
+
+- `parallel` (every new array): each bit is one resistor in series with its own switch, and all bits are in parallel
+  between the core sources and the rail. The switch is at the rail: on the NMOS side the resistor is on top and the
+  switch goes to VSS, on the PMOS side the switch goes to VDD on top and the resistor is below it. Bit k has 2^k times
+  the conductance of bit 0, so R = `r_lsb_ohm` / (7 - code): 10 Ω at code 0 (every branch on) to 70 Ω at code 6 (the LSB
+  branch alone) with the default. Code 7 would turn every branch off and leave the core without a current path; it is
+  refused in `code` and `table`. By default the resistor multiplier and the switch width follow the bit weight, and a
+  switch is sized to 0.2 of its branch resistance (`ron_frac`).
+- `series` (a `tail_r` without the key, so that earlier projects keep their circuit): the segments are in series and a
+  switch bypasses each of them; code 0 is 0 Ω and code k is k LSB.
+
+In both, a control bit at 1 turns its switch off and a higher code is a larger resistance. The automatic design models
+and writes the series array; it leaves the codes of a project with a parallel one as they are.
+
+The Design page has a **Tail resistor array** checkbox with a style and a connection field under **Tuning controls** (the
+array uses PDK devices; the ideal LSB `r_lsb_ohm` is a project / CLI value); from
+the command line use `launch project-edit P --output P2 --set tail_r=on` (parallel, LSB 70 Ω, edit it with
 `--set tail_r.r_lsb_ohm=12`, `--set tail_r.style=thermometer`), or `--set 'tail_r={"r_lsb_ohm": 8}'`.
 `--set tail_r=off` (or unticking the checkbox) removes the array and its sizing `array_scaling.tail_array`.
 
@@ -189,10 +208,10 @@ designer option only (`auto_stage: false`): autosize does not add the tail-code 
 With the array on, the Topology tab draws it: the moved source pins meet on the source net (`SN` / `SP`), which
 reaches the rail through `RTAIL_N` / `RTAIL_P` (and the Lim link capacitor `CL_T`). The drawing follows the checkbox
 at once and is checked against the generated schematic like the base drawing.
-Both sides follow register `tail`. A binary array has three segments with weights 1, 2 and 4. A thermometer
-array has seven segments of weight 1 and uses a decoded control input for each segment.
+Both sides follow register `tail`. A binary array has three segments (branches) with weights 1, 2 and 4. A thermometer
+array has seven of weight 1 and uses a decoded control input for each.
 
-The bypass switches inherit the main capacitor array's NMOS and PMOS masters. A three-terminal resistor's
+The switches inherit the main capacitor array's NMOS and PMOS masters. A three-terminal resistor's
 substrate connects to VSS on either side. The NMOS gate inverter uses the shared driver cell, and any structure
 source-link capacitor is outside the array. By default the tail resistor inherits the main array resistor.
 An existing dedicated `roles.res_tail` still takes precedence with `tail_r.resistor: "auto"`. To choose separate
@@ -205,8 +224,10 @@ value probe like the capacitor arrays; `r_lsb_ohm` sizes the ideal fallback only
 value the PDK's CDF callbacks change is shown as a warning on the row; it never blocks generation or export.
 Device parameters need CDF and Spectre mappings. A parallel CDF count can also be used to select a series
 split when the PDK has no series multiplier. Length and width are in metres.
-The automatic array uses identical series resistors and uniformly sized bypass switches. With an explicit
-edit, the generator handles the segment weight as follows:
+In a parallel array the first parameter scales as in the tuning banks: `l`, `r` and `segments` shrink with the bit weight,
+`w`, `m` and the switch's `nf` grow, and `direction` can turn it.
+The automatic series array uses identical series resistors and uniformly sized bypass switches. With an explicit
+edit, the generator handles the segment weight of a series array as follows:
 
 - Resistor `r`, `l` or `segments` multiplies the selected parameter by the segment weight. When the first
   parameter reaches its limit and the second has parallel semantics, the bit uses a series chain of equal resistors.
@@ -218,8 +239,8 @@ edit, the generator handles the segment weight as follows:
 Spectre and native export consume the same generated geometry. The Design page reports the unbypassed bit-zero
 resistor LSB and the total resistance of each side for codes 0–7. It uses the realized resistance parameter,
 a binding/CDF value adjusted for geometry and segment counts, or the binding's sheet model. Without those values
-it estimates from L/W and the segment counts using a generic 100 Ω/square. Each code sums its selected
-resistor segments and code 0 is 0 Ω. Native simulation includes the bound MOS devices in the circuit.
+it estimates from L/W and the segment counts using a generic 100 Ω/square. A series array sums the selected
+segments of each code and code 0 is 0 Ω; a parallel array adds the conductances of the branches that are on. Native simulation includes the bound MOS devices in the circuit.
 
 ## Capacitor kind
 

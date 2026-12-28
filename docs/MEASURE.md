@@ -92,5 +92,7 @@ of its own.
 | `from`, `notes[]` | `{name: {file, sha256}}`: what the table was made from, plus `elements` (the table) and `passive_nport`; remarks of the table, then those of the check (resistors kept and unused, device sizes other than those the data were taken at) |
 
 The command refuses (exit code 2, nothing written) a package without S-parameters of the tank inductor, a table whose
-structure or PDK is another, and names the design does not have (all of them listed). Its folder takes `status.json` and `artifacts.json`
+structure or PDK is another, names the design does not have (all of them listed), and a table with an element field
+`coupled` or a non-empty `corrections` or `devices`: nothing on the VCO side applies them, and `--layout-context` of the design flow refuses
+them as well. Its folder takes `status.json` and `artifacts.json`
 (kind `layout_context`); a folder that holds the records of another command is refused.

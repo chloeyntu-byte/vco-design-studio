@@ -132,13 +132,12 @@ class DeviceSettingsDialogTests(unittest.TestCase):
         self.assertFalse(any(section.is_open for section in panel.sections.values()))
         self.assertIn('C_LSB', panel.sections['array'].summary.get())
         self.assertIn('W ', panel.sections['gm'].summary.get())
-        self.assertFalse(hasattr(self.app, 'tail_vars') and self.app.tail_vars and len(self.app.tail_vars) > 2)
         dialog = panel.open_settings(('array', 'switch'))
         self.assertIs(panel.open_settings(('array', 'switch')), dialog)        # one window per device
         self.assertIn('sd', dialog.fields)
         self.assertEqual(dialog.fields['sd']['prompt'], 'Diffusion spacing')
-        self.assertTrue(dialog.fields['nf']['owned'])                         # the per-bit scaling parameter
-        self.assertEqual(str(dialog.fields['nf']['widget'].cget('state')), 'disabled')
+        self.assertEqual(dialog.fields['nf']['mark'].get(), '1st')            # the per-bit scaling parameter
+        self.assertEqual(str(dialog.fields['nf']['widget'].cget('state')), 'normal')
         dialog.set_value('sd', '300n')
         dialog.set_value('grRing', False)
         dialog.set_value('l', '500n')

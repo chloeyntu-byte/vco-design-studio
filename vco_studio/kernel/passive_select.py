@@ -860,6 +860,34 @@ def ground_state(lib, structure, params):
     return {'on': on, 'switch_any': keys, 'source': 'flux ground_ports' if rule else 'ds rule'}
 
 
+def drawn_magnets(project, lib=None):
+    """{magnet cell: {'magnet', 'structure', 'symbol_shape', 'switched', 'ground', 'source'}} of a project: what its
+    magnets are (the ``magnetics`` entry, else the stock magnet), for the schematic symbol and the GND pin of a design
+    that has no layout yet (docs/PASSIVE.md "GND pin"). Without Flux a structure can be None (no stock name): the
+    symbol is the pack's and only the PGS / ring switches count."""
+    from . import passive_class
+    family, variant = project['family'], project['variant']
+    sel = normalize(project, lib, strict=False)
+    registry = lib.registry if lib is not None and hasattr(lib, 'registry') else passive_class.default_registry()
+    out = {}
+    for m in magnets(family, variant, project.get('naming') or 'v1'):
+        st = stock(family, variant, m['name'], m['class'], lib)
+        entry = sel.get(m['name']) or default_entry(family, variant, m, lib)
+        structure = entry.get('structure')
+        if lib is not None and structure:
+            params = flux_design(family, variant, m['name'], entry, lib)['parameters']
+        else:
+            params = dict(st['params'] if st['structure'] == structure else {})
+            params.update(entry.get('params') or {})
+            params.update(selection_flags(family, variant, m['name'], entry)['flags'])
+        ground = ground_state(lib, structure, params)
+        out[m['cell']] = {'magnet': m['name'], 'structure': structure,
+                          'symbol_shape': passive_class.symbol_shape(registry, structure),
+                          'switched': structure != st['structure'], 'ground': ground['on'],
+                          'source': 'project selection' if m['name'] in sel else 'stock magnet'}
+    return out
+
+
 def active_signature(lib, family, variant, name):
     """flux.active_signature.v1 of a magnet's stock leg layout (the legs Active has planned) or None."""
     mag = next((m for m in magnets(family, variant) if m['name'] == name), None)

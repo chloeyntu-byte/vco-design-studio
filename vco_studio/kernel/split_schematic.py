@@ -376,8 +376,9 @@ def _tail_points(active, passive, tail):
     return aliases
 
 
-def package(flat, interface=None, *, cell=None):
-    """Build the split from the delivery's pin table, or from logical winding roles."""
+def package(flat, interface=None, *, cell=None, shielded=None):
+    """Build the split from the delivery's pin table, or from logical winding roles (``shielded``: {magnet: bool} of the
+    project's magnets; without it a logical split has PGS_GND)."""
 
     if interface:
         passive_section = interface['passive']
@@ -387,7 +388,7 @@ def package(flat, interface=None, *, cell=None):
         order = list(passive_section['port_order'])
         magnets = passive_section['magnets']
     else:
-        pk, split = partition(flat, cell)
+        pk, split = partition(flat, cell, shielded=shielded)
         rows = _logical_rows(pk, split)
         order = [r['name'] for r in rows if r['kind'] != 'pgs']
         magnets = [{'name': inst['name']} for inst in pk['subcircuits'][-1]['instances']]
@@ -475,12 +476,12 @@ def attach_passive_ground(pk, split, *, from_interface):
     Passive_TOP's PGS_GND and keeps PGS_GND only with a shielded magnet): check the result. Every grounded magnet must
     sit on PGS_GND and Passive_TOP must then have it. Returns None (no note: the layout interface has PGS_GND exactly
     when a magnet is shielded)."""
-    from .schematic import GROUND_PORT
+    from .schematic import GROUND_PORT, magnet_record
     passive = pk['subcircuits'][-1]
     subs = {g['name']: g for g in pk['subcircuits']}
     names = [p['name'] for p in passive['ports']]
     grounded = [i['name'] for i in passive['instances']
-                if ((subs.get(i.get('master')) or {}).get('flux_inductor') or {}).get('ground_port')]
+                if magnet_record(subs.get(i.get('master')) or {}).get('ground_port')]
     for i in passive['instances']:
         if i['name'] in grounded and i['nodes'].get(GROUND_PORT) != hier.PGS_PIN:
             raise ValueError('%s: GND is not on Passive_TOP PGS_GND' % i['name'])

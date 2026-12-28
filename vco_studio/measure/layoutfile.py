@@ -14,7 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..kernel.common import read_json, write_json
-from .elements import SCHEMA
+from .elements import SCHEMA, unsupported
 KIND = 'layout_context'
 
 
@@ -28,6 +28,9 @@ def read_table(path):
         raise ValueError('%s holds no element table (elements[])' % path)
     if doc.get('schema', SCHEMA) != SCHEMA:
         raise ValueError('%s: schema %r, not %s' % (path, doc['schema'], SCHEMA))
+    refused = unsupported(doc)
+    if refused:
+        raise ValueError('%s: %s' % (path, refused))
     return doc
 
 

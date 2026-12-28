@@ -358,7 +358,7 @@ class Identity(unittest.TestCase):
             r = native.export_generated(tmp / 'b', {'library': 'L', 'cell': 'C', 'workspace': str(tmp)}, tmp / 'n')
         self.assertEqual(r['status'], 'prepared')
         self.assertEqual(r['passive_selection']['applied'], 'not_applied')
-        self.assertTrue(any('selection recorded only' in x for x in r['limitations']))
+        self.assertTrue(any('selection without a layout' in x for x in r['limitations']))
 
     def test_split_and_no_layout_export_the_logical_hierarchy(self):
         from vco_studio.kernel import generator, native
