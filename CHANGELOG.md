@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.3.8
 
 - **Tail resistor array:** a new array is parallel (`tail_r.connection`): one resistor in series with one switch per bit, the
   switch at the rail (NMOS side to VSS, PMOS side to VDD). A project whose `tail_r` has no `connection` keeps the series
@@ -284,9 +284,6 @@
   adopted records its decision and criterion in step.json; the supply plan keeps the start supply when the best level
   is within `vdd_plan_tie` (3 %) of it; the 2f ratio grid continues past its edge while the best trial is on that
   edge and the 2f resonance is more than 5 % off (`two_f_ratio_extend`, at most 2 rounds).
-
-## v1.3.8
-
 - Vendored vco-shared 0.1.1 (`_vendor/vco_shared`, README "Vendored libraries"; golden vectors not shipped,
   `tests/test_vendored.py` runs them with `VCO_SHARED_GOLDEN`). The interface hash rule, canonical JSON,
   shared-ground normalisation, schema and the split naming (`split_packaged`, pin / feed names, magnet roles,
