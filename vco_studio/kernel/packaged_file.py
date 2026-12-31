@@ -62,14 +62,14 @@ def _split(prep, graph, binding, project, cell, interface):
     return {'status': 'ok', 'source': 'interface' if interface else 'logical', 'packaged': pk, 'names': names, **native,
             'cells': built['hierarchy'], 'active_ports': split['active'], 'passive_ports': split['passive'],
             'contacts': split['contacts'], 'outputs': split['outputs'], 'feeds': split['feeds'],
-            'port_points': split['port_points'], 'control_ports': split['control_ports']}
+            **({'joined': split['joined']} if split.get('joined') else {}), 'port_points': split['port_points'], 'control_ports': split['control_ports']}
 
 
 def build(graph, binding, project, cell='VCO_DUT', interface=None, graph_hash=None):
     """The ds.packaged.v1 document of one design (graph / binding / project as written to the generated directory).
 
     ``interface``: an optional vco.interface.v1 document whose magnet roles and shields shape the split view."""
-    from . import design_facts, naming
+    from . import design_facts, magnetics, module_switch, naming, tailres
     from .common import electrical_hash
     from .schematic import prepare
     from .schematic_bus import control_ports, member_aliases
@@ -88,6 +88,14 @@ def build(graph, binding, project, cell='VCO_DUT', interface=None, graph_hash=No
     except ValueError as exc:
         doc['split'] = {'status': 'error', 'reason': str(exc)}
     design_facts.add(doc, project, graph)
+    if doc['split']['status'] == 'ok':
+        doc['split']['magnet_dots'] = magnetics.magnet_dots(graph, doc['modules'])
+    present = {row['name'] for row in doc['modules']}       # without fabrication rules there is no DECAP, for example
+    doc['module_options'] = [dict(row, state='on' if row['name'] in present else 'off')
+                             for row in module_switch.options(project)]
+    arrays = tailres.layout_facts(graph, binding, doc['control_bit_aliases'])
+    if arrays:
+        doc['tail_arrays'] = arrays
     doc['views'] = {}
     if doc['naming'] == 'v2':
         v1 = naming.unrename_graph(graph, family, variant)

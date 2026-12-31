@@ -896,6 +896,14 @@
     },
     "tail_r": {
       "refused": "NMOS tail current source MB (VDC mirror) already sets the current"
+    },
+    "modules": {
+      "C0": {
+        "can": [
+          "remove"
+        ],
+        "removed": "open"
+      }
     }
   }
 }

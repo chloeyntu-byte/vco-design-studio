@@ -14,6 +14,7 @@ from PIL import ImageGrab
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from vco_studio.kernel import pdk
 from vco_studio.studio.ui import StudioApp
 
 STANDIN_FLUX = '''
@@ -63,6 +64,7 @@ def main():
     standin.mkdir(parents=True, exist_ok=True)
     (standin / 'flux_api.py').write_text(STANDIN_FLUX)
     os.environ['VCO_FLUX_PATH'] = str(standin)
+    pdk.virtuoso_profile = lambda *_a, **_k: None        # circuit files only: no Virtuoso is started
     root = tk.Tk()
     app = StudioApp(root, runtime=runtime)
     os.chdir(runtime.parent)
@@ -127,10 +129,14 @@ def main():
         app.settings.select(0)
         app.pages.select(app.topology)
         pump()
-        app.generate(False)
+        stop = time.monotonic() + 30
+        while not app.array_panel.settled() and time.monotonic() < stop:        # the device values of the binding
+            pump(.05)
+        app.generate()
         assert app.busy, 'Expected an actual background generation task'
+        root.update()
         capture('running.png')
-        stop = time.monotonic() + 10
+        stop = time.monotonic() + 30
         while app.busy and time.monotonic() < stop:
             pump(.05)
         assert not app.busy and app.generated_dir, app.status.get()

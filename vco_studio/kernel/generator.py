@@ -1,10 +1,10 @@
 """Generate one immutable design from the shared electrical graph."""
-import copy, json, math, re
+import copy, hashlib, json, math, re
 from pathlib import Path
-from .common import ROOT,read_json,write_json,sha256,electrical_hash,evaluate_expression,format_number
+from .common import ROOT,read_json,write_json,sha256,electrical_hash,evaluate_expression,format_number,si_text
 from .catalog import get_variant,default_project,electrical_section,LEGACY_BANK_STYLE
 from .fabrication import LEGACY_CAPACITOR,refresh_binding
-from . import array_scaling, bank_device, ideal_passive, naming, overlay, pdkparams, prelayout, resistors
+from . import array_scaling, bank_device, ideal_passive, metal_resistor, module_switch, naming, overlay, pdkparams, prelayout, resistors
 from . import modules as _modules
 from . import packs as _packs
 from .identities import binding_identity, physical_hash, binding_hash as _binding_hash, model_identity as _model_identity
@@ -33,6 +33,7 @@ def ic_rule(family,variant=None,naming_version='v1'):
     except (ValueError,KeyError,OSError):return {}
 
 def resolve_project(project):
+    project = module_switch.expand(project)
     naming_version = naming.version(project)
     bank_device.selection(project)
     base=default_project(project['family'],project.get('variant'),binding=None,naming=naming_version)
@@ -51,6 +52,7 @@ def resolve_project(project):
     # and for the magnets: no selection = the stock structures the EM results were made with
     if 'magnetics' not in project:base.pop('magnetics',None)
     if prelayout.KEY not in project:base.pop(prelayout.KEY,None)          # no key = off, as simulated
+    if metal_resistor.KEY not in project:base.pop(metal_resistor.KEY,None)
     base['parameters'].update(project.get('parameters',{}))
     incoming=project.get('registers',{})
     if isinstance(incoming,list):incoming={r['name']:r for r in incoming}
@@ -81,7 +83,8 @@ def resolve_project(project):
                 if isinstance(value, str):
                     path = Path(value)
                     binding['layout'][key] = str(resolve_path(value) if value.startswith('@') else location.parent / path)
-    base['binding']=prelayout.resolve_binding(base, bank_device.resolve(base, refresh_binding(expand_model_paths(binding))))
+    binding=prelayout.resolve_binding(base, bank_device.resolve(base, refresh_binding(expand_model_paths(binding))))
+    base['binding']=metal_resistor.resolve_binding(base, binding)
     if 'simulation' in base:
         base['simulation'] = copy.deepcopy(base['simulation'])
         naming.normalize_initial_conditions(base)
@@ -846,6 +849,9 @@ def make_graph(project):
     # switched tail-resistor array of a self-biased core (tailres.py; absent option = the old circuit and graph_hash)
     from . import tailres
     tailres.apply(g,p,par,naming.bit_name,tail_scaling)
+    if p.get('logic_sizes'):
+        from . import logic
+        logic.apply(g,p['binding'],p)
     # fixed CDF parameters per module / device (device_params.py; Design tab device settings): every bit gets them,
     # the per-bit scaling parameters stay the scaling's. Absent key = unchanged graph.
     if p.get('device_parameters'):
@@ -855,12 +861,14 @@ def make_graph(project):
     # manufacturable devices (fabrication.py): ideal fixed caps -> PDK MIM, optional DECAP module, PDK grid snap;
     # one set of numbers for the Spectre netlist, the native schematic / CDL and the layout (docs/SCHEMATIC.md)
     from .fabrication import apply as _fabricate
+    module_switch.remove(g,p)
     resistors.record_geometry_targets(g,p['binding'])
     g['fabrication']=_fabricate(g,p,p['binding'])
     bank_device.add_cdf_geometry(g, p['binding'])
     if p.get('cdf_parameter_overrides'):
         from .cdfprobe import apply_adopted
         apply_adopted(g, p['binding'], p['cdf_parameter_overrides'])
+    pdkparams.snap_fins(g, p['binding'])
     # terminals a device has and the template does not wire: a 3-terminal passive's substrate on its cell's ground,
     # confirmed extra MOS terminals (modules.tie_terminals); nothing for 2-terminal passives and 4-terminal MOS
     _modules.tie_terminals(g,p['binding'])
@@ -920,6 +928,10 @@ def validate_graph(graph,binding):
         for inst in sub['instances']:
             rec=(inst.get('provenance') or {}).get('array_sizing') or {}
             if rec.get('warning'):warnings.append(rec['warning'])
+            fin=(inst.get('provenance') or {}).get('fin')
+            if fin:
+                warnings.append('%s/%s: finger width %s is not available in this PDK; %d fins (%s) are used - set the fingers for the total width'%(
+                    sub['name'],inst['name'],si_text(fin['requested_w']),fin['fins'],si_text(fin['w'])))
             for row in (inst.get('provenance') or {}).get('pdk_adopted') or ():
                 # a value the PDK fixes (not a scaling parameter) is adopted silently: a note, not a warning
                 (notes if pdk_fixed(row) else warnings).append('%s/%s: PDK value %s=%s adopted (requested %s)%s'%(
@@ -1133,6 +1145,10 @@ def generate(project,output_dir):
             manifest['passive_nport'] = passive_identity
         if model_identity:
             manifest['passive_model'] = model_identity
+        if passive_identity or model_identity:
+            # the same circuit with ideal magnets: a post-layout netlist exported before the EM run states this one
+            ideal = hashlib.sha256(emit_circuit(graph, binding).encode()).hexdigest()
+            manifest['ideal_magnet_identity'] = physical_hash(project, graph, binding, ideal, model_files, closure=model_closure)
         pre_layout = prelayout.record(project, binding)
         if pre_layout is not None:
             manifest[prelayout.KEY] = pre_layout

@@ -60,12 +60,34 @@ bus, a removed VDC pin, a magnet's GND pin) is a warning naming the cell, the in
 longer used by the design" for a cell the Studio offers to remove; `symbol_consistency.users` lists them. These are
 not the build's cells, so they do not fail it.
 
+### After a regeneration
+
 An interactive Virtuoso session that had cells of the work library open still holds their previous versions after a
 regeneration. The receipt's `virtuoso_refresh` names `refresh-virtuoso.il` of the run folder; `load` it in that
 session's CIW to reload the regenerated cellviews it holds (read-only, unmodified ones, and only the cellviews this
 build wrote, not a hand-made view of a regenerated cell) and redraw its windows. It reloads nothing in a session whose
-library of that name is another physical library (another workspace). The
+library of that name is another physical library (another workspace), and it names the cellviews it left because they are
+open for edit; `virtuoso_refresh.changed_pins` lists the cells whose pins differ from the previous export. The
 Studio log and the command line (on stderr) name the command after a build that replaced cells.
+
+Do this before any **Check and Save**. A session that still holds the earlier symbol of a cell drops the connections to
+the pins that symbol does not have, and saves the schematic without them: the drawing looks right, a restart and a full
+netlist keep the short instance line, and Spectre stops with, for example, "requires 4 terminals, but has only 3". The
+connections are found and restored by
+
+```sh
+./launch native check --workspace DIR --library LIB --cell TOP --output NEW_DIR [--no-repair]
+```
+
+which reads the cells the last verified export recorded, in a new Virtuoso process. The Studio runs the same check from
+**Advanced tools › Check library pins** and before it opens the TB Generator on a DUT that is already in the library. A cell
+open for edit is reported and left alone. The exit code is 1 when pins do not match or the library holds no record of the design.
+
+Cells the previous export of the design wrote and the new one does not need (the tail array cells after the array is
+switched off) move to `unused-cells` of the run folder; copy them back to undo. Only recorded cells are moved: a cell of
+your own, one another cell of this library still uses, or one that is open in Virtuoso stays, with a warning in the last
+two cases. Other libraries are not searched: when one of them places such a cell, use `--keep-unused` or copy the cell back.
+`--keep-unused` leaves them all.
 
 ## MCO variable profile
 

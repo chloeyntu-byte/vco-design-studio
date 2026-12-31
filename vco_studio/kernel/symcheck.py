@@ -128,7 +128,7 @@ def check(path, lib, cells, manifest=None, configs=None, pending=None):
 
     ``manifest`` (cellguard.write_plan of the generation): every view it lists for a cell must be there and
     readable, whether or not the cell has others; without a manifest a generated cell needs ``symbol`` and
-    ``schematic`` (a symbol alone is not a generated cell). ``configs`` (``read_configs``): each config view as
+    ``schematic``, or ``spectre`` for a primitive (a symbol alone is not a generated cell). ``configs`` (``read_configs``): each config view as
     saved, against what was written; a binding to a view that no native run of this export writes is a problem
     unless ``pending`` ({(cell, view): what produces it}) names it, then it is listed under ``pending``."""
     rows = _rows(path)
@@ -166,7 +166,8 @@ def check(path, lib, cells, manifest=None, configs=None, pending=None):
             continue
         cv = views.get(cell, {})
         exists = have.get(cell, set()) | set(cv)
-        required = planned.get(cell) or ['symbol', 'schematic']
+        # a primitive (the Passive n-port cell) stops at its spectre view and never has a schematic
+        required = planned.get(cell) or ['symbol', 'spectre' if 'spectre' in exists else 'schematic']
         missing = [v for v in required if v not in exists and v != 'symbol']
         if missing:
             problems.append('%s: required view(s) %s missing (written by this export)' % (cell, ', '.join(missing)))
@@ -280,6 +281,17 @@ def require(path, lib, cells, stage, manifest=None, configs=None, pending=None):
     return summary
 
 
+def pin_changes(old, new, mapping):
+    """{cell: {'added', 'removed'}} of the cells two packaged graphs share and whose pins differ."""
+    from .schematic_bus import interface_ports
+
+    def ports(graph):
+        return {g['name']: {p['name'] for p in interface_ports(g)} for g in [*graph.get('subcircuits', ()), graph]}
+    before, after = ports(old), ports(new)
+    return {mapping[name]: {'added': sorted(after[name] - before[name]), 'removed': sorted(before[name] - after[name])}
+            for name in sorted(set(before) & set(after) & set(mapping)) if before[name] != after[name]}
+
+
 def refresh_script(lib, views, path, libpath):
     """Write the SKILL that reloads, in an interactive Virtuoso session, the cellviews this export wrote (``views``:
     {cell: [views]}) that the session still holds from before the export (read-only and unmodified ones only), and
@@ -289,7 +301,7 @@ def refresh_script(lib, views, path, libpath):
     real = str(Path(libpath).resolve())
     text = (';; VCO Design Studio: reload the cellviews this export wrote into %(lib)s (%(path)s).\n'
             ';; A session that had them open keeps the previous symbols / schematics in memory.\n'
-            'let((vcoViews vcoN vcoLib vcoHere)\n'
+            'let((vcoViews vcoN vcoLib vcoHere vcoLeft)\n'
             ' vcoViews=list(%(pairs)s)\n'
             ' vcoN=0\n'
             ' vcoLib=ddGetObj(%(lib_q)s)\n'
@@ -297,10 +309,13 @@ def refresh_script(lib, views, path, libpath):
             ' if(vcoHere then\n'
             '  foreach(vcoCv dbGetOpenCellViews()\n'
             '   when(vcoCv~>libName==%(lib_q)s && member(list(vcoCv~>cellName vcoCv~>viewName) vcoViews)\n'
-            '        && vcoCv~>mode=="r" && !vcoCv~>modifiedButNotSaved\n'
-            '    when(car(errset(dbRefreshCellView(vcoCv))) vcoN=vcoN+1)))\n'
+            '    if(vcoCv~>mode=="r" && !vcoCv~>modifiedButNotSaved then\n'
+            '     when(car(errset(dbRefreshCellView(vcoCv))) vcoN=vcoN+1)\n'
+            '    else vcoLeft=cons(strcat(vcoCv~>cellName "/" vcoCv~>viewName) vcoLeft))))\n'
             '  when(isCallable(\'hiGetWindowList) foreach(vcoW hiGetWindowList() errset(hiRedraw(vcoW))))\n'
             '  printf("VCO Design Studio: %%d open cellview(s) of %(lib)s reloaded\\n" vcoN)\n'
+            '  when(vcoLeft printf("NOT reloaded, open for edit (close them without saving, then run this again): '
+            '%%s\\n" buildString(vcoLeft " ")))\n'
             ' else\n'
             '  printf("VCO Design Studio: nothing reloaded: %(lib)s in this session is %%L, the export wrote %(path)s\\n"\n'
             '         vcoLib && vcoLib~>readPath))\n'

@@ -151,7 +151,9 @@ def netlist_parameters(inst, b=None, values=None):
 
 
 def cdl_parameters(inst):
+    """Values of the CDL line. ``total_m`` (fingers x multiplier) is there for every MOS: a master that writes one
+    finger's width with that multiplier may serve any module, not only the bank switches."""
     p = inst['parameters']
-    if inst.get('binding_role') != ROLE:
+    if 'total_m' in p or 'nf' not in p or 'm' not in p:
         return p
     return dict(p, total_m=p['nf'] * p['m'])

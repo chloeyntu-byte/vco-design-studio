@@ -39,7 +39,7 @@ It also works on a phone:
 
 ## What it does
 
-- Browse LC VCO structures from installed **structure packs**: a paper-style topology drawing, a wired **circuit graph** of every cell of the packaged hierarchy (every net a drawn wire, a details panel with the PDK device and every parameter as the netlist writes it) and a device / net table. Packs are installed, verified, exported and removed with `launch pack ...` or the **Structure packs** dialog; the repository bundles six schematic packs.
+- Browse LC VCO structures from installed **structure packs**: a paper-style topology drawing, a wired **circuit graph** of every cell of the packaged hierarchy (every net a drawn wire, a details panel with the PDK device and every parameter as the netlist writes it) and a device / net table. Packs are installed, verified, exported and removed with `launch pack ...` or the **Structure packs** dialog; this repository ships Class-B (NMOS, tail-biased and CMOS). Every other structure is a separate pack that is not part of it.
 - Register PDKs by their **device binding**: supply levels come from the binding, identities do not depend on file paths, and `launch pdk check` reports what a binding still lacks for netlists, fabrication, native export or LVS source netlists. A new PDK is onboarded from a Virtuoso workspace with `launch pdk onboard`; its device parameters are **recognized** from the CDF (names, prompts, units), with fins and fingers kept apart for FinFET masters.
 - Bind a project to a **work library** of your Virtuoso workspace: its technology attachment locks the matching registered PDK, native builds write the new cells into that library, and the Flux hand-off carries it (`launch worklib ...`).
 - Choose the **magnetic structure** of every inductor and transformer cell in the **Passive structures…** dialog or with `launch passive ...` (needs Flux Studio v1.3.0 or later; without it the pack defaults stay, see Integrations). Centre taps follow the topology, and a magnet cell gets a GND pin only when it has a ground shield or ring.
@@ -83,7 +83,7 @@ The same example from the CLI:
 ./launch pack verify class_b
 ```
 
-The six bundled schematic packs include Class-B NMOS, tail-biased and CMOS variants. The demo_a binding is fictional. Use your own measurements for comparisons.
+The bundled structure is Class-B with NMOS, tail-biased and CMOS variants; other structures are separate packs. The demo_a binding is fictional. Use your own measurements for comparisons.
 
 Output directories must be new or empty. Keep runtime outputs outside the program directory.
 
@@ -278,7 +278,7 @@ See the [interface contract](docs/INTERFACE_V1.md) and [chaining the tools by ha
 
 ## Vendored libraries
 
-`_vendor/vco_shared` is a verbatim copy of **vco-shared 0.3.4**: the `vco.interface.v1` hash rule and split naming
+`_vendor/vco_shared` is a verbatim copy of **vco-shared 0.3.8**: the `vco.interface.v1` hash rule and split naming
 (`vcoif`), the cds.lib reader (`edautil.cdslib`), Touchstone passivity (`touchstone`), the pack rules (`packkit`) and
 the desktop theme (`uikit`) shared with the layout tool, Flux and the other tools of the chain. DS imports it through `vco_studio/kernel/vendored.py`, which adds `_vendor` to
 `sys.path` once and refuses any other copy. The golden vectors are not shipped; `tests/test_vendored.py` runs them

@@ -31,14 +31,16 @@ def symbol_shape(reg, structure):
     row = structure_entry(reg, structure)
     return row.get('symbol_shape') if row else None
 
-def fit_structure(reg, structure):
+def fit_structure(reg, structure, cls=None):
     """(fmp structure, proxy) for a structure's schematic_fit view: its own model pack when the registry says it is
     available, else the first structure of the same class whose pack is (proxy True); the structure itself without a
-    registry."""
+    registry. ``cls``: the class the interface records, for a structure the registry does not list (a coil that belongs to
+    one circuit only, such as the head coil of guo)."""
     row = structure_entry(reg, structure)
-    if row is None or (row.get('model_pack') or {}).get('status') == 'available':
+    if (row or {}).get('model_pack', {}).get('status') == 'available':
         return structure, False
+    cls = row.get('class') if row else cls
     for other in (reg or {}).get('structures') or []:
-        if other.get('class') == row.get('class') and (other.get('model_pack') or {}).get('status') == 'available':
+        if cls and other.get('class') == cls and (other.get('model_pack') or {}).get('status') == 'available':
             return other['id'], True
     return structure, False

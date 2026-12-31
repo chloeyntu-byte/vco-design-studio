@@ -2,6 +2,7 @@
 request of a point, the rows of a run result, reuse of results, the retry of a crashed solver, and the modules the
 layer imports."""
 import fixture_env  # noqa: F401
+from fixture_env import needs_packs
 import ast
 import json
 import sys
@@ -120,6 +121,15 @@ class Rows(unittest.TestCase):
                              fidelity='design', attach=False)
         self.assertFalse({'power', 'fom'} & {r['metric'] for r in rows})
 
+    def test_a_noise_analysis_that_fails_after_the_steady_state(self):
+        item = F.osc_point({'MAIN_CODE': 10}, state='failed', issues=['x'])
+        item['outputs'] = {k: v for k, v in F.osc_point({'MAIN_CODE': 10})['outputs'].items() if 'HBNOISE' not in k}
+        meta = dict(self.meta, test='OSC_PN')
+        rows, _ = tb.rows_of({'points': [item]}, self.facts, self.point, meta, fidelity='design', failure='solver_crash', attach=False)
+        self.assertEqual([r['status'] for r in rows if r['metric'] == 'f0'], ['measured'])
+        self.assertEqual([(r['qual']['offset_hz'], r['value'], r['status'], r['failure_class']) for r in rows if r['metric'] == 'pn'],
+                         [(o, None, 'failed', 'solver_crash') for o in tb.OFFSETS])
+
     def test_a_failed_point_keeps_one_failed_row(self):
         issue = 'HB oscillator has no usable carrier (missing, non-finite, DC or numerical solution)'
         result = {'points': [F.osc_point({'MAIN_CODE': 10}, state='failed', issues=[issue])]}
@@ -197,19 +207,6 @@ class RegisterCoding(Harness):
             with self.assertRaisesRegex(tb.MeasureError, 'register aux is thermometer coded'):
                 self.run_tests(solver, [{'state': {'main': 0}}])
         self.assertEqual(solver.calls, [])
-
-
-class GeneratedCoding(unittest.TestCase):
-    def test_the_coding_of_a_generated_tail_array(self):
-        import fixture_env  # noqa: F401 - the shipped demo binding
-        from vco_studio.kernel.catalog import default_project
-        from vco_studio.kernel.generator import generate
-        out = Path(tempfile.mkdtemp(prefix='measure-tb-'))
-        for style in ('binary', 'thermometer'):
-            project = default_project('guo')
-            project['tail_r'] = {'r_lsb_ohm': 8.0, 'style': style, 'code': 3}
-            generate(project, out / style)
-            self.assertEqual(P.design_facts(out / style)['registers']['tail'].get('style'), None if style == 'binary' else style)
 
 
 class CrashDetection(unittest.TestCase):

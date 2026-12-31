@@ -39,6 +39,7 @@
                           "properties": {"name": {"type": "string"}, "cell": {"type": ["string", "null"]}, "kind": {"type": "string"},
                                          "members": {"type": "array", "items": {"type": "string"}}, "wrapper": {"type": "boolean"},
                                          "magnet_role": {"enum": ["main", "tail"]}, "register": {"type": "string"}, "use": {"type": "string"},
+                                         "role": {"type": "string", "description": "word of vco_shared.roles part_role"}, "removable": {"type": "boolean"},
                                          "dc_ports": {"type": "array", "items": {"type": "string"}}}}},
     "electrical": {
       "type": "object",
@@ -76,6 +77,27 @@
         }
       }
     },
+    "module_options": {
+      "type": "array",
+      "description": "modules that can be taken out or added (project key modules)",
+      "items": {"type": "object", "required": ["name", "role", "state", "default", "can", "nets", "removed", "with"],
+                "properties": {"name": {"type": "string"}, "role": {"type": "string"}, "state": {"enum": ["on", "off"]},
+                               "default": {"enum": ["on", "off"]}, "can": {"type": "array", "items": {"enum": ["remove", "add"]}},
+                               "nets": {"type": "object"}, "removed": {"type": ["string", "object"]},
+                               "with": {"type": "array", "items": {"type": "string"}}}}
+    },
+    "tail_arrays": {
+      "type": "array",
+      "description": "tail-resistor arrays, one per side; absent without one",
+      "items": {"type": "object",
+                "required": ["module", "cell", "side", "connection", "encoding", "bits", "source_net", "rail", "driver_supply",
+                             "source_terminals", "control_one", "max_code", "r_total_at", "codes"],
+                "properties": {"side": {"enum": ["n", "p"]}, "connection": {"enum": ["parallel", "series"]},
+                               "encoding": {"enum": ["binary", "thermometer"]}, "max_code": {"type": "integer"},
+                               "r_total_at": {"type": ["object", "null"]},
+                               "bits": {"type": "array", "items": {"type": "object", "required": ["bit", "weight", "pin", "control", "resistors", "switches", "drivers"]}},
+                               "codes": {"type": "array", "items": {"type": "object", "required": ["code", "control", "r_target_ohm", "r_device_ohm", "r_total_ohm"]}}}}
+    },
     "names": {"type": "object", "description": "names table (docs/NAMING.md), the same as the generated names.json for the top cell"},
     "equivalent": {"type": "boolean"},
     "control_ports": {"type": "object", "description": "OA control port to MSB-first CDL members",
@@ -101,6 +123,12 @@
         "contacts": {"type": "object", "additionalProperties": {"type": "array"}},
         "outputs": {"type": "array", "items": {"type": "string"}},
         "feeds": {"type": "array", "items": {"type": "array"}},
+        "joined": {"type": "array", "items": {"type": "array"}, "description": "[magnet, terminal, net] of nets that only magnets share: metal inside Passive_TOP, no pin"},
+        "magnet_dots": {"type": "array", "description": "Dotted terminals of each magnet with two coupled windings: currents into the dotted terminals add their flux (k > 0)", "items": {
+          "type": "object", "required": ["magnet", "k", "windings"], "properties": {
+            "magnet": {"type": "string"}, "k": {"type": "number", "exclusiveMinimum": 0},
+            "windings": {"type": "array", "minItems": 2, "maxItems": 2, "items": {
+              "type": "object", "required": ["dot", "end", "dot_net", "end_net"], "additionalProperties": {"type": "string"}}}}}},
         "port_points": {"type": "object", "additionalProperties": {"type": "string"}},
         "control_ports": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}}
       }

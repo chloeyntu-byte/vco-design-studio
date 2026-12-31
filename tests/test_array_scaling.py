@@ -1,6 +1,7 @@
 """Public binding and offline export checks for tuning array sizing."""
 
 import fixture_env  # noqa: F401 - use the shipped binding, no user site
+from fixture_env import needs_packs
 import math
 from contextlib import ExitStack
 from copy import deepcopy
@@ -264,17 +265,6 @@ class IdealPassiveTests(unittest.TestCase):
         f = estimate['frequency_hz']
         self.assertAlmostEqual(f, 1e9 * float(resolved['parameters']['frequency_guess_ghz']))
         self.assertAlmostEqual(estimate['inductance_h'] * 1e9, 1e9 / ((math.tau * f)**2 * 180e-15))
-
-    def test_tank_total_drops_arrays_off_the_tank(self):
-        for family, variant in (('hegazi', 'tail'), ('murphy', 'nmos')):
-            with self.subTest(family=family):
-                g, resolved = generator.make_graph(catalog.default_project(family, variant))
-                e = ideal_passive.estimate(g, resolved)
-                main, aux = e['banks']['main']['all_on_f'], e['banks']['aux']['all_on_f']
-                fixed = sum(e['fixed_caps_f'].values())
-                # hegazi: aux sits on the tail node -> no tank load; murphy: one aux to ground per side -> aux/2
-                expected = main + fixed + (0 if family == 'hegazi' else aux / 2)
-                self.assertAlmostEqual(e['total_f'] / 1e-15, expected / 1e-15, places=6)
 
     def test_mom_textbook_fallback(self):
         cap = {'name': 'C0', 'role': 'cap', 'nodes': {'p': 'P', 'n': 'N'},

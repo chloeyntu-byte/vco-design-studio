@@ -58,7 +58,7 @@ def slots(project, graph=None):
     registers = [dict(r, bits=int(project['registers'][r['name']].get('bits', r.get('bits', 0)))) for r in rows]
     cfg = tailres.config(project)
     if cfg:
-        registers.append({'name': 'tail', 'bits': len(tailres.segments(cfg['style'])), 'role': 'tail_resistor',
+        registers.append({'name': 'tail', 'bits': len(tailres.segments(cfg['style'], cfg['bits'])), 'role': 'tail_resistor',
                           'style': cfg['style'], 'active_level': 'high'})
     try:
         styles = {k: {'style': s} for k, s in bank_styles(project).items()}

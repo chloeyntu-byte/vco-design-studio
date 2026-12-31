@@ -105,6 +105,33 @@ def winding_coupling(graph, primary, secondary):
     return value if math.isfinite(value) else None
 
 
+def magnet_dots(graph, modules):
+    """The dotted terminals of every magnet with two coupled windings, for layout and EM (``split.magnet_dots``).
+
+    ``modules``: the module rows of ds.packaged.v1 (``ports``: terminal -> net). A transformer has the windings P1-P2 and
+    S1-S2; a tapped inductor has its two halves P-CT and CT-N. A row states ``k`` > 0 with ``windings`` of ``dot``,
+    ``end`` (terminals) and their nets: currents into the dotted terminals add their flux. A magnet with one winding, or
+    one whose coupling is zero or cannot be read from the graph, has no row."""
+    out = []
+    for mod in modules:
+        if mod.get('kind') != 'inductor':
+            continue
+        ports = mod['ports']
+        pairs = next((p for p in ((('P1', 'P2'), ('S1', 'S2')), (('P', 'CT'), ('CT', 'N')))
+                      if all(t in ports for w in p for t in w)), None)
+        if pairs is None:
+            continue
+        k = winding_coupling(graph, *(tuple(ports[t] for t in w) for w in pairs))
+        if not k:
+            continue
+        first, second = pairs if k > 0 else (pairs[0], pairs[1][::-1])
+        if first[1] == second[1]:                       # P-CT and N-CT: the common terminal carries both dots
+            first, second = first[::-1], second[::-1]
+        out.append({'magnet': mod['name'], 'k': round(abs(k), 6),
+                    'windings': [{'dot': a, 'end': b, 'dot_net': ports[a], 'end_net': ports[b]} for a, b in (first, second)]})
+    return out
+
+
 def magnetic_q(graph, frequency_hz):
     """Return (q_max, detail) for the top-level magnetic network of a generated graph."""
     import numpy as np

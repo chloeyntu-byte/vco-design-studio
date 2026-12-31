@@ -8,6 +8,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 import tkinter as tk
 
 from ..kernel.vendored import fieldwork_tk as fw
+from .ui_widgets import size
 
 COLUMNS = (('id', 'Id', 130), ('kind', 'Kind', 80), ('family', 'Family', 80), ('version', 'Version', 60),
            ('root', 'Source / root', 300), ('notes', 'Shadows / warnings', 200), ('code', 'Code', 60))
@@ -34,7 +35,7 @@ class PackDialog:
         self.app = app
         self.top = tk.Toplevel(app.root)
         self.top.title('VCO Design Studio — Structure packs')
-        self.top.geometry('1040x520')
+        size(self.top, 1040, 520)
         from .ui_widgets import dialog_header
         dialog_header(self.top, 'Structure packs', 'Installed structure families: install, verify, export, remove').pack(fill='x')
         frame = ttk.Frame(self.top, padding=16)

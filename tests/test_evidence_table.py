@@ -2,6 +2,7 @@
 the seven pack files are formed from those rows and the request log (evidence_pack.export_row / export).  A file
 formed from the table has the numbers the flow recorded.  Fake tools only; nothing here is measured evidence."""
 import fixture_env  # noqa: F401 - test bindings, no user site
+from fixture_env import needs_packs
 import copy
 import csv
 import math
@@ -234,82 +235,6 @@ class PvtPoints(Pack):
         E.add_pvt(d, self.project, [dict(point, result='/runs/old/sim/result.json', gain_record=None, f_hz=8.0e9)], table_dir=d)
         self.assertEqual(read(d, 'pvt_points.csv')[1]['f_hz'], '8e+09')
         self.assertEqual(len(E.requests(d)), 3)
-
-
-class HbThroughTheExecutor(Harness):
-    """hb.csv of a cell: autosize.Executor (the harness of test_measure_osc)."""
-
-    def run_all(self, requests, **plan):
-        self.plan = {int(k[1:]): v for k, v in plan.items()}
-        ex = self.executor()
-        return ex, [ex.measure(p, label, noise=noise) for p, label, noise in requests]
-
-    def test_the_file_is_a_view_of_the_table(self):
-        requests = [(self.at(0, guess=7.0e9), 'code0', True), (self.at(15, aux=3, guess=12.1e9), 'code15', True),
-                    (self.at(8), 'base-i0', False), (self.at(3), 'base-i1', True), (self.at(4), 'base-i2', True)]
-        ex, results = self.run_all(requests, m3=['no_osc'], m4=['steady'])
-        d = ex.workdir / 'evidence'
-        # the numbers of the file are those of the results the flow read
-        for row, r in zip(read(d, 'hb.csv'), results):
-            m = r.get('metrics') or {}
-            self.assertEqual((row['label'], row['status']), (r['_label'], r['status']))
-            for column, key in (('f_hz', 'frequency_hz'), ('power_mw', 'power_mw'), ('pn_1m', 'pn_1000000_dbc_hz'), ('fom_1m', 'fom_1000000_db')):
-                self.assertEqual(row[column], '' if m.get(key) is None else '%.9g' % m[key])
-        table = R.read(d / E.TABLE)
-        self.assertEqual({r['test'] for r in table}, {'OSC_PN', 'OSC_HB'})
-        log = E.requests(d)
-        self.assertEqual([q['file'] for q in log], ['hb.csv'] * 5)
-        self.assertEqual(sorted(log[0]['taken']), ['amp_diff_peak_v', 'f_hz', 'fom_1m', 'pn_100k', 'pn_10k', 'pn_10m', 'pn_1m', 'power_mw'])
-        self.assertEqual(sorted(log[2]['taken']), ['amp_diff_peak_v', 'f_hz', 'power_mw'])          # HB only
-        self.assertEqual(log[3]['taken'], [])                                                       # a failed point has no numbers
-        self.assertEqual(log[0]['key'], str(Path(results[0]['path']) / 'result.json'))
-        # the rows of a point whose steady state was not confirmed (SPCRTRF-15310) are flagged
-        rows = E.read_slices(d, log[4]['rows'], table)
-        self.assertEqual({r['flags'] for r in rows}, {'warned'})
-        self.assertEqual({r['flags'] for r in E.read_slices(d, log[0]['rows'], table)}, {None})
-        E.export(d, self.root / 'again')
-        self.assertEqual(read(self.root / 'again', 'hb.csv', drop=()), read(d, 'hb.csv', drop=()))
-
-    def test_a_15311_point_is_measured_for_the_flow_and_flagged_in_the_table(self):
-        requests = [(self.at(5, guess=8.7e9), 'code5', True), (self.at(6, guess=9.0e9), 'code6', True)]
-        ex, results = self.run_all(requests, m5=['unsteady'])
-        self.assertEqual([r['status'] for r in results], ['measured', 'measured'])
-        d = ex.workdir / 'evidence'
-        log, table = E.requests(d), R.read(d / E.TABLE)
-        late, clean = E.read_slices(d, log[0]['rows'], table), E.read_slices(d, log[1]['rows'], table)
-        self.assertEqual({r['flags'] for r in late}, {'warned unsteady'})                # every row of the point, never a clean one
-        self.assertEqual({(r['qualified'], r['failure_class']) for r in late}, {(False, 'steady_state')})
-        self.assertEqual({r['flags'] for r in clean}, {None})
-        self.assertEqual({(r['qualified'], r['failure_class']) for r in clean}, {(True, None)})
-        # the power and the figures of merit the flow read are rows of the point too (the test leaves them out of a failed point)
-        have = {(r['metric'], (r['qual'] or {}).get('offset_hz')) for r in late if r['value'] is not None}
-        self.assertTrue({('power', None), ('fom', 1e6), ('fom', 1e4), ('f0', None), ('pn', 1e6)} <= have)
-        m = results[0]['metrics']
-        self.assertAlmostEqual(next(r['value'] for r in late if r['metric'] == 'power') * 1e3, m['power_mw'], places=12)
-        self.assertAlmostEqual(next(r['value'] for r in late if r['metric'] == 'fom' and r['qual']['offset_hz'] == 1e6), m['fom_1000000_db'], places=9)
-        # hb.csv: every number from the table
-        self.assertEqual(sorted(log[0]['taken']), ['amp_diff_peak_v', 'f_hz', 'fom_1m', 'pn_100k', 'pn_10k', 'pn_10m', 'pn_1m', 'power_mw'])
-        self.assertIn('HB_STEADY_STATE_FAILED', ' '.join(results[0]['entry_warnings']))
-
-    def test_the_dc_power_of_a_failed_point_completes_its_row(self):
-        ex = self.executor()
-        self.plan = {3: ['no_osc']}
-        r = ex.measure(self.at(3), 'base-i1', noise=True)
-        self.assertEqual(r['status'], 'failed')
-        d = ex.workdir / 'evidence'
-        self.assertEqual(read(d, 'hb.csv')[0]['dc_power_mw'], '')
-        facts = P.design_facts(r['_generated'])
-        row = R.row(metric='power_dc', value=1.3927e-3, design_id=facts['design_id'], test='TANK_SCAN', backend='tsl', view='schematic',
-                    fidelity='design', state={'main': 3})
-        scan = {'rows': [row], 'codes': [{}], 'supply_roles': {}, 'fixtures': {'TANK_SCAN': {'type': 'dut'}}}
-        with mock.patch('vco_studio.measure.scan.scan', lambda *a, **k: scan), mock.patch.object(FR, 'dc_power_mw', lambda entry: 1.3927), \
-                mock.patch.object(A, '_entry_tools', lambda name: None):
-            self.assertEqual(ex.dc_power(r), 1.3927)
-        self.assertEqual(read(d, 'hb.csv')[0]['dc_power_mw'], '1.3927')                   # the power_dc row of the scan
-        self.assertEqual(R.read(d / E.TABLE)[-1]['metric'], 'power_dc')
-        self.assertEqual(E.requests(d)[-1]['update'], str(Path(r['path']) / 'result.json'))
-        E.export(d, self.root / 'again')
-        self.assertEqual(read(self.root / 'again', 'hb.csv', drop=()), read(d, 'hb.csv', drop=()))
 
 
 class Columns(unittest.TestCase):

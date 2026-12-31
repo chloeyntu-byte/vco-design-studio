@@ -933,6 +933,14 @@
         ]
       },
       "note": "N side only: NMOS sources SN->VSS; the PMOS side keeps its top current source MBP (VDC), which sets the current, so it gets no array. Reference baseline: a designer option only, autosize does not add the tail stage (auto_stage false)"
+    },
+    "modules": {
+      "C0": {
+        "can": [
+          "remove"
+        ],
+        "removed": "open"
+      }
     }
   }
 }

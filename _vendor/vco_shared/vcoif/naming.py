@@ -160,7 +160,11 @@ def partition_magnet_terminals(magnets, active_nets, ports, ground_pins=None):
 
     0.1.2: a magnet's ground terminals (``ground_pins``, default :data:`GROUND_PINS`: revision-2 ``GND`` and Flux's
     ``GND_PGS`` / ``GND_RING``, tied to VSS in a flat graph) are no winding terminals -- neither legs nor supply feeds
-    -- and are dropped first (layout-gen T-0826 A3 (6)). ``ground_pins=()`` keeps every terminal (0.1.1 behaviour)."""
+    -- and are dropped first (layout-gen T-0826 A3 (6)). ``ground_pins=()`` keeps every terminal (0.1.1 behaviour).
+
+    0.3.7: ``joined``: terminals of a net that only two or more magnets share (Guo's HEAD between the transformer and the
+    head coil). The connection is metal of Passive_TOP, so the net has no pin there; before, each terminal was a feed.
+    0.3.8: also the terminals of one magnet, such as the two centre taps MID of a transformer (Murphy CMOS, Lim)."""
     drop = set(GROUND_PINS if ground_pins is None else ground_pins)
     if drop:
         magnets = [dict(m, nodes={t: n for t, n in m['nodes'].items() if t not in drop}) for m in magnets]
@@ -168,23 +172,26 @@ def partition_magnet_terminals(magnets, active_nets, ports, ground_pins=None):
     for magnet in magnets:
         for net in magnet['nodes'].values():
             counts[net] = counts.get(net, 0) + 1
-    legs, feeds, floating = {}, [], []
+    legs, feeds, floating, joined = {}, [], [], []
     for magnet in magnets:
         for port, net in magnet['nodes'].items():
             terminal = magnet['name'], port
-            if net in SUPPLY or (counts[net] > 1 and net not in active_nets):
+            if counts[net] > 1 and net not in SUPPLY and net not in active_nets and net not in ports:
+                joined.append(terminal + (net,))
+            elif net in SUPPLY or (counts[net] > 1 and net not in active_nets):
                 feeds.append(terminal + (net,))
             elif net in active_nets or net in ports:
                 legs.setdefault(net, []).append(terminal)
             else:
                 floating.append(terminal + (net,))
     return {'legs': legs, 'feeds': feeds, 'outputs': sorted(n for n in legs if n in ports), 'floating': floating,
-            'active_ports': sorted(ports & active_nets)}
+            'joined': joined, 'active_ports': sorted(ports & active_nets)}
 
 
 def split_packaged(pk, top_cell, magnet_roles=None, shielded_magnets=None, use_alias=None):
     """The packaged graph (DS ``schematic.prepare()['packaged']``, naming v2) rewritten to the split hierarchy:
-    returns (packaged copy, {'active', 'passive', 'contacts', 'outputs', 'feeds', 'port_points'}).
+    returns (packaged copy, {'active', 'passive', 'contacts', 'outputs', 'feeds', 'port_points'}), and ``joined`` when
+    magnet terminals are connected to each other inside Passive_TOP only.
 
     Magnetic port revision 2: Passive_TOP has ``PGS_GND`` only when a magnet is shielded: ``shielded_magnets``
     {magnet: bool} (:func:`interface_shielded`); a magnet whose subcircuit has a GND terminal is shielded; without
@@ -276,7 +283,8 @@ def split_packaged(pk, top_cell, magnet_roles=None, shielded_magnets=None, use_a
                         'nodes': {n: port_pin.get(n, n) for n in a_ports}},
                        {'name': PASSIVE_INST, 'role': 'subckt', 'master': PASSIVE_SUFFIX, 'nodes': pnodes}]
     return pk, {'active': a_ports, 'passive': p_ports, 'contacts': {k: list(v) for k, v in contact.items()},
-                'outputs': outputs, 'feeds': [list(f) for f in feeds], 'port_points': port_pin}
+                'outputs': outputs, 'feeds': [list(f) for f in feeds], 'port_points': port_pin,
+                **({'joined': [list(j) for j in roles['joined']]} if roles['joined'] else {})}
 
 
 def magnet_roles(passive):

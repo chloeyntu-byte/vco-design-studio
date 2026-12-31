@@ -196,6 +196,12 @@ class ManifestCheckTests(unittest.TestCase):
         plan = {'cells': ['TOP'], 'views': {'TOP': ['schematic', 'symbol']}}
         self.assertFalse(symcheck.check(self.path, 'WORK', ['TOP'], manifest=plan)['ok'])
 
+    def test_primitive_cell_needs_no_schematic(self):
+        """The n-port cell of a split design (symbol + spectre), read without a manifest by the TB Generator hand-off."""
+        self.path.write_text(GOOD + 'CELL\tTOP_SNP\tpresent\nHAS\tTOP_SNP\tspectre\nHAS\tTOP_SNP\tsymbol\n'
+                             'VIEW\tTOP_SNP\tsymbol\tschematicSymbol\n')
+        self.assertEqual(symcheck.check(self.path, 'LIB', ['TOP_SNP'])['problems'], [])
+
     def test_every_planned_view_is_required(self):
         self.path.write_text(GOOD)
         plan = {'cells': ['TOP', 'TOP_CT', 'TOP_SNP'],
@@ -417,11 +423,28 @@ class AutoDiscoveryTests(unittest.TestCase):
         with mock.patch.object(app, '_log', wraps=app._log) as log:
             app._generated({'output': str(out), 'revision': app.revision, 'native': receipt})
         lines = [c.args for c in log.call_args_list]
-        self.assertIn(('WARN', 'Virtuoso sessions that had cells of WORK open still show the previous symbols and '
-                               'schematics. In their CIW run: load("/x/refresh-virtuoso.il") (or File > Refresh..., or '
-                               'reopen Virtuoso)'), lines)
+        self.assertIn(('WARN', 'Virtuoso sessions that had cells of WORK open still hold the previous symbols and '
+                               'schematics. In their CIW run: load("/x/refresh-virtuoso.il") (or reopen Virtuoso) before '
+                               'any Check and Save.'), lines)
         self.assertTrue(any('Symbols match their schematics: 3 cells' in a[1] for a in lines))
         self.assertIn('reload open Virtuoso views', app.status.get())
+
+
+    def test_changed_pins_and_unused_cells_are_named(self):
+        app = self.app
+        out = Path(self.temp.name) / 'gen'
+        out.mkdir()
+        receipt = {'status': 'verified', 'target': {'library': 'WORK', 'cell': 'TOP'},
+                   'unused_cells': {'moved': ['TOP_TR_N'], 'backup': '/run/unused-cells', 'locked': [], 'used_by': {}},
+                   'virtuoso_refresh': {'ciw': 'load("/x/refresh-virtuoso.il")', 'replaced': True,
+                                        'changed_pins': {'TOP_GM_P': {'added': ['SP'], 'removed': []}}}}
+        with mock.patch.object(app, '_log', wraps=app._log) as log, \
+                mock.patch('vco_studio.studio.ui.messagebox.showwarning') as box:
+            app._generated({'output': str(out), 'revision': app.revision, 'native': receipt})
+        lines = [c.args[1] for c in log.call_args_list]
+        self.assertTrue(any('Pins changed: TOP_GM_P +SP' in line for line in lines), lines)
+        self.assertTrue(any('moved out of WORK: TOP_TR_N (kept in /run/unused-cells)' in line for line in lines), lines)
+        self.assertIn('TOP_GM_P +SP', box.call_args.args[1])
 
 
 if __name__ == '__main__':

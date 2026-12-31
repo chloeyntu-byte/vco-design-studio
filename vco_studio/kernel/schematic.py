@@ -918,12 +918,12 @@ INNER_RENAME = {'inv': {'M0': 'MP', 'M1': 'MN'},
 
 
 SCALED_CELL_RE = re.compile(r'CT_R3B(\d+)_(main|aux)$')
-INV_X_RE = re.compile(r'inv_x(\d+)$')
+INV_X_RE = re.compile(r'inv(_aux|_tail)?(_x\d+)?$')
 
 
 def cell_suffix(name):
     """Schematic cell suffix of a shared graph subcircuit: replicate units CTU_<REG>, scaled bit cells CTB<k>_<REG>
-    (bank_style scaled, docs/SCHEMATIC.md "Bank styles"), inverters INV / INV_X<n>; None for family cells."""
+    (bank_style scaled, docs/SCHEMATIC.md "Bank styles"), inverters INV / INV_X<n> (INV_AUX, INV_TAIL of a bank with its own sizes, logic.py); None for family cells."""
     if name in CELL_SUFFIX:
         return CELL_SUFFIX[name]
     m = SCALED_CELL_RE.match(name)
@@ -931,7 +931,7 @@ def cell_suffix(name):
         return 'CTB%s_%s' % (m.group(1), m.group(2).upper())
     m = INV_X_RE.match(name)
     if m:
-        return 'INV_X' + m.group(1)
+        return name.upper()
     return None
 
 
@@ -1200,6 +1200,25 @@ def _add_ground_pin(sym, name=GROUND_PORT):
     return s
 
 
+def _windings(devices):
+    """[(winding, parameter suffix)] of an ideal inductor cell, from its devices L<w>, RSL<w>, RPL<w>: one winding without a
+    suffix, or the two halves of a centre-tapped one, the half at the pin P first."""
+    names = [n[1:] for n in devices if n[:1] == 'L' and 'RS' + n in devices and 'RP' + n in devices]
+    if len(names) == 1:
+        return [(names[0], '')]
+    ends = {'P' if 'P' in devices['RPL' + n]['nodes'].values() else 'N' if 'N' in devices['RPL' + n]['nodes'].values() else None: n
+            for n in names}
+    if len(names) != 2 or set(ends) != {'P', 'N'}:
+        raise ValueError('an inductor cell has one winding or two halves between P, N and its tap; found %s' % (', '.join('L' + n for n in names) or 'none'))
+    return [(ends['P'], '_p'), (ends['N'], '_n')]
+
+
+def _connected_taps(interface):
+    """Magnets whose centre tap is on a net outside them: at a contact, or on a net inside Passive_TOP (passive.joined)."""
+    out = {point['magnet'] for section in ('active', 'top_assembly') for point in interface[section]['connection_points'] if point['side'] == 'CT'}
+    return out | {end['magnet'] for row in interface['passive'].get('joined') or [] for end in row['terminals'] if end['terminal'] == 'CT'}
+
+
 def _flux_inductor(sub, request, *, hidden_tap=False):
     """Use the layout's Flux request and keep the ideal winding's electrical values."""
     ports = [p['name'] for p in sub['ports']]
@@ -1211,7 +1230,8 @@ def _flux_inductor(sub, request, *, hidden_tap=False):
     # the structure name; without a class the port set decides (a winding pair P1 / S1 is a transformer)
     cls = request.get('class') or ('transformer' if {'P1', 'S1'} <= set(request['ports']) else 'inductor')
     transformer = cls == 'transformer'
-    center_tap = bool(params.get('center_tap', False)) and not hidden_tap
+    # a structure without the parameter has the tap its ports name (the head transformer always has one)
+    center_tap = bool(params.get('center_tap', 'CT' in request['ports'].values())) and not hidden_tap
     if not transformer and center_tap != ('CT' in ports):
         raise ValueError('%s: Flux center tap differs from the schematic interface' % sub['name'])
     cdf = []
@@ -1246,7 +1266,7 @@ def _flux_inductor(sub, request, *, hidden_tap=False):
                     name = '%s_%s' % (device['name'].lower(), key)
                     device['parameters'][key] = param(name, value, 'Ideal', device['name'] + ' ' + key)
     else:
-        for winding, suffix in (('DA', '_p'), ('DB', '_n')) if 'LDA' in devices else (('T', ''),):
+        for winding, suffix in _windings(devices):
             branch = {'_p': ' (P half)', '_n': ' (N half)', '': ''}[suffix]
             for prefix, key, name, prompt, label in (
                 ('L', 'l', 'l', 'Inductance (H)', 'L' + suffix),
@@ -1255,8 +1275,9 @@ def _flux_inductor(sub, request, *, hidden_tap=False):
             ):
                 values = devices[prefix + winding]['parameters']
                 values[key] = param(name + suffix, values[key], 'Ideal', prompt + branch, label)
-        if 'KDADB' in devices:
-            values = devices['KDADB']['parameters']
+        mutual = [d for d in devices.values() if d['role'] == 'mutual']
+        if mutual:
+            values = mutual[0]['parameters']
             values['coupling'] = param('k', values['coupling'], 'Ideal', 'Signed half-winding coupling')
     param('snp_file', '', 'Nport', 'Touchstone file', numeric=False)
     param('fmp_pack', '', 'Bookkeeping', 'Model pack ID', numeric=False)
@@ -1450,7 +1471,7 @@ def cell_symbol(sub, spec):
         s = sym_cap_array(sub['name'][3:].lower(), bits)
     elif sub['name'] in ('CTU_MAIN', 'CTU_AUX') or re.fullmatch(r'CTB\d+_(MAIN|AUX)', sub['name']):
         s = symbol_box(sub['name'], {'P': ('L', 0), 'N': ('R', 0), 'SW': ('T', 0), 'VDD': ('T', 2), 'VSS': ('B', 1)}, title=sub['name'], w=1.0, h=0.75)
-    elif sub['name'] == 'INV' or re.fullmatch(r'INV_X\d+', sub['name']):
+    elif re.fullmatch(r'INV(_AUX|_TAIL)?(_X\d+)?', sub['name']):
         s = _inv_symbol(sub['name'])
     else:
         left = [p for p in ports if p not in ('VDD', 'VSS')]
@@ -2313,8 +2334,7 @@ def prepare(family, variant, project=None, spec=None, binding=None, geometry=Non
     if split_interface is not None:
         from . import split_schematic
         magnetic_requests, selection = split_schematic.magnetic_requests(split_interface, packaged)
-        connected_taps = {point['magnet'] for section in ('active', 'top_assembly')
-                          for point in split_interface[section]['connection_points'] if point['side'] == 'CT'}
+        connected_taps = _connected_taps(split_interface)
         split_interface = dict(split_interface, versions=dict(split_interface.get('versions', {}), flux_selection=selection))
     for sub in packaged['subcircuits']:
         if sub['name'] in (magnetic_requests or {}):

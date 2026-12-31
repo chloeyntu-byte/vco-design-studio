@@ -68,6 +68,7 @@ FORMS = {
                             ('native', 'netlist-post'),
                             (('', 'Native receipt', 'open', True, _in_design('native/native-receipt.json')),
                              ('--interface', 'Layout interface', 'open', True, None),
+                             ('--leg-caps', 'Leg capacitance (layout)', 'open', False, None),
                              ('--output', 'Output folder', 'new folder', True, _new('post-netlist')),
                              ('--dry-run', 'Check the inputs only', 'check', False, None))),
     'postcal': ('Measure codes on a netlist…', 'frequency, power and noise of main codes on a post-layout netlist (Spectre)',

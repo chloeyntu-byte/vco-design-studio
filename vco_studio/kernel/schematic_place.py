@@ -268,8 +268,9 @@ def _pin_escapes(point, box):
 def place(cell, binding, geo, shapes, role, masters, floating=()):
     """Place centred roles with clearance measured from the actual master geometry."""
     if role == 'cap_unit':
-        from .schematic_unit import cap_unit
-        return cap_unit(cell, binding, geo, shapes)
+        from .schematic_unit import cap_unit, plain_cap_unit
+        if plain_cap_unit(cell):
+            return cap_unit(cell, binding, geo, shapes)
     if role == 'tail_unit' and any(inst['name'].startswith('MSW') for inst in cell['instances']):
         from .schematic_unit import tail_unit
         return tail_unit(cell, binding, geo, shapes)

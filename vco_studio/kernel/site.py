@@ -76,6 +76,15 @@ def fill_environment(env=None):
     return env
 
 
+def solver_environment(env=None):
+    """Set the variables of the site key ``solver_environment`` that ``env`` (default: this process) does not have, and return
+    it: what the solver needs on this host. Called by every command, whose child processes inherit them."""
+    env = os.environ if env is None else env
+    for key, value in (load().get('solver_environment') or {}).items():
+        env.setdefault(key, str(value))
+    return env
+
+
 def parse_wrapper(text):
     """argv of a --command-wrapper / VCO_COMMAND_WRAPPER value (a JSON array or a shell-style string, the vendored
     vco-shared ``edautil.command_wrapper`` rules); None when empty (no prefix)."""

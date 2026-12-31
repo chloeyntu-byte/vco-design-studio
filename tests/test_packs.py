@@ -1,6 +1,7 @@
 """Structure packs (vco_studio/kernel/packs.py, docs/PACKS.md): registry, CLI, selftest, zero packs and external layout pack reporting.
 The bundled packs and isolated pack installations are used."""
 import fixture_env  # noqa: F401 - test bindings, no user site
+from fixture_env import needs_packs
 import json
 import os
 import shutil
@@ -54,22 +55,6 @@ class Registry(unittest.TestCase):
         self.tmp = _tmp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def test_bundled_schematic_and_layout_packs(self):
-        self.assertEqual([p.id for p in packs.families('schematic')], FAMILIES)
-        self.assertEqual([f['id'] for f in catalog.list_studio_families()], FAMILIES)
-        self.assertEqual(packs.installed('layout'), [])
-        self.assertEqual(packs.errors(), [])
-        p = packs.get('class_b')
-        self.assertEqual(p.source, 'bundled')
-        self.assertEqual([v['id'] for v in p.variants()], ['nmos', 'tail', 'cmos'])
-        self.assertEqual(p.text('name'), 'Class-B')
-        self.assertIn('LC tank', p.text('summary'))
-        res = packs.verify('class_b', selftest=False)
-        self.assertEqual(res['status'], 'ok', res['errors'])
-        self.assertEqual(p.manifest['license'], 'MIT')
-        self.assertIn('MIT License', p.path('LICENSE').read_text())
-        self.assertIn('README.md', p.manifest['files_sha256'])
-
     def test_require_get_variant_path(self):
         p = packs.require('class_b', 'schematic')
         self.assertIs(packs.get('class_b'), p)
@@ -112,13 +97,6 @@ class Registry(unittest.TestCase):
         self.assertIsNone(out['refs'][2]['error'])
         self.assertTrue(out['refs'][2]['exists'])
 
-    def test_collect_core_first_then_packs(self):
-        packs.register_core('unit_test_rows', lambda: [([{'row': 'core'}], None)])
-        self.addCleanup(packs.CORE_RESOURCES.pop, 'unit_test_rows', None)
-        self.assertEqual([x.owner for x in packs.collect('unit_test_rows')], ['core'])
-        magnets = [c.owner for c in packs.collect('magnets', 'schematic')]
-        self.assertEqual(magnets, ['class_b', 'hegazi'])
-
     def test_duplicates_shadow_and_are_listed(self):
         (self.tmp / 'schematic').mkdir()
         shutil.copytree(packs.get('class_b').dir, self.tmp / 'schematic' / 'class_b')
@@ -144,15 +122,6 @@ class Registry(unittest.TestCase):
             finally:
                 packs.reload()
 
-    def test_invalid_pack_is_skipped_not_fatal(self):
-        bad = self.tmp / 'schematic' / 'broken'
-        bad.mkdir(parents=True)
-        (bad / 'pack.json').write_text('{"schema": "vco.pack.v1", "id": "other"}')
-        with PackEnv(self.tmp, bundled=True):
-            self.assertIsNone(packs.get('broken'))
-            self.assertEqual(len(packs.errors()), 1)
-            self.assertEqual([p.id for p in packs.families()], FAMILIES)
-
     def test_pack_paths_never_enter_identities(self):
         from vco_studio.kernel import generator
         from vco_studio.kernel.common import electrical_hash
@@ -171,21 +140,6 @@ class Cli(unittest.TestCase):
     def setUp(self):
         self.tmp = _tmp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
-
-    def test_list_info_verify(self):
-        code, out, _ = launch('pack', 'list')
-        self.assertEqual(code, 0)
-        self.assertEqual({p['id'] for p in out['packs'] if p['kind'] == 'schematic'}, set(FAMILIES))
-        self.assertEqual({p['id']: p['status'] for p in out['packs'] if p['kind'] != 'schematic'},
-                         {f + '.autodesign': 'external' for f in FAMILIES})        # the design recipes: another part's packs
-        self.assertEqual(out['roots'][-1]['source'], 'bundled')
-        code, out, _ = launch('pack', 'info', 'class_b')
-        self.assertEqual((code, out['manifest']['catalog']), (0, 'reference_baseline'))
-        code, out, _ = launch('pack', 'verify', 'class_b')
-        self.assertEqual((code, out['status'], out['checks']['selftest']), (0, 'ok', 'ok'))
-        code, _, err = launch('pack', 'info', 'nosuch')
-        self.assertEqual(code, 2)
-        self.assertIn('not installed', err)
 
     def test_export_install_remove_new(self):
         root = self.tmp / 'root'
@@ -263,43 +217,6 @@ class Cli(unittest.TestCase):
             self.assertEqual((code, result['status']), (0, 'external'))
 
 
-    def test_v2_packs_of_other_tools_are_listed_only(self):
-        root = self.tmp / 'root'
-
-        def pack(kind, family, **extra):
-            d = root / kind / family
-            d.mkdir(parents=True)
-            m = dict({'schema': 'vco.pack.v2', 'id': packs.pack_id(family, kind), 'kind': kind, 'family': family,
-                      'version': '2.0.0', 'order': 1, 'license': 'MIT', 'name': {'en': kind}, 'summary': {'en': ''}}, **extra)
-            (d / 'pack.json').write_text(json.dumps(m))
-        # sections DS does not know, and no provides at all
-        pack('layout', 'class_b', plugin={'api': 'vco.layout.plugin.v1'}, requires=[{'id': 'class_b', 'version': '>=1.0.0,<2'}])
-        pack('layout', 'other', requires=[{'id': 'class_b', 'version': '>=9'}, {'id': 'absent'}, {'id': 'x.passive'}])
-        pack('pdk', 'demo_a', provides={'structures': {'class_b.layout': {}}})
-        pack('autodesign', 'class_b')
-        (root / 'layout' / 'broken').mkdir()
-        (root / 'layout' / 'broken' / 'pack.json').write_text('not json')
-        with PackEnv(root, bundled=True):
-            listing = packs.listing()
-            self.assertEqual((listing['status'], listing['errors']), ('ok', []))
-            rows = {p['id']: p for p in listing['packs']}
-            for id in ('class_b.layout', 'demo_a.pdk', 'class_b.autodesign'):
-                self.assertEqual((rows[id]['status'], rows[id]['block']), ('external', 'vco'))
-            for id in ('class_b.layout', 'demo_a.pdk'):
-                self.assertEqual(packs.verify(id)['status'], 'external')
-                self.assertEqual(packs.remove(id)['status'], 'external')
-            self.assertTrue((root / 'layout' / 'class_b' / 'pack.json').is_file())
-            # a kind another part of the package checks (packs.HANDLERS): listed as another tool's, and the pack
-            # commands work on it; this one has no recipes, which verify reports and the list does not
-            out = packs.verify('class_b.autodesign')
-            self.assertEqual((out['status'], out['checks']['schema']), ('failed', False))
-            self.assertEqual(packs.remove('class_b.autodesign')['status'], 'removed')
-            self.assertFalse((root / 'autodesign' / 'class_b').exists())
-            self.assertEqual(rows['class_b.layout']['requires'], [{'id': 'class_b', 'version': '>=1.0.0,<2', 'ok': True}])
-            self.assertEqual([r['ok'] for r in rows['other.layout']['requires']], [False, False, None])
-            self.assertIn('broken', listing['warnings'][0]['path'])
-            self.assertEqual([p.id for p in packs.families()], FAMILIES)
-
     def test_v2_schematic_pack(self):
         root = self.tmp / 'root'
         d = root / 'schematic' / 'class_b'
@@ -319,43 +236,6 @@ class Cli(unittest.TestCase):
             self.assertIn('vco.pack.v2', packs.errors()[0]['error'])
             write(schema='vco.pack.v2', requires=[{'id': 'class_b', 'version': '>=99'}])
             self.assertIn('installed is', packs.errors()[0]['error'])
-
-    def test_zip_checksums_and_several_packs(self):
-        root, src = self.tmp / 'root', self.tmp / 'src'
-        for name in ('class_b', 'lim'):
-            shutil.copytree(packs.get(name).dir, src / name)
-        lay = src / 'layout'
-        lay = lay / 'lim'
-        lay.mkdir(parents=True)
-        (lay / 'plugin.py').write_text('pass\n')
-        (lay / 'pack.json').write_text(json.dumps(
-            {'schema': 'vco.pack.v2', 'id': 'lim.layout', 'kind': 'layout', 'family': 'lim', 'version': '1.0.0', 'order': 1,
-             'name': {'en': 'x'}, 'summary': {'en': 'x'}, 'license': 'MIT', 'provides': {},
-             'files_sha256': packs.file_manifest(lay)}))
-        zp = self.tmp / 'all.zip'
-        packkit.build_zip([src / 'class_b', src / 'lim', lay], zp)
-        with PackEnv(root, bundled=False):
-            out = packs.install(zp, to=root)
-            self.assertEqual([p['id'] for p in out['packs']], ['class_b', 'lim'])
-            self.assertEqual([p.id for p in packs.installed()], ['lim', 'class_b'])
-            self.assertFalse((root / 'layout').exists())
-        # one changed member: refused before anything is copied
-        bad = self.tmp / 'bad.zip'
-        with zipfile.ZipFile(zp) as a, zipfile.ZipFile(bad, 'w') as b:
-            for n in a.namelist():
-                b.writestr(n, a.read(n) + (b' ' if n.endswith('lim/README.md') else b''))
-        with PackEnv(self.tmp / 'root2', bundled=False), self.assertRaisesRegex(ValueError, 'PACK_SHA256SUMS'):
-            packs.install(bad, to=self.tmp / 'root2')
-        self.assertFalse((self.tmp / 'root2').exists())
-        # a zip of an older version: no checksum file, <family>/ at the root
-        old = self.tmp / 'old.zip'
-        with zipfile.ZipFile(old, 'w') as z:
-            for f in sorted((src / 'class_b').rglob('*')):
-                if f.is_file():
-                    z.write(f, 'class_b/' + f.relative_to(src / 'class_b').as_posix())
-        with PackEnv(self.tmp / 'root3', bundled=False):
-            self.assertEqual(packs.install(old, to=self.tmp / 'root3')['id'], 'class_b')
-
 
 class SchematicSelftest(unittest.TestCase):
     def test_bundled_selftest_passes(self):

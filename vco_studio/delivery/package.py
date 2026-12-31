@@ -469,7 +469,7 @@ def build(task, flow=None, isf=False, output=None):
             registers = registers + ['tail']
         rows = _codes_csv(dest / 'codes.csv', registers, entries, record)
         write_json(dest / 'lut.json', {
-            'schema': 'vco.lut.v1', 'registers': {k: (project['registers'][k].get('bits') if k in project['registers'] else tailres.BITS)
+            'schema': 'vco.lut.v1', 'registers': {k: (project['registers'][k].get('bits') if k in project['registers'] else (tail or {}).get('bits', tailres.BITS))
                                                   for k in registers},
             **({'tail_r': tail} if tail else {}),
             'rows': [{k: r.get(k) for k in registers + ['f_hz', 'power_mw', 'step_hz', 'result']} for r in rows],

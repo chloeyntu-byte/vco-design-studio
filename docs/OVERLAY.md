@@ -55,5 +55,6 @@ A binding's `bank_switch_role` with `"default": true` makes `switch_lvt` the swi
 ## Publishing without the overlay
 
 `tools/publish_public.py` exports the committed tree without `private/` and without the paths listed under
-`exclude` in `private/publish.json`; it can leave out structure packs, zip packs separately, run a release scan
-and commit the result into another checkout (never pushing).
+`exclude` in `private/publish.json`. `packs` there names the structure packs that are published and `with_packs` the files
+that go with a pack (`{path: [families]}`: tests and fixtures about that structure). `--pack-zips DIR` writes every structure
+as one zip, `--scan` runs a release scan, and `--commit-to` commits the result into another checkout (never pushing).

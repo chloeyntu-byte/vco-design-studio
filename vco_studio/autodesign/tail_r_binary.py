@@ -419,6 +419,8 @@ class BinaryTail(strategies.TailResistor):
         if (p.get('tail_r') or {}).get('connection') == 'parallel':
             return ('the project has a parallel tail array: the fitted model (R = 0 at code 0, linear in the code) is of '
                     'the series array, so the codes stay as the designer set them')
+        if (p.get('tail_r') or {}).get('bits', 3) != 3:
+            return 'the project sets tail_r.bits: the automatic code selection works with 3 bits, the codes stay as set'
         if not tailsel.enabled(ctx.get('cell')):
             return 'cell option tail_r off'
         if not tailsel.auto_stage(p.get('family'), p.get('variant')):

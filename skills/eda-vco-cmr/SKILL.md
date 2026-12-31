@@ -17,9 +17,11 @@ Set `S=./launch`, `W=/path/to/task-root`.
 
 ```sh
 $S flow-next "$W/task"
-$S describe murphy --variant nmos
-$S kb show vco-card-arch-murphy
+$S describe <family> --variant <variant>
+$S kb show vco-card-arch-<family>
 ```
+
+The structures below are separate packs; `$S pack list` shows the installed ones.
 
 1. In Hegazi/Murphy/Lim, hold geometry and main code fixed, scan legal aux codes broadly, then refine around feasible minima. This example assumes main=7 and a real four-bit aux register:
 

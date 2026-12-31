@@ -7,18 +7,23 @@
 
 The export is the committed tree of --ref (git ls-files / git show; uncommitted edits are not exported) without
 ``private/`` and without the paths listed under ``exclude`` in ``private/publish.json``. --packs keeps all, none
-or the listed structure packs (packs/<kind>/<family>); --pack-zips writes one zip per kept pack. --scan runs a release
+or the listed structure packs (packs/<kind>/<family>), by default those under ``packs`` in ``private/publish.json``;
+paths under ``with_packs`` there ({path: [families]}) go with the packs they are about, and a test marked
+``@needs_packs(...)`` for a pack that is not kept is cut from its file. --pack-zips writes one zip per
+structure of the repository, kept or not: its schematic pack and its autodesign pack. --scan runs a release
 scan on the export (``python3 SCAN DIR [--allow DIR/.oss-allow]``; a non-zero exit fails the publish). --compare lists the files that differ
 from another checkout (its working tree, .git ignored). --commit-to copies the export into another git checkout
 (every tracked file replaced, files that are not exported removed) and commits there; nothing is pushed.
 """
 import argparse
+import ast
 import fnmatch
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,14 +35,30 @@ def _git(*args, cwd=ROOT, binary=False):
     return out.stdout if binary else out.stdout.decode('utf-8')
 
 
-def excludes(ref='HEAD'):
-    """Excluded path prefixes / globs: private/ and the list in private/publish.json at ``ref``."""
-    out = [PRIVATE]
+def settings(ref='HEAD'):
+    """private/publish.json at ``ref``; empty without the file."""
     try:
-        data = json.loads(_git('show', '%s:private/publish.json' % ref))
-        out += [str(x) for x in data.get('exclude') or []]
+        return json.loads(_git('show', '%s:private/publish.json' % ref))
     except (subprocess.CalledProcessError, ValueError):
-        pass
+        return {}
+
+
+def kept_packs(ref, packs=None):
+    """The families to keep, or None for all. ``packs``: the --packs text; default: ``packs`` of publish.json."""
+    chosen = settings(ref).get('packs') if packs is None else packs
+    if chosen in (None, 'all'):
+        return None
+    names = chosen.split(',') if isinstance(chosen, str) else chosen
+    return {x.strip() for x in names if x.strip()} - {'none'}
+
+
+def excludes(ref='HEAD', packs=None):
+    """Excluded path prefixes / globs: private/, the list in private/publish.json at ``ref`` and what goes with a
+    pack that is not kept."""
+    data, keep = settings(ref), kept_packs(ref, packs)
+    out = [PRIVATE] + [str(x) for x in data.get('exclude') or []]
+    if keep is not None:
+        out += sorted(p for p, families in (data.get('with_packs') or {}).items() if not set(families) <= keep)
     return out
 
 
@@ -50,16 +71,51 @@ def excluded(rel, patterns):
     return False
 
 
+def cut_tests(source, keep):
+    """The test file ``source`` without the classes and methods marked ``@needs_packs`` with a family outside ``keep``;
+    None when no test is left in it."""
+    tree, lines, cut = ast.parse(source), source.split('\n'), set()
+
+    def about_others(node):
+        return any(isinstance(d, ast.Call) and getattr(d.func, 'id', None) == 'needs_packs'
+                   and not {a.value for a in d.args} <= keep for d in node.decorator_list)
+
+    def drop(node):
+        first = min([node.lineno] + [d.lineno for d in node.decorator_list])
+        cut.update(range(first, node.end_lineno + 1))
+        n = node.end_lineno + 1                      # and the blank lines after it
+        while n <= len(lines) and not lines[n - 1].strip():
+            cut.add(n)
+            n += 1
+
+    left = 0
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        methods = [m for m in node.body if isinstance(m, ast.FunctionDef)]
+        tests = [m for m in methods if m.name.startswith('test')]
+        gone = tests if about_others(node) else [m for m in tests if about_others(m)]
+        if tests and len(gone) == len(tests):
+            drop(node)
+            continue
+        for m in gone:
+            drop(m)
+        left += len(tests) - len(gone)
+    if not cut:
+        return source
+    text = '\n'.join(l for n, l in enumerate(lines, 1) if n not in cut)
+    return text.rstrip('\n') + '\n' if left else None
+
+
 def pack_of(rel):
     parts = rel.split('/')
     return '/'.join(parts[:3]) if len(parts) > 3 and parts[0] == 'packs' else None
 
 
-def select_files(ref, packs):
-    patterns = excludes(ref)
+def select_files(ref, packs=None):
+    patterns, keep = excludes(ref, packs), kept_packs(ref, packs)
     files = [f for f in _git('ls-tree', '-r', '--name-only', ref).splitlines() if f and not excluded(f, patterns)]
-    if packs != 'all':
-        keep = set() if packs == 'none' else {x.strip() for x in packs.split(',') if x.strip()}
+    if keep is not None:
         files = [f for f in files if pack_of(f) is None or pack_of(f).split('/')[-1] in keep]
     return files
 
@@ -69,7 +125,7 @@ def export(ref, out, packs):
     if out.exists() and any(out.iterdir()):
         raise SystemExit('output folder %s is not empty' % out)
     out.mkdir(parents=True, exist_ok=True)
-    files = select_files(ref, packs)
+    files, keep, skipped = select_files(ref, packs), kept_packs(ref, packs), []
     modes = {}
     for line in _git('ls-tree', '-r', ref).splitlines():
         meta, _, name = line.partition('\t')
@@ -80,22 +136,36 @@ def export(ref, out, packs):
         if modes.get(f) == '120000':
             os.symlink(_git('show', '%s:%s' % (ref, f)), str(dest))
             continue
-        dest.write_bytes(_git('show', '%s:%s' % (ref, f), binary=True))
+        data = _git('show', '%s:%s' % (ref, f), binary=True)
+        if keep is not None and f.startswith('tests/') and b'@needs_packs(' in data:
+            text = cut_tests(data.decode('utf-8'), keep)
+            if text is None:
+                skipped.append(f)
+                continue
+            data = text.encode('utf-8')
+        dest.write_bytes(data)
         if modes.get(f) == '100755':
             dest.chmod(0o755)
-    return files
+    return [f for f in files if f not in skipped]
 
 
-def pack_zips(out, zdir):
+def pack_zips(ref, zdir):
+    """<family>-<version>.zip of every structure at ``ref``: its schematic pack and its autodesign pack."""
     zdir = Path(zdir)
     zdir.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from vco_studio.kernel.vendored import packkit
     made = []
-    for kind_dir in sorted((Path(out) / 'packs').glob('*')):
-        for pack in sorted(p for p in kind_dir.iterdir() if (p / 'pack.json').is_file()):
-            z = zdir / ('%s-%s.zip' % (kind_dir.name, pack.name))
-            packkit.build_zip([pack], z)
+    with tempfile.TemporaryDirectory() as tmp:
+        for f in _git('ls-tree', '-r', '--name-only', ref, 'packs/').splitlines():
+            dest = Path(tmp) / f
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(_git('show', '%s:%s' % (ref, f), binary=True))
+        for main in sorted((Path(tmp) / 'packs' / 'schematic').iterdir()):
+            version = json.loads((main / 'pack.json').read_text(encoding='utf-8'))['version']
+            design = Path(tmp) / 'packs' / 'autodesign' / main.name
+            z = zdir / ('%s-%s.zip' % (main.name, version))
+            packkit.build_zip([main] + ([design] if (design / 'pack.json').is_file() else []), z)
             made.append(str(z))
     return made
 
@@ -135,7 +205,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--out', required=True)
     ap.add_argument('--ref', default='HEAD')
-    ap.add_argument('--packs', default='all', help='all | none | comma-separated families')
+    ap.add_argument('--packs', help='all | none | comma-separated families (default: packs of private/publish.json, else all)')
     ap.add_argument('--pack-zips')
     ap.add_argument('--scan', help='release scan script run as: python3 SCAN OUT')
     ap.add_argument('--compare')
@@ -144,10 +214,10 @@ def main(argv=None):
     ap.add_argument('--author-name')
     ap.add_argument('--author-email')
     a = ap.parse_args(argv)
-    report = {'ref': _git('rev-parse', a.ref).strip(), 'out': str(Path(a.out).resolve()), 'excluded': excludes(a.ref)}
+    report = {'ref': _git('rev-parse', a.ref).strip(), 'out': str(Path(a.out).resolve()), 'excluded': excludes(a.ref, a.packs)}
     report['files'] = len(export(a.ref, a.out, a.packs))
     if a.pack_zips:
-        report['pack_zips'] = pack_zips(a.out, a.pack_zips)
+        report['pack_zips'] = pack_zips(a.ref, a.pack_zips)
     status = 0
     if a.scan:
         cmd = [sys.executable, a.scan, a.out]

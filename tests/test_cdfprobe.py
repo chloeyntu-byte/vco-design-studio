@@ -61,6 +61,9 @@ class CDFProbeTests(unittest.TestCase):
         self.assertIn('PDK callback: probe/I1 callback strip failed', warnings)
         edits = cdfprobe.adoptable(rows)
         self.assertEqual(set(edits), {'source/I0'})
+        # the PDK writes the same value with six digits: nothing to adopt
+        same = [dict(rows[0], parameters={'strip': dict(rows[0]['parameters']['strip'], requested='2.00320512821m', actual='2.00321m')})]
+        self.assertEqual(cdfprobe.adoptable(same), {})
         graph = {'name': 'source', 'subcircuits': [], 'instances': [
             {'name': 'I0', 'role': 'cap', 'parameters': {'l': 9e-6}}]}
         binding = {'roles': {'cap': d}}

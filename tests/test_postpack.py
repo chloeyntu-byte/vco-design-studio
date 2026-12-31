@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
-from vco_studio.kernel import catalog, generator, native, postpack
+from vco_studio.kernel import catalog, generator, legcaps, native, postpack
 from vco_studio.kernel.common import ROOT, electrical_hash, read_json, write_json
 from vco_studio.kernel.vendored import artifacts
 
@@ -99,6 +99,53 @@ class Package(unittest.TestCase):
             write_json(path, data)
             self.assertEqual(postpack.extraction_record(path, 'TOP_ACTIVE')['corner'], corner)
 
+    LEGS = {'OUTP__B0': {'OUTN': 2e-15, 'XB/IB0/BOT_P': 1e-15, 'MAIN<1>': 5e-16, 'ground': -3e-15}, 'OUTN': {'ground': 1e-16}}
+    IDENTITY = {'active_geometry_hash': 'g1', 'magnet_geometry_hash': {'L_TANK': 'm1'}}
+    INTERFACE = {'active': {'hash': 'h1', 'geometry_hash': 'g1'}, 'passive': {'magnets': [{'name': 'L_TANK', 'geometry_hash': 'm1'}]}}
+    INNER = NETLIST.replace('    M1 (OUTN', '    R2 (XB_IB0_BOT_P_12 XB_IB0_BOT_P_3) resistor r=1\n    M1 (OUTN')
+
+    def leg_file(self, rows=None, identity=None, **more):
+        path = self.root / 'legs.json'
+        write_json(path, dict({'schema': legcaps.SCHEMA, 'by_contact': rows or self.LEGS, 'total_f': 9, 'missing_f': {'OUTP': 9},
+                               'identity': self.IDENTITY if identity is None else identity}, **more))
+        return path
+
+    def test_leg_capacitances_are_added_to_the_active_cell(self):
+        plain = postpack.write(self.netlist('a', self.INNER), self.root / 'pa', GRAPH, {})
+        given = legcaps.load(self.leg_file())
+        compared = legcaps.check(given, self.INTERFACE)
+        record = postpack.write(self.netlist('b', self.INNER), self.root / 'pb', GRAPH, {}, leg_caps=(given, 'TOP_ACTIVE', compared))
+        rows = [line.strip() for line in (self.root / 'pb' / 'dut.scs').read_text().splitlines() if 'CLEG_' in line]
+        self.assertEqual(rows, ['CLEG_1 (OUTN VSS) capacitor c=1e-16', 'CLEG_2 (OUTP__B0 MAIN\\<1\\>) capacitor c=5e-16',
+                                'CLEG_3 (OUTP__B0 OUTN) capacitor c=2e-15',
+                                'CLEG_4 (OUTP__B0 XB_IB0_BOT_P_3) capacitor c=1e-15', 'CLEG_5 (OUTP__B0 VSS) capacitor c=-3e-15'])
+        text = (self.root / 'pb' / 'dut.scs').read_text()
+        self.assertEqual('\n'.join(l for l in text.split('\n') if 'CLEG_' not in l), (self.root / 'pa' / 'dut.scs').read_text())
+        self.assertLess(text.index('CLEG_5'), text.index('ends TOP_ACTIVE'))
+        self.assertNotIn('leg_caps', plain)
+        self.assertNotEqual(plain['layout_id'], record['layout_id'])
+        kept = record['leg_caps']
+        self.assertEqual((kept['capacitors'], kept['contacts'], kept['identity']), (5, 2, self.IDENTITY))
+        self.assertAlmostEqual(kept['total_f'], 6e-16)
+        self.assertEqual(kept['sha256'], given['sha256'])
+
+    def test_leg_capacitances_of_another_layout_or_with_unknown_names_are_refused(self):
+        for identity, text in (({}, 'does not say which layout'), ({'active_geometry_hash': 'x'}, 'another layout'),
+                               ({'active_hash': 'x'}, 'another layout'),
+                               ({'active_hash': 'h1', 'magnet_geometry_hash': {'L_TANK': 'x'}}, 'magnet L_TANK')):
+            with self.subTest(identity=identity), self.assertRaisesRegex(ValueError, text):
+                legcaps.check(legcaps.load(self.leg_file(identity=identity)), self.INTERFACE)
+        self.assertEqual(legcaps.check(legcaps.load(self.leg_file(identity={'active_hash': 'h1'})), self.INTERFACE), {'active_hash': 'h1'})
+        given = legcaps.load(self.leg_file({'OUTP__B9': {'ground': 1e-16}, 'OUTN': {'NOPE': 1e-16, 'XB/IB0/BOT_N': 1e-16}}))
+        with self.assertRaisesRegex(ValueError, r'NOPE \(at OUTN\), XB/IB0/BOT_N \(at OUTN\), OUTP__B9'):
+            postpack.write(self.netlist('c', self.INNER), self.root / 'pc', GRAPH, {}, leg_caps=(given, 'TOP_ACTIVE', {}))
+        self.assertFalse((self.root / 'pc').exists())
+        for rows in ({'OUTN': {'VDD': -1e-16}}, {'OUTN': {'VDD': 'x'}}, {'OUTN': 1e-16}):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                legcaps.load(self.leg_file(rows))
+        with self.assertRaisesRegex(ValueError, 'is not a vco.layout.leg_over_active.v1 file'):
+            legcaps.load(self.leg_file(schema='other'))
+
     def test_a_netlist_that_is_not_the_design_is_refused(self):
         graph = dict(GRAPH, ports=GRAPH['ports'] + [{'name': 'VDDB'}])
         with self.assertRaisesRegex(ValueError, 'no net for the design ports: VDDB'):
@@ -113,13 +160,13 @@ class Package(unittest.TestCase):
 class Command(Package):
     """`native netlist-post` with a stand-in for the netlister."""
 
-    def run_command(self, graph=GRAPH, output='out', models=None):
+    def run_command(self, graph=GRAPH, output='out', models=None, more=(), interface=None):
         """``models``: the model includes of the native receipt; the stand-in then writes what it is given to input.scs."""
         lib = self.root / 'oa'
         (lib / 'TOP_ACTIVE' / 'av_extracted').mkdir(parents=True, exist_ok=True)
         (lib / 'TOP_ACTIVE' / 'av_extracted' / 'master.tag').touch()
         write_json(self.root / 'packaged-graph.json', graph)
-        write_json(self.root / 'interface.json', {'versions': {'physical_identity': 'from-interface'}})
+        write_json(self.root / 'interface.json', dict(interface or {}, versions={'physical_identity': 'from-interface'}))
         write_json(self.root / 'native.json', {
             'status': 'verified', 'hierarchy_mode': 'split', 'interface': str(self.root / 'interface.json'),
             'packaged_graph_hash': electrical_hash(graph), 'post': {'snp': ''}, 'profile': {},
@@ -148,8 +195,22 @@ class Command(Package):
                            return_value={'status': 'ready', 'passive_view': 'schematic_fit'}), \
                 mock.patch('builtins.print'):
             native.main(['netlist-post', str(self.root / 'native.json'), '--interface', str(self.root / 'interface.json'),
-                         '--output', str(self.root / output), '--extraction', str(extraction)])
+                         '--output', str(self.root / output), '--extraction', str(extraction), *more])
         return self.root / output
+
+    def test_leg_capacitances_from_the_command(self):
+        rows = {'OUTP__B0': {'OUTN': 2e-15, 'ground': -3e-15}}
+        out = self.run_command(more=['--leg-caps', str(self.leg_file(rows))], interface=self.INTERFACE)
+        post, receipt = read_json(out / 'post_netlist' / 'post.json'), read_json(out / 'netlist-post.json')
+        self.assertEqual(post['leg_caps']['capacitors'], 2)
+        self.assertEqual(receipt['inputs']['leg_caps_sha256'], post['leg_caps']['sha256'])
+        row, = read_json(out / 'artifacts.json')['artifacts']
+        self.assertEqual([s['kind'] for s in row['from']], ['native_export', 'layout_interface', 'extraction', 'leg_caps'])
+        # asked for and not possible: the command fails, it does not give a netlist without them
+        with self.assertRaisesRegex(ValueError, 'NOPE'):
+            self.run_command(output='out2', more=['--leg-caps', str(self.leg_file({'OUTN': {'NOPE': 1e-16}}))], interface=self.INTERFACE)
+        with self.assertRaisesRegex(ValueError, 'another layout'):
+            self.run_command(output='out3', more=['--leg-caps', str(self.leg_file(rows, {'active_hash': 'x'}))], interface=self.INTERFACE)
 
     def test_status_receipt_and_package(self):
         out = self.run_command()

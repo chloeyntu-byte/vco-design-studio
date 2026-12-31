@@ -21,6 +21,7 @@
   "extraction_signoff": "checks of the extracted views",
   "layout_targets": "which parasitics of which nets a design cares about, and how much (ic.layout_targets.v1)",
   "layout_context": "extracted parasitics as elements, each fixed or a function of a device size (ic.layout_context.v1)",
+  "array_places": "who sits where in the capacitor arrays of a drawn core (vco.layout.array_places.v1)",
   "post_netlist": "post-layout netlist package",
   "verdict": "verdict of a gate",
   "report": "table or report for a reader",

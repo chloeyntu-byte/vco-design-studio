@@ -7,7 +7,7 @@ description: Start here for LC VCO design, architecture upgrades, tuning, contro
 
 # VCO design workflow
 
-Run commands from the repository root with `S=./launch`; use a separate writable task directory `W` and Python 3.11+. Read [binding configuration](../../docs/BINDINGS.md) before real EDA execution. The bundled binding (`demo_a`), the Class-B example pack and the PSF fixtures are synthetic examples, not measured designs. The bundled schematic families include Class-B, Hegazi, Murphy, Lim, Guo and Du (`$S pack list`, [structure packs](../../docs/PACKS.md)); register your PDK first (`$S pdk list`, [new PDK](../../docs/NEW_PDK.md)). To build into a library of the user's Virtuoso workspace, set the project work library first (`$S worklib bind --cds-lib F --library L` recognizes and registers the PDK, and `$S worklib set P --cds-lib F --library L` stores the work library in the project, [work library](../../docs/WORK_LIBRARY.md)). Solver steps below require user-owned models, a configured runtime and authorized execution. Offline browsing and generation do not establish electrical performance.
+Run commands from the repository root with `S=./launch`; use a separate writable task directory `W` and Python 3.11+. Read [binding configuration](../../docs/BINDINGS.md) before real EDA execution. The bundled binding (`demo_a`), the Class-B example pack and the PSF fixtures are synthetic examples, not measured designs. Class-B ships with the program; Hegazi, Murphy, Lim, Guo and Du are separate packs (`$S pack list`, [structure packs](../../docs/PACKS.md)); register your PDK first (`$S pdk list`, [new PDK](../../docs/NEW_PDK.md)). To build into a library of the user's Virtuoso workspace, set the project work library first (`$S worklib bind --cds-lib F --library L` recognizes and registers the PDK, and `$S worklib set P --cds-lib F --library L` stores the work library in the project, [work library](../../docs/WORK_LIBRARY.md)). Solver steps below require user-owned models, a configured runtime and authorized execution. Offline browsing and generation do not establish electrical performance.
 
 ## Start a task
 
@@ -23,7 +23,7 @@ $S spec-fields
 $S spec-check "$W/spec.json"
 $S flow-init --spec "$W/spec.json" --workspace "$W/task"
 $S select --task "$W/task"
-$S seed --task "$W/task" --family hegazi --variant tail --output "$W/p1.json"
+$S seed --task "$W/task" --family class_b --variant tail --output "$W/p1.json"
 $S flow-add "$W/task" --project "$W/p1.json" --reason "mechanism hypothesis and discriminating experiment" --evidence vco-card-procedure-design-loop
 $S flow-measure "$W/task" candidate_001
 $S flow-next "$W/task"
@@ -39,7 +39,7 @@ After each measurement run `flow-next`. Its actions progress through select, mea
 - Inspect `select.lookup_ranking` and `evidence_nearby` under matching technology, frequency, power and temperature. Shortlist one or two mechanisms. Positive `margin_db` favors a candidate; a negative margin describes the best design found at that cell, not a physical limit. Empty evidence remains unknown; this release supplies no measured ranking.
 - For failed PN, use the reported offsets. `PN_FLICKER` uses a 100 kHz to 1 MHz drop greater than 25 dB/dec as a triage hint. Check source contributions and return paths. `PN_THERMAL` calls for power headroom, tank loss and bank loading checks before an architecture change.
 - `F_HIGH/F_LOW` suggests LC scaling; distinguish a center error from expected endpoint frequencies. `P_HIGH/P_HEADROOM` suggests a current change. The power knob is family dependent: `vdc` for current-biased variants, `core_width_scale` for voltage-biased cores; verify its direction by measurement.
-- Create changed geometry as a new candidate: `$S project hegazi --variant tail --spec "$W/spec.json" --set L_scale=1.3 --set main.bits=5 --output "$W/p2.json"`. When changing an existing project, preserve its other parameters in a copy. Register it with `flow-add` and remeasure.
+- Create changed geometry as a new candidate: `$S project class_b --variant tail --spec "$W/spec.json" --set L_scale=1.3 --set main.bits=5 --output "$W/p2.json"`. When changing an existing project, preserve its other parameters in a copy. Register it with `flow-add` and remeasure.
 - Keep discarded candidates: `$S flow-mark "$W/task" candidate_001 rejected --reason "measured gap and evidence"`.
 - [Calculation scope](../../docs/METHODS.md): power → gm → target gm·Rp → Rp/Q → L/C → bank → swing. `plan` gives algebraic targets; `autosize` performs bounded solver-based sizing. Neither a template nor a hand calculation proves PN or startup.
 

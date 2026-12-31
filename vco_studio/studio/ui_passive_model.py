@@ -115,9 +115,16 @@ class ModelGroup:
         from tkinter import messagebox
 
         def go():
+            errors = (self.d.validate().get(self.name) or {}).get('errors') or []
+            if errors and not messagebox.askyesno(
+                    'Hand off to Flux for EM', 'Flux does not accept this selection:\n\n%s\n\nFlux would open with another '
+                    'structure or with this error. Open it anyway?' % '\n'.join(str(e.get('message')) for e in errors[:4]),
+                    default='no', icon='warning', parent=self.d.top):
+                return None
             p = self.project()
             path, package, _sel = pe.handoff(p, self.d.model_path(), self.name, self.d.lib)
             self._commit(p)
+            earlier = pe.running_flux()
             opened = pe.open_flux(self.d.lib, path, p)
             self._log('INFO' if opened['started'] else 'ERROR',
                       'Flux launch: %s (output %s)' % (' '.join(opened['command']), opened.get('log')))
@@ -127,7 +134,14 @@ class ModelGroup:
                                      'saved: %s' % path, parent=self.d.top)
                 return path
             self._watch_flux(opened, path)
-            messagebox.showinfo('Hand off to Flux for EM', '\n'.join([opened['message']] + pe.instructions(path, package)),
+            notes = []
+            if earlier:
+                notes.append('%d Flux window%s opened before %s still open and keep%s the earlier design.' % (
+                    (len(earlier),) + (('', 'is', 's') if len(earlier) == 1 else ('s', 'are', ''))))
+            if self.pm.selection_digest(p, self.name) != self.pm.selection_digest(self.d.app.collect_project(), self.name):
+                notes.append('The selection handed to Flux is not in the project yet: press OK or Apply in the passive '
+                             'dialog to keep it.')
+            messagebox.showinfo('Hand off to Flux for EM', '\n'.join([opened['message']] + notes + pe.instructions(path, package)),
                                 parent=self.d.top)
             return path
         self._run(go)
@@ -270,9 +284,13 @@ class ModelGroup:
             self.d.adopt_entry(self.name, res['entry'])
             if res['em_updated']:
                 self.kind.set('em' if self.kind.get() == 'ideal' else self.kind.get())
-            messagebox.showinfo('Adopt Flux structure', 'Selection %s: %s%s' % (
-                self.name, (res['entry'] or {}).get('structure'),
-                '; the imported EM of this candidate now matches' if res['em_updated'] else ''), parent=self.d.top)
+            text = 'Selection %s: %s%s' % (self.name, res['selection']['structure'],
+                                           '; the imported EM of this candidate now matches' if res['em_updated'] else '')
+            if res['differences']:
+                text += ('\n\nThe Flux design still differs from what the circuit needs:\n%s\n\nChange it in Flux and save '
+                         'it again before you use its layout or EM result.' % '\n'.join(res['differences'][:8]))
+            (messagebox.showwarning if res['differences'] else messagebox.showinfo)(
+                'Adopt Flux structure', text, parent=self.d.top)
             return res
         self._run(go)
 

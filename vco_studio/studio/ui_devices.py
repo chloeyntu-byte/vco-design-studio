@@ -26,6 +26,7 @@ class DevicePanel:
         self.aux_separate = tk.BooleanVar(value=False)
         self.tail_separate = tk.BooleanVar(value=False)
         self.separate = {'aux_array': self.aux_separate, tailres.MODULE: self.tail_separate}
+        self.follow = {}                    # gm row texts the logic row follows while it shows the same device
         self.tail_sides = set()
         self.tail_resistor = 'auto'
         self._quiet = False
@@ -76,6 +77,10 @@ class DevicePanel:
             else:
                 same.pack(side='left', padx=4)
             self.groups[module]['same'] = same
+        if module == 'logic':
+            self.logic_note = ttk.Label(title, foreground=fw.DIM)
+            self.logic_note.pack(side='left', padx=4)
+            ttk.Button(title, text='Plain devices', command=self.plain_logic).pack(side='right')
         labels = {s: lab for s, _r, lab in m['slots']}
         for i, slot in enumerate(m.get('ui_slots') or [s for s, _r, _l in m['slots']]):
             label = ttk.Label(body, text=labels[slot])
@@ -94,6 +99,20 @@ class DevicePanel:
             var.trace_add('write', lambda *a, k=(m['id'], slot): self._cell_changed(k))
             self.rows[(m['id'], slot)] = row
         body.columnconfigure(1, weight=1)
+
+    def plain_logic(self):
+        """The rule's choice for logic: the standard-threshold device of the library, not RF and not low threshold."""
+        found = modules.guess(self.cells).get('logic') or {}
+        for slot, cell in found.items():
+            self.rows[('logic', slot)]['cell'].set(cell)
+        if not found:
+            self.app._log('WARN', 'No plain NMOS / PMOS recognized in library %s; choose the logic devices by hand.'
+                          % (self.library.get() or '-'))
+
+    def _show_logic(self):
+        same = all(self.rows[('logic', slot)]['cell'].get() == self.rows[('gm', slot)]['cell'].get()
+                   for slot in ('nmos', 'pmos'))
+        self.logic_note.configure(text='· same as gm core' if same else '· inverters')
 
     def set_tail(self, attachment, config):
         self.tail_sides = {side for side in ('n', 'p') if config and not attachment.get('refused') and side in attachment}
@@ -159,13 +178,38 @@ class DevicePanel:
         self._dirty()
 
     # ------------------------------------------------------------------ values
+    def _array_choice(self, key):
+        """A main array row now names a device the binding declares for the array: a project setting, no new binding."""
+        if self._quiet or key[0] != 'array' or key[1] not in ('switch', 'cap'):
+            return False
+        text = self.rows[key]['cell'].get().strip()
+        lib, _, cell = text.rpartition('/')
+        if not cell or not self.app.choose_array_device(key[1], {'library': lib or self.library.get().strip(), 'cell': cell}):
+            return False
+        self._quiet = True
+        try:
+            if not self.aux_separate.get() and ('aux_array', key[1]) in self.rows:
+                self.rows[('aux_array', key[1])]['cell'].set(text)
+        finally:
+            self._quiet = False
+        return True
+
     def _dirty(self):
         if not self._quiet:
             self.app._binding_dirty()
 
     def _cell_changed(self, key):
+        # the logic circuits use the core's device until they have their own: their row follows the core's
+        if key[0] == 'gm':
+            logic, old = self.rows.get(('logic', key[1])), self.follow.get(key[1], '')
+            self.follow[key[1]] = new = self.rows[key]['cell'].get()
+            if logic and not self._quiet and logic['cell'].get() == old:
+                logic['cell'].set(new)
+        if key[0] in ('gm', 'logic') and ('logic', 'pmos') in self.rows:
+            self._show_logic()
         self._refresh_vt(key)
-        self._dirty()
+        if not self._array_choice(key):
+            self._dirty()
 
     def _refresh_vt(self, key):
         row = self.rows[key]
@@ -270,6 +314,10 @@ class DevicePanel:
             self._quiet = False
         per = {m: {s: e for s, e in slots.items() if e.get('cell')} for m, slots in modules.choices(binding).items()}
         own = binding.get('module_roles') or {}
+        for slot, device in self.app.array_devices().items():
+            for module in ('array',) if own.get('aux_array') else ('array', 'aux_array'):
+                if slot in per.get(module, {}):
+                    per[module][slot] = device
         key, device = tailres.resistor_binding(binding, self.tail_resistor)
         if key == 'res_tail' and device:
             per[tailres.MODULE]['res'] = device
@@ -299,6 +347,15 @@ class DevicePanel:
         if not text:
             return None
         lib, _, cell = text.rpartition('/')
+        if key[0] in ('array', 'aux_array') and key[1] in ('switch', 'cap'):
+            # a device the binding declares for the array: the global role under it is what a Resolve reads
+            role = 'bank_switch_role' if key[1] == 'switch' else 'cap_mom'
+            declared = self.app.binding.get(role) if key[1] == 'switch' else (self.app.binding.get('roles') or {}).get(role)
+            under = (self.app.binding.get('roles') or {}).get('nmos' if key[1] == 'switch' else 'cap') or {}
+            if declared and under.get('cell') and (declared.get('library'), declared.get('cell')) == (lib or self.library.get().strip(), cell):
+                if key[1] == 'cap':
+                    return {k: under.get(k) or 'symbol' for k in ('library', 'cell', 'view')}
+                return self.selection(('gm', 'nmos')) or {k: under.get(k) or 'symbol' for k in ('library', 'cell', 'view')}
         return {'library': lib or self.library.get().strip(), 'cell': cell, 'view': self.view.get().strip() or 'symbol'}
 
     def per_module(self):

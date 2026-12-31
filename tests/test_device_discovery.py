@@ -107,6 +107,7 @@ import sys, threading, time
 sys.path.insert(0, sys.argv[1])
 from pathlib import Path
 from vco_studio.kernel import pdk
+threading.excepthook = lambda args: None    # its traceback can meet the closing stderr: Python then aborts
 lock = ['/bin/bash', '-c', 'echo $$ > %s; exec sleep 60' % sys.argv[3], 'fake-lock']
 threading.Thread(target=pdk.run_skill, args=(sys.argv[2], 't', Path(sys.argv[2]).parent / 'exitjob',
                  {'virtuoso': '/bin/true'}), kwargs={'lock': lock}, daemon=True).start()

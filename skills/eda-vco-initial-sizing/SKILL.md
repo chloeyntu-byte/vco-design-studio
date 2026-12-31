@@ -15,9 +15,9 @@ Use `S=./launch`, `W=/path/to/task-root` and [calculation scope](../../docs/METH
 
 ```sh
 $S select --task "$W/task"
-$S seed --task "$W/task" --family hegazi --variant tail --output "$W/seed.json"
+$S seed --task "$W/task" --family class_b --variant tail --output "$W/seed.json"
 # Or, with user solver configuration and an explicit budget:
-$S autosize --pdk <binding-id> --family hegazi --variant tail --f0-ghz <GHz> --power-mw <mW> --tr <fraction> --bits <N> --budget <N-runs> --output "$W/autosize"
+$S autosize --pdk <binding-id> --family class_b --variant tail --f0-ghz <GHz> --power-mw <mW> --tr <fraction> --bits <N> --budget <N-runs> --output "$W/autosize"
 # Or, without a measured seed:
 $S plan --spec "$W/spec.json" --q 20 --gain 4 --output "$W/plan.json"
 ```
@@ -27,7 +27,7 @@ The plan's Q and gain above are illustrative assumptions, not measured values. `
 Use the plan's gm, Rp, differential L, endpoint C and bit count to construct a project. Inspect template component values before converting absolute targets to scale factors; differential inductance is not automatically the value of each template inductor.
 
 ```sh
-$S project hegazi --variant tail --spec "$W/spec.json" --set L_scale=1.2 --set main.bits=4 --output "$W/p1.json"
+$S project class_b --variant tail --spec "$W/spec.json" --set L_scale=1.2 --set main.bits=4 --output "$W/p1.json"
 $S flow-add "$W/task" --project "$W/p1.json" --reason "sizing assumptions and first gain test" --evidence vco-card-procedure-design-loop
 $S flow-measure "$W/task" <candidate-id>
 $S loopgain <generated-candidate-dir> --output "$W/gain" --f-ghz <measured-HB-f0>

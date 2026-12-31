@@ -26,6 +26,8 @@ GROUPS = (
     ('Testbench export', (
         ('tbgen', 'Open VCO TB Generator', 'Create the oscillator schematic, config and Maestro views in the work library'),
         ('isf', 'Open ISF Explorer', 'Prepare the DUT and ISF testbench for device selection'),
+        ('pins', 'Check library pins', 'compare every instance with the pins of its cell in the work library, and restore '
+                                       'connections that a Virtuoso session dropped'),
     )),
     ('Simulator measurements (your Spectre installation)', (
         ('simulate', 'Measure HB and noise', 'one HB and phase-noise run at the current main / aux codes'),

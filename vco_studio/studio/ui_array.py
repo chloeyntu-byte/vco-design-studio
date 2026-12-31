@@ -7,7 +7,7 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 
-from ..kernel import array_scaling, cdfprobe, fabrication, generator, ideal_passive, pdk, tailres
+from ..kernel import array_scaling, cdfprobe, fabrication, generator, ideal_passive, logic, pdk, tailres
 from ..kernel import modules
 from ..kernel.vendored import fieldwork_tk as fw
 from ..kernel.common import format_number, si_text
@@ -136,6 +136,9 @@ class ArrayPanel:
         self.pending = None
         self.quiet = False
         self.edits = {}
+        self.logic = {}                     # logic circuit sizes {module: {role: {field: value}}} (logic.py)
+        self.logic_lines = {}
+        self.logic_dialogs = {}
         self.fixed = {}                     # device_params settings {module: {slot: {cdf name: value}}}
         self.rows = {}
         self.gm_rows = {}
@@ -150,10 +153,15 @@ class ArrayPanel:
         self.probe_cancel = None
         self.probe_events = queue.SimpleQueue()
         self.probe_closing = False
+        self.fins_failed = False
         self.manual_l = False
+        self.project_l = False      # an opened project without an L: its own windings stay until the user asks for another
+        self.exact = {}
         self.style = tk.StringVar()
         self.l_h = tk.StringVar()
         self.q = tk.StringVar(value=str(ideal_passive.DEFAULT_Q))
+        self.cfix = tk.StringVar()
+        self.l_note = tk.StringVar()
         self.cap_note = tk.StringVar()
         self.tail_note = tk.StringVar()
         self._device_params = device_params
@@ -168,6 +176,8 @@ class ArrayPanel:
             frame.pack(fill='x')
             frame.columnconfigure(1, weight=1)
             self.module_devices[key] = frame
+            if key in logic.MODULES:
+                self._logic_line(key)
         self.devices = self.module_devices['array']
         self.devices.bind('<Destroy>', lambda _event: self.stop_probes())
 
@@ -218,11 +228,16 @@ class ArrayPanel:
         ttk.Entry(passive, textvariable=self.l_h, width=12).grid(row=0, column=1, sticky='ew', padx=(4, 0))
         ttk.Label(passive, text='Winding Q').grid(row=1, column=0, sticky='w', pady=3)
         ttk.Entry(passive, textvariable=self.q, width=8).grid(row=1, column=1, sticky='w', padx=(4, 0))
+        ttk.Label(passive, text='Cfix, differential (fF)').grid(row=2, column=0, sticky='w', pady=3)
+        ttk.Entry(passive, textvariable=self.cfix, width=8).grid(row=2, column=1, sticky='w', padx=(4, 0))
         ttk.Button(passive, text='Recompute L', command=self.recompute, style='Primary.TButton').grid(
-            row=2, column=0, columnspan=2, sticky='ew', pady=(4, 0))
+            row=3, column=0, columnspan=2, sticky='ew', pady=(4, 0))
+        ttk.Label(passive, textvariable=self.l_note, wraplength=290, style='Dim.TLabel', justify='left').grid(
+            row=4, column=0, columnspan=2, sticky='w', pady=(4, 0))
         ttk.Label(passive, text='Ideal analogLib inductor; magnetic structures: Passive structures…', wraplength=290,
-                  style='Dim.TLabel').grid(row=3, column=0, columnspan=2, sticky='w', pady=(4, 0))
+                  style='Dim.TLabel').grid(row=5, column=0, columnspan=2, sticky='w', pady=(4, 0))
         self.l_h.trace_add('write', self._set_manual)
+        self.cfix.trace_add('write', self._cfix_changed)
         self.q.trace_add('write', lambda *_: app._changed())
         self.l_h.trace_add('write', lambda *_: self._passive_summary())
         self.q.trace_add('write', lambda *_: self._passive_summary())
@@ -243,21 +258,106 @@ class ArrayPanel:
     def _set_manual(self, *_):
         if not self.quiet:
             self.manual_l = bool(self.l_h.get().strip())
+            self.project_l = False
             self.app._changed()
 
+    def _cfix_changed(self, *_):
+        if not self.quiet:
+            self.project_l = False
+            self.app._changed()
+
+    def _cfix_f(self):
+        text = self.cfix.get().strip()
+        if not text:
+            return None
+        if self._kept('cfix_f', self.cfix) is not None:
+            return self._kept('cfix_f', self.cfix)
+        if text in ('0', '0.0'):
+            return 0.0
+        return float('%.12g' % (1e-15 * array_scaling.positive(text, 'Cfix (fF)')))
+
+    # ------------------------------------------------------------------ logic circuits (switch drivers, logic.py)
+    def _logic_line(self, module):
+        frame = ttk.Frame(self.sections[module].body)
+        frame.pack(fill='x', pady=(4, 0))
+        frame.columnconfigure(0, weight=1)
+        ttk.Label(frame, text='Inverters (switch drivers)').grid(row=0, column=0, sticky='w')
+        ttk.Button(frame, text='Settings…', width=9, command=lambda: self.open_logic(module)).grid(
+            row=0, column=1, sticky='e')
+        text = tk.StringVar()
+        ttk.Label(frame, textvariable=text, style='Dim.TLabel', wraplength=265, justify='left').grid(
+            row=1, column=0, columnspan=2, sticky='w', padx=(8, 0))
+        self.logic_lines[module] = {'frame': frame, 'text': text}
+
+    def logic_info(self, module):
+        graph, resolved = self.realized
+        return logic.shown(graph, resolved['binding'], module) if graph else None
+
+    def logic_notes(self, module):
+        return [n for n in (self.realized[0] or {}).get('notes', ()) if n.startswith('%s.%s.' % (logic.KEY, module))]
+
+    def _show_logic(self):
+        from .ui_logic import summary
+        for module, line in self.logic_lines.items():
+            info = self.logic_info(module)
+            if info is None:
+                line['frame'].pack_forget()
+                continue
+            if not line['frame'].winfo_manager():
+                line['frame'].pack(fill='x', pady=(4, 0))
+            line['text'].set('\n'.join([summary(info, self.logic.get(module)), *self.logic_notes(module)]))
+
+    def set_logic(self, module, values):
+        """Store the sizes of a module's inverters ({} = the topology's) and redraw at once."""
+        if values:
+            self.logic[module] = values
+        else:
+            self.logic.pop(module, None)
+        self.app._changed()
+        self.refresh()
+
+    def open_logic(self, module):
+        from .ui_logic import LogicDialog
+        dialog = self.logic_dialogs.get(module)
+        if dialog is not None and dialog.alive():
+            dialog.top.lift()
+            return dialog
+        try:
+            dialog = self.logic_dialogs[module] = LogicDialog(self, module)
+        except (ValueError, KeyError) as error:
+            self.app._error(error)
+            return None
+        return dialog
+
+    def _kept(self, key, var):
+        """The value of the opened project while its field still shows it; None after an edit."""
+        shown, value = self.exact.get(key, (None, None))
+        return value if shown is not None and var.get() == shown else None
+
     def load(self, project):
+        """Fields of an opened project; {} = a new design with the defaults of the window."""
         scaling = array_scaling.options(project)
         self.edits = {(module, slot): Edit(setting.param, format_number(setting.value) if setting.param else '',
                                            setting.second, setting.direction,
                                            '' if setting.second_value is None else format_number(setting.second_value))
                       for module, slots in scaling.items() for slot, setting in slots.items()}
         self.fixed = self._device_params.settings(project)
+        self.logic = logic.settings(project)
         passive = ideal_passive.settings(project)
-        self.manual_l = 'inductance_h' in passive
+        # an L the Studio computed from Cfix stays automatic
+        self.manual_l = 'inductance_h' in passive and passive.get('inductance_from') != 'cfix'
+        # (a project the window saved before its estimate was ready has a Q and stays automatic)
+        self.project_l = bool(project) and not passive
+        # {field: (text shown, value of the project)}: the field shows fewer digits, the project keeps its value until it is edited
+        self.exact = {}
         self.quiet = True
         try:
             self.l_h.set(_nh(passive['inductance_h']) if self.manual_l else '')
-            self.q.set(format_number(passive.get('q', ideal_passive.DEFAULT_Q)))
+            # no Q in the project: the losses of the structure itself apply, a value here would change the circuit
+            self.q.set(format_number(passive['q']) if 'q' in passive else '' if project else str(ideal_passive.DEFAULT_Q))
+            self.cfix.set('%.6g' % (passive['cfix_f'] * 1e15) if 'cfix_f' in passive else '')
+            self.exact = {key: (var.get(), passive[key]) for key, var in (('inductance_h', self.l_h), ('cfix_f', self.cfix))
+                          if key in passive}
         finally:
             self.quiet = False
         self._show_rows({})
@@ -268,6 +368,7 @@ class ArrayPanel:
         for key in [k for k in self.edits if k[0] == module]:
             self.edits.pop(key, None)
         self.fixed.pop(module, None)
+        self.logic.pop(module, None)
         self.schedule()
 
     def cancel_refresh(self):
@@ -280,8 +381,12 @@ class ArrayPanel:
         self.pending = self.app.root.after(300, self.refresh)
 
     def collect(self, project, include_ideal=True, include_scaling=True):
-        for key in ('array_scaling', 'ideal_passive', self._device_params.KEY):
+        for key in ('array_scaling', 'ideal_passive', self._device_params.KEY, logic.KEY):
             project.pop(key, None)
+        sizes = {module: slots for module, slots in self.logic.items()
+                 if module != tailres.MODULE or project.get('tail_r')}
+        if sizes:
+            project[logic.KEY] = json.loads(json.dumps(sizes))
         # fixed device parameters (device settings dialog): every bit of a module gets them (device_params.py)
         for module, slots in self.fixed.items():
             if module == tailres.MODULE and not project.get('tail_r'):
@@ -304,8 +409,13 @@ class ArrayPanel:
                 mod: {slot: setting.record() for slot, setting in slots.items()}
                 for mod, slots in array_scaling.options({'array_scaling': edits}).items()}
         if include_ideal:
-            if self.manual_l:
-                l_h = 1e-9 * array_scaling.positive(self.l_h.get(), 'Differential inductance L (nH)')
+            cfix = self._cfix_f()
+            if cfix is not None:
+                project['ideal_passive'] = {'cfix_f': cfix}
+            if self.project_l:
+                l_h = None
+            elif self.manual_l:
+                l_h = self._kept('inductance_h', self.l_h) or 1e-9 * array_scaling.positive(self.l_h.get(), 'Differential inductance L (nH)')
             elif project['binding'].get('roles'):
                 try:
                     l_h = self._estimate(project)['inductance_h']
@@ -315,14 +425,17 @@ class ArrayPanel:
                 l_h = None
             # An estimate may be unavailable for a binding. Keep the topology's template L in that case.
             if l_h is not None:
-                project['ideal_passive'] = {'inductance_h': l_h}
+                project.setdefault('ideal_passive', {})['inductance_h'] = l_h
+                if cfix is not None and not self.manual_l:
+                    project['ideal_passive']['inductance_from'] = 'cfix'
             q = self.q.get().strip()
             if q and (project['binding'].get('roles') or q != format_number(ideal_passive.DEFAULT_Q)):
                 project.setdefault('ideal_passive', {})['q'] = array_scaling.positive(q, 'Winding Q')
 
     def _graph(self, project):
-        # Use the canonical bank subcircuit and pin names for both naming versions.
-        return generator.make_graph(dict(project, naming='v1'))
+        # Use the canonical bank subcircuit and pin names for both naming versions (their hierarchy is flat; the array
+        # is the same cell in a split design).
+        return generator.make_graph(dict(project, naming='v1', hierarchy='flat'))
 
     def stop_probes(self):
         self.probe_closing = True
@@ -342,20 +455,25 @@ class ArrayPanel:
         array_cases, sizing = cdfprobe.array_cases(graph, binding)
         cases.update(array_cases)
         missing = {req: device for req, device in cases.items() if req not in self.probe_cache.values}
-        if not missing or self.probe_job is not None:
+        # MOS masters with a fin count and a finger width: how the PDK ties them (read once per binding)
+        fins = cdfprobe.fin_candidates(self.app.binding) if not self.fins_failed else {}
+        if not (missing or fins) or self.probe_job is not None:
             return
         self.probe_cancel = cancel = threading.Event()
         runtime = self.app.runtime / 'cdf-probe'
 
         def work():
+            rules = {}
             try:
+                if fins:
+                    rules = cdfprobe.probe_fins(binding, fins, profile=profile, runtime=runtime, cancel_event=cancel)
                 values = cdfprobe.probe_many(binding, missing, profile=profile, runtime=runtime, cancel_event=cancel,
                                             sizing={req: sizing[req] for req in missing if req in sizing})
                 error = None
             except Exception as exc:
                 values = dict.fromkeys(missing)
                 error = str(exc).splitlines()[0]
-            self.probe_events.put((identity, values, error))
+            self.probe_events.put((identity, values, error, fins if error and not rules else rules))
 
         self.probe_job = threading.Thread(target=work, name='vco-cdf-probe', daemon=True)
         self.probe_job.start()
@@ -382,21 +500,44 @@ class ArrayPanel:
         if self.probe_closing:
             return
         try:
-            identity, values, error = self.probe_events.get_nowait()
+            identity, values, error, rules = self.probe_events.get_nowait()
         except queue.Empty:
             self.probe_poll = self.app.root.after(100, self._poll_probe)
             return
         self.probe_job = None
         if identity == self.probe_cache.identity:
+            # What a probe found (values, limits) is a change of the design only when it changes the devices, the
+            # automatic L included; else a running task and the generated design stay valid: the user changed nothing.
+            current = self.app.busy or self.app.generated_revision == self.app.revision
+            before = self._design_devices() if current else None
             self.probe_cache.values.update(values)
             limits = cdfprobe.merge_limits(self.app.binding, values)
-            if limits != self.app.binding.get('cdf_limits', {}):
+            changed = limits != self.app.binding.get('cdf_limits', {})
+            if changed:
                 self.app.binding['cdf_limits'] = limits
-                self.app._changed()
+            if rules and all(isinstance(rule, (dict, type(None))) for rule in rules.values()):
+                self.app.binding.update(cdfprobe.with_fins(self.app.binding, rules))
+                changed = True
+            elif rules:
+                self.fins_failed = True         # not asked again in this window; the export reads them itself
             self.analysis = (None, None)
+            if self._design_devices() != before if current else changed:
+                self.app._changed()
             if error:
                 self.app._log('WARN', 'PDK value probe: ' + error)
         self.schedule()
+
+    def _design_devices(self):
+        """The devices of the design as the inputs are now, for comparison; None when they give no design."""
+        try:
+            graph, _ = self._graph(self.app.collect_project())
+        except (ValueError, KeyError, OSError, ArithmeticError):
+            return None
+        return json.dumps([graph['instances'], graph['subcircuits']], sort_keys=True, default=str)
+
+    def settled(self):
+        """False while a preview or a PDK value probe is under way: the automatic L still rests on an estimate of C."""
+        return self.probe_closing or (self.pending is None and self.probe_job is None)
 
     def _device_values(self, graph, binding):
         cells = {cell['name']: cell for cell in graph['subcircuits']}
@@ -486,7 +627,9 @@ class ArrayPanel:
         return '\n'.join(lines)
 
     def _estimate(self, project, realized=None):
-        key = json.dumps(project, sort_keys=True)
+        cfix = self._cfix_f()
+        project = {k: value for k, value in project.items() if k != 'ideal_passive'}
+        key = json.dumps([project, cfix], sort_keys=True)
         if key == self.analysis[0]:
             return self.analysis[1]
         reference = None
@@ -497,7 +640,8 @@ class ArrayPanel:
         else:
             graph, resolved, _ = self._baseline(project)
         self._probe_profile(self._probe_binding(resolved, resolved['binding']))
-        result = ideal_passive.estimate(graph, resolved, reference, self.probe_cache.values)
+        basis = dict(resolved, ideal_passive={} if cfix is None else {'cfix_f': cfix})
+        result = ideal_passive.estimate(graph, basis, reference, self.probe_cache.values)
         self.analysis = (key, result)
         return result
 
@@ -540,6 +684,7 @@ class ArrayPanel:
             self._probe(graph, self._probe_binding(resolved, resolved['binding']))
             self._device_values(graph, resolved['binding'])
             self._show_tail(graph, resolved['binding'])
+            self._show_logic()
             for dialog in list(self.dialogs.values()):
                 dialog.sync()
             estimate = self._estimate(project, (graph, resolved))
@@ -567,7 +712,12 @@ class ArrayPanel:
         self._show_estimate(estimate, '\n'.join(dict.fromkeys(approximate)) or None)
 
     def _show_estimate(self, estimate, note=None):
-        if not self.manual_l:
+        if self.project_l:
+            try:
+                self._show_l(_nh(ideal_passive.structure_inductance(self.realized[0])))
+            except (ValueError, TypeError, KeyError, ArithmeticError):
+                self._show_l('')
+        elif not self.manual_l:
             self._show_l(_nh(estimate['inductance_h']))
         for name, bank in estimate['banks'].items():
             module = array_scaling.module_for(name)
@@ -585,6 +735,42 @@ class ArrayPanel:
                      (' + '.join(parts), estimate['total_f'] * 1e15, estimate['frequency_hz'] / 1e9))
         lines.append('Arrays off the tank (e.g. tail node) are not counted; active-device parasitics are excluded.')
         self.cap_note.set('\n'.join(lines))
+        self.l_note.set(self._l_text(estimate))
+
+    def _l_text(self, estimate):
+        """What the differential L rests on, for the Inductor section."""
+        graph = self.realized[0]
+        scope = ideal_passive.windings(graph) if graph else None
+        if graph and scope is None:
+            return 'Not applicable: this design has no ideal winding on a main array port; Cfix is not used.'
+        main, l_nh = estimate['banks']['main'], _nh(estimate['inductance_h'])
+        f0 = '%.4g GHz' % (estimate['frequency_hz'] / 1e9)
+        middle = 'main array at code %d: %s (%s)' % (main['middle_code'], _ff(main['middle_f']), _source_label(main['sources']))
+        fixed = sum((estimate.get('fixed_caps_f') or {}).values())
+        if 'cfix_f' in estimate:
+            total = estimate['cfix_f'] + main['middle_f']
+            lines = ['L = 1/((2π·f0)²·(Cfix + Cmain)) = %s nH; f0 %s (design frequency), Cfix %s + %s = %s, all differential.' % (
+                l_nh, f0, _ff(estimate['cfix_f']) if estimate['cfix_f'] else '0', middle, _ff(total))]
+            if self.manual_l:
+                lines.append('The differential L above is your own value and is kept. Recompute L uses %s nH.' % l_nh)
+        else:
+            lines = ['Without Cfix the automatic L resonates the tank with all bits on at f0 %s.' % f0,
+                     'With Cfix: L = 1/((2π·f0)²·(Cfix + Cmain)), ' + middle + '.']
+        if self.project_l:
+            lines.insert(0, 'The L and the losses are those of the opened project. Recompute L uses %s nH.' % l_nh)
+        lines.append('Cfix is everything on the tank except the main array, as one capacitor from P to N (a capacitor '
+                     'from each side to ground counts half): devices, wiring, off switches, an aux array' +
+                     (' and the fixed capacitors already in the schematic (%s: %s).' % (
+                         ', '.join(sorted(estimate['fixed_caps_f'])), _ff(fixed)) if fixed else '.'))
+        if scope and scope['coupled']:
+            lines.append('Coupled windings: this is the inductance seen at the main array port (%s), the others open. %s '
+                         'scale by the same factor, coupling k unchanged. Capacitance on the other winding is not '
+                         'counted unless you refer it to this port in Cfix.' % (
+                             ', '.join(scope['main']), ', '.join(scope['coupled'])))
+        if scope and scope['other']:
+            lines.append('%s: a separate magnet, not computed from Cfix; it scales by the same factor as the tank.' %
+                         ', '.join(scope['other']))
+        return '\n'.join(lines)
 
     def _show_tail(self, graph, binding):
         bank = tailres.estimate(graph, binding, self.probe_cache.values)
@@ -633,7 +819,7 @@ class ArrayPanel:
             self.quiet = False
 
     def recompute(self):
-        self.manual_l = False
+        self.manual_l = self.project_l = False
         self._show_l('')
         self.refresh()
         self.app._changed()

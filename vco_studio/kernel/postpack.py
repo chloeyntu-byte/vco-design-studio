@@ -18,6 +18,7 @@ import re
 import shutil
 from pathlib import Path
 
+from . import legcaps
 from .common import optional, sha256, write_json
 from .vendored import artifacts
 
@@ -150,10 +151,10 @@ def simulated_files(record):
     return [record['dut']['file']] + [row['file'] for row in record['nport']]
 
 
-def write(netlist, output, graph, design, *, nport=None, em_status=None, extraction=None):
+def write(netlist, output, graph, design, *, nport=None, em_status=None, extraction=None, leg_caps=None):
     """Write the folder from the netlister's ``netlist`` and the ``input.scs`` beside it. ``graph``: the graph of the
     design (name, ports, parameters); ``design``: its identity; ``nport``: port order and reference of the Passive
-    model. Returns post.json as a dict."""
+    model; ``leg_caps``: (checked file, cell it belongs in, what was compared) of legcaps.py. Returns post.json as a dict."""
     netlist, output = Path(netlist), Path(output)
     configured = netlist.with_name('input.scs')
     includes = [dict(path=p, **({'section': s} if s else {})) for p, s in _INCLUDE.findall(configured.read_text())
@@ -163,6 +164,14 @@ def write(netlist, output, graph, design, *, nport=None, em_status=None, extract
     names = [_SUBCKT.match(c[0])[1] for c in cells]
     if name in names:
         raise ValueError('the post-layout netlist already has a subcircuit named like the design: ' + name)
+    added = None
+    if leg_caps:
+        given, active, compared = leg_caps
+        if active not in names:
+            raise ValueError('the post-layout netlist has no cell %s for the leg capacitances' % active)
+        k = names.index(active)
+        cells[k], added = legcaps.add(cells[k], given, legcaps.tied(cells, top, active))
+        added['identity'] = compared
     written = {}
     for i, cell in enumerate(cells):
         cells[i], used = _with_parameters(cell, graph.get('parameters') or {})
@@ -181,6 +190,8 @@ def write(netlist, output, graph, design, *, nport=None, em_status=None, extract
               'design': design, 'parameters_written': written, 'em_status': em_status, 'nport': files,
               'models': includes, 'pvt': {'nominal': {'corner': 'tt'}, 'process': corners}, 'corners_missing': missing,
               'extraction': extraction or {'corner': None}}
+    if added:
+        record['leg_caps'] = added
     record['layout_id'] = artifacts.files_hash(artifacts.listing(output, simulated_files(record)))
     write_json(output / 'post.json', record)
     return record

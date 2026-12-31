@@ -31,6 +31,17 @@ def cli_register(sub):
     x.add_argument('--post', required=True, help='post-layout netlist package of the design (with the S-parameters)')
     x.add_argument('-o', '--output', required=True, help='the file to write; its folder takes status.json and artifacts.json')
     x.add_argument('--f-ghz', type=_positive_float, help='frequency of the inductances (default: design centre)')
+    h = s.add_parser('stability', help='does the design start at the tank frequency or in a parasitic mode far above it? '
+                                       '(start-up transient and small-signal modes up to 90 GHz)')
+    h.add_argument('--design', required=True, help='generated design directory')
+    h.add_argument('--post', help='post-layout netlist package of the design (post_netlist of native netlist-post): checked instead '
+                                  'of the schematic')
+    h.add_argument('--out', required=True, help='output folder: stability.json, and the points; finished start-up transients are taken from it, nothing in it is replaced')
+    h.add_argument('--codes', help='main codes, comma separated (default: lowest, middle, highest)')
+    h.add_argument('--f-max-ghz', type=_positive_float, default=90.0, help='end of the small-signal sweep; not above the band of the S-parameters '
+                                                                          '(default 90)')
+    h.add_argument('--timeout', type=_positive_float, default=10800, help='limit of one solver process in seconds (default 10800)')
+    h.add_argument('--parallel', type=int, help='codes running at the same time (default: site sim_parallel)')
     p = s.add_parser('plan', help='the standard measurement plan of a frozen task')
     p.add_argument('--task', required=True, help='task folder with freeze.json and delivery/lut.json')
     p.add_argument('--code-table', help='code table (vco.lut.v1; default T/delivery/lut.json)')
@@ -44,7 +55,7 @@ def cli_register(sub):
 def cli_dispatch(args):
     if args.command != 'measure':
         return None
-    return {'run': _run, 'layout-context': _layout_context, 'plan': _plan, 'check': _check, 'describe': _describe}[args.measure_command](args)
+    return {'run': _run, 'layout-context': _layout_context, 'stability': _stability, 'plan': _plan, 'check': _check, 'describe': _describe}[args.measure_command](args)
 
 
 def _describe(_args):
@@ -126,6 +137,27 @@ def _run(args):
                                         'error': '%d point(s) failed: %s' % (failed, ', '.join(sorted(map(str, kinds))))})
             status.finish('failed', error='%d of %d point(s) failed' % (failed, summary['points']['total']), exit_code=code)
     return dict(summary, status='failed' if failed else 'done', artifacts=str(out / artifacts.NAME)), code
+
+
+def _stability(args):
+    from . import stability
+    try:
+        codes = None if args.codes is None else [int(c) for c in args.codes.split(',')]
+    except ValueError:
+        return {'status': 'invalid', 'message': '--codes takes main codes, comma separated'}, EXIT_INVALID
+    from .points import PointError
+    from .postnet import PostError
+    from .tb import MeasureError
+    try:
+        doc = stability.check(args.design, args.out, codes=codes, post=args.post, f_max=args.f_max_ghz * 1e9, timeout_s=args.timeout,
+                              parallel=args.parallel, log=lambda text: print(text, file=sys.stderr, flush=True))
+    except (stability.StabilityError, PointError, PostError, MeasureError) as exc:
+        return {'status': 'invalid', 'message': str(exc)}, EXIT_INVALID
+    return {'status': 'done' if doc['verdict'] != 'fail' else 'failed', 'verdict': doc['verdict'], 'view': doc['view'],
+            'codes': [{'main': c['main'], 'verdict': c['verdict'], 'start_ghz': round(c['start']['f_hz'] / 1e9, 3) if c['start']['f_hz'] else None,
+                       'high_modes': [{'f_ghz': round(m['f_hz'] / 1e9, 1), 'g_mS': round(m['g_S'] * 1e3, 2)} for m in c['high_modes']],
+                       'reason': c['reason']} for c in doc['codes']],
+            'result': str(Path(args.out).resolve() / 'stability.json')}, EXIT_OK if doc['verdict'] != 'fail' else EXIT_ERROR
 
 
 def _about(ex):

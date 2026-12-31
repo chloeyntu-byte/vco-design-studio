@@ -126,6 +126,8 @@ def device_options(inst, binding, slot, module=None, *, series_copies=False):
         values = pdkparams.netlist_values(device, values)
     out = {}
     for canonical in (TAIL_PARAMETERS if module == 'tail_array' else PARAMETERS)[slot]:
+        if canonical == 'w' and fin.get('width'):
+            continue                    # computed by the PDK from the fins: not a sizing input
         key = fin_key if canonical == 'nfin' and fin else canonical
         actual = native.get(key) or (fin.get('parameter') if canonical == 'nfin' and fin else None)
         copy_count = series_copies and module == 'tail_array' and slot == 'res' and key in ('m', 'mf', 'parallel')
@@ -337,7 +339,8 @@ def _closest(requested, param, domain, second, base, second_limits, divide, copi
 def _write(inst, device, param, value):
     fin = device.get('fin') if param == 'nfin' else None
     if fin:
-        inst['parameters']['w'] = round(value) * float(fin['w_per_fin'])
+        inst['parameters']['w'] = pdkparams.fin_width(fin, round(value))
+        inst['parameters'].pop(fin.get('canonical', 'nfin'), None)
     else:
         inst['parameters'][param] = round(value) if param in COUNTS else value
 

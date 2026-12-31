@@ -28,7 +28,7 @@ Read `loopgain.json`: `gm_Rp_ext`, `margin=G_neg/G_loss`, `Rp_diff_ohm`, `merged
 ## Register and remeasure a change
 
 ```sh
-$S project hegazi --variant tail --spec "$W/spec.json" --set core_width_scale=1.2 --output "$W/p-next.json"
+$S project class_b --variant tail --spec "$W/spec.json" --set core_width_scale=1.2 --output "$W/p-next.json"
 $S flow-add "$W/task" --project "$W/p-next.json" --reason "measured gain deficit and one bias/core change" --evidence vco-card-procedure-design-loop
 $S flow-measure "$W/task" <returned-candidate-id>
 $S flow-next "$W/task"

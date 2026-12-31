@@ -1011,7 +1011,25 @@ def resolve_devices(rec, binding, selections, profile, cancel_event=None, tail_s
             if '%s@%s' % (slot, key) not in selections and slot not in ((live.get('module_roles') or {}).get(key) or {}):
                 live.setdefault('module_roles', {}).setdefault(key, {})[slot] = copy.deepcopy(entry)
     live.update({k: binding[k] for k in ('pdk', 'technology', 'name') if k in binding})
+    keep_declared(live, binding)
     return live
+
+
+def keep_declared(live, binding):
+    """A CDF read answers terminals and parameters of the chosen masters only. What the binding declares besides (fabrication
+    rules, supply, array switch and MOM roles, seeds and limits of a master that stays) is not in it and is kept."""
+    from . import modules
+    for key, value in binding.items():
+        if key not in live and key not in ('unresolved', 'status', 'module_roles', 'mapping_conflicts', 'identity'):
+            live[key] = copy.deepcopy(value)
+    for role, entry in (binding.get('roles') or {}).items():
+        live['roles'].setdefault(role, copy.deepcopy(entry))
+    for key, entry in modules.entries(live):
+        old = modules.entry(binding, key)
+        if old and modules.same_master(old, entry):
+            for field, value in old.items():
+                if field not in ('derived_parameters', 'parameter_recognition'):    # this read's own conclusions
+                    entry.setdefault(field, copy.deepcopy(value))
 
 
 def bind(cds_lib, library, *, probe=True, profile=None, cancel_event=None, scan=False):

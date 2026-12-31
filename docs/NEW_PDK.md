@@ -201,6 +201,13 @@ becomes fins:
 write `nfin` (fins per finger) and `nf` (fingers) and no width. A FinFET master without this rule stays unresolved
 with a message that says what to add. Roles without `fin` are untouched: their netlists are byte-identical to before.
 
+Some FinFET masters have both a fin count and a finger width, and their callbacks compute the width from the fins. Setting
+the width alone then writes a value that belongs to no fin count, and the model refuses it. The Studio reads that relation
+from the PDK itself: it steps the fins of a scratch instance, runs the callbacks and records the rule on the role, with the
+field name in `fin.width` and a constant part in `fin.w_offset` (width = `w_offset` + fins × `w_per_fin`). The netlist
+and the schematic then carry the fins, and the width the PDK computes. This happens once per binding, in the background of
+the **Design** page and before a native export; a master whose width is independent is marked `fin_checked`.
+
 ### CDF callbacks and value fields
 
 Native export writes parameters on the OA instance and runs the CDF form initialization, callbacks for the
@@ -316,7 +323,21 @@ The project key `pre_layout_models` (`true` / `false`) decides per design:
   never contain the file. A Maestro testbench made by `launch tb` does: take the file out of its model files before it
   simulates an extracted view.
 
-## 8. Model identity is path-independent
+## 8. Metal resistor (optional)
+
+A circuit can state a resistor by its value: Du has 10 Ω between its two coil taps. A poly resistor needs tens of parallel
+strips for that. When the PDK has a metal resistor, name one in the binding as a role entry of its own:
+
+```json
+"metal_resistor": {"library": "...", "cell": "...", "model": "...", "resistance_model": {"sheet_ohm": 0.1, "...": 0},
+                   "limits": {"w": [5e-07, 4e-06], "l": [1e-06, 3e-04]}, "seed_parameters": {"l": 5e-05, "w": 5e-07, "m": 1}}
+```
+
+The entry has the fields of `roles.res`, its CDL included. New projects of such a structure then carry `metal_resistor: true`;
+a project without the key keeps the array resistor, and so does a binding without the entry. The device gets the narrowest
+legal strip. Check with the PDK's documents that its width carries the RF current.
+
+## 9. Model identity is path-independent
 
 `graph_hash`, `physical_identity` and `binding_hash` contain no file-system paths. A model file enters by its logical
 reference (`include.id` when the binding states one, else its file name) and section, plus its content SHA-256 in

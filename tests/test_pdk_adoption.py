@@ -10,8 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from test_array_scaling import bit_cell, device, fixture_binding, project
-from vco_studio.kernel import array_scaling, cdfprobe, generator, pdkparams
-from vco_studio.kernel.common import evaluate_expression, si_text
+from vco_studio.kernel import array_scaling, cdfprobe, generator, native, pdkparams
+from vco_studio.kernel.common import electrical_hash, evaluate_expression, si_text
 
 
 def synthetic(rule):
@@ -82,6 +82,20 @@ class PreflightAdoption(unittest.TestCase):
         self.assertTrue(any('l=180n' in n for n in validation['notes']))
         self.assertFalse(any('l=180n' in w for w in validation['warnings']))
         self.assertTrue(any('nf=4' in w for w in validation['warnings']))
+
+    def test_a_layout_made_before_the_adoption_still_fits(self):
+        # ideal Generate first (its PDK values go into the project), then Generate with the interface of the same design
+        def rule(case, params):
+            if case.role == 'nmos' and 'l' in params:
+                params['l']['actual'] = '180n'
+        graph, checked, _ = self.run_preflight(rule)
+        made_for = electrical_hash(generator.make_graph({k: v for k, v in checked.items() if k != 'cdf_parameter_overrides'})[0])
+        self.assertNotEqual(made_for, electrical_hash(graph))
+        self.assertEqual(native.readback_free_hashes(checked, graph, checked['binding']), set())     # a length changes the layout
+        with patch.object(native, 'LAYOUT_PARAMETERS', frozenset(native.LAYOUT_PARAMETERS) - {'l'}):
+            self.assertIn(made_for, native.readback_free_hashes(checked, graph, checked['binding']))
+        plain = {k: v for k, v in checked.items() if k != 'cdf_parameter_overrides'}
+        self.assertEqual(native.readback_free_hashes(plain, graph, checked['binding']), set())
 
     def test_pdk_fixed_mos_length_is_adopted_not_a_split_failure(self):
         def only_180n(case, params):

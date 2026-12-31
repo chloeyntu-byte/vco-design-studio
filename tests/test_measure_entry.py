@@ -1,6 +1,7 @@
 """What the design flow hands to the measure layer: the ledger callbacks of a call (every solver process is charged to
 the cell) and the tool versions it asks for; and the removed cell option measure_entry."""
 import fixture_env  # noqa: F401
+from fixture_env import needs_packs
 import sys
 import tempfile
 import unittest
@@ -101,75 +102,6 @@ class Ledger(unittest.TestCase):
         free = A._entry_admit()
         free('dc_ac', root / 'a')
         self.assertEqual(budget.snapshot()['total'], 3)
-
-
-class LogicRail(unittest.TestCase):
-    """The passive curves need the bank logic on a net of its own: a design without one is tested with it."""
-
-    def test_a_design_with_its_banks_on_vdd(self):
-        import json
-        from unittest import mock
-        from vco_studio.kernel import catalog
-        from vco_studio.kernel.generator import generate
-        from vco_studio.measure import cmtest, tb as MT
-        root = Path(tempfile.mkdtemp(prefix='measure-rail-'))
-        shared = catalog.default_project('hegazi', 'tail')
-        own = json.loads(json.dumps(shared))
-        own['parameters']['bank_supply_separate'] = 1
-        generate(shared, root / 'shared')
-        generate(own, root / 'own')
-        seen = []
-
-        def run_tests(design, test, points, **kw):
-            seen.append(Path(design))
-            return {'rows': [], 'points': [], 'cancelled': False}
-        with mock.patch.object(MT, 'run_tests', run_tests):
-            for name in ('shared', 'own'):
-                source = cmtest.CmSource(root / name, root / name / 'cm', 9e9)
-                source._run('CM2F_AC', {})
-                source._run('OSC_HB', {})
-        self.assertEqual(seen, [(root / 'shared' / 'cm' / 'rail').resolve()] * 2 + [(root / 'own').resolve()] * 2)
-        # the same netlist as the design that states it, apart from the project text
-        self.assertEqual((seen[0] / 'circuit.scs').read_text(), (root / 'own' / 'circuit.scs').read_text())
-        self.assertIn('VDDB', (seen[0] / 'tb.scs').read_text())
-        with open(root / 'shared' / 'circuit.scs', 'a') as f:
-            f.write('// edited by hand\n')
-        with self.assertRaisesRegex(ValueError, 'its netlist was edited'):
-            cmtest.with_logic_rail(root / 'shared', root / 'x')
-
-
-class Commands(unittest.TestCase):
-    """`launch cm-test` and `launch cmr-design` run under the simulation lock of their caller: their calls take none and run
-    one solver process at a time."""
-
-    def test_they_take_no_lock_of_their_own(self):
-        import argparse
-        import json
-        from unittest import mock
-        from vco_studio.kernel import catalog
-        from vco_studio.kernel.generator import generate
-        from vco_studio.measure import cmr_z11, cmtest, tb as MT, tools
-        root = Path(tempfile.mkdtemp(prefix='measure-commands-'))
-        project = catalog.default_project('hegazi', 'tail')
-        (root / 'p.json').write_text(json.dumps(project))
-        generate(project, root / 'g')
-        calls = []
-
-        class Stop(RuntimeError):
-            pass
-
-        def run_tests(design, test, points, **kw):
-            calls.append((test, kw['lock'], kw['parallel']))
-            raise Stop('asked')
-        with mock.patch.object(tools, 'require_command', lambda *a, **k: None), mock.patch.object(MT, 'run_tests', run_tests):
-            with self.assertRaises(Stop):
-                cmtest.cli_dispatch(argparse.Namespace(command='cm-test', project=str(root / 'p.json'), output=str(root / 'cm'), codes='0',
-                                                       f_ghz='9', aux='all', no_hb=True))
-            with mock.patch.object(cmr_z11, 'design', lambda gen, out, band, source, **kw: source.curves(None)), self.assertRaises(Stop):
-                cmr_z11.cli_dispatch(argparse.Namespace(command='cmr-design', generated=str(root / 'g'), output=str(root / 'cmr'),
-                                                        band_ghz='17,20', spec=None, project_output=None))
-        self.assertGreaterEqual(len(calls), 2)                                  # one request or more of each command
-        self.assertEqual(set(calls), {('CM2F_AC', False, 1)})
 
 
 if __name__ == '__main__':

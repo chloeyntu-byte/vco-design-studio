@@ -108,6 +108,38 @@ def resolve_ref(packaged, ref):
     return {k: up(v) for k, v in nodes.items()}
 
 
+def without_parts(spec, names):
+    """The drawing without the parts ``names`` (modules a project takes out) and without the wires that led only to them."""
+    if not names:
+        return spec
+    gone = [g for g in spec['glyphs'] if g.get('ref') in names]
+    kept = [g for g in spec['glyphs'] if g.get('ref') not in names]
+    ends = {tuple(xy) for g in gone for xy in glyph_pins(g).values()}
+    pins = [tuple(xy) for g in kept for xy in glyph_pins(g).values()]
+
+    def on(point, wire):
+        return any(min(a[0], b[0]) <= point[0] <= max(a[0], b[0]) and min(a[1], b[1]) <= point[1] <= max(a[1], b[1])
+                   and (a[0] == b[0] or a[1] == b[1]) for a, b in zip(wire['pts'], wire['pts'][1:]))
+    wires = list(spec['wires'])
+    changed = True
+    while changed:
+        changed = False
+        for wire in wires:
+            first, last = tuple(wire['pts'][0]), tuple(wire['pts'][-1])
+            for free, joined in ((first, last), (last, first)):
+                others = [w for w in wires if w is not wire]
+                touching = [p for w in others for p in (tuple(w['pts'][0]), tuple(w['pts'][-1])) if on(p, wire)] + \
+                    [p for p in pins if on(p, wire)]
+                if free in ends and all(p == joined for p in touching) and not any(on(free, w) for w in others):
+                    wires = others
+                    ends.add(joined)
+                    changed = True
+                    break
+            if changed:
+                break
+    return dict(spec, glyphs=kept, wires=wires)
+
+
 def drawing_cell(spec, packaged):
     """Turn a UI drawing spec into a connectivity_check cell."""
     insts = []
@@ -401,7 +433,7 @@ def tail_overlay(spec, attach, cfg=None, nets=None, links=None, packaged=None):
         inst = 'RTAIL_' + side.upper()
         style = cfg.get('style', 'binary')
         r = cfg.get('r_lsb_ohm_p' if side == 'p' else 'r_lsb_ohm') or cfg.get('r_lsb_ohm')
-        label = '%s · TR_%s %d-bit %s' % (inst, side.upper(), 3, style)
+        label = '%s · TR_%s %d-bit %s' % (inst, side.upper(), cfg.get('bits', 3), style)
         if cfg.get('connection') == 'parallel':
             label += ' parallel'
         if r:
@@ -763,6 +795,7 @@ def _tk_viewer_class():
                 self.packaged = None
             self.base_spec = self.spec
             self.tail = None
+            self.modules_off = frozenset()
             self.figures = papers_for(family, variant)
             title = '%s / %s' % (family, variant)
             if self.figures:
@@ -786,6 +819,14 @@ def _tk_viewer_class():
             self.after_idle(self.fit)
             self._show_figure()
 
+        def set_modules(self, off):
+            """Hide the parts a project takes out (names of module_switch.options)."""
+            off = frozenset(off)
+            if off != getattr(self, 'modules_off', frozenset()):
+                self.modules_off, tail = off, self.tail
+                self.tail = object()             # redraw below
+                self.set_tail(tail)
+
         def set_tail(self, cfg):
             """Show (cfg = the project's tail_r option) or hide (None) the tail resistor array of the structure; the
             drawing changes at once (tail_overlay)."""
@@ -795,7 +836,7 @@ def _tk_viewer_class():
                 self.tail = cfg
                 return
             self.tail = cfg
-            spec = self.base_spec
+            spec = without_parts(self.base_spec, getattr(self, 'modules_off', ()))
             if cfg:
                 attach, _ = tailres.attachment(self.family, self.variant)
                 if attach:

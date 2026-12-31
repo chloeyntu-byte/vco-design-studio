@@ -8,7 +8,8 @@ appear in the Studio, in the CLI (`launch catalog`, `baselines`, `describe`, `pr
 Without the pack the family is absent everywhere, and a project that names it is refused with `PackNotInstalled`.
 Code: `vco_studio/kernel/packs.py`.
 
-**What ships.** Studio bundles six schematic packs, Class-B, Du, Guo, Hegazi, Lim and Murphy. The
+**What ships.** The public repository bundles Class-B: its schematic pack and its autodesign pack. Every other structure
+(Du, Guo, Hegazi, Lim, Murphy) is a zip of its own with both packs, not part of the repository; the program is the same. Its
 `demo_a` binding is fictional. Pack generation and self-tests run offline with that binding.
 
 Schematic packs live at `<pack root>/schematic/<family>/`. The other kinds belong to other tools: `<family>.layout`
@@ -48,15 +49,18 @@ The topology file's top-level `electrical` section states what the circuit is, i
   "output_dc": "vdd",
   "cm_modes": [{"name": "cm", "nodes": {"OUTP": 0.5, "OUTN": 0.5}, "ref": "S", "role": "design"}],
   "power_knob": {"param": "vdc", "sign": 1},
-  "tail_r": {"refused": "a tail current source already sets the current"}
+  "tail_r": {"refused": "a tail current source already sets the current"},
+  "modules": {"C0": {"can": ["remove"], "removed": "open"}}
 }
 ```
 
-`output_dc`, `ic_rule`, `cm_modes`, `winding_scales`, `power_knob` and `tail_r` are all optional; code reads them through
+`output_dc`, `ic_rule`, `cm_modes`, `winding_scales`, `power_knob`, `tail_r` and `modules` are all optional; code reads them through
 `catalog.electrical(family, variant)`, which fills in the defaults, and `packaged.json` exports them to the other tools
 ([field list](INTERFACE_V1.md#electrical-facts-and-slots)). `cm_modes[].role` is `design` when a network of the structure is tuned to
 twice the oscillation frequency in that mode and `reported` when the mode is only observed (default: the first mode is
-`design`). `tail_r` gives the source terminals of the core per side (`n`, `p`), or `refused` with the reason. Packs
+`design`). `tail_r` gives the source terminals of the core per side (`n`, `p`), or `refused` with the reason. `modules` names the fixed
+capacitors a project may take out ([Optional modules](SCHEMATIC.md#optional-modules)): `removed` `open` leaves their nets as
+they are, and `with` lists capacitors that go together with this one. Packs
 written before this section keep the same fields in `design_recipe`, which is still read.
 
 A structure pack states what the circuit is, and nothing about how it is designed. The bundled packs (version 1.1.0)

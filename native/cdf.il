@@ -33,5 +33,12 @@ procedure(vcoCdfRead(inst port pairs passive)
     when(passive && cdf
       foreach(p cdf~>parameters
         prop = dbFindProp(inst p~>name)
-        fprintf(port "FIELD\t%s\t%L\t%L\t%L\t%L\t%L\n" p~>name p~>prompt p~>units
-          if(prop then prop~>value else p~>value) if(prop then t else nil) p~>defValue)))))
+        fprintf(port "FIELD\t%s\t%L\t%L\t%L\t%L\t%L\t%L\n" p~>name p~>prompt p~>units
+          if(prop then prop~>value else p~>value) if(prop then t else nil) p~>defValue p~>editable)))))
+
+; A field the edit form never lets the user change (editable "nil"): the PDK's callbacks compute it.
+procedure(vcoCdfLocked(inst name)
+  let((cdf field)
+    cdf = cdfGetInstCDF(inst)
+    field = cdf && get(cdf name)
+    field && stringp(field~>editable) && field~>editable == "nil"))

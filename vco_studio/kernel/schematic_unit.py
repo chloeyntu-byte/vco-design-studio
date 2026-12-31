@@ -57,6 +57,14 @@ def _free_stub(drawing, items, item, term, stub, order=('down', 'up', 'left', 'r
                 return
     stub(net, (x, y), ends[0])
 
+def plain_cap_unit(cell):
+    """Whether every side has its capacitor straight between the pin and the switch node (the drawing of cap_unit). A
+    capacitor below the smallest unit of the PDK is a series chain of units; the general placement draws that cell."""
+    held = {inst['nodes'].get('n') for inst in cell['instances'] if inst['role'] == 'res'}
+    first = [inst for inst in cell['instances'] if inst['role'] == 'cap' and inst['nodes'].get('p') in ('P', 'N')]
+    return bool(first) and all(inst['nodes']['n'] in held for inst in first)
+
+
 def cap_unit(cell, binding, geo, shapes):
     """Lay out the control and differential branches using the actual master pins."""
     from collections import defaultdict

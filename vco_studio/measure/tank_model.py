@@ -162,6 +162,12 @@ def design_model(gen):
     common = sorted({devices[n]['term']['s'] for n in pair if devices[n]['term'].get('s') not in quiet0})
     drains = sorted({devices[n]['term']['d'] for n in pair})
     merges = []
+    # contacts of one net along a coil leg (NET__USE, an EM model with one port per contact): the N and the P pair may
+    # sit at different ones. Joined at their use: the leg between two gm contacts is left out of this measurement only.
+    whole = {node.split('__', 1)[0]: node for node in (p_node, n_node)}
+    for d in [d for d in drains if d not in (p_node, n_node) and d.split('__', 1)[0] in whole]:
+        merges.append({'node': d, 'to': whole[d.split('__', 1)[0]], 'source': 'contact'})
+        drains.remove(d)
     if len(drains) > 2:
         from ..kernel.generator import ic_rule
         rule = ic_rule(project['family'], project.get('variant'), project.get('naming', 'v1'))

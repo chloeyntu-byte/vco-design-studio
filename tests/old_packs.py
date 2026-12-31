@@ -25,6 +25,8 @@ def install(root):
 
 
 def recipes():
-    """{(family, variant, naming): text} of what catalog.recipe() returned for these packs (json.dumps text)."""
-    rows = json.loads((HERE / 'fixtures' / 'recipes_1_0.json').read_text(encoding='utf-8'))['recipes']
+    """{(family, variant, naming): text} of what catalog.recipe() returned for these packs (json.dumps text);
+    empty where only Class-B is present."""
+    path = HERE / 'fixtures' / 'recipes_1_0.json'
+    rows = json.loads(path.read_text(encoding='utf-8'))['recipes'] if path.is_file() else {}
     return {tuple(key.split('/')): text for key, text in rows.items()}

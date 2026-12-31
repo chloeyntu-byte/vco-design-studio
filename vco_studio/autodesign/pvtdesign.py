@@ -32,7 +32,7 @@ from ..kernel.solver_budget import BudgetExhausted, executor_scope
 from . import components as C
 from . import layout_estimate
 from .coefficients import CoefficientTable
-from ..measure.bias import (MIRROR_STEP_V, Mirror as _Mirror, _device_line, _interp, _invert, _replica_array,  # noqa: F401
+from ..measure.bias import (MIRROR_STEP_V, Mirror as _Mirror, _device_line, _interp, _invert, _replica_array, array_cells,  # noqa: F401
                             bias_device, clip_replica, run_replica)
 from ..measure.pvtcond import GRID, POINTS, condition, derive_corner, tail_code, _INVENTORY, _resolved
 

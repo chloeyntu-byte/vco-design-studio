@@ -2,11 +2,26 @@
 from ..kernel.vendored import fieldwork_tk as fw
 
 
+def scale(widget):
+    """Pixels per 96 dpi pixel of the screen (at least 1): fonts follow the screen resolution, so fixed sizes must too."""
+    return max(1.0, widget.winfo_fpixels('1i') / 96)
+
+
+def size(window, width, height, minimum=None, at=''):
+    """Give a window the size it needs at 96 dpi, scaled to the screen resolution and no larger than the screen."""
+    k, screen = scale(window), (window.winfo_screenwidth(), window.winfo_screenheight() - 60)
+    w, h = (min(int(v * k), limit) for v, limit in zip((width, height), screen))
+    window.geometry('%dx%d%s' % (w, h, at))
+    if minimum:
+        window.minsize(*(min(int(v * k), limit) for v, limit in zip(minimum, screen)))
+
+
 class Tooltip:
-    """Hover text of a widget; ``text_fn`` returns the text (empty = no tooltip)."""
+    """Hover text of a widget: ``text_fn`` is the text or a function returning it (empty = no tooltip)."""
 
     def __init__(self, widget, text_fn):
-        self.widget, self.text_fn, self.tip = widget, text_fn, None
+        self.widget, self.tip = widget, None
+        self.text_fn = text_fn if callable(text_fn) else lambda: text_fn
         widget.bind('<Enter>', self.show, add='+')
         widget.bind('<Leave>', self.hide, add='+')
         widget.bind('<ButtonPress>', self.hide, add='+')

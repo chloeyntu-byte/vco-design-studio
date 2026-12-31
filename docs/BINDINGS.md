@@ -31,7 +31,8 @@ capacitor array and its switch often need different devices, so `module_roles` o
 | `array` | `switch` (nmos), `cap`, `res` (bias resistor), `switch_p` (pmos) | the cells of register `main` (`CT_R3U_main`, `CT_R3B<k>_main`) | global roles |
 | `aux_array` | same as `array` | the cells of every other register | `array`, then global roles |
 | `bias` | `nmos`, `pmos` | top-level `MB*` (tail / bias) | global roles |
-| `driver` | `nmos`, `pmos` | the bank driver inverters (`inv`, `inv_x<k>`) | global roles |
+| `logic` | `nmos`, `pmos` | every logic circuit: the inverters of the capacitor banks and of the tail array | global roles |
+| `driver` | `nmos`, `pmos` | the bank driver inverters only (`inv`, `inv_x<k>`); for bindings that already have it | `logic`, then global roles |
 | `tail_array` | `switch`, `switch_p`, `res` | the tail resistor array cells (`TR_N`, `TR_P`) | global roles |
 | `fixed` | `cap`, `res` | top-level non-ideal capacitors / resistors | global roles |
 
@@ -44,6 +45,13 @@ selection runs (such as a tail resistor) keeps that role. Module
 entries that change nothing change nothing: a binding with only global roles generates exactly what it generated
 before (the same netlist, `graph_hash`, `physical_identity` and `binding_hash`), and `module_roles` itself is not part
 of any identity; the devices it realizes are.
+
+**Logic circuits.** `module_roles.logic` is the one place for the NMOS and PMOS of digital cells. The Studio proposes the
+plain pair of the library (not RF, standard threshold, by the words in the cell name) for a new PDK; a stored binding
+without the entry keeps its devices. Another design system that reads the same binding (DTC, TDC) takes its logic devices
+from `vco_studio.kernel.modules.effective(binding, 'logic', 'nmos')` (and `'pmos'`), which returns the role key and the
+complete role entry with the fallback applied; without the Studio code, read `module_roles.logic.<slot>` and fall back to
+`roles.<slot>`.
 
 **Ideal elements are fixed.** An ideal inductor, capacitor or resistor is always `analogLib` `ind` / `cap` / `res`;
 `roles.ind` must stay `analogLib/ind` (magnetic structures are chosen in **Passive structures…**). The Studio writes
@@ -76,7 +84,7 @@ becomes fins per finger; see [NEW_PDK.md](NEW_PDK.md) "Parameter recognition".
 
 Native discovery needs a workspace with a valid user `cds.lib` and a user runtime profile selected by `VCO_STUDIO_NATIVE_PROFILE`. Its executable paths and optional environment setup are user inputs. Construction creates isolated outputs; an existing library of the workspace is accepted, but its existing cells are protected unless `--overwrite` is given. A netlist match is separate from oscillation/noise qualification.
 
-Optional site keys include `python`, `spectre`, `cadence_env`, `runs_root`, `native_profile`, `pdk_workspaces`, `binding_dirs`, `packs_dirs`, `tools`, `evidence_indexes`, `evidence_failure_files`, `path_map`, `kb`, `work_library` (a default work library, [WORK_LIBRARY.md](WORK_LIBRARY.md)), `ui_environment` (variables for Design Studio opened as a window and for the commands the [automatic-design window](AUTODESIGN_UI.md) starts, when they are not set) and `sim_lock_command` (an argv prefix, for example `["my-lock", "run", "eda", "--"]`: solver runs, the Studio's Virtuoso children — Discover devices, Resolve terminals and CDF, the work-library check — run under it with their timeout counted from the moment the lock is held, and a native build or an analysis tool started from the Studio holds it once for the whole run). `VCO_STUDIO_PYTHON`, `VCO_SPECTRE`, `VCO_CADENCE_ENV`, `VCO_RUNS_ROOT` and `VCO_KB_COMMAND` provide overrides. `VCO_COMMAND_WRAPPER` (or `--command-wrapper`) replaces `sim_lock_command` with a caller's lock prefix ([Tool contract](TOOL_INTEGRATIONS.md#tool-contract)). External tool paths belong to the user profile. License values are inherited from the user's environment and are never included in the repository.
+Optional site keys include `python`, `spectre`, `cadence_env`, `runs_root`, `native_profile`, `pdk_workspaces`, `binding_dirs`, `packs_dirs`, `tools`, `evidence_indexes`, `evidence_failure_files`, `path_map`, `kb`, `work_library` (a default work library, [WORK_LIBRARY.md](WORK_LIBRARY.md)), `ui_environment` (variables for Design Studio opened as a window and for the commands the [automatic-design window](AUTODESIGN_UI.md) starts, when they are not set), `solver_environment` (variables every command sets for the solvers it starts, when they are not set; Spectre 18.1 on some AMD processors needs `{"MKL_DEBUG_CPU_TYPE": "5"}`, without it AC and noise analyses with a large nport can end with an illegal instruction) and `sim_lock_command` (an argv prefix, for example `["my-lock", "run", "eda", "--"]`: solver runs, the Studio's Virtuoso children — Discover devices, Resolve terminals and CDF, the work-library check — run under it with their timeout counted from the moment the lock is held, and a native build or an analysis tool started from the Studio holds it once for the whole run). `VCO_STUDIO_PYTHON`, `VCO_SPECTRE`, `VCO_CADENCE_ENV`, `VCO_RUNS_ROOT` and `VCO_KB_COMMAND` provide overrides. `VCO_COMMAND_WRAPPER` (or `--command-wrapper`) replaces `sim_lock_command` with a caller's lock prefix ([Tool contract](TOOL_INTEGRATIONS.md#tool-contract)). External tool paths belong to the user profile. License values are inherited from the user's environment and are never included in the repository.
 
 ## Callback limits
 

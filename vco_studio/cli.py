@@ -88,6 +88,9 @@ def build_parser():
     c.add_argument('--override', action='append', default=[], metavar='SUBCKT/INST:PARAM=VALUE',
                    help="instance override, e.g. --override CT_R3U_main/R0:l=3e-4 (absolute value, applied after scaling)")
     c.add_argument('--simulation', action='append', default=[], metavar='KEY=VALUE', help='e.g. --simulation harmonics=21 --simulation tstab_ns=90')
+    c.add_argument('--passive-nport', nargs='+', metavar=('INTERFACE', 'TOUCHSTONE'),
+                   help='simulate with the EM model of the whole Passive_TOP: the interface JSON and its Touchstone file (default: the one the '
+                        'interface records); docs/PASSIVE.md')
     c = cmd('project', 'create a project JSON for a family/variant on a PDK binding (inherits spec conditions when --spec is given)')
     c.add_argument('family')
     c.add_argument('--variant')
@@ -273,6 +276,14 @@ def _set_overrides(project, items):
             except ValueError as exc:
                 raise InvalidRequest(str(exc))
             continue
+        if key.startswith('modules.'):
+            # a module taken out or put in (docs/SCHEMATIC.md "Optional modules"): modules.C0=off, modules.RTAIL_N=on
+            from .kernel import module_switch
+            try:
+                module_switch.set_module(project, key[len('modules.'):], parsed)
+            except ValueError as exc:
+                raise InvalidRequest(str(exc))
+            continue
         if key == 'magnetics' or key.startswith('magnetics.'):
             # magnetic structure selection (docs/PASSIVE.md): magnetics.<M>.structure / mode / params|legs|pgs|ring.<k>
             from .kernel.passive_select import SelectionError, set_item
@@ -422,6 +433,14 @@ def dispatch(args):
             except ValueError:
                 pass
             out.setdefault('simulation', {})[k] = v
+        if args.passive_nport:
+            if len(args.passive_nport) > 2:
+                raise InvalidRequest('--passive-nport takes the interface and at most one Touchstone file')
+            from .kernel import nport_presim
+            try:
+                nport_presim.select(out, *args.passive_nport)
+            except (ValueError, OSError) as exc:
+                raise InvalidRequest(str(exc))
         from .kernel.naming import normalize_initial_conditions
         normalize_initial_conditions(out)
         from .kernel.generator import make_graph
@@ -592,6 +611,8 @@ def main(argv=None):
         argv = take_command_wrapper(argv)
     except InvalidRequest as exc:
         return _error('invalid_request', exc, EXIT_INVALID)
+    from .kernel.site import solver_environment
+    solver_environment()
     tail = None
     from .kernel import cli_ext
     absent = cli_ext.missing(argv[0]) if argv else None

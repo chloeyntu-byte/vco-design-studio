@@ -1,3 +1,24 @@
+# VCO Design Studio v1.4.0
+
+From a structure to a simulated design with its EM model, in one window.
+
+- **Whole Passive_TOP EM:** **Passive structures…** takes the interface and `.sNp` of Flux Studio, and **Generate** builds the
+  native views with it. Generate with ideal magnets first and take the EM result later in the same window.
+- **EM views and corners reach the testbench:** VCO TB Generator opens with the view of each cell and one corner per code of
+  the bias table.
+- **Opening a project no longer changes its circuit;** the window and `./launch generate` give the same circuit.
+- **Structures are packs:** the repository ships Class-B; every other structure is a separate pack. The program is the same with
+  and without them, and says which pack a project needs.
+- **Active_TOP / Passive_TOP split** for every structure.
+- **Optional modules:** fixed capacitors, DECAP and the tail resistor array (1 to 5 bits) can be taken out or put in.
+- **Device binding:** FinFET sizes by fins, separate devices and sizes for the inverters of logic circuits.
+- **`./measure stability`** looks for unwanted high-frequency modes up to 90 GHz; an oscillation far from the target no longer
+  passes the start-up test.
+- **Pins that lost their connection** in the library are found and restored before the TB Generator opens.
+- A Virtuoso that hangs at its start is started again.
+
+Pairs with VCO TB Generator 1.10.0 and Flux Studio 1.5.0. See CHANGELOG.md.
+
 # VCO Design Studio v1.3.8
 
 Interfaces for the separate layout tool and the toolchain contract v1.5; nothing changes in generated designs.

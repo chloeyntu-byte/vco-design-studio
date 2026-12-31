@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from ..kernel.common import optional
-from . import bias, plan, postnet
+from . import bias, plan, postnet, stability
 from .elements import SCHEMA
 from .scan import TSL_CONTROL
 from .tb import TBGEN_OVERSAMPLE, TBGEN_POST
@@ -52,6 +52,11 @@ COMMANDS = {
                  _out(bias.SCHEMA, 'O/bias.json', 'measure', 'user'),
                  _out('ic.artifacts.v1', 'O/artifacts.json', 'icx'), _out(STATUS_SCHEMA, 'O/status.json', 'user', 'console')],
                 ['spectre'], status=True),
+    'stability': _cmd('stability --design GEN [--post DIR] --out O [--codes C,C] [--f-max-ghz F]',
+                      'does the design start at the tank frequency or in a parasitic mode far above it: pass, review or fail',
+                      [_in('ds.generated', '--design', 'ds', required=True, note='generated design directory'),
+                       _in(postnet.SCHEMA, '--post', 'ds', 'lrcopt', note='checked instead of the schematic')],
+                      [_out(stability.SCHEMA, 'O/stability.json', 'icx', 'user')], ['spectre']),
     'layout-context': _cmd('layout-context --elements FILE --design GEN --post DIR -o FILE [--f-ghz F]',
                            'check a table of parasitic elements against a design and add the inductance between the contacts '
                            'of its tank',

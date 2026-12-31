@@ -15,6 +15,8 @@ from ..kernel.runner import site_lock, site_locked
 from ..kernel.schematic_bus import interface_ports, member_name
 
 SCHEMA = 'vco.tb-request.v1'
+# what the testbench starts with; the designer edits it in the TB Generator window
+NOISE_SWEEP = {'start_hz': 1e5, 'stop_hz': 1e7, 'scale': 'log', 'points': 1}
 _IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 _NOT_FOUND = 'VCO TB Generator folder not found'
 
@@ -191,7 +193,7 @@ def build_request(generated, output, classified, work, *, runtime=None, lock=Non
                   registers=reg_rows, variables=variables, models=_model_rows(binding),
                   temperature_c=float(parameters.get('temp_c', 27)), corners=[],
                   analysis=dict(frequency_hz=_voltage(parameters, 'frequency_guess_ghz') * 1e9,
-                                harmonics=15, offsets_hz=[10000.]))
+                                harmonics=max(15, int((project.get('simulation') or {}).get('harmonics') or 0)), noise_sweep=dict(NOISE_SWEEP), dc_operating_point=True))
     # what the suite level of the TB Generator needs beyond the fixture (docs/TB_REQUEST.md): the structure's
     # declarations, the DUT netlist of its command-line back end and the structure's start-up kick
     result['structure'] = structure_section(project, graph, generated, cell=cell, hierarchy=hierarchy,
@@ -205,6 +207,18 @@ def build_request(generated, output, classified, work, *, runtime=None, lock=Non
     if lock:
         result['lock_command'] = lock
     return result
+
+
+def code_corners(project, request):
+    """One corner per code of the design's bias table (``bias_table``: the bias of every designed code), so that the
+    testbench gives the tuning range with the bias each code was designed for. [] without a table."""
+    table = project.get('bias_table') or {}
+    code, bias = str(table.get('register', 'main')).upper() + '_CODE', str(table.get('param', '')).upper()
+    if not table.get('points') or not {code, bias} <= set(request['variables']):
+        return []
+    points = sorted((int(c), float(v)) for c, v in table['points'].items())
+    width = max(2, len(str(points[-1][0])))
+    return [dict(name='CODE_%0*d' % (width, c), enabled=True, variables={code: c, bias: v}) for c, v in points]
 
 
 def structure_section(project, graph, generated=None, *, cell=None, hierarchy=None, variables=None):
@@ -446,7 +460,7 @@ def bias_replica(project, graph, generated, variables=None):
         bits = int(record.get('bits', len(record.get('control_pins') or [])))
         prefix = 'VCO_BIAS_'
         # Mirror instantiates the array as XTR (RS 0 TB<n-1> .. TB0 VDDL 0) <cell>
-        extra = {'subckts': _prefixed(array['subckts'], ('inv', array['cell']), prefix),
+        extra = {'subckts': _prefixed(array['subckts'], pvtdesign.array_cells(graph, array['cell']), prefix),
                  'array': {'cell': prefix + array['cell'],
                            'terminals': ['source', 'ground'] + ['bit%d' % k for k in range(bits - 1, -1, -1)] + ['logic', 'ground'],
                            'bits': bits, 'style': array['style'], 'devices': int(array['devices']), 'code_variable': code,
@@ -529,21 +543,85 @@ def _export_dut(generated, output, work, dut, profile, lock, cancel, log):
         fd = os.open(work['library_path'], os.O_RDONLY | os.O_DIRECTORY)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
-            _export_locked(generated, output, work, dut, profile, cancel, log, root)
+            return _export_locked(generated, output, work, dut, profile, cancel, log, root)
         finally:
             os.close(fd)
 
 
+def _library_state(generated, library_path, cell):
+    """How the DUT cell in the library compares with the design ``generated``: 'same', 'other design', 'other pins', or
+    None when the library does not say what it was generated from (a cell drawn by hand, a removed run folder)."""
+    from ..kernel import cellguard, receiptio
+    try:
+        record = read_json(Path(library_path) / cellguard.RECORD)['tops'][cell]
+        receipt = receiptio.load(record['receipt'])
+        known = {receipt['design']['graph_hash']}
+        drawn = read_json(Path(record['receipt']).parent / 'packaged-graph.json')
+        if receipt.get('resolved_design'):              # the values the PDK accepted, when they differ
+            known.add(read_json(Path(receipt['resolved_design']) / 'manifest.json')['graph_hash'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    pins = [{p['name'] for p in interface_ports(graph)} for graph in (drawn, read_json(Path(generated) / 'graph.json'))]
+    if pins[0] != pins[1]:
+        return 'other pins'
+    return 'same' if read_json(Path(generated) / 'manifest.json').get('graph_hash') in known else 'other design'
+
+
+def design_cell_views(project, work):
+    """The cells of the DUT that simulate with an EM view (``vco.cell_view.v1`` documents of the request): Passive_TOP with
+    the n-port of the whole Passive, or each magnet with its own model. The view names come from the receipt of the export
+    in the library. [] with ideal magnets; ValueError when the library does not have the views yet."""
+    from ..kernel import cellguard, passive_model, receiptio
+    if not passive_model.native_export_options(project):
+        return []
+    cell, simulation = project['target_cell'], project['simulation']
+    try:
+        receipt = receiptio.load(read_json(Path(work['library_path']) / cellguard.RECORD)['tops'][cell]['receipt'])
+    except (OSError, ValueError, KeyError, TypeError):
+        receipt = {}
+    if simulation.get('passive_nport'):
+        view = (receipt.get('configs') or {}).get('config_nport') if (receipt.get('nport_verification')) else None
+        views = {cell + '_PASSIVE': view}
+    else:
+        kinds = {name: row.get('kind') for name, row in simulation['passive_model']['magnets'].items()}
+        cells = {row['magnet']: name for name, row in ((receipt.get('magnet_models') or {}).get('cells') or {}).items()}
+        views = {cells.get(name): passive_model.NATIVE_VIEW[kind] for name, kind in kinds.items() if kind in passive_model.NATIVE_VIEW}
+    if None in views or None in views.values():
+        raise ValueError('The DUT %s/%s was built before its EM model was chosen. Generate the design, then open VCO TB '
+                         'Generator again.' % (work['library'], cell))
+    return [dict(schema='vco.cell_view.v1', library=work['library'], cell=name, view=view) for name, view in views.items()]
+
+
 def _export_locked(generated, output, work, dut, profile, cancel, log, root):
+    """Export the DUT when the library does not have it. Returns a note for the user when the cell already there was
+    generated from another design (it is used as it is: only Generate replaces a cell)."""
     from ..kernel import native
+    from ..kernel.passive_model import native_export_options
     if cancel is not None and cancel.is_set():
         raise InterruptedError('TB handoff cancelled')
     if root.exists() or root.is_symlink():
         if not all((root / view).is_dir() for view in (dut['view'], dut['symbol_view'])):
             raise FileExistsError('The existing DUT cell is missing schematic or symbol: ' + str(root))
+        name = dut['lib'] + '/' + dut['cell']
+        state = _library_state(generated, work['library_path'], dut['cell'])
+        if state == 'other pins':
+            raise ValueError('The DUT %s in the library was generated from an earlier design with other pins (for example '
+                             'another number of register bits). Generate the design, then open VCO TB Generator again.' % name)
         if log:
-            log('Using existing DUT ' + dut['lib'] + '/' + dut['cell'])
-        return
+            log('Using existing DUT ' + name)
+        # the cell may have been saved since by a session that still held earlier symbols (libcheck)
+        from ..kernel import libcheck
+        pins = libcheck.check({'workspace': work['cds_lib'], 'library': dut['lib'], 'library_path': work['library_path'],
+                               'cell': dut['cell']}, output / 'pin-check', repair=True, profile=profile, cancel_event=cancel)
+        for level, line in libcheck.lines(pins):
+            if log:
+                log(line if level == 'INFO' else level + ' ' + line)
+        if pins['status'] == 'mismatch':
+            raise ValueError('The DUT %s does not simulate as it is in the library: %s. %s' % (
+                name, '; '.join(pins['problems'][:4]), 'Close it in Virtuoso without saving and try again.'
+                if pins.get('locked') else 'Generate the design again.'))
+        return ('The DUT %s in the library was generated from an earlier version of this design, and the testbench will '
+                'simulate that one. Generate the design to update it.' % name) if state == 'other design' else None
     # The exporter uses <workspace>/cds.lib. Overlay the exact selected mapping
     # in this run folder and write only to the library it maps.
     workspace = output / 'dut-workspace'
@@ -553,7 +631,8 @@ def _export_locked(generated, output, work, dut, profile, cancel, log, root):
                   library_path=work['library_path'], existing_library=True, profile=profile)
     if log:
         log('Exporting DUT into ' + dut['lib'])
-    native.export_generated(generated, target, output / 'dut-export', execute=True, cancel_event=cancel)
+    native.export_generated(generated, target, output / 'dut-export', execute=True, cancel_event=cancel,
+                            **native_export_options(read_json(Path(generated) / 'project.json')))
 
 
 def prepare(generated, output, folder, *, open_ui=False, cancel=None, log=None):
@@ -568,13 +647,25 @@ def prepare(generated, output, folder, *, open_ui=False, cancel=None, log=None):
                if profile.get(key)}
     lock = site_lock(work['library'])
     request = build_request(generated, output, classified, work, runtime=runtime, lock=lock)
+    request['corners'] = code_corners(project, request)
+    if request['corners'] and log:
+        log('Corners from the bias table of the design: ' + ', '.join(c['name'] for c in request['corners']))
     _check_tool(folder, request)
-    _export_dut(generated, output, work, request['dut'], profile, lock, cancel, log)
+    stale = _export_dut(generated, output, work, request['dut'], profile, lock, cancel, log)
     if cancel is not None and cancel.is_set():
         raise InterruptedError('TB handoff cancelled')
+    views = design_cell_views(project, work)
+    if views:
+        request['cell_views'] = views
+        if log:
+            log('Testbench views: ' + ', '.join(v['cell'] + ' ' + v['view'] for v in views))
     request_path = output / 'tb-request.json'
     write_json(request_path, request)
     result = dict(tool='tbgen', status='ready', request=str(request_path))
+    if stale:
+        result['stale_dut'] = stale
+        if log:
+            log(stale)
     options = read_json(generated / 'manifest.json').get('pre_layout_models') or {}
     if options.get('applied'):
         result['notes'] = ['The testbench uses the pre-layout model options of the PDK (model file %s). Take that file out of '

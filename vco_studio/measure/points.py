@@ -150,7 +150,7 @@ def design_facts(design_dir):
     if pdk is None and isinstance(project.get('binding'), dict):
         pdk = project['binding'].get('pdk') or project['binding'].get('name')
     return {'design_dir': str(gen), 'design_id': manifest.get('physical_identity'), 'graph_hash': manifest.get('graph_hash'),
-            'block': project.get('block', 'vco'), 'structure': '%s/%s' % (project['family'], project.get('variant') or ''),
+            'ideal_magnet_id': manifest.get('ideal_magnet_identity'), 'block': project.get('block', 'vco'), 'structure': '%s/%s' % (project['family'], project.get('variant') or ''),
             'family': project['family'], 'variant': project.get('variant'), 'pdk': pdk, 'registers': registers,
             'supplies': supplies, 'bias': bias, 'parameters': params,
             'supply_roles': packaged_supply_roles(gen), 'f_guess_hz': tb_frequency_guess(text),

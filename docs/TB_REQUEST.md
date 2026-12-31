@@ -3,7 +3,7 @@
 VCO Design Studio writes a JSON object with schema `vco.tb-request.v1`. VCO TB Generator opens it with
 `vco-tbgen ui --request REQUEST.json`. The **Generate TB** action checks the edited fixture plan and creates
 `schematic`, `config`, and `maestro` under one TB cell in the mapped work library. The config binds the DUT view.
-Maestro prepares HB and HBNOISE with frequency, phase noise and per-supply power outputs.
+Maestro prepares DC, HB and HBNOISE with frequency, phase noise, FoM and per-supply power outputs.
 
 | Field | Type and meaning |
 | --- | --- |
@@ -18,7 +18,8 @@ Maestro prepares HB and HBNOISE with frequency, phase noise and per-supply power
 | `registers` | Optional objects with `name`, `width`, `members_lsb_first`, `code_variable`, `vdd`, `vss`, `implementation` (`veriloga`) and optional `invert`. Members name fixture nets. |
 | `variables`, `temperature_c` | Required numeric design variables, including an integer default for each code variable. Temperature defaults to 27 °C. |
 | `models`, `runtime` | Optional ordered model inclusions with `path` and optional `section`, plus a runtime object with `virtuoso`, `environment_script`, `timeout_seconds` and `min_free_bytes` as needed. |
-| `analysis` | Required object with positive `frequency_hz`, positive integer `harmonics` (default 15), and a list of positive `offsets_hz` (default 10000 Hz). The editor displays frequency in GHz. |
+| `analysis` | Required object with positive `frequency_hz`, positive integer `harmonics` (default 15), and the noise offsets: `noise_sweep` (`start_hz`, `stop_hz`, `scale` `log` or `linear`, `points` per decade or in all) or a list of positive `offsets_hz`. `dc_operating_point: true` adds a DC analysis that saves the operating point. The Studio sends 100 kHz to 10 MHz, `log`, 1 point per decade, and the operating point; the editor displays frequency in GHz. |
+| `model_group_file` | Optional absolute path of a Maestro setup file (`.sdb`) whose model groups the generator loads. The Studio does not set it; it is chosen in the editor. |
 | `corners` | Optional list of objects with `name`, `variables` and optional `enabled`. |
 | `lock_command` | Optional site wrapper argv prefix. The Studio resolves `{library}` in its `sim_lock_command` before writing this field. The generator serializes work-library writes with an advisory lock on the mapped directory. |
 | `delivery` | Optional L-e CLI options. The editor generates L-c. |

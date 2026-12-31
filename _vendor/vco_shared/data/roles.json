@@ -21,7 +21,8 @@
   "bank": "switched capacitor array",
   "fixed_cap": "fixed capacitor",
   "decap": "decoupling capacitor",
-  "resistor_array": "switched resistor array"
+  "resistor_array": "switched resistor array",
+  "res_tap": "fixed resistor between two taps of the magnets"
  },
  "magnet_role": {
   "main": "tank magnet",
@@ -57,6 +58,8 @@
   "tail_inductor": "tail or head magnet, common-mode inductor",
   "bias": "current source and its bias devices",
   "fixed_cap": "fixed capacitor",
+  "decap": "decoupling capacitor",
+  "res_tap": "fixed resistor between two taps of the magnets",
   "tie": "AC tie or merge connection",
   "other": "a part no other word fits"
  },

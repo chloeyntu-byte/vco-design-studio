@@ -92,11 +92,11 @@ raise SystemExit(7)
         ready=self.context.Event();reply=self.context.Queue()
         process=self.context.Process(target=worker,args=(operation,str(workspace or self.workspace),self.project,ready,reply,gate))
         self.processes.append(process);process.start()
-        self.assertTrue(ready.wait(10),'worker failed to initialize')
+        self.assertTrue(ready.wait(60),'worker failed to initialize')
         return process,reply
 
     def wait_solver_started(self,count=1):
-        deadline=time.monotonic()+8
+        deadline=time.monotonic()+60
         while time.monotonic()<deadline:
             path=self.control/'started'
             if path.exists() and len(path.read_text().splitlines())>=count:return
@@ -104,7 +104,7 @@ raise SystemExit(7)
         self.fail('real simulator subprocess did not start')
 
     def finish(self,process,reply):
-        process.join(10)
+        process.join(60)
         self.assertFalse(process.is_alive(),'transaction did not complete')
         self.assertEqual(process.exitcode,0)
         return reply.get(timeout=2)

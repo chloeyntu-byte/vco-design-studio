@@ -58,7 +58,7 @@ The file uses schema `ds.packaged.v1` ([schema](../data/schemas/ds.packaged.v1.s
 | `packaged` | packaged graph in the design naming: `name`, `ports`, `parameters`, `instances` (`name`, `role`, `master`, `nodes`, `parameters`), `subcircuits` |
 | `modules`, `names`, `equivalent` | schematic module table (`name`, `cell`, `kind`, `members`, `ports`, `port_order`), names table ([Naming](NAMING.md)) and the packaging equivalence verdict |
 | `control_ports`, `control_bit_aliases` | OA control port to MSB-first members, and Studio control net to OA/CDL member name (see "Control ports") |
-| `split` | `status` `ok`, `unsupported` (structure without a split) or `error` with `reason`. With `ok`: `source` (`logical` or `interface`), `packaged` (TOP = `Active_TOP` + `Passive_TOP`), `names`, `cells` (subcircuit to CDL cell), `active_ports`, `passive_ports`, `contacts` (connection point to `[net, device.terminal]`), `outputs`, `feeds`, `port_points`, `control_ports` of Active_TOP, `native_nets` (below) |
+| `split` | `status` `ok`, `unsupported` (structure without a split) or `error` with `reason`. With `ok`: `source` (`logical` or `interface`), `packaged` (TOP = `Active_TOP` + `Passive_TOP`), `names`, `cells` (subcircuit to CDL cell), `active_ports`, `passive_ports`, `contacts` (connection point to `[net, device.terminal]`), `outputs`, `feeds`, `joined` (`[magnet, terminal, net]` of nets that only magnet terminals share, of one magnet or several: metal inside Passive_TOP without a pin; absent when there is none), `magnet_dots` (the dotted terminals: per magnet with two coupled windings `k` > 0 and two `windings` of `dot`, `end` and their nets `dot_net`, `end_net`; currents into the dotted terminals add their flux. Terminals are those of `modules[].ports`; the windings are P1-P2 and S1-S2 of a transformer, the halves P-CT and CT-N of a tapped coil. A layout or EM model whose coupling has the other sign is connected the wrong way round), `port_points`, `control_ports` of Active_TOP, `native_nets` (below) |
 | `electrical`, `slots` | circuit facts and replaceable parts of the design ("Electrical facts and slots" below) |
 | `views.v1` | naming v2 designs only: the same design packaged under its naming v1 names (`packaged`, `modules`, `names`, `equivalent`) |
 
@@ -95,7 +95,26 @@ pair count only when they carry it), `use` (the connection-point use in `<net>__
 own points `B<k>` or `<use>_B<k>`), `magnet_role` (`main` tank magnet or `tail`, which includes a head magnet) and, for arrays, their `register`. Top
 instances that the schematic packaging does not wrap are listed after the others with `wrapper: false`: capacitor
 banks (`bank`), tail-resistor arrays (`resistor_array`), single current sources (`bias`), fixed capacitors
-(`fixed_cap`) and DECAP (`decap`). A primitive has `cell` null.
+(`fixed_cap`), DECAP (`decap`) and a resistor between two taps of the magnets (`res_tap`). A primitive has `cell` null.
+Every row also has `role`, the word of `vco_shared.roles` `part_role` (`gm`, `bank`, `aux_bank`, `tail_r`, `bias`, `fixed_cap`,
+`decap`, `res_tap`, `tank_inductor`, `tail_inductor`), and `removable`.
+
+`module_options` lists the modules of the structure that can be taken out or added, present or not
+([Optional modules](SCHEMATIC.md#optional-modules)): `name`, `role`, `state` and `default` (`on`, `off`), `can` (`remove`, `add`),
+`nets` (`{port: net}` it connects to), `removed` (`open`: its nets stay as they are, or `{net: where it goes}`) and `with`
+(modules that go together).
+
+`tail_arrays` is there only when the design has a tail-resistor array, one entry per side:
+
+| Field | Content |
+|---|---|
+| `module`, `cell`, `side` | its row in `modules`, its cell, `n` or `p` |
+| `connection`, `encoding` | `parallel` or `series`; `binary` or `thermometer` |
+| `bits[]` | `bit`, `weight`, `pin` of the cell, `control` (top-level control net), and its instances: `resistors`, `switches`, `drivers` |
+| `source_net`, `rail`, `driver_supply`, `source_terminals` | the net at the core sources, the rail, the supply of the switch drivers, the core terminals on the source net |
+| `control_one`, `max_code` | what a control bit at 1 does; the highest usable code |
+| `codes[]` | `code`, `control` (bit values, LSB first), `r_target_ohm`, `r_device_ohm` (the resistors as drawn), `r_total_ohm` (with the switches; no wiring) |
+| `r_total_at` | conditions of `r_total_ohm`: TT, 27 °C, full gate drive, from the binding's `switch_ron_ohm_um`. Null, with `r_total_ohm` null, when the binding states no figure |
 
 `slots` lists the parts that can be replaced as a unit:
 
@@ -182,7 +201,7 @@ netlister's run in `netlist-worker/`, and `post_netlist/`, which a testbench use
 |---|---|
 | `dut.scs` | subcircuit definitions only (no model include, options or global parameters). The last one has the name and the ports, in their order, of the design's `graph.json`. The S-parameter model of the Passive is named without a folder; Spectre finds it beside `dut.scs` when the file is included. A program that copies the text elsewhere calls `kernel.postpack.absolute_files(text, folder)` |
 | `<name>.sNp` | the Touchstone file the netlist uses, for an export with `--snp` |
-| `post.json` | `vco.post_netlist.v1`: `layout_id` (the hash over `dut.scs` and the Touchstone files, also the hash of the package in `artifacts.json`), `dut` (file, sha256, subcircuit, ports, internal nets), `design` (`design_id` = `physical_identity` of the generated folder, graph hash, structure, PDK), `nport` (file, sha256, port order, reference), `models` (files and sections the netlist needs), `pvt.process` (the same files with the sections of each process corner they have; `corners_missing` gives the reason for the others), `parameters_written` (design parameters a cell used, written with their value), `em_status`, `extraction` |
+| `post.json` | `vco.post_netlist.v1`: `layout_id` (the hash over `dut.scs` and the Touchstone files, also the hash of the package in `artifacts.json`), `dut` (file, sha256, subcircuit, ports, internal nets), `design` (`design_id` = `physical_identity` of the generated folder, graph hash, structure, PDK), `nport` (file, sha256, port order, reference), `models` (files and sections the netlist needs), `pvt.process` (the same files with the sections of each process corner they have; `corners_missing` gives the reason for the others), `parameters_written` (design parameters a cell used, written with their value), `em_status`, `extraction`; with `--leg-caps` also `leg_caps` |
 
 `artifacts.json` (`ic.artifacts.v1`) of the output folder lists the package for another program, with a hash over
 `dut.scs` and the Touchstone files: the same extraction and EM result give the same hash in any folder. It is written
@@ -192,6 +211,15 @@ one beside the profile.
 `--extraction extract_list.json` records the extraction in `post.json` (tool, fingerprint, parasitic `corner` with
 `name`, `source` and `rules_sha256`; null when the list does not state it, which means unknown). When the package cannot be written, the netlist is still given and
 `package.status` is `failed` with the reason.
+
+`--leg-caps leg_over_active.json` (`vco.layout.leg_over_active.v1` of the layout generator) adds the capacitance between the
+coil legs and the Active metal under them, which neither the extraction nor the EM model holds. `by_contact` becomes one capacitor
+`CLEG_<n>` per entry in the extracted Active cell, from the contact (`OUTP__B0`) to the net it names; `ground` goes to `VSS` and
+may be negative, since it corrects the leg-to-substrate capacitance of the EM model. The other totals of the file are not used. The
+file is refused when its `identity` (`active_geometry_hash`, or `active_hash` when that is missing, and `magnet_geometry_hash`) is not that
+of `--interface`, and when a contact or a net is not in the cell; all of those are named. `post.json` then has `leg_caps`: file, sha256, number of
+capacitors and contacts, total, the identity compared; `measure run --post` keeps it in the manifest of the results. Without the option every
+output is as before.
 
 ## Design Studio to Flux
 

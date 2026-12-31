@@ -73,16 +73,19 @@ def geometry_fields(device, fields=None):
     return list(dict.fromkeys(geometry))
 
 
-def write_sequence(role, parameters, cell, instance, *, fallback=''):
-    """Write actual CDF names, invoke callbacks, then read the instance properties."""
+def write_sequence(role, parameters, cell, instance, *, fallback='', guarded=()):
+    """Write actual CDF names, invoke callbacks, then read the instance properties. ``guarded`` fields (a designer's
+    fixed values) are left alone when the PDK computes them (vcoCdfLocked): the callbacks' value stays."""
     def text(value):
         return ('t' if value else 'nil') if isinstance(value, bool) else value
     pairs = 'list(' + ' '.join('list(%s %s)' % (pdk.sq(name), pdk.sq(text(value)))
                                for name, value in parameters.items()) + ')'
     # a boolean CDF field (device settings) is written as a boolean property, everything else as CDF text
-    body = ''.join('dbReplaceProp(i %s "boolean" %s)\n' % (pdk.sq(name), text(value)) if isinstance(value, bool)
-                   else 'dbReplaceProp(i %s "string" %s)\n' % (pdk.sq(name), pdk.sq(value))
-                   for name, value in parameters.items())
+    def write(name, value):
+        line = ('dbReplaceProp(i %s "boolean" %s)' % (pdk.sq(name), text(value)) if isinstance(value, bool)
+                else 'dbReplaceProp(i %s "string" %s)' % (pdk.sq(name), pdk.sq(value)))
+        return ('unless(vcoCdfLocked(i %s) %s)\n' % (pdk.sq(name), line) if name in guarded else line + '\n')
+    body = ''.join(write(name, value) for name, value in parameters.items())
     body += 'fprintf(cdfOut "INSTANCE\\t%%s\\t%%s\\t%%s\\n" %s %s %s)\n' % (
         pdk.sq(cell), pdk.sq(instance), pdk.sq(role))
     body += 'cdfPairs=%s\n' % pairs
@@ -100,6 +103,142 @@ def _scalar(raw):
         return None if raw == 'nil' else raw
 
 
+# ------------------------------------------------------------------------------------------------ fins and width
+def fin_candidates(binding):
+    """{(library, cell, view): (nfin field, width field)} of the MOS masters with a fin count and a finger width whose
+    relation has not been read yet (no ``fin`` rule and no ``fin_checked``)."""
+    from .modules import base_role, entries
+    out = {}
+    for key, device in entries(binding):
+        if base_role(key) not in ('nmos', 'pmos') or device.get('fin') or device.get('fin_checked'):
+            continue
+        if not device.get('library') or not device.get('cell') or not pdkparams.cdf_parameters(device):
+            continue
+        rec = pdkparams.recognize(base_role(key), device)
+        if not rec['finfet']:
+            continue
+        maps = device.get('parameter_map') or {}
+        fins = maps.get('nfin') or rec['params']['nfin']['cdf']
+        width = maps.get('w') or (rec['params'].get('w') or {}).get('cdf')
+        if width and width != fins:
+            out[device['library'], device['cell'], device.get('view', 'symbol')] = fins, width
+    return out
+
+
+def _fin_script(master, fins, width, index):
+    """Scratch instances that show how a master ties fins and finger width: the fins stepped from their default and to
+    both ends of their range, then the width alone."""
+    lib, cell, view = map(pdk.sq, master)
+    f, w = pdk.sq(fins), pdk.sq(width)
+    body = ('procedure(vcoFinTry(tag field value)\n let((i was)\n'
+            '  i=dbCreateParamInstByMasterName(cv %s %s %s sprintf(nil "F%d_%%s" tag) list(0 0) "R0" 1 nil)\n'
+            '  unless(i error("Cannot instantiate CDF probe master"))\n'
+            '  when(field dbReplaceProp(i field "string" value) vcoCdfInvoke(i list(field) cdfOut))\n'
+            '  fprintf(cdfOut "FIN\\t%d\\t%%s\\t%%L\\t%%L\\t%%L\\n" tag value vcoCdfValue(i %s) vcoCdfValue(i %s))\n'
+            '  vcoCdfValue(i %s)))\n') % (lib, cell, view, index, index, f, w, w)
+    body += ('finBase=errset(cdfParseFloatString(get(cdfGetBaseCellCDF(ddGetObj(%s %s)) %s)~>defValue))\n'
+             'finBase=if(finBase && numberp(car(finBase)) then round(car(finBase)) else 2)\n'
+             'vcoFinTry("base" nil nil)\n'
+             'vcoFinTry("p1" %s sprintf(nil "%%d" finBase+1))\n'
+             'finWide=vcoFinTry("p2" %s sprintf(nil "%%d" finBase+2))\n'
+             'vcoFinTry("p3" %s sprintf(nil "%%d" finBase+3))\n'
+             'vcoFinTry("low" %s "1")\nvcoFinTry("high" %s "100000")\n'
+             'vcoFinTry("width" %s sprintf(nil "%%s" finWide))\n') % (lib, cell, f, f, f, f, f, f, w)
+    return body
+
+
+def fin_rule(rows, fins, width):
+    """The ``fin`` rule a probe shows (``rows``: {tag: (fins, finger width)}), or None when the PDK does not compute the
+    width from the fins alone: the width follows every fin step linearly, and a new width leaves the fins as they are."""
+    base = rows.get('base') or (None, None)
+    steps = [rows[tag] for tag in ('p1', 'p2', 'p3') if tag in rows]
+    points = sorted({(round(n), w) for n, w in [base, *steps] if n and w})
+    if len(points) < 3 or len({n for n, _ in points}) != len(points):
+        return None
+    (n0, w0), (n1, w1) = points[0], points[-1]
+    slope = (w1 - w0) / (n1 - n0)
+    if not slope > 0 or any(abs(w0 + slope * (n - n0) - w) > 1e-3 * slope for n, w in points):
+        return None
+    only_width = rows.get('width')
+    if only_width and only_width[0] and base[0] and round(only_width[0]) != round(base[0]):
+        return None                                     # the PDK turns a width into fins itself
+    rule = {'parameter': fins, 'canonical': 'nfin', 'w_per_fin': float('%.6g' % slope),
+            'w_offset': float('%.6g' % (w0 - slope * n0)), 'rounding': 'round', 'width': width,
+            'source': 'CDF callback'}
+    if abs(rule['w_offset']) < 1e-13:
+        rule['w_offset'] = 0.0
+    low, high = rows.get('low'), rows.get('high')
+    if low and low[0]:
+        rule['min'] = int(round(low[0]))
+    if high and high[0] and high[0] < 1e5:
+        rule['max'] = int(round(high[0]))
+    return rule
+
+
+def probe_fins(binding, masters, *, profile=None, runtime=None, cancel_event=None, lock='site'):
+    """{master: fin rule or None} of :func:`fin_candidates`, read from the PDK callbacks in a scratch library."""
+    if not masters:
+        return {}
+    profile = pdk.load_profile(profile, fallback=binding.get('profile'))
+    mapping = workspace(binding)
+    if not mapping:
+        raise ValueError('The fin / width relation of the PDK needs a Virtuoso workspace (cds.lib)')
+    if runtime:
+        profile['runtime_root'] = str(runtime)
+    folder = pdk._folder(profile, 'cdf-fins')
+    out = folder / 'fins.tsv'
+    lib = 'VCOFIN_' + folder.name.rsplit('_', 1)[-1]
+    body = helpers() + (
+        'procedure(vcoCdfValue(inst name) let((prop field) prop=dbFindProp(inst name) field=cdfGetInstCDF(inst)\n'
+        ' field=field && get(field name) if(prop then prop~>value else field && field~>value)))\n'
+        'unless(ddCreateLib(%s %s) error("Cannot create scratch CDF library"))\n'
+        'cv=dbOpenCellViewByType(%s "probe" "schematic" "schematic" "w")\n'
+        'unless(cv error("Cannot open scratch CDF schematic"))\n'
+        'cdfOut=outfile(%s)\n') % (pdk.sq(lib), pdk.sq(folder / 'oa'), pdk.sq(lib), pdk.sq(out))
+    order = list(masters)
+    for index, master in enumerate(order):
+        body += _fin_script(master, *masters[master], index)
+    body += 'close(cdfOut)\ndbClose(cv)\n'
+    pdk.run_skill(mapping, body, folder, profile, cancel_event=cancel_event,
+                  lock=pdk.site_lock() if lock == 'site' else lock)
+    rows = {}
+    for line in out.read_text().splitlines():
+        tag, *values = line.split('\t')
+        if tag == 'FIN':
+            index, step, _value, n, w = values
+            rows.setdefault(int(index), {})[step] = pdkparams._number(_scalar(n)), pdkparams._number(_scalar(w))
+    return {master: fin_rule(rows.get(index, {}), *masters[master]) for index, master in enumerate(order)}
+
+
+def with_fins(binding, rules):
+    """The binding with the probed fin rules on every device entry of their masters; a master without a rule is marked
+    ``fin_checked`` so that it is read once."""
+    from copy import deepcopy
+    from .modules import base_role, entries
+    if not rules:
+        return binding
+    out = deepcopy(binding)
+    for key, device in entries(out):
+        master = device.get('library'), device.get('cell'), device.get('view', 'symbol')
+        if master not in rules or base_role(key) not in ('nmos', 'pmos') or device.get('fin'):
+            continue
+        rule = rules[master]
+        if rule is None:
+            device['fin_checked'] = True
+            continue
+        device['fin'] = dict(rule)
+        device.setdefault('parameter_map', {})['nfin'] = rule['parameter']
+        net = pdkparams.netlist_names(device).get(rule['parameter'])
+        if net:
+            device.setdefault('netlist_parameter_map', {})['nfin'] = net
+    return out
+
+
+def learn_fins(binding, **options):
+    """``binding`` with the fin rules of its MOS masters read from the PDK (the same object when there is none to read)."""
+    return with_fins(binding, probe_fins(binding, fin_candidates(binding), **options))
+
+
 def read_rows(path):
     rows = {}
     for line in Path(path).read_text().splitlines():
@@ -111,7 +250,9 @@ def read_rows(path):
             name, requested, actual = values
             row['parameters'][name] = {'requested': _scalar(requested), 'actual': _scalar(actual)}
         elif tag == 'FIELD':
-            name, prompt, units, actual, stored, default = values
+            name, prompt, units, actual, stored, default, *editable = values
+            if editable and _scalar(editable[0]) == 'nil':
+                row.setdefault('locked', []).append(name)        # never editable in the PDK's form
             row['fields'][name] = {'prompt': _scalar(prompt), 'units': _scalar(units),
                                    'value': _scalar(actual), 'stored': stored == 't', 'default': _scalar(default)}
         elif tag == 'ERROR':
@@ -215,7 +356,7 @@ def request(role, device, parameters):
     if role not in (*_VALUE_NAMES, 'nmos', 'pmos') or not all(device.get(key) for key in ('library', 'cell')):
         return None
     writes = {}
-    for key, value in pdkparams.netlist_values(device, parameters).items():
+    for key, value in pdkparams.native_values(device, parameters).items():
         name = actual_name(device, key)
         if name is None:
             return None
@@ -712,6 +853,12 @@ def preflight_arrays(graph, project, *, mapping, profile, runtime, cancel_event,
     warn = [] if warnings is None else warnings
     info = warn if notes is None else notes
     last, last_info = [], []
+    used = project['binding']
+    if fin_candidates(used):
+        # a FinFET master whose width the PDK computes from the fins: written as fins from here on
+        learned = learn_fins(dict(used, cds_lib=str(mapping)), profile=profile, runtime=runtime,
+                             cancel_event=cancel_event)
+        graph, project = make_graph(dict(project, binding=dict(learned, **{k: used[k] for k in ('cds_lib',) if k in used})))
     for _ in range(6):
         binding = project['binding']
         cases, sizing = array_cases(graph, binding)
@@ -829,10 +976,13 @@ class ProbeCache:
         return identity
 
 
+ROUNDING = 1e-5         # a CDF callback prints its result with six digits
+
+
 def adoptable(rows):
     """Return only finite changed sizing values with a reversible source mapping. Each value records ``scaling``:
     True for the first / second parameter of an array split (its row's ``array_sizing``), False for a parameter the
-    PDK sets (adopted without asking)."""
+    PDK sets (adopted without asking). A callback that only writes the same value with fewer digits changes nothing."""
     overrides = {}
     for row in rows:
         if row['callback_errors']:
@@ -842,9 +992,9 @@ def adoptable(rows):
         fields = {}
         for name, pair in row['parameters'].items():
             actual = pdkparams._number(pair['actual'])
-            canonical = pair.get('canonical')
-            if (pair['changed'] and canonical is not None and actual is not None
-                    and pdkparams._number(pair['requested']) is not None):
+            canonical, wanted = pair.get('canonical'), pdkparams._number(pair['requested'])
+            if (pair['changed'] and canonical is not None and actual is not None and wanted is not None
+                    and not math.isclose(actual, wanted, rel_tol=ROUNDING)):
                 fields[canonical] = {'cdf': name, 'requested': pair['requested'], 'actual': actual,
                                      'scaling': name in scaling}
         if fields:

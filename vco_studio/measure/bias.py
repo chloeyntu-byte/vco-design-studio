@@ -103,6 +103,12 @@ def _subckt_block(text, name):
     return m.group(0) if m else None
 
 
+def array_cells(graph, cell):
+    """Names of the switch-driver inverters an array cell uses, then the cell itself."""
+    sub = next((s for s in graph.get('subcircuits', ()) if s['name'] == cell), {})
+    return sorted({i['master'] for i in sub.get('instances', ()) if i.get('role') == 'subckt'}) + [cell]
+
+
 def _replica_array(graph, device, circuit, res):
     """The tail-resistor array under the bias device's source, for the mirror replica: {'net', 'cell', 'style',
     'devices' (MOS of the device's role whose source is that net), 'subckts' (the array cell and the inverter it uses,
@@ -115,7 +121,7 @@ def _replica_array(graph, device, circuit, res):
     if device['role'] != 'nmos':
         return None                      # a PMOS-biased vdc core with an array does not exist (recipes: Guo NMOS only)
     blocks = []
-    for name in ('inv', side['cell']):
+    for name in array_cells(graph, side['cell']):
         b = _subckt_block(circuit, name)
         if b is None:
             return None

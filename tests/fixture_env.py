@@ -5,6 +5,7 @@ import atexit
 import os
 import shutil
 import tempfile
+import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -21,3 +22,11 @@ os.environ['VCO_USER_STATE'] = str(Path(RUN_TMP) / 'user-state')   # no remember
 os.environ['TMPDIR'] = RUN_TMP
 tempfile.tempdir = RUN_TMP
 atexit.register(shutil.rmtree, RUN_TMP, True)
+
+
+def needs_packs(*families):
+    """Skip a test (or a test class) that is about structures whose packs this checkout does not hold: the public
+    repository ships Class-B, the other structures are separate packs (docs/PACKS.md)."""
+    bundled = HERE.parent / 'packs'
+    absent = [f for f in families if not all((bundled / kind / f / 'pack.json').is_file() for kind in ('schematic', 'autodesign'))]
+    return unittest.skipIf(absent, 'needs the structure pack ' + ', '.join(absent))

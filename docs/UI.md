@@ -50,10 +50,18 @@ visible at a glance: **gm core** (NMOS W / L), **Main array** and **Aux array** 
 **Tail R array** (R_LSB and the all-codes R_total, only with `tail_r` enabled) and **Inductor** (L and Q). Click a
 header to expand it. An expanded module lists its bound devices, one line each: role and cell, the first and second
 scaling parameter (actual CDF names, `(Auto)` when the construction decides), the PDK value read back for a
-capacitor or resistor, the fixed parameters, and a **Settings…** button. The main array also holds the array
+capacitor or resistor, the fixed parameters, and a **Settings…** button. The array modules end with the **Inverters**
+that drive their switches (below). The main array also holds the array
 construction (shared by every bank), the MOM / switch unit fields and the capacitance estimate; the inductor section
-holds the differential L, the winding Q and **Recompute L**, which restores the estimate at the displayed design
-frequency. See [project fields and estimate assumptions](SCHEMATIC.md#array-sizing-and-ideal-passives).
+holds the differential L, the winding Q, **Cfix** and **Recompute L**, which restores the estimate at the displayed design
+frequency.
+
+**Cfix, differential (fF)** is everything on the tank except the main array, as one capacitor from P to N: devices,
+wiring, off switches, the aux array and the fixed capacitors of the schematic (a capacitor from each side to ground
+counts half). With it the automatic L is `1/((2π·f0)²·(Cfix + Cmain))`: f0 is the design frequency and Cmain the main
+array at its middle code. The line below shows the values, the unit and the code used, and what L means for coupled
+windings. An L you typed is never replaced; **Recompute L** goes back to the automatic value. An empty field keeps the
+earlier rule (all bits on at f0). See [project fields and estimate assumptions](SCHEMATIC.md#array-sizing-and-ideal-passives).
 
 **Settings…** opens the device settings dialog (one window per device). **Binary scaling** (array devices only):
 the first parameter (or **Auto** for the construction's sizing rules), whether it gets **larger or smaller as the bit
@@ -62,11 +70,18 @@ parameter from the master's count fields (default: the multiplier). Only these c
 the first parameter bit by bit. **CDF parameters** lists every CDF parameter of the bound master with its prompt,
 units and the value the generator writes for bit 0. The first and second parameter are edited there, in their own rows
 (marked 1st / 2nd): the value is that of bit 0. Edit any other field to fix it for every bit of the module (marked ●;
-**Reset** returns to the generated value). With a Virtuoso workspace attached, the PDK's CDF callbacks run on the
-edited values in the background; fields the callbacks compute (the total C or R) then show the new value, the **PDK
-value** column shows what the PDK keeps and a clamp is shown as a warning. Nothing blocks: the PDK value is used at
-export. **Apply** keeps the window open; **Apply** / **OK** store the settings in the project
-(`device_parameters`, [SCHEMATIC.md](SCHEMATIC.md#fixed-device-parameters)); **Cancel** drops them.
+**Reset** returns to the generated value). An edit changes only its own field: the other fields, the design and the
+diagram wait for **Apply** or **OK**, which take all edits at once. With a Virtuoso workspace attached, the PDK's CDF
+callbacks then run on the new values in the background; fields the callbacks compute (the total C or R) show the new
+value, the **PDK value** column shows what the PDK keeps and a clamp is shown as a warning. A field the PDK computes from
+others, such as the finger width of a FinFET from its fins, is marked **set by the PDK from …** and cannot be edited.
+Nothing blocks: the PDK value is used at export. **Apply** keeps the window open; **Apply** / **OK** store the settings in the project
+(`device_parameters`, [SCHEMATIC.md](SCHEMATIC.md#fixed-device-parameters)); **Cancel**, or closing the window, drops them.
+
+**Inverters › Settings…** sizes the inverters of a module: finger width (fins on a FinFET), length, fingers and
+multiplier of the NMOS and the PMOS at bit 0, and for each of the two whether it grows with the bit or has one size for
+all bits. An empty field takes the size of the topology. The devices are those of **Logic circuits** in **Device
+binding**. See [logic circuit sizes](SCHEMATIC.md#logic-circuit-sizes).
 
 **Tuning controls** holds the register widths and, for a structure with a tail attachment, the **Tail resistor
 array** checkbox with its style (binary or thermometer) and connection (parallel or series); see
@@ -86,7 +101,8 @@ The **Device binding** page, top to bottom:
   group per circuit module: **gm core** (nmos, pmos), **Main capacitor array** (switch, capacitor, bias resistor),
   **Aux capacitor array** (same as the main array until **separate** is ticked), **Tail resistor array** (only with
   `tail_r` enabled; choose **separate** to edit its bypass switches and resistor), **Inductor / transformer** (the ideal
-  analogLib inductor, fixed; structures in **Passive structures…**). Each row is a cell of the device library (type
+  analogLib inductor, fixed; structures in **Passive structures…**), **Logic circuits** (nmos, pmos of every inverter;
+  the same as the gm core until you choose others, **Plain devices** picks the non-RF standard-threshold pair). Each row is a cell of the device library (type
   `lib/cell` for another library); a MOS row has a Vt list with the threshold-voltage tiers that exist in the library
   for that cell, and choosing one switches the cell to the same name with that tier. Ideal C / R are analogLib, fixed.
   [BINDINGS.md](BINDINGS.md) "Devices by module".
@@ -99,6 +115,10 @@ The **Device binding** page, top to bottom:
   `confirm`). Double-click to edit; **Save as user override** keeps the edits in `<runtime>/pdk-param-overrides/` for
   that PDK ([NEW_PDK.md](NEW_PDK.md) "Parameter recognition").
 
+The **Advanced tools** page has **Check library pins**: it reads the generated cells of the design from disk in a new
+Virtuoso process, compares every instance with the pins of its symbol, and restores connections that a Virtuoso session
+with earlier symbols dropped ([NATIVE.md](NATIVE.md) "After a regeneration").
+
 ## Screenshots
 
 Screenshots use only synthetic data (the Class-B example pack and the fictional `demo_a` binding): empty.png,
@@ -108,9 +128,6 @@ folded), notes.png (structure notes), worklib.png (Device binding page with a sy
 (generation into the work library, scripts only). The running view captures actual background file generation,
 without a solver.
 A second size check uses 1280×800 (compact.png). No real EDA session is used. `tools/capture_ui.py` reproduces them.
-Generated Virtuoso views from an earlier release: virtuoso-top-hegazi-tail.png, virtuoso-top-lim.png,
-virtuoso-top-du.png (top levels), virtuoso-symbol-top.png (top symbol) and virtuoso-symbol-transformer.png (one-turn
-transformer symbol); topology.png shows a topology from a structure pack that is not part of this repository. See
-[SCHEMATIC.md](SCHEMATIC.md) for the packaged hierarchy and top-level plans.
+See [SCHEMATIC.md](SCHEMATIC.md) for the packaged hierarchy and top-level plans.
 
 `vco_studio/studio/ui_fonts.py` matches the kit font preferences without case sensitivity for X servers exposing lowercase family names. The theme source is unchanged. Screenshot capture requires Pillow only for development; normal use does not.

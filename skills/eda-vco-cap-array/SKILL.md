@@ -74,7 +74,7 @@ Change one class of parameters at a time. `bank_cap_scale` scales capacitor geom
 ## Return to the flow
 
 ```sh
-$S project hegazi --variant tail --spec "$W/spec.json" --set bank_cap_scale=1.3 --set L_scale=0.85 --set main.bits=5 --output "$W/p-next.json"
+$S project class_b --variant tail --spec "$W/spec.json" --set bank_cap_scale=1.3 --set L_scale=0.85 --set main.bits=5 --output "$W/p-next.json"
 $S flow-add "$W/task" --project "$W/p-next.json" --reason "bank admittance evidence and one loading hypothesis" --evidence vco-card-symptom-amp-low-bank-loading
 $S flow-sweep "$W/task" <candidate-id> --codes "$W/codes.json"
 $S flow-next "$W/task"

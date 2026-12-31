@@ -35,7 +35,7 @@ def port_direction(suffix, port):
         return 'input'
     if suffix == 'BIAS':
         return {'OUT': 'output', 'VG': 'input', 'VDC': 'input'}.get(port, 'inputOutput')
-    if suffix == 'INV' or suffix.startswith('INV_X'):
+    if suffix == 'INV' or suffix.startswith('INV_'):
         return {'IN': 'input', 'OUT': 'output'}.get(port, 'inputOutput')
     return 'inputOutput'
 

@@ -16,7 +16,7 @@ import traceback
 import uuid
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk, font as tkfont
-from .ui_widgets import Tooltip
+from .ui_widgets import Tooltip, scale, size
 
 BANK_STYLE_PER_REGISTER = 'per register'   # the project sets a bank style per register (shown, not editable here)
 
@@ -131,6 +131,7 @@ class StudioApp:
         self.job_token = 0
         self.revision = 0
         self.generated_revision = None
+        self._waiting = None                # after id of a task that waits for the PDK values of the devices
         self.generated_dir = None
         self.project_file = None
         self.file_identity = None
@@ -138,6 +139,9 @@ class StudioApp:
         self.discovery = None
         self.current_variant = {}
         self.extra_project = {}
+        self.binding_edited = False     # a device row or model file changed since the binding was applied
+        self.project_lacks = ()         # defaults of new projects that the opened project does not have
+        self.switch_device = None       # bank_device choice of the opened project; None = the default of the binding
         self.families = catalog.list_studio_families()
         self.family_id = next((family['id'] for family in self.families if family['id'] == 'class_b'),
                               self.families[0]['id'] if self.families else None)
@@ -192,8 +196,7 @@ class StudioApp:
     def _build(self):
         r = self.root
         r.title('VCO Design Studio — New project')
-        r.geometry('1600x1000+0+0')
-        r.minsize(1280, 800)
+        size(r, 1600, 1000, minimum=(1280, 800), at='+0+0')
         fw.apply(r, product='vco')
         normalize_family_case(r)
         from .ui_widgets import guard_combobox_wheel
@@ -230,7 +233,7 @@ class StudioApp:
         panes = ttk.Panedwindow(frame, orient='horizontal')
         panes.grid(row=3, column=0, sticky='nsew')
         self.panes = panes
-        left = ttk.Frame(panes, width=360, style='Panel.TFrame')
+        left = ttk.Frame(panes, width=int(360 * scale(panes)), style='Panel.TFrame')
         right = ttk.Frame(panes)
         panes.add(left, weight=0)
         panes.add(right, weight=1)
@@ -368,7 +371,7 @@ class StudioApp:
         message = self.status.get()
         lower = message.lower()
         state = ('error' if any(word in lower for word in ('failed', 'failure:', 'error:')) else
-                 'running' if self.busy else
+                 'running' if self.busy or self._waiting is not None else
                  'warn' if any(word in lower for word in ('unresolved', 'cancel', 'unbound')) else
                  'done' if any(word in lower for word in ('generated', 'saved', 'loaded', 'completed', 'returned')) else 'idle')
         self.status_chip.set(state, message)
@@ -396,7 +399,7 @@ class StudioApp:
 
     def _scrollable(self, parent):
         wrapper = ttk.Frame(parent)
-        canvas = tk.Canvas(wrapper, width=345, height=1, highlightthickness=0)
+        canvas = tk.Canvas(wrapper, width=int(345 * scale(wrapper)), height=1, highlightthickness=0)
         scroll = ttk.Scrollbar(wrapper, command=canvas.yview)
         scroll.pack(side='right', fill='y')
         canvas.pack(side='left', fill='both', expand=True)
@@ -436,6 +439,9 @@ class StudioApp:
         self.device_rows.set_tail(attachment, self.extra_project.get('tail_r'))
         if hasattr(self, 'topology') and hasattr(self.topology, 'set_tail'):
             self.topology.set_tail(self.extra_project.get('tail_r'))     # the drawing shows the array live
+            from ..kernel import module_switch
+            self.topology.set_modules(r['name'] for r in module_switch.options(self._module_project())
+                                      if r['state'] == module_switch.OFF and r['default'] == module_switch.ON)
 
     def _models_changed(self, _event=None):
         if self.model_text.edit_modified():
@@ -446,6 +452,7 @@ class StudioApp:
         if self._loading:
             return
         self._changed()
+        self.binding_edited = True
         self.binding['status'] = 'unresolved'
         self.binding['unresolved'] = [{'reason': 'Binding inputs changed; resolve master terminals and CDF again'}]
         self.binding_status.set('Unresolved: inputs changed; resolve terminals and CDF again')
@@ -591,9 +598,16 @@ class StudioApp:
         self.current_variant = catalog.get_variant(self.family_id, variant['id'])
         self.current_variant.setdefault('family', self.family_id)
         if not self._loading:
+            self.project_lacks = ()
             self.extra_project.pop('overrides', None)
             self.extra_project.pop('bank_style', None)
-            self.extra_project.pop('magnetics', None)        # the magnets belong to the variant
+            # the magnets belong to the variant; the Passive structures dialog shows what a new design starts with
+            from ..kernel.passive_select import new_project_selection
+            self.extra_project.pop('magnetics', None)
+            chosen = new_project_selection(self.family_id, variant['id'])
+            if chosen:
+                self.extra_project['magnetics'] = chosen
+            self.extra_project.pop('modules', None)
             from ..kernel import tailres
             if not tailres.supported(self.family_id, variant['id'])[0]:
                 self.extra_project.pop('tail_r', None)     # the new structure has no tail attach point
@@ -674,6 +688,7 @@ class StudioApp:
         if 'aux' not in definitions:
             ttk.Label(self.register_frame, text='Main tuning only', wraplength=290, foreground=fw.DIM).grid(row=8, column=0, sticky='w', pady=(8, 0))
         self._build_tail_fields()
+        self._build_module_fields()
 
     def _build_tail_fields(self):
         """Tail resistor array checkbox + style (Tuning controls) for a structure whose pack declares a tail attach
@@ -687,10 +702,12 @@ class StudioApp:
         on = tk.BooleanVar(value=False)
         style = tk.StringVar(value='binary')
         connection = tk.StringVar(value='parallel')
+        bits = tk.StringVar(value=str(tailres.BITS))
         self.tail_vars = (on, style, connection)
+        self.tail_bits = bits
         box = ttk.Frame(self.register_frame)
         box.grid(row=10, column=0, columnspan=2, sticky='ew', pady=(8, 0))
-        check = ttk.Checkbutton(box, text='Tail resistor array (3 bit)', variable=on)
+        check = ttk.Checkbutton(box, text='Tail resistor array', variable=on)
         check.grid(row=0, column=0, columnspan=4, sticky='w')
         Tooltip(check, lambda: 'Switched resistor array in series with the core sources. ' + why)
         ttk.Label(box, text='style').grid(row=1, column=0, sticky='w', padx=(18, 4))
@@ -701,11 +718,18 @@ class StudioApp:
                                       width=11)
         connection_box.grid(row=2, column=1, sticky='w', pady=(2, 0))
         Tooltip(connection_box, 'parallel: every bit is one resistor in series with its own switch, all bits in parallel '
-                                '(the switch is at the rail). Code 0 turns every branch on (smallest R); code 7 would open '
-                                'the source path and is refused.\n'
+                                '(the switch is at the rail). Code 0 turns every branch on (smallest R); the last code '
+                                'would open the source path and is refused.\n'
                                 'series: the segments are in series and a switch bypasses each of them; code 0 = 0 Ω.\n'
                                 'Changing it restarts from the default LSB of the connection.')
-        self.tail_widgets = (style_box, connection_box)
+        ttk.Label(box, text='bits').grid(row=1, column=2, sticky='w', padx=(12, 4))
+        bits_box = ttk.Combobox(box, textvariable=bits, state='readonly', width=3,
+                                values=[str(n) for n in range(tailres.BITS_RANGE[0], tailres.BITS_RANGE[1] + 1)])
+        bits_box.grid(row=1, column=3, sticky='w')
+        Tooltip(bits_box, 'Bits of the tail code. Changing it sets the code back to 0 and drops the code table.\n'
+                          'The automatic design works with 3 bits.')
+        self.tail_widgets = (style_box, connection_box, bits_box)
+        bits.trace_add('write', lambda *_: self._tail_edited())
         connection.trace_add('write', lambda *_: self._tail_edited())
         on.trace_add('write', lambda *_: self._tail_edited())
         style.trace_add('write', lambda *_: self._tail_edited())
@@ -722,6 +746,7 @@ class StudioApp:
         try:
             on.set(bool(cfg))
             style.set(cfg.get('style', 'binary'))
+            self.tail_bits.set(str(cfg.get('bits', tailres.BITS)))
             connection.set(cfg.get('connection', tailres.LEGACY_CONNECTION if cfg else tailres.CONNECTIONS[0]))
         finally:
             self._tail_quiet = False
@@ -744,13 +769,71 @@ class StudioApp:
             chosen = connection.get()
             if chosen != cfg.get('connection', tailres.LEGACY_CONNECTION if cfg else None):
                 # the LSB, the codes and the per-bit sizing of one connection mean something else in the other
-                cfg = {k: v for k, v in cfg.items() if k in ('style', 'resistor', 'link_c_f')}
+                cfg = {k: v for k, v in cfg.items() if k in ('style', 'bits', 'resistor', 'link_c_f')}
                 cfg.update(tailres.new_array(chosen))
                 self.array_panel.drop_module(tailres.MODULE)
             cfg['style'] = style.get() or 'binary'
+            count = int(self.tail_bits.get() or tailres.BITS)
+            if count != cfg.get('bits', tailres.BITS):
+                cfg.pop('table', None)
+                cfg.pop('code', None)
+                cfg.pop('bits', None)
+                if count != tailres.BITS:
+                    cfg['bits'] = count
             self.extra_project['tail_r'] = cfg
         for widget in self.tail_widgets:
             widget.configure(state='readonly' if on.get() else 'disabled')
+        self._changed()
+
+    def _build_module_fields(self):
+        """One checkbox per module the design can do without (kernel/module_switch.py); the tail resistor array has its
+        own fields above."""
+        from ..kernel import module_switch
+        self.module_vars = {}
+        rows = [r for r in module_switch.options(self._module_project()) if r['role'] != 'tail_r']
+        box = ttk.Frame(self.register_frame)
+        box.grid(row=11, column=0, columnspan=2, sticky='ew', pady=(8, 0))
+        ttk.Label(box, text='Optional modules').grid(row=0, column=0, columnspan=3, sticky='w')
+        partners = set()
+        for row in rows:
+            if row['name'] in partners:
+                continue
+            partners.update(row['with'])
+            var = tk.BooleanVar(value=row['state'] == module_switch.ON)
+            check = ttk.Checkbutton(box, text=', '.join([row['name']] + row['with']), variable=var)
+            index = len(self.module_vars)
+            check.grid(row=1 + index // 3, column=index % 3, sticky='w', padx=(18 if index % 3 == 0 else 8, 4))
+            Tooltip(check, '%s between %s.\nUnchecked: the design has no such module, neither in the circuit nor in the '
+                           'schematic and the LVS netlist.' % ('Fixed capacitor' if row['role'] == 'fixed_cap' else
+                                                               'Supply decoupling', ' and '.join(row['nets'].values())))
+            self.module_vars[row['name']] = var
+            var.trace_add('write', lambda *_, name=row['name']: self._module_edited(name))
+
+    def _module_project(self):
+        return dict({k: copy.deepcopy(self.extra_project[k]) for k in ('modules', 'layout', 'tail_r', 'naming')
+                     if k in self.extra_project}, family=self.family_id, variant=self.variant_id.get())
+
+    def _sync_module_fields(self):
+        """Show the project's modules in the checkboxes (without writing them back)."""
+        from ..kernel import module_switch
+        state = {r['name']: r['state'] for r in module_switch.options(self._module_project())}
+        self._module_quiet = True
+        try:
+            for name, var in self.module_vars.items():
+                var.set(state[name] == module_switch.ON)
+        finally:
+            self._module_quiet = False
+
+    def _module_edited(self, name):
+        from ..kernel import module_switch
+        if getattr(self, '_module_quiet', False):
+            return
+        edited = module_switch.set_module(self._module_project(), name, self.module_vars[name].get())
+        for key in ('modules', 'layout'):
+            if key in edited:
+                self.extra_project[key] = edited[key]
+            else:
+                self.extra_project.pop(key, None)
         self._changed()
 
     def _update_guide(self):
@@ -838,8 +921,11 @@ class StudioApp:
     def collect_project(self, *, include_ideal=True, include_scaling=True):
         from ..kernel import catalog
         project = catalog.default_project(self.family_id, self.variant_id.get(), binding=self.binding)
+        # what an opened project does not say stays unsaid: a default of new projects would change its circuit
+        for key in self.project_lacks + ('magnetics',):
+            project.pop(key, None)
         project.update(copy.deepcopy(self.extra_project))
-        project.pop('switch_device', None)
+        project['switch_device'] = self.switch_choice()
         project.update({'family': self.family_id, 'variant': self.variant_id.get(), 'binding': copy.deepcopy(self.binding), 'workspace': self.workspace.get(), 'target_library': self.target_library.get(), 'target_cell': self.target_cell.get(), 'output_root': self.output_root.get()})
         project['parameters'] = copy.deepcopy(self.extra_parameters)
         for name, variable in self.parameter_vars.items():
@@ -862,12 +948,60 @@ class StudioApp:
         self.array_panel.collect(project, include_ideal=include_ideal, include_scaling=include_scaling)
         return project
 
+    def switch_choice(self):
+        """``switch_device`` of the current inputs. An array switch chosen on the Device binding page
+        (module_roles.array.switch) wins over it in the generator."""
+        from ..kernel import bank_device
+        choice = self.switch_device or bank_device.project_default(self.binding)
+        return choice if choice != bank_device.MODEL or bank_device.supports_logic_lvt(self.binding) else bank_device.RF
+
+    def array_devices(self):
+        """{slot: entry} of the capacitor array devices the binding declares apart from its global roles and the current
+        inputs use: the array switch (bank_switch_role) and the MOM capacitor (roles.cap_mom). The device rows show them."""
+        from ..kernel import bank_device, modules
+        from ..kernel.fabrication import effective_kinds
+        out, b = {}, self.binding
+        if self.switch_choice() == bank_device.MODEL and not modules.module_entry(b, 'array', 'switch')[1]:
+            out['switch'] = b['bank_switch_role']
+        mom = (b.get('roles') or {}).get('cap_mom')
+        if mom and effective_kinds({'capacitor': self.capacitor_choice()}, b)['array'] == 'mom':
+            out['cap'] = mom
+        return out
+
+    def capacitor_choice(self):
+        from ..kernel.catalog import DEFAULT_CAPACITOR
+        return self.extra_project.get('capacitor', DEFAULT_CAPACITOR)
+
+    def choose_array_device(self, slot, cell):
+        """The user typed ``cell`` ({library, cell}) in a main array row. True when it is one of the devices the binding
+        already declares for the array: the project setting follows and nothing has to be resolved again."""
+        from ..kernel import bank_device, modules
+        from ..kernel.fabrication import capacitor_kinds
+        b, roles = self.binding, self.binding.get('roles') or {}
+        same = lambda e: bool(e) and (e.get('library'), e.get('cell')) == (cell['library'], cell['cell'])
+        if slot == 'switch' and bank_device.supports_logic_lvt(b) and (same(b['bank_switch_role']) or same(roles.get('nmos'))):
+            self.switch_device = bank_device.MODEL if same(b['bank_switch_role']) else bank_device.RF
+            if not modules.module_entry(b, 'array', 'switch')[1]:
+                self._changed()
+                return True
+            # an array device of its own is in the binding: it goes with the next Resolve, then this setting counts
+        if slot == 'cap' and roles.get('cap_mom') and (same(roles['cap_mom']) or same(roles.get('cap'))):
+            self.extra_project['capacitor'] = dict(capacitor_kinds({'capacitor': self.capacitor_choice()}),
+                                                   array='mom' if same(roles['cap_mom']) else 'mim')
+            self._changed()
+            return True
+        return False
+
     def apply_project(self, project):
         from ..kernel import bank_device
         if project.get('schema') not in (bank_device.LEGACY_SCHEMA, bank_device.PROJECT_SCHEMA):
             raise ValueError('Expected a vco.project.v1 or vco.project.v2 project')
-        if 'switch_device' in project:
-            self._log('INFO', 'Ignored legacy switch_device. Using the Device binding page’s array switch.')
+        # the array switch of the project (a project without the key was made with the regular NMOS)
+        choice = bank_device.selection(project) or bank_device.RF
+        if choice not in (bank_device.RF, bank_device.MODEL):
+            self._log('WARN', 'The array switch %s of this project cannot be edited in the window: the array switch of the '
+                      'Device binding page is used.' % choice)
+            choice = bank_device.RF
         from ..kernel.catalog import LEGACY_BANK_STYLE
         from ..kernel.fabrication import LEGACY_CAPACITOR, capacitor_unit
         from ..kernel.generator import switch_unit
@@ -882,12 +1016,14 @@ class StudioApp:
         try:
             self.extra_project['naming'] = version(project)
             self._choose_family(project['family'])
+            self.switch_device = choice
             match = next(i for i, v in enumerate(self.variants) if v['id'] == project['variant'])
             self.variant_box.current(match)
             self._choose_variant()
             for key, value in project.get('parameters', {}).items():
                 if key in self.parameter_vars:
                     self.parameter_vars[key].set(str(value))
+                    self.parameter_defaults[key] = value        # 10.0 stays 10.0: the graph hash sees the difference
                 else:
                     self.extra_parameters[key] = value
             for bank, values in project.get('registers', {}).items():
@@ -899,6 +1035,8 @@ class StudioApp:
                 if key in project:
                     getattr(self, key).set(project[key])
             self.extra_project = {key: copy.deepcopy(value) for key, value in project.items() if key not in ('switch_device', 'family', 'variant', 'binding', 'parameters', 'registers', 'workspace', 'target_library', 'target_cell', 'output_root', 'work_library')}
+            from ..kernel import metal_resistor, prelayout
+            self.project_lacks = tuple(k for k in (prelayout.KEY, metal_resistor.KEY) if k not in project)
             self.array_panel.load(project)
             self._drop_magnet_geometry()
             if 'switch_device' in project:
@@ -912,7 +1050,11 @@ class StudioApp:
                 var.set(str(switch.get(key, cap.get(key, ''))))
             self._update_tail_devices()
             self._sync_tail_fields()
+            self._sync_module_fields()
             self._apply_binding(project.get('binding', self.binding))
+            if choice == bank_device.MODEL and self.switch_choice() != choice:
+                self._log('WARN', 'switch_device %s of this project needs a PDK binding with a low-Vt array switch, its '
+                          'binding has none: the array switch is the regular NMOS. Load the PDK again to use it.' % choice)
             if 'vdd' not in project.get('parameters', {}) and 'vdd' in self.extra_parameters:
                 vdd = self._binding_vdd()
                 if vdd is not None:
@@ -942,6 +1084,10 @@ class StudioApp:
     def save_project(self):
         try:
             project = self.collect_project()
+            if not self.array_panel.settled() and not self.array_panel.manual_l:
+                # an estimate from before the PDK answered: the saved value would count as the user's own
+                project.get('ideal_passive', {}).pop('inductance_h', None)
+                project.get('ideal_passive', {}).pop('inductance_from', None)
             path = filedialog.asksaveasfilename(title='Save project', defaultextension='.json', initialfile=self.project_file.name if self.project_file else 'project.json', parent=self.root)
             if not path:
                 return
@@ -1022,7 +1168,7 @@ class StudioApp:
         chosen = self._choose_model(binding)
         return self._persist_model_selection(path, chosen, previous) if chosen is not binding else binding
 
-    def resolve_binding(self):
+    def resolve_binding(self, then=None):
         from ..kernel import pdk, worklib
         workspace = self.workspace.get().strip()
         if not workspace:
@@ -1053,9 +1199,9 @@ class StudioApp:
                     lambda cancel, log: worklib.resolve_devices(rec, dict(self.binding, model_includes=includes),
                                                                roles, pdk.load_profile(), cancel, tail_slots,
                                                                overrides),
-                    self._resolved_binding)
+                    lambda binding: self._resolved_binding(binding, then))
 
-    def _resolved_binding(self, binding):
+    def _resolved_binding(self, binding, then=None):
         binding = self._confirm_extra_terminals(binding)
         for message in binding.pop('mapping_conflicts', None) or ():
             self._log('WARN', 'Resolve: ' + message)
@@ -1065,6 +1211,11 @@ class StudioApp:
             self._apply_binding(binding)
         # the per-module device choices (a separate aux / tail array) stay as the user set them
         self.device_rows.restore_separations(getattr(self, '_resolve_choices', None))
+        if then and not self.binding_edited:
+            if self.binding.get('unresolved') or self.binding.get('status') != 'resolved':
+                self._error(ValueError('The changed devices could not be resolved: ' + self.binding_status.get()))
+            else:
+                self.root.after_idle(then)
 
     def _confirm_extra_terminals(self, b):
         """A MOS master with more terminals than D G S B (a 6-terminal RF device): its extra terminals are not mapped
@@ -1122,6 +1273,7 @@ class StudioApp:
         from ..kernel.fabrication import refresh_binding
         binding = refresh_binding(binding)
         self.binding = copy.deepcopy(binding)
+        self.binding_edited = False
         old_loading = self._loading
         self._loading = True
         try:
@@ -1231,7 +1383,7 @@ class StudioApp:
     def _show_report(self, title, text):
         window = tk.Toplevel(self.root)
         window.title('VCO Design Studio — ' + title)
-        window.geometry('980x560')
+        size(window, 980, 560)
         from .ui_widgets import dialog_header
         dialog_header(window, title, 'Device binding').pack(fill='x')
         box = tk.Text(window, wrap='none', font=('TkFixedFont', 9), padx=8, pady=8)
@@ -1282,9 +1434,34 @@ class StudioApp:
             except Exception as error:
                 self._error(error)
 
+    def _waiting_for(self, action, again=False):
+        """True when ``action`` has to wait; it is then called by itself. A new project still reads the real C and R of
+        its devices from the PDK, and until then the automatic L rests on an estimate that can be far off."""
+        if self._waiting is not None and not again:
+            return True                                 # a second click while the first one waits
+        waited, self._waiting = self._waiting is not None, None
+        panel = self.array_panel
+        if panel.pending is not None and panel.probe_job is None:
+            panel.refresh()                             # the debounced preview, now; it may start a probe
+        if panel.settled():
+            if waited:
+                self.cancel_button.configure(state='disabled')
+                self.root.after_idle(action)
+            return waited
+        self._waiting = self.root.after(200, lambda: self._waiting_for(action, again=True))
+        if not waited:
+            self.status.set('Reading device values from the PDK first; the task starts by itself')
+            self._log('INFO', 'Waiting for the device values of the PDK')
+            self.cancel_button.configure(state='normal')
+        return True
+
     def generate(self):
         from ..kernel import pdk, pdkreg, worklib
-        if self.busy:
+        if self.busy or self._waiting_for(self.generate):
+            return
+        if self.binding_edited and self.binding.get('roles') and self.workspace.get().strip():
+            self._log('INFO', 'The devices were changed: reading their terminals and CDF first, then generating.')
+            self.resolve_binding(then=self.generate)
             return
         try:
             if not self.binding.get('roles'):
@@ -1321,6 +1498,11 @@ class StudioApp:
             confirm = self._worker_confirm(target['library']) if target else None
             if not reason:
                 target['profile'] = profile
+            # the whole-Passive EM model of the project: the native views follow its layout interface
+            from ..kernel.passive_model import native_export_options
+            em = native_export_options(project)
+            if em and target and project.get('hierarchy') != 'split':
+                raise ValueError('The EM models of the magnets need the Active / Passive hierarchy (split).')
             output = Path(project['output_root']).expanduser().resolve() / (dt.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + self.window_id + '-' + uuid.uuid4().hex[:6])
             if output == INSTALL_ROOT or INSTALL_ROOT in output.parents:
                 raise ValueError('Choose an output folder outside the program directory')
@@ -1346,7 +1528,8 @@ class StudioApp:
                 with site_locked(cancel_event=cancel, log=log):
                     log('Building native cells in ' + target['library'])
                     receipt = native.export_generated(output, target, output / 'native', execute=True,
-                                                      cancel_event=cancel, confirm=confirm)
+                                                      cancel_event=cancel, confirm=confirm,
+                                                      **em)
             except (SolverInterrupted, InterruptedError):
                 return dict(result, cancelled=True)
             except CellsKept:
@@ -1384,27 +1567,12 @@ class StudioApp:
             return answer.get('yes', False)
         return confirm
 
-    def _offer_orphans(self, receipt):
-        """Cells of an earlier generation the new design no longer uses: list them, offer to remove them."""
-        orphans = receipt.get('orphan_cells') or []
-        if not orphans:
-            return
-        target = receipt.get('target', {})
-        self._log('WARN', 'No longer used by %s in %s: %s' % (target.get('cell'), target.get('library'), ', '.join(orphans)))
-        destination = self.runtime / 'removed-cells' / dt.datetime.now().strftime('%Y%m%d-%H%M%S')
-        if target.get('library_path') and self.worklib.ask(
-                'Cells no longer used',
-                'The regenerated %s no longer uses these cells of %s:\n\n%s\n\nRemove them from the library? They '
-                'are moved to %s.' % (target.get('cell'), target.get('library'), ', '.join(orphans), destination)):
-            from ..kernel.cellguard import remove_cells
-            try:
-                moved = remove_cells(target['library_path'], orphans, destination, top=target.get('cell'))
-                self._log('INFO', 'Removed %d unused cells to %s' % (len(moved), destination))
-                kept = [cell for cell in orphans if cell not in moved]
-                if kept:
-                    self._log('WARN', 'Kept (still referenced or missing): ' + ', '.join(kept))
-            except OSError as error:
-                self._error(error)
+    def _report_unused(self, receipt):
+        """Cells of the earlier generation the new design no longer uses: the export moved them out of the library."""
+        unused = receipt.get('unused_cells') or {}
+        if unused.get('moved'):
+            self._log('INFO', 'No longer used by %s, moved out of %s: %s (kept in %s)' % (
+                receipt['target'].get('cell'), receipt['target'].get('library'), ', '.join(unused['moved']), unused['backup']))
 
     def _generated(self, result):
         self.generated_dir = Path(result['output'])
@@ -1466,13 +1634,25 @@ class StudioApp:
         refresh = receipt.get('virtuoso_refresh')
         if refresh and refresh.get('replaced') and receipt.get('status') == 'verified':
             # a session that had the replaced cells open still shows the old symbols (stale instance masters)
-            self._log('WARN', 'Virtuoso sessions that had cells of %s open still show the previous symbols and '
-                              'schematics. In their CIW run: %s (or File > Refresh..., or reopen Virtuoso)'
-                      % (receipt.get('target', {}).get('library'), refresh['ciw']))
+            changed = refresh.get('changed_pins') or {}
+            pins = '; '.join('%s %s' % (cell, ' '.join(['+' + p for p in row['added']] + ['-' + p for p in row['removed']]))
+                             for cell, row in changed.items())
+            library = receipt.get('target', {}).get('library')
+            self._log('WARN', 'Virtuoso sessions that had cells of %s open still hold the previous symbols and '
+                              'schematics. In their CIW run: %s (or reopen Virtuoso) before any Check and Save.%s'
+                      % (library, refresh['ciw'], ' Pins changed: ' + pins if pins else ''))
+            if pins:
+                messagebox.showwarning(
+                    'Pins changed in ' + str(library),
+                    'These cells have other pins than before:\n\n%s\n\nA Virtuoso session that already opened them still '
+                    'holds the old symbols. Before you check, save or netlist there, run this in its CIW (also in the '
+                    'log):\n\n%s\n\nor restart Virtuoso. Check and Save with the old symbols drops the new connections from '
+                    'the schematic on disk. If that happened, "Check library pins" on the Advanced tools page restores them.'
+                    % (pins.replace('; ', '\n'), refresh['ciw']), parent=self.root)
         if (receipt.get('rollback') or {}).get('restored') or (receipt.get('rollback') or {}).get('removed_partial'):
             self._log('INFO', 'Build failed; the work library was restored: %s' % json.dumps(receipt['rollback']))
         if receipt.get('status') == 'verified':
-            self._offer_orphans(receipt)
+            self._report_unused(receipt)
         if not result.get('cancelled'):
             from ..kernel.cdfprobe import adoptable, equal
             edits = adoptable(receipt.get('cdf_readback', []))
@@ -1516,6 +1696,9 @@ class StudioApp:
     def run_tool(self, tool):
         if tool == 'tbgen':
             self._open_tbgen()
+            return
+        if tool == 'pins':
+            self._check_pins()
             return
         try:
             exttools.require(tool)
@@ -1583,7 +1766,7 @@ class StudioApp:
         self._start(tool, work, self._tool_completed)
 
     def _open_tbgen(self):
-        if self.busy:
+        if self.busy or self._waiting_for(self._open_tbgen):
             return
         from ..kernel import generator
         from . import tb_launch
@@ -1622,6 +1805,36 @@ class StudioApp:
 
         self._start('VCO TB Generator', work, self._tool_completed)
 
+    def _check_pins(self):
+        """Tools page: the generated cells of the work library as they are on disk (libcheck), with repair."""
+        if self.busy:
+            return
+        from ..kernel import libcheck, native, pdk
+        try:
+            project = self.collect_project()
+            target, _ = self.worklib.export_target(project['target_cell'])
+            if not target:
+                raise ValueError('Choose a work library first')
+            libpath = native.existing_library(target.get('cds_lib') or target['workspace'], target['library'])
+            if not libpath:
+                raise ValueError('Work library %s is not readable' % target['library'])
+            target = {'workspace': target.get('cds_lib') or target['workspace'], 'library': target['library'],
+                      'cell': project['target_cell'], 'library_path': libpath}
+            profile = pdk.virtuoso_profile(fallback=self.binding.get('profile'))
+            if not profile:
+                raise ValueError('Virtuoso is unavailable')
+        except Exception as error:
+            self._error(error)
+            return
+        output = self.runtime / 'tools' / ('pins-' + uuid.uuid4().hex[:12])
+
+        def work(cancel, log):
+            from ..kernel.runner import site_locked
+            with site_locked(cancel_event=cancel, log=log):
+                return dict(libcheck.check(target, output, repair=True, profile=profile, cancel_event=cancel),
+                            tool='pins')
+        self._start('Check library pins', work, self._tool_completed)
+
     def _tool_completed(self, result):
         self._set_text(self.artifacts, json.dumps(result, ensure_ascii=False, indent=2))
         status = result.get('status')
@@ -1629,6 +1842,16 @@ class StudioApp:
             self.status.set('Task failed or cancelled: ' + str(result.get('outcome', result.get('error', status))))
         elif result.get('tool') == 'tbgen':
             self.status.set('VCO TB Generator opened. Review the settings and generate the testbench.')
+            if result.get('stale_dut'):
+                self._log('WARN', result['stale_dut'])
+                messagebox.showwarning('VCO TB Generator', result['stale_dut'], parent=self.root)
+        elif result.get('tool') == 'pins':
+            from ..kernel import libcheck
+            for level, line in libcheck.lines(result):
+                self._log(level, line)
+            self.status.set({'ok': 'Pins of the generated cells match', 'repaired': 'Dropped connections restored, see the log',
+                             'mismatch': 'Pins do not match, see the log',
+                             'not_generated': 'The work library has no generated design of this name'}[status])
         elif result.get('tool') == 'isf':
             self.status.set('ISF testbench ready. Start the run in Explorer.' if status == 'ready'
                             else 'Select the gm device, outputs or stimulus in ISF Explorer.')
@@ -1709,8 +1932,10 @@ class StudioApp:
                     else:
                         result, done, revision = payload
                         failed = isinstance(result, dict) and result.get('status') in ('failed', 'cancelled')
-                        self._log('WARN' if failed else 'INFO', '%s %s' % (
-                            label, 'finished: ' + str(result.get('status')) if failed else 'completed'))
+                        unbuilt = result.get('native_error') if isinstance(result, dict) else None
+                        self._log('WARN' if failed or unbuilt else 'INFO', '%s %s' % (
+                            label, 'finished: ' + str(result.get('status')) if failed else
+                            'ended without the cells in the library: ' + unbuilt if unbuilt else 'completed'))
                         self.status.set('Cancelled; task returned' if self.cancel_event.is_set() else 'Task returned; inspect its receipt')
                         if revision != self.revision:
                             self._log('WARN', 'Inputs changed while running; receipt retained without applying stale results.')
@@ -1731,6 +1956,12 @@ class StudioApp:
             self.poll_id = self.root.after(80, self._poll)
 
     def cancel(self):
+        if self._waiting is not None:
+            self.root.after_cancel(self._waiting)
+            self._waiting = None
+            self.cancel_button.configure(state='disabled')
+            self.status.set('Cancelled')
+            return
         if self.busy:
             self.cancel_event.set()
             self.status.set('Cancel requested; waiting for task processes')
@@ -1772,7 +2003,7 @@ class StudioApp:
         fw.apply(window, product='vco')
         normalize_family_case(window)
         fw.header(window, 'VCO Design Studio', 'Session log').pack(fill='x')
-        window.geometry('900x500')
+        size(window, 900, 500)
         text = tk.Text(window, wrap='word')
         text.pack(fill='both', expand=True)
         bar = ttk.Frame(window)
@@ -1830,6 +2061,8 @@ class StudioApp:
         self.root.destroy()
 
     def close(self):
+        if self._waiting is not None:
+            self.cancel()
         if self.busy:
             self.cancel()
             self._log('WARN', 'Wait for cancellation before closing.')

@@ -1,4 +1,5 @@
 import fixture_env  # noqa: F401 - test bindings, no user site
+from fixture_env import needs_packs
 import copy,json,tempfile,unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -7,13 +8,6 @@ from vco_studio.kernel.catalog import default_project,list_families
 from vco_studio.kernel.generator import make_graph,validate_graph
 
 class EvidenceTests(unittest.TestCase):
- def test_catalog_baseline_has_real_bank(self):
-  self.assertEqual({family['id'] for family in list_families()}, {'du', 'guo', 'hegazi', 'lim', 'murphy'})
-  g,p=make_graph(default_project('class_b'))
-  self.assertTrue(validate_graph(g,p['binding'])['valid'])
-  self.assertEqual(set(p['registers']),{'main'})
-  self.assertFalse(any(i['role']=='mutual' for i in g['instances']))
-  self.assertTrue(any(i.get('master')=='CT_R3_main' for i in g['instances']))
  @patch("vco_studio.autodesign.evidence.audit_point",return_value="test_only")
  def test_conditional_query_excludes_false_comparisons(self,audit):
   base={'schema':SCHEMA,'id':'a','pdk':'demo_a','architecture':'class_b','status':'measured','frequency_hz':10e9,'power_mw':3,'vdd_v':1,'temp_c':27,'main_bits':5,'physical_id':'one','real_bank':True,'q_at_f0':25,'source':{'hashes':{'a':'hash'}},'controls':{'main':0},'fom_db':{'1000000':180}}
@@ -79,22 +73,6 @@ class AliasTests(unittest.TestCase):
 
 
 class UserEvidenceConfigurationTests(unittest.TestCase):
- def test_missing_user_data_stays_unknown_and_cards_remain_available(self):
-  from vco_studio.autodesign import evidence, knowledge
-  from vco_studio.kernel import site
-  config={'path_map':{}, 'legacy_prefixes':{}, 'kb':{'enabled':False}}
-  with tempfile.TemporaryDirectory() as temp:
-   config.update(evidence_indexes=[str(Path(temp)/'missing.jsonl')],
-                 evidence_failure_files=[str(Path(temp)/'missing-failures.jsonl')])
-   with patch.object(site,'load',return_value=config), patch.dict('os.environ',{},clear=True):
-    data=evidence.compact(evidence.query(evidence.default_indexes(),pdk='demo_a',frequency_hz=4e9,power_mw=4))
-    self.assertEqual(data['status'],'unknown')
-    self.assertEqual(data['best_per_architecture'],[])
-    self.assertEqual(data['attempted_failed_nearby'],[])
-    consult=knowledge.consult(None,'tuning',{'symptoms':['PN_FLICKER']},query='tail flicker')
-    self.assertTrue(consult['cards'])
-    self.assertIn('not configured',consult['kb_error'])
-
  @patch('vco_studio.autodesign.evidence.audit_point',return_value='test_only')
  def test_site_indexes_and_failure_ledgers_reach_query(self,audit):
   from vco_studio.autodesign import evidence

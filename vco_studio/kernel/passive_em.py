@@ -201,6 +201,11 @@ def open_flux(lib, path, project=None):
     return dict(out, started=True, pid=proc.pid, message=msg)
 
 
+def running_flux():
+    """Process ids of the Flux GUIs this Studio started that are still open."""
+    return [pid for pid, proc in _LAUNCHED.items() if proc.poll() is None]
+
+
 def _tail(path, lines=15):
     try:
         text = Path(path).read_text(encoding='utf-8', errors='replace')

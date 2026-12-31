@@ -33,7 +33,7 @@
 
 ## 功能
 
-- 从已安装的**结构包**浏览 LC VCO 结构：论文画法的拓扑图；按封装层级逐个 cell 画出的**电路图**（每个网络都是一条实际连线，信息面板给出对应的 PDK 器件和网表实际写出的每个参数）；以及器件 / 连接表。结构包用 `launch pack ...` 或 **Structure packs** 对话框安装、校验、导出和移除；仓库自带一个合成的 Class-B 示例包。
+- 从已安装的**结构包**浏览 LC VCO 结构：论文画法的拓扑图；按封装层级逐个 cell 画出的**电路图**（每个网络都是一条实际连线，信息面板给出对应的 PDK 器件和网表实际写出的每个参数）；以及器件 / 连接表。结构包用 `launch pack ...` 或 **Structure packs** 对话框安装、校验、导出和移除；仓库自带 Class-B（NMOS、尾电流和 CMOS 三个变体），其他结构都是单独的结构包，不随仓库附带。
 - 以**器件绑定**注册 PDK：供电电平取自绑定，设计身份与文件路径无关；`launch pdk check` 列出绑定在网表、可制造几何、原生导出、LVS 源网表上还缺什么。新 PDK 可用 `launch pdk onboard` 从 Virtuoso 工作区接入，器件参数按 CDF（参数名、提示文字、单位）**自动识别**；FinFET 器件的 fin 数和 finger 数分开处理。
 - 把项目绑定到 Virtuoso 工作区中的一个**工作库**：按它挂接的工艺库锁定对应的已注册 PDK，原生构建把新 cell 直接写进这个库，交给 Flux 时一并带上（`launch worklib ...`）。
 - 在 **Passive structures…** 对话框或用 `launch passive ...` 为每个电感、变压器 cell 选择**磁件结构**（需要 Flux Studio v1.3.0 及以上；找不到时保留结构包默认值，见可选集成）。中心抽头由拓扑决定；只有带屏蔽地（PGS）或地环时磁件 cell 才有 GND 脚。
@@ -77,7 +77,7 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 ./launch pack verify class_b
 ```
 
-自带的结构包 `packs/schematic/class_b/`（变体 `nmos`、`tail`）和绑定 `data/pdk_bindings/demo_a.json` 都是**合成的**：所有数值均为虚构，不来自任何真实设计或 PDK。比较须使用用户自己的测量。
+自带的结构包 `packs/schematic/class_b/`（变体 `nmos`、`tail`、`cmos`）和绑定 `data/pdk_bindings/demo_a.json` 都是**合成的**：所有数值均为虚构，不来自任何真实设计或 PDK。比较须使用用户自己的测量。
 
 输出目录须为新目录或空目录，运行产物须与程序目录分离。
 
@@ -242,14 +242,14 @@ Flux Studio、磁件拟合工具、Tank Scan Lab、Cap Array Lab 和 **external 
 
 ## 分离层级、版图与交接
 
-Studio 提供六个原理图结构包。原生导出支持 Active_TOP、Passive_TOP 和连接两者的顶层。
+原生导出支持 Active_TOP、Passive_TOP 和连接两者的顶层。
 可使用逻辑分离生成 SKILL，也可通过外部 `vco.interface.v1` 文件读取版图连接点与 Passive 模型。
 版图生成器是独立工具，通过文件与 Studio 交接。详见[原生导出](docs/NATIVE.md)、[交接契约](docs/INTERFACE_V1.md)和[手动串联各工具](docs/MANUAL_FLOW.md)。
 示例工艺仅供离线验证。真实工艺规则、模型和工具配置由用户提供。
 
 ## 内置共用库（Vendored libraries）
 
-`_vendor/vco_shared` 是 **vco-shared 0.3.4** 的原样拷贝：`vco.interface.v1` 的哈希规则与分离命名（`vcoif`）、
+`_vendor/vco_shared` 是 **vco-shared 0.3.8** 的原样拷贝：`vco.interface.v1` 的哈希规则与分离命名（`vcoif`）、
 cds.lib 解析（`edautil.cdslib`）、Touchstone 无源性判据（`touchstone`）、包规则（`packkit`）和界面主题（`uikit`），与版图工具、Flux 等共用。DS 经
 `vco_studio/kernel/vendored.py` 导入（只把 `_vendor` 加入一次 `sys.path`，拒绝其他来源的副本）。金标向量不随仓库发布；
 设置 `VCO_SHARED_GOLDEN` 指向 vco-shared 的 `golden/` 后 `tests/test_vendored.py` 会逐条核对，否则跳过。

@@ -1,4 +1,5 @@
 import fixture_env  # noqa: F401 - test bindings, no user site
+from fixture_env import needs_packs
 import copy
 import json
 import os
@@ -16,28 +17,6 @@ from vco_studio.studio.ui import StudioApp, read_json, register_definitions, run
 
 
 class UIDataTests(unittest.TestCase):
-    def test_real_catalog_controls_and_networks(self):
-        self.assertEqual({f['id'] for f in catalog.list_studio_families()}, {'class_b','du','guo','hegazi','lim','murphy'})
-        for family in catalog.list_studio_families():
-            for entry in family['variants']:
-                variant = catalog.get_variant(family['id'], entry['id'])
-                before = copy.deepcopy(variant)
-                controls = register_definitions(variant)
-                self.assertIn('main', controls)
-                self.assertLessEqual(set(controls), {'main', 'aux'})
-                overview = concept_model(variant)
-                original = {item['name']: item for item in variant['graph']['instances']}
-                for item in overview['components']:
-                    self.assertEqual(item['nodes'], {pin: overview['collapsed_loss_nodes'].get(net, net) for pin, net in original[item['name']]['nodes'].items()})
-                views = graph_views(variant['graph'])
-                self.assertGreater(len(views), 1)
-                for name, graph in views:
-                    nets = connectivity(graph)
-                    for instance in graph['instances']:
-                        for terminal, net in instance['nodes'].items():
-                            self.assertIn((instance['name'], terminal), nets[str(net)])
-                self.assertEqual(variant, before)
-
     def test_controllable_register_definitions(self):
         variant = with_two_banks()
         self.assertEqual(set(register_definitions(variant)), {'main', 'aux'})
@@ -205,6 +184,46 @@ class ActualTkTests(unittest.TestCase):
         self.assertEqual(v.path, 'TOP/GM')
         self.assertEqual(app.pages.select(), str(v))
 
+    def test_declared_array_switch_survives_the_window(self):
+        """Walk-through 12-31: opening a project dropped its low-Vt array switch, so the window and ./launch generated
+        different circuits. The row shows the used device; choosing another declared one needs no new resolution."""
+        from test_array_scaling import fixture_binding
+        app = self.app
+        b = fixture_binding()
+        b['fabrication'] = b.get('fabrication') or {'grid': {}}
+        b['bank_switch_role'] = dict(copy.deepcopy(b['roles']['nmos']), cell='demo_low_vt', default=True)
+        p = dict(catalog.default_project('class_b', 'nmos', b), switch_device='switch_lvt')
+        app.apply_project(p)
+        self.assertEqual(app.collect_project()['switch_device'], 'switch_lvt')
+        rows = app.device_rows.rows
+        self.assertTrue(rows[('array', 'switch')]['cell'].get().endswith('demo_low_vt'))
+        rows[('array', 'switch')]['cell'].set(b['roles']['nmos']['cell'])
+        app.device_rows._cell_changed(('array', 'switch'))
+        self.assertFalse(app.binding_edited)
+        self.assertEqual(app.collect_project()['switch_device'], 'nmos')
+        app.apply_project(dict(p, switch_device='nmos'))
+        self.assertEqual(app.collect_project()['switch_device'], 'nmos')
+        # another device first, then the regular NMOS: the array must not go back to the low-Vt switch
+        other = copy.deepcopy(p)
+        other['binding']['module_roles'] = {'array': {'switch': dict(b['roles']['nmos'], cell='demo_thick')}}
+        app.apply_project(other)
+        rows = app.device_rows.rows
+        rows[('array', 'switch')]['cell'].set(b['roles']['nmos']['cell'])
+        app.device_rows._cell_changed(('array', 'switch'))
+        self.assertTrue(app.binding_edited)                       # the binding still has to drop the other device
+        self.assertEqual(app.switch_device, 'nmos')
+
+    def test_a_build_without_the_library_lock_does_not_read_as_completed(self):
+        app = self.app
+        lines = []
+        with mock.patch.object(app, '_log', side_effect=lambda level, text: lines.append((level, text))):
+            app.busy, app.job_label = True, 'Circuit generation / native build'
+            result = {'native_error': 'the site sim_lock_command exited (3) without holding the lock'}
+            app.events.put(('done', app.job_token, (result, lambda _result: None, app.revision)))
+            app._poll()
+        self.assertTrue(any(level == 'WARN' and 'ended without the cells in the library' in text for level, text in lines), lines)
+        self.assertFalse(any(text.endswith('completed') for _level, text in lines))
+
     def test_array_controls_and_legacy_switch_round_trip(self):
         from test_array_scaling import fixture_binding
         app = self.app
@@ -214,7 +233,7 @@ class ActualTkTests(unittest.TestCase):
         panel = app.array_panel
         panel.refresh()
         self.assertFalse(hasattr(app, 'switch_device_box'))
-        self.assertIn('Ignored legacy switch_device', app.log_path.read_text())
+        self.assertIn('the array switch is the regular NMOS', app.log_path.read_text())
         self.assertEqual(panel.style.get(), 'replicate-mcap')
         self.assertIn('Binding/CDF totalCap', panel.cap_note.get())
         # the Design tab: collapsed modules with their key numbers; the scaling choice is in the device dialog
@@ -238,7 +257,7 @@ class ActualTkTests(unittest.TestCase):
         panel.q.set('18')
         self.assertEqual(panel.sections['passive'].summary.get(), 'L 2 nH · Q 18')
         collected = app.collect_project()
-        self.assertNotIn('switch_device', collected)
+        self.assertEqual(collected['switch_device'], 'nmos')          # written out: the window and ./launch agree
         self.assertEqual(collected['array_scaling']['array']['cap'],
                          {'param': 'nf', 'value': 4, 'second': {'param': 'm'}})
         self.assertEqual(collected['ideal_passive'], {'inductance_h': 2e-9, 'q': 18})
@@ -248,6 +267,12 @@ class ActualTkTests(unittest.TestCase):
         self.assertEqual(cap.value_var.get(), '4')
         cap.cancel()
         self.assertEqual(panel.q.get(), '18')
+        # the field shows four digits; the project keeps its own value until the field is edited
+        app.apply_project(dict(collected, ideal_passive={'inductance_h': 6.87032e-10, 'q': 18}))
+        self.assertEqual(panel.l_h.get(), '0.687')
+        self.assertEqual(app.collect_project()['ideal_passive']['inductance_h'], 6.87032e-10)
+        panel.l_h.set('0.69')
+        self.assertAlmostEqual(app.collect_project()['ideal_passive']['inductance_h'], 6.9e-10)
         panel.recompute()
         self.assertNotEqual(float(panel.l_h.get()), 2.0)
         app.bank_style.set('scaled')

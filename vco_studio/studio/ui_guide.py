@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 
+from .ui_widgets import size
+
 SECTION_TITLES = (('features', 'Features'), ('connections', 'Connectivity'), ('calibration', 'Use and calibration'),
                   ('reference_data', 'Reference data (with conditions)'), ('provenance', 'Provenance'))
 METRICS = {'fc_GHz': ('Centre frequency', '%.3f GHz'), 'TR_pct': ('Tuning range', '%.1f %%'),
@@ -115,7 +117,7 @@ def open_guide(app):
         return win
     win = tk.Toplevel(app.root)
     win.title('Structure notes - mechanism and qualification')
-    win.geometry('760x620')
+    size(win, 760, 620)
     family = getattr(app, 'font_family', 'TkDefaultFont')
     frame = ttk.Frame(win, padding=12)
     frame.pack(fill='both', expand=True)

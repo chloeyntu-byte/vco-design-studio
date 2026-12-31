@@ -122,6 +122,26 @@ def _reattach_active(graph, flat, spec, packed, nodes):
     return realized
 
 
+def select(project, interface, touchstone=None):
+    """Make a project simulate with the whole Passive_TOP model of ``interface`` (in place, returned): writes
+    ``simulation.passive_nport``, and drops the per-magnet models, which exclude it. ``touchstone``: the complete file, by
+    default the one the interface records (``passive.em.touchstone``)."""
+    interface = Path(interface).expanduser().resolve()
+    document = read_json(interface)
+    if touchstone is None:
+        touchstone = ((document.get('passive') or {}).get('em') or {}).get('touchstone')
+        if not touchstone:
+            raise ValueError('The interface records no Touchstone file (passive.em.touchstone): name the file')
+    path = Path(touchstone).expanduser()
+    path = (path if path.is_absolute() else interface.parent / path).resolve()
+    if not path.is_file():
+        raise ValueError('Passive Touchstone file is missing: %s' % path)
+    simulation = project.setdefault('simulation', {})
+    simulation.pop('passive_model', None)
+    simulation['passive_nport'] = {'interface': str(interface), 'touchstone': str(path), 'sha256': sha256(path)}
+    return project
+
+
 def attach(graph, source):
     """Partition contacts from the same graph and interface as native config_nport."""
     from .schematic import load_spec, package_variant

@@ -21,6 +21,7 @@ from __future__ import annotations
 import copy
 import math
 
+from . import module_switch
 from .common import ROOT
 
 RAILS_DEFAULT = ('VDD', 'VSS', 'VDDB', '0')
@@ -545,8 +546,13 @@ def mom_unit(per, mom, unit):
         if nh % 2 or not lo <= nh <= hi:
             raise ValueError('capacitor_unit.nh = %d: the PDK takes even finger counts %d..%d (nearest: %d)' % (
                 nh, lo, hi, min(hi, max(lo, _even(nh)))))
-        if nh not in feas:
-            g, e = at(nh)
+        g, e = at(nh)
+        if g is None:       # below the narrowest device of this nh: that one, when it is within the tolerance
+            low = {'w': w, 's': s, 'stm': int(mom['stm']), 'spm': int(mom['spm']), 'nv': lo, 'nh': nh, 'm': 1.0}
+            low['c_eff'] = _mom_cap(low, mom)
+            if 0 <= low['c_eff'] / per - 1 <= tol:
+                g, e = low, low['c_eff'] / per - 1
+        if nh not in feas and (g is None or abs(e) > tol + 1e-12):
             below = [x for x in feas if x < nh]
             above = [x for x in feas if x > nh]
             near = ([below[-1]] if below else []) + ([above[0]] if above else [])
@@ -554,7 +560,8 @@ def mom_unit(per, mom, unit):
                 100 * e, g['nv'], nh, g['c_eff'] * 1e15, per * 1e15))
             raise ValueError('capacitor_unit.nh = %d: %s exceeds the tolerance %.2g %%; nearest feasible nh: %s' % (
                 nh, why, 100 * tol, ', '.join(str(x) for x in near) or 'none'))
-    g, e = at(nh)
+    if 'aspect' in unit:
+        g, e = at(nh)
     bw, bh = mom_body_um(g['nv'], nh, w, s)
     rec = {'requested': req, 'nv': int(g['nv']), 'nh': int(nh), 'c_target_f': per, 'c_eff_f': g['c_eff'],
            'error_rel': e, 'tol': tol, 'body_um': [bw, bh], 'aspect': round(bh / bw, 4),
@@ -724,7 +731,7 @@ def convert_fixed_caps(graph, binding, receipt, kind='mim'):
     from .naming import version
     fab = rules(binding)
     mim = fab['fixed_cap']
-    mom_default = fab.get('mom') if kind == 'mom' else None
+    mom = mom_default = fab.get('mom') if kind == 'mom' else None
     if kind == 'mom' and not mom_default:
         raise ValueError('capacitor = mom: the binding declares no fabrication.mom section')
     rails = _rails(fab)
@@ -844,7 +851,7 @@ def decap_config(project, binding):
         if unknown:
             raise ValueError('layout.decap: unknown keys ' + str(sorted(unknown)))
         conf.update(user)
-    conf['count'] = int(conf['count'])
+    conf['count'] = 0 if module_switch.is_off(project, module_switch.DECAP) else int(conf['count'])
     if conf['count'] < 0:
         raise ValueError('layout.decap.count must be >= 0')
     return conf

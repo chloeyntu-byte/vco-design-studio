@@ -18,6 +18,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from ..kernel.vendored import fieldwork_tk as fw
+from .ui_widgets import size
 
 CLASS_LABELS = {'inductor': 'Inductor (P / N / CT)', 'transformer': 'Transformer (P1 P2 / S1 S2 / PCT SCT)'}
 _S = fw.SERIES          # dark plot palette of the kit (cyan, yellow, magenta, green, violet, orange, blue, light grey)
@@ -146,8 +147,7 @@ class PassiveDialog:
         self.app = app
         self.top = tk.Toplevel(app.root)
         self.top.title('VCO Design Studio — Passive structures')
-        self.top.geometry('1080x860')
-        self.top.minsize(860, 560)
+        size(self.top, 1080, 860, minimum=(860, 560))
         self.top.transient(app.root)
         from .ui_widgets import dialog_header
         dialog_header(self.top, 'Passive structures', 'Flux structure, shield / ring, leg side and ports of each '
@@ -158,6 +158,8 @@ class PassiveDialog:
         # per-magnet pre-simulation models (simulation.passive_model; vco_studio/studio/ui_passive_model.py)
         self.model_field = copy.deepcopy((app.extra_project.get('simulation') or {}).get('passive_model'))
         self.models = {}
+        # the EM model of the whole Passive_TOP with every Active contact (simulation.passive_nport)
+        self.whole = copy.deepcopy((app.extra_project.get('simulation') or {}).get('passive_nport'))
         self.lib = None
         self.tabs = {}
         self._after = None
@@ -167,6 +169,15 @@ class PassiveDialog:
         ttk.Label(frame, textvariable=self.status, style='Dim.TLabel', wraplength=1000).pack(anchor='w')
         bar = ttk.Frame(frame)
         bar.pack(side='bottom', fill='x', pady=(8, 0))
+        whole = ttk.Frame(frame)
+        whole.pack(side='bottom', fill='x', pady=(8, 0))
+        ttk.Label(whole, text='Whole Passive_TOP').pack(side='left')
+        ttk.Button(whole, text='Use EM result…', command=self.choose_whole).pack(side='left', padx=8)
+        self.whole_clear = ttk.Button(whole, text='Clear', command=self.clear_whole, style='Ghost.TButton')
+        self.whole_clear.pack(side='left')
+        self.whole_text = tk.StringVar()
+        ttk.Label(whole, textvariable=self.whole_text, style='Dim.TLabel', wraplength=720).pack(side='left', padx=8)
+        self._show_whole()
         self.notebook = ttk.Notebook(frame)
         self.notebook.pack(fill='both', expand=True, pady=8)
         self.summary = tk.StringVar()
@@ -370,7 +381,8 @@ class PassiveDialog:
             cb.grid(row=0, column=1, sticky='w', padx=4)
             cb.bind('<<ComboboxSelected>>', lambda e, n=name: self._layout_changed(n))
             t['layout'] = lay_var
-            t['layout_default'] = (cur or {}).get('id')
+            # the default of the structure, not of the entry: an entry's own layout must be kept by collect()
+            t['layout_default'] = (passive_select.layout_of(self.lib, structure, t['base']) or {}).get('id')
             t['layout_text'] = tk.StringVar(value=self._layout_text(structure, lay_var.get()))
             ttk.Label(lf, textvariable=t['layout_text'], style='Dim.TLabel', wraplength=560).grid(
                 row=1, column=0, columnspan=3, sticky='w')
@@ -659,6 +671,50 @@ class PassiveDialog:
             sim.pop('passive_model', None)
         return p
 
+    def _show_whole(self):
+        from pathlib import Path
+        em = self.whole
+        self.whole_text.set('%s · every magnet and Active contact in one S-parameter model' % Path(em['touchstone']).name
+                            if em else 'Not used. Takes the interface JSON and .sNp that Flux writes on its Passive_TOP page.')
+        self.whole_clear.configure(state='normal' if em else 'disabled')
+
+    def clear_whole(self):
+        self.whole = None
+        self._show_whole()
+
+    def choose_whole(self, interface=None, touchstone=None):
+        """Take the EM result of the whole Passive_TOP: the layout interface it was solved for, and the Touchstone file it
+        records (asked for when it records none). Checked against the current design before it is kept."""
+        from pathlib import Path
+        from tkinter import filedialog, messagebox
+        from ..kernel import generator, nport_presim
+        from ..kernel.common import read_json
+        try:
+            if interface is None:
+                interface = filedialog.askopenfilename(title='Choose the Passive_TOP interface', parent=self.top,
+                                                       filetypes=[('Layout interface', '*.json')])
+            if not interface:
+                return None
+            document = read_json(Path(interface))
+            if document.get('schema') != 'vco.interface.v1':
+                raise ValueError('Choose the interface JSON of the Passive_TOP layout (vco.interface.v1): %s' % Path(interface).name)
+            if touchstone is None and not ((document.get('passive') or {}).get('em') or {}).get('touchstone'):
+                touchstone = filedialog.askopenfilename(title='Choose the EM result of the whole Passive_TOP (.sNp)', parent=self.top,
+                                                        initialdir=str(Path(interface).parent), filetypes=[('Touchstone', '*.s*p')])
+                if not touchstone:
+                    return None
+            project = self.working_project()
+            nport_presim.select(project, interface, touchstone)
+            chosen = project['simulation']['passive_nport']
+            graph, _ = generator.make_graph(project)
+            nport_presim.attach(graph, chosen)
+        except (ValueError, KeyError, OSError) as exc:
+            messagebox.showerror('Whole Passive_TOP', 'This EM result does not fit the design: %s' % exc, parent=self.top)
+            return None
+        self.whole = dict(chosen, cell=document['top']['cell'])
+        self._show_whole()
+        return self.whole
+
     def model_path(self):
         """Path whose folder holds passive-models/: the recorded base, else the saved project, else the runtime."""
         from pathlib import Path
@@ -690,8 +746,9 @@ class PassiveDialog:
         bad = ['%s: %s' % (n, '; '.join(pm.problems(p, n))) for n, k in kinds.items() if k != 'ideal' and pm.problems(p, n)]
         if bad:
             raise ValueError('Electrical model cannot be enabled: ' + ' | '.join(bad))
-        if (p['simulation'].get('passive_nport') and any(k != 'ideal' for k in kinds.values())):
-            raise ValueError('simulation.passive_nport (whole-Passive EM) excludes per-magnet models')
+        if self.whole and any(k != 'ideal' for k in kinds.values()):
+            raise ValueError('The EM model of the whole Passive_TOP replaces the per-magnet models: set every magnet to '
+                             'Ideal, or clear the whole Passive_TOP')
         return field
 
     # ------------------------------------------------------------------ buttons
@@ -714,6 +771,15 @@ class PassiveDialog:
             sim['passive_model'] = copy.deepcopy(models)
         else:
             sim.pop('passive_model', None)
+        if self.whole:
+            em = dict(self.whole)
+            cell = em.pop('cell', None)
+            sim['passive_nport'] = em
+            if cell and self.app.target_cell.get() != cell:
+                self.app._log('INFO', 'Target cell %s: the cell of the Passive_TOP interface.' % cell)
+                self.app.target_cell.set(cell)
+        else:
+            sim.pop('passive_nport', None)
         self.app.set_magnetics(sel)
         return sel
 

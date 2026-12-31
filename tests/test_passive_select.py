@@ -2,6 +2,7 @@
 identity (graph_hash / physical_identity unchanged), records, CLI and the Studio dialog. Flux is the fake library below
 (no real Flux is needed); the structure is the bundled synthetic Class-B pack."""
 import fixture_env  # noqa: F401 - test bindings, no user site
+from fixture_env import needs_packs
 import copy
 import json
 import os
@@ -170,22 +171,6 @@ class Selection(unittest.TestCase):
         for variant in ('nmos', 'tail'):
             got = ps.magnets('class_b', variant)
             self.assertEqual([(m['name'], m['class'], m['ports']) for m in got], [('L_TANK', 'inductor', ['P', 'N', 'CT'])])
-
-    def test_new_projects_choose_a_magnet_old_ones_keep_theirs(self):
-        from vco_studio.kernel import catalog, generator, passive_model
-        new = catalog.default_project('hegazi', 'tail')
-        self.assertEqual(new['magnetics'], {'L_TAIL': {'class': 'inductor', 'structure': 'octagonal_inductor'}})
-        old = {k: v for k, v in new.items() if k != 'magnetics'}
-        # a project written before states nothing: it resolves to the stock magnets, and its EM models stay valid
-        self.assertNotIn('magnetics', generator.resolve_project(old))
-        stock = ps.stock('hegazi', 'tail', 'L_TAIL')['structure']
-        self.assertEqual(stock, 'differential_inductor')
-        self.assertEqual(passive_model.selection_digest(old, 'L_TAIL'),
-                         passive_model.canonical_sha({'L_TAIL': {'stock': stock}}))
-        self.assertNotEqual(passive_model.selection_digest(new, 'L_TAIL'), passive_model.selection_digest(old, 'L_TAIL'))
-        self.assertEqual(passive_model.selection_digest(new, 'L_TANK'), passive_model.selection_digest(old, 'L_TANK'))
-        for structure in (('hegazi', 'top'), ('class_b', 'cmos')):
-            self.assertNotIn('magnetics', catalog.default_project(*structure))
 
     def test_stock_from_the_pack_recipe(self):
         st = ps.stock('class_b', 'nmos', 'L_TANK', 'inductor', self.lib)
@@ -453,6 +438,105 @@ class Dialog(unittest.TestCase):
         root.withdraw()
         self.addCleanup(root.destroy)
         return root, StudioApp(root, runtime=tmp / 'runtime')
+
+    def _open(self, name='class_b', variant='nmos'):
+        """The dialog on a fake Flux whose inductors have a second port layout."""
+        tmp = Path(tempfile.mkdtemp(prefix='psel-ui-'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        folder = _fake(tmp / 'flux')
+        text = (folder / 'flux_api.py').read_text()
+        one = "lay_l = [dict(id='same_side', ports={'P': ['bottom', -1], 'N': ['bottom', 1]}, when=[], set={})"
+        self.assertIn(one, text)
+        (folder / 'flux_api.py').write_text(text.replace(
+            one, one + ", dict(id='wide', ports={'P': ['bottom', -1], 'N': ['bottom', 1]}, when=[], "
+                       "set={'terminal_gap': 20})"))
+        lib = fluxlink.library(folder)
+        status = {'ok': True, 'message': 'fake', 'discovery': {'path': lib.path, 'source': 'test'}}
+        for target, value in (('status', status), ('library', lib)):
+            p = mock.patch.object(fluxlink, target, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
+        root, app = self._app(tmp)
+        app.apply_project(catalog.default_project(name, variant, 'demo_a'))
+        return app, app.open_passive().wait_loaded()
+
+    def test_a_selected_port_layout_survives_a_reopened_dialog(self):
+        app, d = self._open()
+        d.tabs['L_TANK']['structure'].set('sym_l')
+        d._structure_changed('L_TANK')
+        d.tabs['L_TANK']['layout'].set('wide')
+        d._layout_changed('L_TANK')
+        d.ok()
+        wanted = {'class': 'inductor', 'structure': 'sym_l', 'legs': {'layout': 'wide'}}
+        self.assertEqual(app.collect_project()['magnetics']['L_TANK'], wanted)
+        d = app.open_passive().wait_loaded()
+        self.assertEqual(d.tabs['L_TANK']['layout'].get(), 'wide')
+        self.assertEqual(d.working_project()['magnetics']['L_TANK'], wanted)          # what a hand-off sends
+        d.ok()
+        self.assertEqual(app.collect_project()['magnetics']['L_TANK'], wanted)
+        d = app.open_passive().wait_loaded()
+        d.tabs['L_TANK']['layout'].set('same_side')                                  # back to the default: no entry
+        d.ok()
+        self.assertEqual(app.collect_project()['magnetics']['L_TANK'], {'class': 'inductor', 'structure': 'sym_l'})
+
+    def test_whole_passive_model_from_the_window(self):
+        """The EM result of the whole Passive_TOP: chosen in the dialog, kept by the project, exclusive with magnet models."""
+        from vco_studio.kernel import nport_presim
+        app, d = self._open()
+        with tempfile.TemporaryDirectory() as tmp:
+            snp, interface = Path(tmp) / 'response.s7p', Path(tmp) / 'interface.json'
+            snp.write_text('# HZ S RI R 50\n')
+            interface.write_text(json.dumps({'schema': 'vco.interface.v1', 'top': {'cell': 'DEMO_DUT'},
+                                             'passive': {'em': {'touchstone': 'response.s7p'}}}))
+            with mock.patch.object(nport_presim, 'attach', return_value=(None, None)) as attach:
+                self.assertTrue(d.choose_whole(str(interface)))
+                self.assertEqual(attach.call_args[0][1]['touchstone'], str(snp.resolve()))
+            with mock.patch.object(nport_presim, 'attach', side_effect=ValueError('other structure')), \
+                    mock.patch('tkinter.messagebox.showerror') as box:
+                self.assertIsNone(d.choose_whole(str(interface)))
+                self.assertIn('other structure', box.call_args[0][1])
+            d.ok()
+            project = app.collect_project()
+            self.assertEqual(sorted(project['simulation']['passive_nport']), ['interface', 'sha256', 'touchstone'])
+            self.assertEqual(project['target_cell'], 'DEMO_DUT')
+        d = app.open_passive().wait_loaded()
+        self.assertIn('response.s7p', d.whole_text.get())
+        d.clear_whole()
+        d.ok()
+        self.assertNotIn('passive_nport', app.collect_project()['simulation'])
+
+    def test_hand_off_and_adopt_say_what_does_not_match(self):
+        from vco_studio.kernel import passive_em
+        app, d = self._open()
+        d.tabs['L_TANK']['structure'].set('sym_l')
+        d._structure_changed('L_TANK')
+        d.apply()
+        group = d.models['L_TANK']
+        opened = {'started': True, 'command': ['flux'], 'log': 'x', 'message': 'Flux opened', 'pid': 1}
+        with mock.patch.object(passive_em, 'open_flux', return_value=opened) as launch, \
+                mock.patch.object(group, '_watch_flux'), mock.patch('tkinter.messagebox.showinfo') as info, \
+                mock.patch('tkinter.messagebox.showwarning') as warning, \
+                mock.patch('tkinter.messagebox.askyesno', return_value=False) as ask:
+            bad = {'L_TANK': {'ok': False, 'errors': [{'code': 'x', 'message': 'pack is not installed'}], 'warnings': []}}
+            with mock.patch.object(d, 'validate', return_value=bad):
+                group.run_handoff()
+            self.assertIn('pack is not installed', ask.call_args[0][1])
+            launch.assert_not_called()
+            group.run_handoff()
+            launch.assert_called_once()
+            self.assertNotIn('not in the project yet', info.call_args[0][1])
+            d.tabs['L_TANK']['structure'].set('spiral_l')
+            d._structure_changed('L_TANK')
+            with mock.patch.object(passive_em, 'running_flux', return_value=[7]):
+                group.run_handoff()
+            self.assertIn('1 Flux window opened before is still open and keeps the earlier design', info.call_args[0][1])
+            self.assertIn('not in the project yet', info.call_args[0][1])
+            source = Path(d.lib.path) / 'c1-candidate.json'
+            source.write_text(json.dumps({'design': {'model': 'sym_l', 'parameters': dict(
+                d.values('L_TANK'), center_tap=False)}}))
+            with mock.patch('vco_studio.studio.ui_passive_model.filedialog.askopenfilename', return_value=str(source)):
+                group.run_adopt()
+            self.assertIn('center_tap', warning.call_args[0][1])
 
     def test_dialog_with_fake_flux(self):
         tmp = Path(tempfile.mkdtemp(prefix='psel-ui-'))

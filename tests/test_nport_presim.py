@@ -1,5 +1,6 @@
 import fixture_env  # noqa: F401
 """Touchstone reduction and frozen Spectre circuit replay."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,7 +9,27 @@ import numpy as np
 
 from vco_studio.kernel import nport_presim
 from vco_studio.kernel.common import sha256
-from vco_studio.kernel.nport_presim import freeze_open_model, open_response, read_ri
+from vco_studio.kernel.nport_presim import freeze_open_model, open_response, read_ri, select
+
+
+class SelectTests(unittest.TestCase):
+    def test_the_file_the_interface_records_and_the_excluded_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory).resolve()
+            model, other = folder / 'model.s3p', folder / 'other.s3p'
+            model.write_text('model')
+            other.write_text('other')
+            interface = folder / 'interface.json'
+            interface.write_text(json.dumps({'passive': {'em': {'touchstone': 'model.s3p'}}}))
+            project = select({'simulation': {'harmonics': 9, 'passive_model': {'magnets': {}}}}, interface)
+            self.assertEqual(project['simulation'], {'harmonics': 9, 'passive_nport': {
+                'interface': str(interface), 'touchstone': str(model), 'sha256': sha256(model)}})
+            self.assertEqual(select({}, interface, other)['simulation']['passive_nport']['sha256'], sha256(other))
+            with self.assertRaisesRegex(ValueError, 'missing'):
+                select({}, interface, folder / 'none.s3p')
+            interface.write_text('{}')
+            with self.assertRaisesRegex(ValueError, 'records no Touchstone'):
+                select({}, interface)
 
 
 class OpenResponseTests(unittest.TestCase):

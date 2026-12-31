@@ -109,7 +109,14 @@ def base_request(design_dir, workspace, *, work=None, hierarchy=None):
                 'library_path': str(workspace / 'oa' / PLACEHOLDER_LIBRARY)}
     known = inspect.signature(build_request).parameters
     extra = {'hierarchy': hierarchy} if hierarchy is not None and 'hierarchy' in known else {}
-    return build_request(gen, workspace, classified, work, **extra)
+    request = build_request(gen, workspace, classified, work, **extra)
+    # The window's noise sweep and saved operating point are for the testbench a designer opens. A measurement states
+    # its offsets itself; the placeholder keeps the identity (cache key) of the results measured so far.
+    analysis = request['analysis']
+    if analysis.pop('noise_sweep', None) is not None:
+        analysis['offsets_hz'] = [10000.]
+    analysis.pop('dc_operating_point', None)
+    return request
 
 
 def request_identity(request):
@@ -369,6 +376,22 @@ def steady_flags(item, failure_class=None):
     return out
 
 
+START_RATIO = 3.0      # a start-up transient this far from the frequency guess runs in another mode
+
+
+def start_verdict(rows, guess_hz):
+    """The verdict of an OSC_START point (its rows, changed in place): the test asks only whether something oscillates, so a
+    parasitic mode, such as the one of long leads of a cross-coupled pair at several times the tank frequency, passes it.
+    ``start_osc`` becomes 0 with the flag ``other_mode`` when the frequency is more than START_RATIO from the guess."""
+    by = {r['metric']: r for r in rows}
+    osc, f0 = by.get('start_osc'), (by.get('start_f0') or {}).get('value')
+    if not guess_hz or not f0 or osc is None or not osc['value'] or 1 / START_RATIO <= f0 / float(guess_hz) <= START_RATIO:
+        return
+    osc['value'] = 0.0
+    for r in rows:
+        r['flags'] = ' '.join(dict.fromkeys(str(r.get('flags') or '').split() + ['other_mode']))
+
+
 def rows_of(result, facts, point, meta, *, fidelity, backend='spectre', view='schematic', run_dir=None, tool=None,
             flags=(), failure=None, stamp=None, attach=True):
     """Rows of one run result of the TB Generator (``vco-tbgen.run.v1``) for one normalized point.
@@ -475,6 +498,8 @@ def rows_of(result, facts, point, meta, *, fidelity, backend='spectre', view='sc
                 attachment = _attach(run_dir, name, item.get('point_id', 0), dict(table, **(noise_summary(table) or {})))
             rows.append(R.row(metric='noise_contrib', value=None, attachment=attachment,
                               qual={'offset_hz': float(match.group(1)) * 1e6}, **base))
+        if test == 'OSC_START' and not failed:
+            start_verdict(rows[produced:], (item.get('variables') or {}).get('VCO_F_GUESS') or point['f_hz'])
         if not failed:
             rows += _power_rows(rows[produced:], meta, base)
         if failed:
@@ -483,6 +508,9 @@ def rows_of(result, facts, point, meta, *, fidelity, backend='spectre', view='sc
             if primary not in have:
                 rows.append(R.row(metric=primary, value=None, status='failed', **dict(base, **dict(
                     _primary_qual(primary), **({'module': meta['bank_register']} if 'bank_register' in meta else {})))))
+            elif test == 'OSC_PN' and 'pn' not in have:
+                # the steady state is there, the noise analysis after it is not: its values stay, the noise is failed
+                rows += [R.row(metric='pn', value=None, status='failed', qual={'offset_hz': offset}, **base) for offset in OFFSETS]
     if not run_points:
         primary = 'bank_c' if 'bank_register' in meta else PRIMARY.get(test, 'f0')
         rows.append(R.row(metric=primary, value=None, status='failed', failure_class=failure or 'solver_error', qualified=False,

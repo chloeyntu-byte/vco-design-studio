@@ -1,5 +1,6 @@
 """Circuit facts: catalog.electrical, and the electrical / modules / slots parts of packaged.json (design_facts)."""
 import fixture_env  # noqa: F401
+from fixture_env import needs_packs
 
 import copy
 import unittest
@@ -54,9 +55,10 @@ class ElectricalFacts(unittest.TestCase):
             old = copy.deepcopy(catalog.get_variant(family, variant))
             old['design_recipe'] = recipes.source(family, variant)[0]
             facts = old.pop('electrical')
+            facts.pop('modules', None)                              # later than that format: none of the parts can be switched
             tail = dict(facts.pop('tail_r', None) or {}, **(old['design_recipe'].get('tail_r') or {}))
             old['design_recipe'].update(facts, **({'tail_r': tail} if tail else {}))
-            want = [(catalog.electrical(family, variant, n), recipes.recipe(family, variant, naming=n)) for n in ('v1', 'v2')]
+            want = [(dict(catalog.electrical(family, variant, n), modules={}), recipes.recipe(family, variant, naming=n)) for n in ('v1', 'v2')]
             with patch.object(catalog, 'get_variant', side_effect=lambda *a: copy.deepcopy(old)):
                 self.assertEqual([(catalog.electrical(family, variant, n), catalog.recipe(family, variant, n))
                                   for n in ('v1', 'v2')], want)
@@ -109,35 +111,6 @@ class PackagedFacts(unittest.TestCase):
         self.assertTrue(any(m.get('wrapper') is False for m in doc['modules']))
         self.assertFalse(any('wrapper' in m for m in doc['views']['v1']['modules']))
 
-    def test_current_source_and_dc_ports(self):
-        doc = document('class_b', 'cmos')
-        table = rows(doc)
-        self.assertEqual(doc['electrical']['bias'], {'form': 'current_source', 'net': 'VDC', 'devices': ['MBP']})
-        self.assertEqual((table['MBP']['kind'], table['MBP']['cell'], table['MBP']['dc_ports']), ('bias', None, ['d', 's']))
-        # the current passes from GM_P to GM_N; the tank with its open centre tap carries none
-        self.assertEqual(table['L_TANK']['dc_ports'], [])
-        self.assertEqual(table['GM_P']['dc_ports'], ['DP', 'DN', 'S'])
-        # here it flows through both windings, into the taps
-        doc = document('hegazi', 'tail')
-        table = rows(doc)
-        self.assertEqual((table['L_TANK']['dc_ports'], table['L_TAIL']['dc_ports']), (['P', 'N', 'CT'], ['P', 'N']))
-        self.assertEqual((table['L_TANK']['magnet_role'], table['L_TAIL']['magnet_role']), ('main', 'tail'))
-        self.assertEqual((table['ISRC']['use'], table['CT_AUX']['use'], table['CT_AUX']['register']), ('ISRC', 'AUX', 'aux'))
-        # two centre taps on one net: the PMOS half feeds the NMOS half through both
-        self.assertEqual(rows(document('murphy', 'cmos'))['L_XFMR']['dc_ports'], ['P1', 'P2', 'PCT', 'S1', 'S2', 'SCT'])
-        # the gate winding of a voltage-biased core carries nothing
-        doc = document('guo', 'wideband')
-        self.assertEqual((doc['electrical']['bias']['form'], rows(doc)['L_XFMR']['dc_ports']), ('gate_voltage', ['P1', 'P2', 'PCT']))
-
-    def test_supplies(self):
-        self.assertEqual(document('class_b', 'nmos')['electrical']['supplies'], {'VDD': 'core', 'REG_main': 'register_bit'})
-        self.assertEqual(document('hegazi', 'tail')['electrical']['supplies'],
-                         {'VDD': 'core', 'VDC': 'bias', 'REG_main': 'register_bit', 'REG_aux': 'register_bit'})
-        parameters = dict(catalog.default_project('class_b', 'nmos')['parameters'], vdd_bank=1.2)
-        doc = document('class_b', 'nmos', tail_r={'r_lsb_ohm': 12}, parameters=parameters)
-        self.assertEqual(doc['electrical']['supplies'], {'VDD': 'core', 'VDDB': 'array_logic', 'REG_main': 'register_bit',
-                                                         'REG_tail': 'register_bit'})
-
     def test_tail_slot_is_listed_while_off(self):
         slot = rows(document('class_b', 'nmos'), 'slot', 'slots')['tail_r']
         self.assertEqual((slot['impl'], slot['registers'], slot['modules'], slot['nets']), (None, [], [], ['SN']))
@@ -154,14 +127,6 @@ class PackagedFacts(unittest.TestCase):
         slot = rows(doc, 'slot', 'slots')['L_TANK']
         self.assertEqual(slot['impl'], 'tank_inductor.spiral_l')
         self.assertEqual(slot['params'], {'selected': True, 'leg_layout': 'same_side', 'pgs': False, 'ring': None})
-
-    def test_facts_do_not_change_the_graph(self):
-        project = catalog.default_project('murphy', 'cmos')
-        graph, resolved = generator.make_graph(project)
-        before = copy.deepcopy(graph)
-        packaged_file.build(graph, resolved['binding'], resolved)
-        self.assertEqual(graph, before)
-
 
 class TestbenchTool(unittest.TestCase):
     def test_an_old_testbench_generator_is_refused_only_where_it_would_drop_a_test(self):

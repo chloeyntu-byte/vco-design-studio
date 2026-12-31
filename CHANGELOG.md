@@ -1,5 +1,106 @@
 # Changelog
 
+## v1.4.0
+
+- **The public repository ships Class-B only.** The other structures are separate packs, one zip each with the schematic pack and
+  the autodesign pack (`launch pack install <zip>`). A project of a structure that is not installed says which pack it needs.
+- **Opening a project no longer changes its circuit.** The window dropped the array switch of the project and added a Q, an L,
+  an octagonal tail inductor and the model options of new projects. Now the window and `./launch generate` give the same
+  circuit. **Device binding** shows the array switch and the MOM capacitor that are really used.
+- **Generate after a device edit** reads the terminals and CDF of the new device first, then generates.
+- **Resolve terminals and CDF** keeps what a registered PDK declares besides (fabrication rules, array devices, seeds, limits).
+- **Whole Passive_TOP EM in the window:** **Passive structures…** takes the interface and `.sNp` of Flux, and Generate builds the
+  native views with it. Before, only the command line could.
+- **Ideal first, EM later:** a design generated with ideal magnets takes the EM result in the same window. The PDK values written
+  back by the first Generate made the check refuse the layout of the same design.
+- `./measure stability` into the same `--out` no longer deletes the sweeps and the record of the run before, and a sweep without
+  data is `review`, not `pass`. `launch native check` exits 1 when pins do not match.
+- An opened project keeps the full digits of its L and Cfix; the window rounded them to what the field shows.
+- The EM result of a Passive layout saved under another cell name (Flux: **Cell**) is accepted; the schematic keeps its own cell.
+- Generate that could not write the library (no lock, a failed build) no longer ends with "completed" in the log.
+- **Array switch:** after a try with another device, going back to the regular NMOS kept the old low-Vt switch in the circuit.
+- A device without a CDL mapping no longer stops Generate: the check of the LVS source netlist is left out with a warning.
+- Generate no longer asks to adopt values that the PDK only rounded to six digits, and to generate again for them.
+- While a task waits for the device values of the PDK the status says Running; it said Ready.
+- **EM views reach the testbench:** the hand-off to VCO TB Generator names the view of each cell with an EM model, and Generate
+  writes the native views of the models of single magnets too.
+- A wrong entry in the device settings is named and not applied.
+- The testbench gets one corner per code of the bias table of the design (code and its bias), so one run gives the tuning range.
+- **VCO TB Generator** opens a split design: the n-port cell has no schematic, the check before the hand-off asked for one.
+- Windows follow the screen resolution: at 144 dpi the shield and ring switches of **Passive structures** were covered.
+- The array preview works for split projects.
+- **Split export of Guo:** the head coil (its own half windings, a tap on a net inside Passive_TOP, no model pack) no longer stops
+  `native export`. A coil the magnet registry does not list borrows the fit template of its class.
+- `native netlist-post --leg-caps` accepts a supply lead of a coil (`VDD__N`, `VSS__N`): its capacitance goes to the supply of the
+  Active cell.
+- **A Virtuoso that hangs** no longer costs the whole timeout. While it starts, 120 s without output stop it and it is started
+  again, up to twice (`start_retries` in the worker's receipt). A netlister that hangs in its job, silent and without processor
+  time for 120 s, runs again in a new folder (`netlist-worker-retry`, `-retry2`; `retry` with reason `stalled`). Workers that
+  write to a library are not repeated once their job has begun. Only the worker's own processes are stopped; edit locks stay.
+- An S-parameter file with the EM tool's `nport.json` beside it is refused when the interface lists its ports in another order.
+- **Start-up test:** an oscillation more than three times away from the frequency guess no longer passes (`start_osc` 0, flag
+  `other_mode`). Before, a parasitic mode at 60 GHz counted as a start.
+- **`./measure stability`** looks for such modes up to 90 GHz, on a design or on its post-layout netlist, and says `pass`, `review`
+  or `fail`. On the netlist of a split layout it probes the pair at its own contacts (`split.contacts`).
+- **Device settings** change nothing before **Apply** or **OK**; closing the window drops the edits.
+- **FinFET with fins and finger width:** the width the PDK computes from the fins is read from its callbacks, shown and no
+  longer editable, and the netlist and the schematic follow the fins. Before, a width set on its own reached the netlist and
+  the model refused it.
+- **Cfix** in the Inductor section: the differential L from `1/((2π·f0)²·(Cfix + main array at its middle code))`
+  (`ideal_passive.cfix_f`).
+- **Logic circuits** have their own NMOS and PMOS in **Device binding** (`module_roles.logic`), for every inverter of the
+  design. A new PDK starts with the plain devices; stored bindings are unchanged.
+- The reference CDL carries fingers × multiplier for a master that needs it in any module, not only in the bank switches;
+  the native export refused such a device as an inverter.
+- **Inverter sizes** per module (`logic_sizes`): width or fins, length, fingers and multiplier of NMOS and PMOS, each growing
+  with the bit or the same for all bits.
+- **Wrong terminal counts after a regeneration** ("requires 4 terminals, but has only 3"): a Virtuoso session with the earlier
+  symbols could save a schematic without the connections of new pins. `launch native check` and **Check library pins** find
+  and restore them, and the Studio checks before it opens the TB Generator. After an export, cells the design no longer uses
+  move out of the library (`unused-cells` of the run).
+- **TB Generator requests** ask for a noise sweep from 100 kHz to 10 MHz and a saved DC operating point.
+- **Optional modules:** `launch project-edit --set modules.<name>=on|off`, or **Tuning controls** > **Optional modules**, takes a
+  module out of a design or puts it in: fixed capacitors such as `C0`, the DECAP, the tail resistor array and the decoupling at
+  the gm source. Circuit, schematic, split view, LVS netlist and `packaged.json` follow; switching back restores the circuit.
+- **Tail resistor array:** 1 to 5 bits (`tail_r.bits`, default 3) and the strip width of its resistors (`tail_r.res_w_um`).
+- **Guo has the Active_TOP / Passive_TOP split** with two magnets, the drain-gate transformer `L_XFMR` and the head `L_HEAD`.
+- **Simulate with the EM model of the whole passive block:** `launch project-edit P.json --passive-nport INTERFACE.json` writes the
+  project setting; the steps are in docs/PASSIVE.md.
+- `measure run --post` accepts the package of a design that was generated again with an EM model of its magnets
+  (`ideal_magnet_identity` in `manifest.json`; generate such a design again to get it).
+- **A phase-noise point whose noise analysis fails** after a good steady state is a failed point of `measure run`, with failed
+  `pn` rows; it was counted as measured before.
+- Site key `solver_environment`: variables every command sets for the solvers it starts.
+- **The centre taps of the Murphy CMOS and Lim transformers (`MID`) stay inside Passive_TOP:** a net that only magnet terminals share
+  is in `split.joined` and has no Passive port or feed (`MID__PCT`, `MID__SCT` before). The circuit is unchanged; a layout interface drawn
+  before with these ports is refused, with the ports named: draw the layout again.
+- **Metal resistor:** a binding can name one (`metal_resistor`) for a resistor of a few ohm in the core, such as the 10 Ω between
+  the coil taps of Du. New projects use it when the binding has one; stored projects keep theirs.
+- `packaged.json`: `split.magnet_dots` names the dotted terminals of every magnet with two coupled windings, so that layout and
+  EM can check their polarity.
+- `packaged.json`: `tail_arrays` (bits, devices and resistance of every code), `module_options`, and `role` and `removable` for
+  every module. The resistor between two coil taps is now a row of `modules`. A parallel tail array states its polarity as
+  `zero_all_on`; it said `zero_all_off`.
+- `launch native netlist-post --leg-caps FILE` adds the capacitance between the coil legs and the Active metal under them
+  (`vco.layout.leg_over_active.v1`) to the post-layout netlist; `post.json` and the results manifest say so.
+- Start-up gain of a design with an EM model that has one port per contact: an NMOS and a PMOS pair at different contacts of the
+  same net were taken for two cores and refused.
+- `capacitor_unit.nh`: a finger count whose narrowest device is slightly larger than the wanted capacitance is accepted when it is
+  within `tol`; it was refused.
+- A design whose capacitor units are a series chain can be packaged and exported again.
+- Passive structures dialog: a port layout that is not the default of its structure is kept when the dialog is opened again.
+  Before, the next OK, Apply, hand-off or adopt fell back to the default layout without a message.
+- **Hand off to Flux** asks before it opens a Flux that does not accept the selection, for example because a structure pack
+  is not installed. The message names Flux windows that are still open with an earlier design, and a selection that is not in
+  the project yet.
+- **Generate and Open VCO TB Generator wait for the PDK values** of the devices when a project was just opened. The automatic
+  L rests on them; before, a task started at once used an estimate of the array capacitance (in one design 0.58 nH instead
+  of 1.15 nH), and its results were then dropped as outdated. A project saved before the values arrive leaves the L automatic.
+  PDK limits that do not change a device no longer make a running task or the generated design outdated.
+- **Open VCO TB Generator** says when the DUT in the library comes from an earlier version of the design, and stops when its pins
+  differ. Before, the testbench silently used the earlier circuit.
+- **Adopt Flux structure** lists what the Flux design still lacks, such as a centre tap the circuit needs.
+
 ## v1.3.8
 
 - **Tail resistor array:** a new array is parallel (`tail_r.connection`): one resistor in series with one switch per bit, the

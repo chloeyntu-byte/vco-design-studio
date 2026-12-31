@@ -979,6 +979,7 @@ def _schematic_case(p, case, work):
                                                    # recorded before it verify as they did
     project.pop('magnetics', None)      # the choices of new projects, no part of the structure's circuit
     project.pop('pre_layout_models', None)
+    project.pop('metal_resistor', None)
     for k, v in (case.get('project_overrides') or {}).items():
         project[k] = v
     binding = project.get('binding')

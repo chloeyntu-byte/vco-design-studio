@@ -13,6 +13,11 @@ role states how the system's per-finger width ``w`` becomes fins::
 
 (the numbers are an illustration: ``w_per_fin`` is the effective width per fin from your PDK documentation)
 
+When the PDK's CDF callback computes the finger width from the fins (a schematic edit of the fins changes the width,
+never the other way round), the rule is read from the callbacks (cdfprobe.learn_fins) and also states ``width``, the
+CDF field the PDK computes, and ``w_offset``: finger width = fins x ``w_per_fin`` + ``w_offset``. The width then is
+never written to the schematic; the Studio netlist carries the value the PDK computes for the fins.
+
 and ``netlist_values`` applies it when the netlist / native schematic is written. A role without ``fin`` is
 untouched (a binding without it writes byte-identical netlists).
 
@@ -405,24 +410,69 @@ def repair_derived(binding):
 
 # ------------------------------------------------------------------------------------------------ netlist values
 def netlist_values(b, values):
-    """Instance values to write for binding role ``b``: unchanged unless the role declares a ``fin`` rule; then
-    fins per finger = w / w_per_fin (rounded, clamped) under the rule's canonical name and ``w`` dropped unless
-    ``keep_w`` (FinFET masters have no width parameter)."""
+    """Instance values of the netlist for binding role ``b``: unchanged unless the role declares a ``fin`` rule; then
+    fins per finger = w / w_per_fin (rounded, clamped) under the rule's canonical name, and ``w`` dropped unless
+    ``keep_w`` or the PDK computes it from the fins (``width``: the value the PDK computes). Fins stated by the
+    instance itself (a fixed device parameter) win over ``w``."""
     fin = (b or {}).get('fin')
-    if not isinstance(fin, dict) or 'w' not in values:
+    key = fin.get('canonical', 'nfin') if isinstance(fin, dict) else None
+    if key is None or ('w' not in values and key not in values):
         return values
+    n = fin_count(fin, values.get(key), values.get('w'))
+    out = {k: v for k, v in values.items() if k != 'w' or fin.get('keep_w')}
+    if fin.get('width'):
+        out['w'] = fin_width(fin, n)
+    out[key] = n
+    return out
+
+
+def fin_count(fin, fins=None, w=None, clamp=True):
+    """Fins per finger of a rule: the stated ``fins``, else those of the finger width ``w``."""
     wpf = float(fin['w_per_fin'])
     if not wpf > 0:
         raise ValueError('fin.w_per_fin must be positive')
-    raw = float(_number(values['w']) if not isinstance(values['w'], (int, float)) else values['w']) / wpf
+    number = lambda x: float(x if isinstance(x, (int, float)) else _number(x))              # noqa: E731
+    raw = number(fins) if fins is not None else (number(w) - float(fin.get('w_offset') or 0)) / wpf
     how = fin.get('rounding', 'round')
     n = math.ceil(raw - 1e-9) if how == 'ceil' else math.floor(raw + 1e-9) if how == 'floor' else int(round(raw))
+    if not clamp:
+        return n
     n = max(int(fin.get('min', 1)), n)
-    if fin.get('max'):
-        n = min(int(fin['max']), n)
-    out = {k: v for k, v in values.items() if k != 'w' or fin.get('keep_w')}
-    out[fin.get('canonical', 'nfin')] = n
+    return min(int(fin['max']), n) if fin.get('max') else n
+
+
+def fin_width(fin, n):
+    """Finger width of ``n`` fins."""
+    return float('%.12g' % (n * float(fin['w_per_fin']) + float(fin.get('w_offset') or 0)))
+
+
+def native_values(b, values):
+    """:func:`netlist_values` without the finger width a PDK callback computes from the fins: the native schematic
+    writes the fins and the PDK sets the width."""
+    out = netlist_values(b, values)
+    fin = (b or {}).get('fin')
+    if isinstance(fin, dict) and fin.get('width') and 'w' in out:
+        out = {k: v for k, v in out.items() if k != 'w'}
     return out
+
+
+def snap_fins(graph, binding):
+    """Every MOS of a role whose finger width the PDK computes gets the width of its fins, so that netlist, schematic
+    and shown sizes agree. A finger the PDK cannot make that wide is recorded (``provenance.fin``: validation warns)."""
+    roles = (binding or {}).get('roles') or {}
+    for cell in [*graph.get('subcircuits', []), graph]:
+        for inst in cell.get('instances', []):
+            fin = (roles.get(inst.get('binding_role') or inst.get('role')) or {}).get('fin')
+            if inst.get('ideal') or not isinstance(fin, dict) or not fin.get('width') or 'w' not in inst['parameters']:
+                continue
+            p, key = inst['parameters'], fin.get('canonical', 'nfin')
+            asked = float(p['w'] if isinstance(p['w'], (int, float)) else _number(p['w']))
+            n = fin_count(fin, p.get(key), p['w'])
+            if key in p:
+                p[key] = n
+            p['w'] = fin_width(fin, n)
+            if key not in p and abs(p['w'] / asked - 1) > 0.1:
+                inst.setdefault('provenance', {})['fin'] = {'requested_w': asked, 'fins': n, 'w': p['w']}
 
 
 # ------------------------------------------------------------------------------------------------ UI / edits

@@ -55,7 +55,8 @@ def load(folder, facts):
         if isinstance(exc, PostError):
             raise
         raise PostError('%s cannot be read (%s: %s)' % (path, type(exc).__name__, exc)) from exc
-    if design.get('design_id') != facts['design_id']:
+    # a design with EM magnets differs from the exported one only by the magnets, which the package has itself
+    if design.get('design_id') not in (facts['design_id'], facts.get('ideal_magnet_id') or facts['design_id']):
         raise PostError('the post-layout netlist belongs to another design: design_id %s in %s, %s in %s'
                         % (design.get('design_id'), path, facts['design_id'], facts['design_dir']))
     for row, digest in [(name, dut.get('sha256'))] + nport:
@@ -86,13 +87,14 @@ def load(folder, facts):
             'parasitic_corner': {'name': corner.get('name') or UNKNOWN_CORNER, 'source': corner.get('source'),
                                  'rules_sha256': corner.get('rules_sha256')},
             'parameters_written': dict(doc.get('parameters_written') or {}), 'em_status': doc.get('em_status'),
-            'nets': set(ports) | set(dut.get('internal_nets') or [])}
+            'leg_caps': copy.deepcopy(doc.get('leg_caps')), 'nets': set(ports) | set(dut.get('internal_nets') or [])}
 
 
 def summary(package):
     """What a receipt and the manifest of the table keep of a package."""
     return dict({key: package[key] for key in ('folder', 'content', 'files', 'post_sha256', 'parasitic_corner', 'parameters_written',
-                                               'em_status', 'corners_missing')}, layout_id=package['layout_id'] or UNKNOWN_LAYOUT)
+                                               'em_status', 'corners_missing')}, layout_id=package['layout_id'] or UNKNOWN_LAYOUT,
+                **({'leg_caps': package['leg_caps']} if package.get('leg_caps') else {}))
 
 
 def check_process(package, process, nominal):

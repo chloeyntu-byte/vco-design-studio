@@ -1133,6 +1133,23 @@ def report_line(identity):
 
 
 # ------------------------------------------------------------------------------------------------ native views
+def native_export_options(project):
+    """Arguments of native.export_generated for the magnet models the project simulates with: the interface and Touchstone file
+    of a whole-Passive EM model, or the views of the per-magnet models. {} with ideal magnets."""
+    simulation = project.get('simulation') or {}
+    whole = simulation.get('passive_nport')
+    if whole:
+        return {'interface': whole['interface'], 'snp': whole['touchstone']}
+    kinds = {r.get('kind') for r in ((simulation.get('passive_model') or {}).get('magnets') or {}).values()} & set(NATIVE_VIEW)
+    if not kinds:
+        return {}
+    return {'magnet_views': next(iter(kinds)) if len(kinds) == 1 else 'all' if 'quick' in kinds else 'both'}
+
+
+# kind of a per-magnet model -> native view of the magnet cell
+NATIVE_VIEW = {'em': 'schematic_nport', 'em_fit': 'schematic_fit', 'quick': 'schematic_quick'}
+
+
 def native_models(project, which):
     """{magnet cell: {magnet, nport?: {...}, fit?: {...}}} for the per-magnet native views (``which``: nport | fit
     | both): ``nport`` from an exact EM import, ``fit`` from a usable em_fit record. Raises ModelError when none."""

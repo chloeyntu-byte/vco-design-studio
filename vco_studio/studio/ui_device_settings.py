@@ -5,10 +5,13 @@ lets the array construction decide) and whether the first grows or shrinks as th
 parameter of the bound master (name, prompt and units from the CDF, the value the generator writes for bit 0,
 editable). The first and second parameter are edited in their own rows, marked 1st / 2nd: that is the value of bit 0.
 The other edited fields are the device's fixed parameters
-(project ``device_parameters``, device_params.py): every bit of the module gets them. The PDK's CDF callbacks run
-on the edited values in a background Virtuoso job when a workspace is attached; the dialog shows the values the PDK
-keeps and any clamp as a warning. Nothing here blocks: the PDK value is used. Apply / OK store the settings in the
-project; Cancel drops them. docs/UI.md "Side panel".
+(project ``device_parameters``, device_params.py): every bit of the module gets them.
+
+An edit changes nothing but its own field. Apply (or OK) stores all edits in the project at once; the design, its
+summary and diagram follow, and the PDK's CDF callbacks run on the new values in a background Virtuoso job when a
+workspace is attached: the window then shows the values the PDK keeps and any clamp as a warning. Nothing here blocks:
+the PDK value is used. A field the PDK computes from others (the width of a FinFET finger from its fins, a total) is
+shown and cannot be edited. Cancel, or closing the window, drops the edits. docs/UI.md "Side panel".
 """
 import queue
 import threading
@@ -17,8 +20,8 @@ from tkinter import ttk
 
 from ..kernel import array_scaling, pdk, pdkparams
 from ..kernel.vendored import fieldwork_tk as fw
-from ..kernel.common import si_text
-from .ui_widgets import dialog_header
+from ..kernel.common import evaluate_expression, si_text
+from .ui_widgets import dialog_header, size
 
 HIDDEN = ('lxComponentType',)         # layout-extraction metadata, not a device setting
 PROBE_DELAY_MS = 700
@@ -75,10 +78,15 @@ class DeviceSettingsDialog:
         self.probe_cancel = None
         self.result = None
         self.last_writes = None
+        self.dirty = False                      # edits that Apply has not stored yet
+        self.computed = {}                      # {field: [fields the PDK computes it from]}
+        fin = self.device.get('fin') or {}
+        if fin.get('width'):
+            self.computed[fin['width']] = [fin.get('parameter')]
 
         top = self.top = tk.Toplevel(self.app.root)
         top.title('Device settings — %s · %s' % (MODULE_NAMES.get(module, module), device_label(module, slot)))
-        top.geometry('820x720+80+60')
+        size(top, 820, 720, at='+80+60')
         top.transient(self.app.root)
         master = '%s/%s/%s' % (self.device.get('library', ''), self.device.get('cell', ''),
                                self.device.get('view', 'symbol'))
@@ -95,6 +103,8 @@ class DeviceSettingsDialog:
         self._build_table(body)
         self.opened_roles = set(self.roles())
         self._show_roles()
+        self._lock_computed()
+        self._show_preview()
         self.status = tk.StringVar()
         ttk.Label(body, textvariable=self.status, wraplength=720, style='Dim.TLabel', justify='left').grid(
             row=3, column=0, sticky='ew', pady=(6, 0))
@@ -107,6 +117,8 @@ class DeviceSettingsDialog:
         ttk.Button(buttons, text='Cancel', command=self.cancel).pack(side='right')
         ttk.Button(buttons, text='OK', command=self.ok, style='Primary.TButton').pack(side='right', padx=4)
         ttk.Button(buttons, text='Apply', command=self.apply).pack(side='right')
+        self.edit_note = tk.StringVar()
+        ttk.Label(buttons, textvariable=self.edit_note, foreground=fw.WARN).pack(side='right', padx=8)
         top.protocol('WM_DELETE_WINDOW', self.cancel)
         top.bind('<Destroy>', self._destroyed, add='+')
         self.refresh_scaling()
@@ -223,18 +235,18 @@ class DeviceSettingsDialog:
         self._fill_second(second)
         self._fill_direction(None)
         self._show_roles()
-        self._schedule_probe()
+        self._edited()
 
     def _second_chosen(self):
         self.second_touched = True
         self.second_text = None
         self._show_roles()
-        self._schedule_probe()
+        self._edited()
 
     def _direction_chosen(self):
         if self.direction() and self.first_var.get() == self.auto:
             self._make_explicit()
-        self._show_preview()
+        self._edited()
 
     def _make_explicit(self):
         """An edit of the first parameter's value or direction leaves Auto: the same parameter, chosen explicitly."""
@@ -273,10 +285,13 @@ class DeviceSettingsDialog:
         if row is not None:
             self.scaling_note.set('\n'.join(x for x in (row['scaling_note'].get(), row['readback'].get(),
                                                        row['pdk_note'].get()) if x))
-        self._show_preview()
+        if not self.dirty:
+            self._show_preview()
 
     def _show_preview(self):
-        """Which way the first parameter goes, bit by bit."""
+        """Which way the first parameter goes, bit by bit (as applied)."""
+        if self.scaling is None:
+            return
         name, param = self.first_name(), self._primary()
         if not param:
             self.preview.set('')
@@ -323,7 +338,6 @@ class DeviceSettingsDialog:
                 field['reset'].configure(state='disabled' if blocked else 'normal')
                 field['pdk'].set('per bit (scaling)' if blocked else '')
             self._mark(name)
-        self._show_preview() if self.scaling is not None else None
 
     def _mark(self, name):
         field = self.fields[name]
@@ -381,7 +395,7 @@ class DeviceSettingsDialog:
         prompt = info.get('prompt')
         ttk.Label(table, text=('%s (%s)' % (prompt, name)) if prompt and prompt != name else name,
                   wraplength=260).grid(row=line, column=1, sticky='w', padx=3)
-        base = self.written.get(name, info.get('default'))
+        base = self.written.get(name, self._pdk_width().get(name, info.get('default')))
         value = self.fixed.get(name, base)
         if _is_bool(info):
             var = tk.BooleanVar(value=value if isinstance(value, bool) else _truth(value))
@@ -392,14 +406,22 @@ class DeviceSettingsDialog:
         widget.grid(row=line, column=2, sticky='w', padx=3, pady=1)
         units = tk.StringVar(value=_units(info.get('units')))
         ttk.Label(table, textvariable=units, style='Dim.TLabel').grid(row=line, column=3, sticky='w', padx=3)
-        pdk_value = tk.StringVar()
-        ttk.Label(table, textvariable=pdk_value, style='Dim.TLabel', wraplength=170).grid(
-            row=line, column=4, sticky='w', padx=3)
+        shown = ttk.Frame(table)
+        shown.grid(row=line, column=4, sticky='w', padx=3)
+        pdk_value, note = tk.StringVar(), tk.StringVar()
+        ttk.Label(shown, textvariable=pdk_value, style='Dim.TLabel', wraplength=170).pack(side='left')
+        ttk.Label(shown, textvariable=note, style='Dim.TLabel', wraplength=170).pack(side='left')
         reset = ttk.Button(table, text='Reset', width=6, command=lambda n=name: self.reset(n))
         reset.grid(row=line, column=5, padx=3)
         self.fields[name] = {'var': var, 'mark': mark, 'units': units, 'pdk': pdk_value, 'widget': widget,
-                             'info': info, 'base': base, 'role': None, 'blocked': False, 'reset': reset, 'prompt': prompt}
+                             'info': info, 'base': base, 'role': None, 'blocked': False, 'reset': reset, 'prompt': prompt,
+                             'computed': False, 'note': note}
         var.trace_add('write', lambda *_, n=name: self.edited(n))
+
+    def _pdk_width(self):
+        """{width field: text} of a FinFET device: the finger width the PDK computes for the fins of the design."""
+        name = (self.device.get('fin') or {}).get('width')
+        return {name: si_text(self.inst['parameters']['w'])} if name and 'w' in self.inst['parameters'] else {}
 
     def value(self, name):
         field = self.fields[name]
@@ -420,15 +442,44 @@ class DeviceSettingsDialog:
                     self._make_explicit()
             else:
                 self.second_text = text
-            self._show_preview()
-            self._schedule_probe()
+            self._edited()
             return
         if value == '' and not _is_bool(field['info']):
             self.fixed.pop(name, None)
         else:
             self.fixed[name] = value
+            fin = self.device.get('fin') or {}
+            if name in (fin.get('parameter'), fin.get('width')):
+                other = fin['width'] if name == fin.get('parameter') else fin['parameter']
+                if other and self.fixed.pop(other, None) is not None:
+                    self._mark(other)               # one of the two decides: the last one edited
         self._mark(name)
-        self._schedule_probe()
+        self._edited()
+
+    def _edited(self):
+        """Something in the window differs from the design: nothing else moves until Apply."""
+        self.dirty = True
+        self.edit_note.set('Edited, not applied')
+
+    def _applied(self):
+        self.dirty = False
+        self.edit_note.set('')
+
+    def _lock_computed(self):
+        """Fields the PDK computes cannot be edited; a value an earlier project fixed for one is dropped."""
+        for name, drivers in self.computed.items():
+            field = self.fields.get(name)
+            if field is None or field['role'] or field['computed']:
+                continue
+            field['computed'] = True
+            field['widget'].configure(state='disabled')
+            field['reset'].configure(state='disabled')
+            field['note'].set(' · set by the PDK' + (' from ' + ', '.join(filter(None, drivers)) if any(drivers or ()) else ''))
+            if self.fixed.pop(name, None) is not None:
+                self.app._log('WARN', 'Device settings %s.%s: %s is computed by the PDK; its fixed value is dropped with '
+                              'the next Apply' % (*self.key, name))
+                self._edited()
+            self._mark(name)
 
     def set_value(self, name, value):
         """Edit one CDF field as the user would (tests, scripts)."""
@@ -442,16 +493,15 @@ class DeviceSettingsDialog:
             else:
                 self.second_text = None
             self._put(name, self._generated(name))
-            self._show_preview()
         else:
             self._put(name, field['base'])
             self.fixed.pop(name, None)
             self._mark(name)
-        self._schedule_probe()
+        self._edited()
 
     def reset_all(self):
         for name in list(self.fields):
-            if not self.fields[name]['blocked']:
+            if not self.fields[name]['blocked'] and not self.fields[name]['computed']:
                 self.reset(name)
 
     # ------------------------------------------------------------------ PDK callbacks (background, never blocking)
@@ -538,12 +588,13 @@ class DeviceSettingsDialog:
             return
         self.last_writes = writes
         self.show_result(writes, row)
-        if self.writes() != writes and self.probe_after is None:
-            self._schedule_probe()                  # edited while the callbacks ran
+        if not self.dirty and self.writes() != writes and self.probe_after is None:
+            self._schedule_probe()                  # applied while the callbacks ran
 
     def show_result(self, writes, row):
         """Show a probe readback: the PDK's value of every field, prompts / units from the CDF, clamps as warnings."""
         self.result = row
+        edited = {name for name, field in self.fields.items() if self.dirty and field['mark'].get()}
         for name, entry in (row.get('fields') or {}).items():
             if name in HIDDEN:
                 continue
@@ -562,12 +613,17 @@ class DeviceSettingsDialog:
                 field['units'].set(_units(entry['units']))
             if not field['blocked']:
                 field['pdk'].set(_text(entry.get('value')))
-                if not field['role'] and name not in self.fixed and entry.get('value') is not None:
+                if (not field['role'] and name not in self.fixed and name not in edited
+                        and entry.get('value') is not None):
                     # a field nobody set here (a callback result such as the total C or R, a PDK default, a generated
                     # value the PDK snapped): show what the PDK makes of the current edits
                     if name not in self.written:
                         field['base'] = entry['value']
                     self._put(name, entry['value'])
+        for name in row.get('locked') or ():
+            self.computed.setdefault(name, [])
+        self.computed.update({name: list(drivers) for name, drivers in (row.get('computed') or {}).items()})
+        self._lock_computed()
         clamps = self.dp.clamps(row)
         lines = ['Warning: PDK changed %s %s → %s (the PDK value is used)' % (name, req, act)
                  for name, req, act in clamps]
@@ -575,7 +631,7 @@ class DeviceSettingsDialog:
         self.warning.set('\n'.join(lines))
         if clamps or row.get('callback_errors'):
             self.app._log('WARN', 'Device settings %s.%s: %s' % (self.key[0], self.key[1], '; '.join(lines)))
-        self.status.set('PDK values after the CDF callbacks (%d fields).' % len(row.get('fields') or {}))
+        self.status.set('PDK values of the applied settings, after the CDF callbacks (%d fields).' % len(row.get('fields') or {}))
 
     # ------------------------------------------------------------------ after the panel redrew the design
     def sync(self):
@@ -604,16 +660,41 @@ class DeviceSettingsDialog:
                 field['base'] = value
                 if name not in self.fixed and not field['role']:
                     self._put(name, value)
+        for name, value in self._pdk_width().items():
+            if name in self.fields and value != self.fields[name]['base']:
+                self.fields[name]['base'] = value
+                self._put(name, value)
         if self.scaling is not None and self.key in self.panel.rows:
             if self.scaling_choice() == self.stored_choice:
                 self.opened_roles = set(self.roles())
             self._show_roles()
         self.refresh_scaling()
-        if self.last_writes is not None and self.writes() != self.last_writes:
+        if not self.dirty and self.last_writes is not None and self.writes() != self.last_writes:
             self._schedule_probe()
 
     # ------------------------------------------------------------------ store
+    def _wrong_entry(self):
+        """Message for the first edited field that holds a number in the design and no number now ('' without one). An
+        expression of the PDK (iPar, pPar) is left to it."""
+        def number(text):
+            try:
+                return isinstance(evaluate_expression(str(text)), (int, float))
+            except Exception:  # noqa: BLE001 - whatever the parser says, it is no number
+                return False
+        for name, field in self.fields.items():
+            value = self.value(name)
+            if (name in self.fixed or field['role']) and isinstance(value, str) and value and '(' not in value \
+                    and number(field['base']) and not number(value):
+                return '%s: %s is not a number (the design has %s)' % (name, value, field['base'])
+        return ''
+
     def apply(self):
+        """Write the edits into the design. False, with the reason in the window, when an entry is wrong."""
+        wrong = self._wrong_entry()
+        if wrong:
+            self.edit_note.set(wrong + ' · nothing applied')
+            self.app._log('WARN', 'Device settings %s.%s: %s' % (*self.key, wrong))
+            return False
         module, slot = self.key
         choice = self.scaling_choice()
         if choice is not None:
@@ -623,10 +704,13 @@ class DeviceSettingsDialog:
         self.panel.set_fixed(module, slot, fixed)
         self.app._log('INFO', 'Device settings %s.%s applied: %s' % (
             module, slot, ', '.join('%s=%s' % (k, _text(v)) for k, v in fixed.items()) or 'no fixed parameters'))
+        self._applied()
+        self._schedule_probe(0 if self.panel.pending is None else PROBE_DELAY_MS)
+        return True
 
     def ok(self):
-        self.apply()
-        self.close()
+        if self.apply():
+            self.close()
 
     def cancel(self):
         self.close()
@@ -649,5 +733,8 @@ class DeviceSettingsDialog:
             self.top.destroy()
 
     def _destroyed(self, event):
+        if event.widget is self.top and self.probe_after is not None:
+            self.top.after_cancel(self.probe_after)     # closed with the main window: nothing left to run
+            self.probe_after = None
         if event.widget is self.top and self.panel.dialogs.get(self.key) is self:
             self.panel.dialogs.pop(self.key, None)

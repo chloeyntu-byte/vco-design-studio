@@ -50,6 +50,7 @@ def electrical(project, graph, packaged):
     """The ``electrical`` section of the document, nets in the design's naming."""
     from . import catalog, naming
     out = catalog.electrical(project['family'], project['variant'], naming.version(graph))
+    out.pop('modules')              # module_options of the document
     out['bias'] = bias_form(packaged)
     out['supplies'] = supplies(packaged)
     return out
@@ -188,6 +189,8 @@ def module_table(packaged, modules, names):
             kind = 'fixed_cap'
         elif inst['role'] in MOS and inst['nodes'].get('g') in bias_nets:
             kind = 'bias'
+        elif inst['role'] == 'res':
+            kind = 'res_tap'
         else:
             continue
         use = 'TR' if kind == 'resistor_array' else vcoif.use_of(inst['name'])
@@ -198,11 +201,32 @@ def module_table(packaged, modules, names):
     return out
 
 
+def _module_roles(modules, packaged, project):
+    """Add ``role`` (the word of vco_shared.roles ``part_role``) and ``removable`` to every row of the module table."""
+    from . import module_switch
+    registers = {r['name']: r['role'] for r in packaged.get('registers') or []}
+    can = {row['name'] for row in module_switch.options(project) if 'remove' in row['can']}
+    for row in modules:
+        role = row['kind']
+        if role == 'inductor':
+            role = 'tail_inductor' if row.get('magnet_role') == 'tail' else 'tank_inductor'
+        elif role == 'bank' and registers.get(row.get('register')) == 'second_harmonic_tuning':
+            role = 'aux_bank'
+        elif role == 'resistor_array':
+            role = 'tail_r'
+        elif row['name'] == module_switch.SOURCE_DECAP:
+            role = 'decap'
+        row['role'] = role
+        row['removable'] = row['name'] in can
+
+
 # ------------------------------------------------------------------------------------------------ slots
 def _register(reg):
+    # what code 0 does: a parallel tail array has every branch on at code 0 (a control bit at 1 turns its branch off)
+    on = reg.get('active_level') == 'low' or (reg.get('role') == 'tail_resistor' and reg.get('connection') == 'parallel')
     return {'name': reg['name'], 'bits': reg['bits'],
             'encoding': reg.get('style', 'binary'),
-            'polarity': 'zero_all_on' if reg.get('active_level') == 'low' else 'zero_all_off'}
+            'polarity': 'zero_all_on' if on else 'zero_all_off'}
 
 
 def _slot(name, role, impl, params, registers, modules, nets):
@@ -272,5 +296,6 @@ def add(doc, project, graph):
     packaged = doc['packaged']
     doc['electrical'] = electrical(project, graph, packaged)
     doc['modules'] = module_table(packaged, doc['modules'], doc['names'])
+    _module_roles(doc['modules'], packaged, project)
     doc['slots'] = slots(project, graph, packaged, doc['modules'], doc['electrical'])
     return doc

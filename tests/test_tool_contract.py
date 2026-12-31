@@ -225,6 +225,10 @@ class StatusFileTests(unittest.TestCase):
         with patch.object(site, 'load', return_value={}):
             self.assertEqual(site.fill_environment({}), {})
 
+    def test_solver_environment_fills_what_is_missing(self):
+        with patch.object(site, 'load', return_value={'solver_environment': {'A': 5, 'KEPT': 'site'}, 'ui_environment': {'B': '1'}}):
+            self.assertEqual(site.solver_environment({'KEPT': 'shell'}), {'A': '5', 'KEPT': 'shell'})
+
     def test_postcal_measurement_failure_exits_1_with_status(self):
         deck, guesses = _deck(self.root)
         fail = _script(self.root / 'fail.sh', 'echo stub > spectre.log\nexit 7\n')

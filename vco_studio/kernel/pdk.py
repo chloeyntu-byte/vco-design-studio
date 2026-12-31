@@ -92,6 +92,16 @@ class NativeWorkerError(RuntimeError):
         super().__init__('Native worker failed (exit %s); %s\n%s' % (returncode, folder, tail))
 
 
+class WorkerStalled(TimeoutError):
+    """A batch Virtuoso that went silent, stopped by us. ``phase``: ``start`` (its job had not begun: nothing was done, the same
+    job can run again) or ``job``."""
+    def __init__(self, folder, phase, seconds):
+        self.folder, self.phase, self.seconds = str(folder), phase, seconds
+        super().__init__('Native worker stalled %s: no new output for %d s (load average %.0f on %d CPUs); its files are in %s'
+                         % ('while Virtuoso was starting' if phase == 'start' else 'in its job', seconds, os.getloadavg()[0],
+                            os.cpu_count() or 1, folder))
+
+
 def site_lock(library=None):
     """The site ``sim_lock_command`` (an argv prefix such as ``["my-lock", "run", "eda", "--"]``), or None when the
     site has none. The Studio runs its own Virtuoso calls under it (Discover devices, Resolve terminals and CDF, the
@@ -217,6 +227,9 @@ def workspace_mapping(workspace):
     return path / 'cds.lib' if path.is_dir() else path
 
 
+START_SILENCE = 120       # seconds without output, before the job begins, after which a starting Virtuoso counts as stalled
+STALL_RETRIES = 2         # how often a stalled worker is started again
+IDLE_CPU = 2.0            # seconds of processor time a silent worker may use and still count as stalled in its job
 TIMEOUT_CAP = 10          # a native worker that keeps writing may run this many times its timeout
 
 
@@ -233,14 +246,33 @@ def _written(folder):
     return sorted(out)
 
 
+def _cpu_seconds(root):
+    """Processor time used so far by ``root`` and everything it started that still runs."""
+    total = 0
+    for pid in _tree(root)[0]:
+        try:
+            text = Path('/proc/%d/stat' % pid).read_text()
+        except OSError:
+            continue
+        fields = text[text.rindex(')') + 2:].split()
+        total += sum(int(x) for x in fields[11:15])          # own and waited-for children, user and system
+    return total / os.sysconf('SC_CLK_TCK')
+
+
 def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=None, ocean=False, lock=None,
-              lock_timeout=None):
+              lock_timeout=None, idle_stall=None):
     """Run a SKILL body in a batch Virtuoso of the native runtime profile. ``lock``: an argv prefix (the site
     ``sim_lock_command``) the Virtuoso child runs under; the timeout then counts from the moment the lock is held (the
     child writes ``started`` first), not while it waits in the queue; ``lock_timeout`` (seconds, None: no limit) bounds
     that wait (LockTimeout). ``timeout`` (seconds) is the time without any new output in ``folder``: a slow worker on a
     busy host goes on while it writes, up to TIMEOUT_CAP times that value in total. Inside a ``runner.site_locked`` block that already holds the lock the child runs directly.
-    The child runs in its own process group, which is killed on cancel, timeout, error or interpreter exit."""
+    The child runs in its own process group, which is killed on cancel, timeout, error or interpreter exit.
+
+    A Virtuoso can hang while it starts. The job writes ``job.started`` first; START_SILENCE seconds without output before
+    that stop the child, and it is started again in the same folder, up to STALL_RETRIES times (logs ``cadence-2.log`` ...,
+    the silent ones ``stdout-stalled-1.log`` ...; ``start_retries`` in the result). The last start has the whole ``timeout``.
+    ``idle_stall`` (seconds) raises WorkerStalled when a job that has begun is silent that long and uses no processor time;
+    whether that job can run again is the caller's knowledge."""
     from .runner import held_lock
     if lock and held_lock():
         lock = None
@@ -256,10 +288,11 @@ def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=N
     script, driver, done = [folder / p for p in ('job.il', 'driver.il', 'job.ok')]
     if script.exists() or done.exists():
         raise FileExistsError('Native worker folder is already used: ' + str(folder))
-    script.write_text('vcoResult=errset(progn(\n' + body + '\n) t)\nwhen(vcoResult vcoOut=outfile(' + sq(done) + ') fprintf(vcoOut "OK") close(vcoOut))\nif(vcoResult then exit(0) else exit(1))\n')
+    begun = folder / 'job.started'
+    script.write_text('when(vcoOut=outfile(' + sq(begun) + ') close(vcoOut))\nvcoResult=errset(progn(\n' + body + '\n) t)\nwhen(vcoResult vcoOut=outfile(' + sq(done) + ') fprintf(vcoOut "OK") close(vcoOut))\nif(vcoResult then exit(0) else exit(1))\n')
     driver.write_text('unless(errset(load(' + sq(script) + ') t) exit(1))\n')
     executable = profile['ocean' if ocean else 'virtuoso']
-    cmd = [executable, '-nograph', '-nocdsinit', '-cdslib', str(mapping), '-restore', str(driver), '-log', str(folder / 'cadence.log')]
+    cmd = [executable, '-nograph', '-nocdsinit', '-cdslib', str(mapping), '-restore', str(driver), '-log']
     env = os.environ.copy()
     for key in list(env):
         if key.startswith('CDS_MPS_') or key in ('CDS_LIB_PATH', 'CDS_LOAD_PATH'):
@@ -280,45 +313,78 @@ def run_skill(workspace, body, folder, profile=None, timeout=180, cancel_event=N
     marker = folder / 'started'
     if lock:
         lines.insert(1, ': > ' + shlex.quote(str(marker)))
-    lines.append('exec ' + shlex.join(cmd))
     wrapper = folder / 'child.sh'
-    wrapper.write_text('\n'.join(lines) + '\n')
-    started = queued = progress = checked = time.time()
-    seen = None
-    with (folder / 'stdout.log').open('w') as log:
-        proc = subprocess.Popen((list(lock) if lock else []) + ['/bin/bash', str(wrapper)], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        with _CHILDREN_LOCK:
-            _CHILDREN.add(proc)
-        try:
-            while proc.poll() is None:
-                if cancel_event is not None and cancel_event.is_set():
-                    raise RuntimeError('Native worker cancelled')
-                if lock and not marker.exists():
-                    started = progress = time.time()          # still waiting for the lock: the timeout has not started
-                    if lock_timeout is not None and started - queued > lock_timeout:
-                        raise LockTimeout('Timed out after %d s waiting for the site sim_lock_command (%s)'
-                                          % (lock_timeout, ' '.join(lock)))
-                elif time.time() - checked > min(1.0, timeout / 4):
-                    checked = time.time()
-                    now = _written(folder)
-                    if now != seen:
-                        seen, progress = now, checked
-                    if checked - progress > timeout or checked - started > TIMEOUT_CAP * timeout:
-                        raise TimeoutError('Native worker timeout: %s after %d s (load average %.0f on %d CPUs); its files are in %s. '
-                                           'On a busy host, run it again when the load is lower'
-                                           % ('no new output for %d s' % timeout if checked - progress > timeout else 'not finished',
-                                              checked - started, os.getloadavg()[0], os.cpu_count() or 1, folder))
-                time.sleep(.15)
-        except BaseException:
-            stop_tree(proc, 5.0)            # the whole tree, also a Virtuoso that left the group; SIGKILL after 5 s
-            raise
-        finally:
+    stdout, stalls = folder / 'stdout.log', 0
+
+    def attempt(start_silence):
+        """(return code, start time) of one start of the child; WorkerStalled when it hangs."""
+        # a log of its own: the stopped one leaves its log and the edit lock on it behind, and they stay
+        name = 'cadence-%d.log' % (stalls + 1) if stalls else 'cadence.log'
+        wrapper.write_text('\n'.join(lines + ['exec ' + shlex.join(cmd + [str(folder / name)])]) + '\n')
+        started = queued = progress = checked = busy = time.time()
+        seen, used = None, 0.0
+        with stdout.open('w') as log:
+            proc = subprocess.Popen((list(lock) if lock else []) + ['/bin/bash', str(wrapper)], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             with _CHILDREN_LOCK:
-                _CHILDREN.discard(proc)
-    if proc.returncode or not done.exists():
-        tail = (folder / 'stdout.log').read_text(errors='replace')[-5000:]
-        raise NativeWorkerError(folder, proc.returncode, tail)
-    out = {'folder': str(folder), 'log': str(folder / 'stdout.log'), 'returncode': proc.returncode, 'elapsed_seconds': time.time()-started}
+                _CHILDREN.add(proc)
+            try:
+                while proc.poll() is None:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise RuntimeError('Native worker cancelled')
+                    if lock and not marker.exists():
+                        started = progress = time.time()          # still waiting for the lock: the timeout has not started
+                        if lock_timeout is not None and started - queued > lock_timeout:
+                            raise LockTimeout('Timed out after %d s waiting for the site sim_lock_command (%s)'
+                                              % (lock_timeout, ' '.join(lock)))
+                    elif time.time() - checked > min(1.0, timeout / 4):
+                        checked = time.time()
+                        now = _written(folder)
+                        if now != seen:
+                            seen, progress = now, checked
+                        silent = checked - progress
+                        if not begun.exists():
+                            busy = checked
+                            if start_silence and silent > start_silence:
+                                raise WorkerStalled(folder, 'start', silent)
+                        elif idle_stall:
+                            spent = _cpu_seconds(proc.pid)
+                            if spent - used > IDLE_CPU or not silent:
+                                used, busy = spent, checked
+                            if checked - busy > idle_stall:
+                                raise WorkerStalled(folder, 'job', checked - busy)
+                        if checked - progress > timeout or checked - started > TIMEOUT_CAP * timeout:
+                            raise TimeoutError('Native worker timeout: %s after %d s (load average %.0f on %d CPUs); its files are in %s. '
+                                               'On a busy host, run it again when the load is lower'
+                                               % ('no new output for %d s' % timeout if checked - progress > timeout else 'not finished',
+                                                  checked - started, os.getloadavg()[0], os.cpu_count() or 1, folder))
+                    time.sleep(.15)
+            except BaseException:
+                stop_tree(proc, 5.0)            # the whole tree, also a Virtuoso that left the group; SIGKILL after 5 s
+                raise
+            finally:
+                with _CHILDREN_LOCK:
+                    _CHILDREN.discard(proc)
+        return proc.returncode, started
+
+    while True:
+        # the last start, and a caller with a short timeout of its own, wait for the whole timeout
+        limit = START_SILENCE if stalls < STALL_RETRIES and timeout > START_SILENCE else None
+        try:
+            returncode, started = attempt(limit)
+            break
+        except WorkerStalled as exc:
+            if exc.phase != 'start' or begun.exists():
+                raise
+        stalls += 1
+        stdout.rename(folder / ('stdout-stalled-%d.log' % stalls))
+        if marker.exists():
+            marker.unlink()
+    if returncode or not done.exists():
+        tail = stdout.read_text(errors='replace')[-5000:]
+        raise NativeWorkerError(folder, returncode, tail)
+    out = {'folder': str(folder), 'log': str(stdout), 'returncode': returncode, 'elapsed_seconds': time.time()-started}
+    if stalls:
+        out['start_retries'] = stalls
     if lock:
         out['lock'] = list(lock)
     return out
@@ -505,6 +571,13 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
             for key,actual in parameter_map.items():
                 if actual == right:
                     netmap[key] = left
+        if kind in ('nmos', 'pmos') and 'm' not in netmap:
+            # the multiplier under another Spectre name (propMapping ``multi simM``): size the field that is netlisted
+            names = {n.lower() for n in pdkparams.table()['kinds']['mos']['params']['m']['names']}
+            for left, right in zip(props[::2], props[1::2]):
+                if left.lower() in names and right in params:
+                    parameter_map['m'], netmap['m'] = right, left
+                    break
         # widened recognition (data/pdk_param_aliases.json): adds canonical parameters the exact aliases above did
         # not find (fins, total width, MOM layers, resistor segments ...); never replaces one they found
         rec = pdkparams.recognize(kind, info)
@@ -533,7 +606,7 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
             if key not in netlisted:
                 result['unresolved'].append({'role':role,'reason':'No verified canonical sizing mapping for '+key})
         if finfet and not isinstance(selection.get('fin'), dict) and 'w' not in netlisted:
-            result['unresolved'].append({'role':role,'reason':'FinFET master: fins (nfin -> %s) and fingers (nf -> %s) are '
+            result['unresolved'].append({'role':role,'kind':'fin','reason':'FinFET master: fins (nfin -> %s) and fingers (nf -> %s) are '
                                          'separate; give roles.%s.fin {"parameter": "nfin", "w_per_fin": <m>} (effective '
                                          'width per fin from the PDK) so w becomes fins' % (parameter_map.get('nfin'), parameter_map.get('nf'), role)})
         if kind=='cap' and not ('c' in netlisted or 'l' in netlisted and ('w' in netlisted or 'nf' in netlisted)):
@@ -567,6 +640,17 @@ def resolve_binding(workspace, roles, name='binding', model_includes=None, profi
         else:
             result['roles'][role] = entry
     cdfprobe.resolve_fields(result, passive_entries, profile, lock or 'site', cancel_event)
+    if cdfprobe.fin_candidates(result):
+        # fins and finger width of a FinFET master as the PDK's callbacks tie them (pdkparams.netlist_values)
+        try:
+            learned = cdfprobe.learn_fins(result, profile=profile, lock=lock or 'site', cancel_event=cancel_event)
+        except (OSError, RuntimeError, ValueError):
+            if cancel_event is not None and cancel_event.is_set():
+                raise
+        else:
+            result = learned
+            result['unresolved'] = [row for row in result['unresolved'] if row.get('kind') != 'fin'
+                                    or not (modules.entry(result, row['role']) or {}).get('fin')]
     _apply_profiles(result, model_includes is None)
     result['status'] = 'unresolved' if result['unresolved'] else 'resolved'
     result['identity'] = hashlib.sha256(json.dumps(result,sort_keys=True).encode()).hexdigest()

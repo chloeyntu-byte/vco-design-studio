@@ -1,4 +1,5 @@
 """The layers of data/ownership.json: imports, the command registry, and Design Studio without its optional parts."""
+from fixture_env import needs_packs
 import argparse
 import json
 import os
@@ -257,61 +258,6 @@ class Folders(unittest.TestCase):
 
 class WithoutOptionalParts(unittest.TestCase):
     """Automatic design and delivery not installed: the manual flow is unchanged."""
-
-    def test_design_files_are_the_same(self):
-        from vco_studio.kernel import catalog, generator, packaged_file
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp)
-            project = catalog.default_project(FAMILY, VARIANT)
-            (tmp / 'p.json').write_text(json.dumps(project))
-            out = child(CLI, 'generate', tmp / 'p.json', '--output', tmp / 'g')
-            self.assertEqual(out.returncode, 0, out.stderr[-2000:])
-            generator.generate(project, tmp / 'full')
-            for name in ('graph.json', 'packaged.json', 'circuit.scs'):
-                self.assertEqual((tmp / 'g' / name).read_text(), (tmp / 'full' / name).read_text(), name)
-            out = child(CLI, 'schematic', 'packaged', tmp / 'g', '--out', tmp / 'again.json')
-            self.assertEqual(out.returncode, 0, out.stderr[-2000:])
-            self.assertEqual((tmp / 'again.json').read_text(), (tmp / 'g' / 'packaged.json').read_text())
-
-    def test_tank_scan_and_loopgain(self):
-        for command in ('tank-scan', 'loopgain'):
-            out = child(CLI, command, '--help')
-            self.assertEqual(out.returncode, 0, out.stderr[-2000:])
-        with tempfile.TemporaryDirectory() as tmp:
-            out = child(SCAN, tmp)
-            self.assertEqual(out.returncode, 0, out.stderr[-2000:])
-            d = json.loads(out.stdout.strip().splitlines()[-1])
-            self.assertEqual((d['codes'], d['evidence']), (2, None))
-            self.assertEqual(d['lock'], [False])                # the caller of the command holds the simulation lock
-            self.assertIn('automatic design', d['tailres'])
-            table = json.loads((Path(tmp) / 'tankscan.json').read_text())
-            self.assertEqual((table['schema'], sorted(table['codes'])), ('vco.tankscan.v1', ['0', '15']))
-            self.assertEqual(sorted(table), sorted(TANKSCAN_KEYS))
-            self.assertEqual(sorted(table['codes']['0']), sorted(TANKSCAN_CODE_KEYS))
-
-    def test_a_command_without_its_tool_says_so_before_it_writes(self):
-        from vco_studio.kernel import catalog
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp)
-            (tmp / 'p.json').write_text(json.dumps(catalog.default_project(FAMILY, VARIANT)))
-            (tmp / 'site.json').write_text(json.dumps({'schema': 'vco.site.v1', 'kb': {'enabled': False}, 'tools': {}, 'sim_lock_command': []}))
-            self.assertEqual(child(CLI, 'generate', tmp / 'p.json', '--output', tmp / 'g').returncode, 0)
-            env = {'VCO_SITE': str(tmp / 'site.json')}
-            for tool, argv, words in (
-                    ('Tank Scan Lab 1.3', ('tank-scan', '--project', tmp / 'p.json'), '--at-z21-peak'),
-                    ('VCO TB Generator 1.5', ('cm-test', '--project', tmp / 'p.json', '--codes', '0', '--f-ghz', '9'), 'tools.tbgen'),
-                    ('VCO TB Generator 1.5', ('cmr-design', tmp / 'g', '--band-ghz', '17,20'), 'tools.tbgen')):
-                out = child(CLI, *argv, '--output', tmp / 'out', env=env)
-                self.assertEqual(out.returncode, 2, out.stderr[-2000:])
-                error = json.loads(out.stderr.strip().splitlines()[-1])
-                self.assertEqual(error['kind'], 'missing_dependency')
-                self.assertIn(tool, error['message'])
-                self.assertIn(words, error['message'])
-                self.assertFalse((tmp / 'out').exists(), argv[0])
-            out = child(CLI, 'tank-scan', '--project', tmp / 'p.json', '--output', tmp / 'out', '--engine', 'legacy', env=env)
-            self.assertEqual(out.returncode, 2, out.stderr[-2000:])
-            self.assertIn('was removed', out.stderr)
-            self.assertFalse((tmp / 'out').exists())
 
     def test_delivery_steps_block_without_the_chain(self):
         out = child(NO_CHAIN, gone='delivery')

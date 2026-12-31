@@ -65,7 +65,8 @@ def meta(cell, pins, kind):
 
 MASTERS = {
     'n_lvt_x_rf': (('D', 'G', 'S', 'B'), 'mos'), 'p_lvt_x_rf': (('D', 'G', 'S', 'B'), 'mos'),
-    'n_svt_x_rf': (('D', 'G', 'S', 'B'), 'mos'),
+    'n_svt_x_rf': (('D', 'G', 'S', 'B'), 'mos'), 'p_svt_x_rf': (('D', 'G', 'S', 'B'), 'mos'),
+    'n_svt_x': (('D', 'G', 'S', 'B'), 'mos'), 'p_lvt_x': (('D', 'G', 'S', 'B'), 'mos'),
     'n_lvt_x_rf_6t': (('D', 'G', 'S', 'B', 'DNW', 'PSUB'), 'mos'),
     'mom_3t': (('PLUS', 'MINUS', 'SUB'), 'cap'), 'mom_2t': (('PLUS', 'MINUS'), 'cap'),
     'rpoly_x_3t': (('PLUS', 'MINUS', 'B'), 'res'), 'rpoly_x': (('PLUS', 'MINUS'), 'res'),
@@ -260,6 +261,12 @@ class GenerateByModule(unittest.TestCase):
         packaged, _spec = package_variant(graph, load_spec('class_b', 'nmos', graph))
         cdl = lvs_cdl.build(packaged, b)
         self.assertEqual([x for x in cdl['problems'] if 'ideal cap' not in x], [])   # the demo's ideal C0 aside
+        # native export leaves the auCdl comparison out for devices without a CDL line, it does not refuse the design
+        self.assertEqual(native._without_cdl(packaged, b), ['ideal cap'])
+        gap = copy.deepcopy(b)
+        switch = next(k for k in gap['roles'] if k.startswith('nmos@'))
+        del gap['roles'][switch]['cdl']
+        self.assertEqual(native._without_cdl(packaged, gap), ['ideal cap', '%s (%s)' % (switch, gap['roles'][switch]['cell'])])
         rows = [x for x in cdl['text'].splitlines() if x.startswith('R') and 'rpoly_x_3t' in x]
         self.assertTrue(rows)
         for row in rows:
@@ -334,7 +341,8 @@ class DeviceRowsUI(unittest.TestCase):
         self.assertEqual(set(rows.rows), {('gm', 'nmos'), ('gm', 'pmos'), ('array', 'switch'), ('array', 'cap'),
                                           ('array', 'res'), ('aux_array', 'switch'), ('aux_array', 'cap'),
                                           ('aux_array', 'res'), ('tail_array', 'switch'),
-                                          ('tail_array', 'switch_p'), ('tail_array', 'res')})
+                                          ('tail_array', 'switch_p'), ('tail_array', 'res'),
+                                          ('logic', 'nmos'), ('logic', 'pmos')})
         self.assertFalse(rows.groups['tail_array']['frame'].winfo_manager())
         self.assertIn('analogLib/ind (fixed)', rows.ind_label.cget('text'))
         self.assertEqual(sorted(rows.rows[('gm', 'nmos')]['vtbox'].cget('values')), ['hvt', 'lvt', 'svt', 'ulvt'])
@@ -343,6 +351,7 @@ class DeviceRowsUI(unittest.TestCase):
         self.assertEqual(rows.rows[('gm', 'pmos')]['cell'].get(), 'p_lvt_x_rf')
         sel = rows.selections()
         self.assertEqual(sel['switch@array']['cell'], 'n_svt_x_rf')
+        self.assertEqual(sel['nmos@logic']['cell'], 'n_svt_x')                      # plain threshold, not the RF cell
         self.assertNotIn('ind', sel)
         self.assertFalse(any(k.endswith('@aux_array') for k in sel))               # aux = main array
         rows.aux_separate.set(True)

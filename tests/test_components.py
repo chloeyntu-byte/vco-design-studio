@@ -1,6 +1,7 @@
 """The replaceable parts of a design in the automatic design: slots[] (vco_studio/autodesign/components.py), the strategies
 of the slots `component:<role>` (strategies.py) and what the flow does with a part it cannot handle."""
 import fixture_env  # noqa: F401 - test bindings, no user site
+from fixture_env import needs_packs
 import ast
 import copy
 import io
@@ -84,17 +85,8 @@ class Reader(unittest.TestCase):
                     got = [{k: x for k, x in s.items() if k not in ('modules', 'nets')} for s in C.slots(p)]
                     self.assertEqual(got, want, (fam['id'], v['id'], style))
                     seen |= {s['impl'] for s in got}
-        self.assertEqual(seen, {'bank.binary', 'aux_bank.binary', None, 'tail_r.binary', 'tail_r.thermometer'})
-
-    def test_a_design_directory_with_and_without_the_slots(self):
-        d = folder(self) / 'gen'
-        generate(catalog.default_project('hegazi', 'tail'), d)
-        names = [(s['slot'], s['impl']) for s in C.read(d) if s['registers']]
-        self.assertEqual(names, [('main', 'bank.binary'), ('aux', 'aux_bank.binary')])
-        (d / 'packaged.json').write_text(json.dumps({'schema': 'ds.packaged.v1'}))                 # written before slots[]
-        self.assertEqual([(s['slot'], s['impl']) for s in C.read(d)], names)
-        (d / 'packaged.json').write_text(json.dumps({'slots': [{'slot': 'x', 'role': 'bank', 'impl': 'bank.ft'}]}))
-        self.assertEqual(C.find(C.read(d), C.BANK)['impl'], 'bank.ft')
+        aux = {'aux_bank.binary'} if len(catalog.list_studio_families()) > 1 else set()      # Class-B has no auxiliary bank
+        self.assertEqual(seen, {'bank.binary', None, 'tail_r.binary', 'tail_r.thermometer'} | aux)
 
     def test_codes_follow_the_register(self):
         binary = {'name': 'main', 'bits': 4, 'encoding': 'binary', 'polarity': 'zero_all_on'}
@@ -109,33 +101,7 @@ class Reader(unittest.TestCase):
             p['registers']['main']['bits'] = bits
             self.assertEqual(X.bank(p).codes(p), (0, 2 ** (bits - 1), 2 ** bits - 1))
 
-    def test_names_come_from_the_slots(self):
-        p = catalog.default_project('hegazi', 'tail')
-        self.assertEqual((C.name(p, C.BANK), C.name(p, C.AUX), C.name(p, C.TAIL)), ('main', 'aux', None))
-        self.assertEqual(C.bank_knobs(p), {'main': 'bank_cap_scale', 'aux': 'aux_cap_scale'})
-        self.assertIsNone(C.conf(catalog.default_project('guo', 'wideband'), C.AUX))
-
-
 class Choice(Registered):
-    def test_the_implementation_names_the_strategy(self):
-        p = catalog.default_project('murphy', 'nmos')
-        self.assertEqual((X.component(C.BANK, p).name, X.component(C.AUX, p).name), ('bank.binary', 'aux_bank.binary'))
-        self.assertIsNone(X.component(C.TAIL, p))                          # switched off: skipped
-        self.assertEqual(X.component(C.TAIL, p, open_slot=True).name, 'tail_r.binary')      # what the recovery may fit there
-        self.assertEqual(X.parts(p), {'main': 'bank.binary', 'aux': 'aux_bank.binary', 'tail_r': 'tail_r.binary'})
-        p = catalog.default_project('hegazi', 'tail')                      # a current source sets the current: no slot
-        self.assertIsNone(X.component(C.TAIL, p, open_slot=True))
-        self.assertIsNone(X.component(C.AUX, catalog.default_project('guo', 'wideband')))
-
-    def test_a_known_part_the_testbench_cannot_drive(self):
-        p = catalog.default_project('murphy', 'nmos')
-        p['tail_r'] = {'r_lsb_ohm': 8, 'style': 'thermometer'}
-        with self.assertRaisesRegex(C.Unsupported, 'tail_r.thermometer.*binary digits'):
-            X.component(C.TAIL, p)
-        self.assertEqual(X.component(C.BANK, p).name, 'bank.binary')       # the other parts go on
-        with self.assertRaisesRegex(C.Unsupported, 'binary digits'):
-            X.validate_use('murphy', 'nmos', X.parse_use(['component:tail_r=tail_r.thermometer']))
-
     def test_use_and_declaration(self):
         X.register('component:bank', DemoBank())
         p = catalog.default_project('class_b', 'nmos')
@@ -179,15 +145,6 @@ class Choice(Registered):
         for slot in X.COMPONENTS:
             for method in X.METHODS[slot]:
                 self.assertIn('`%s' % method, text, (slot, method))
-
-    def test_none_leaves_the_tail_array_out_of_the_recovery(self):
-        p = catalog.default_project('murphy', 'nmos')
-        with mock.patch('vco_studio.autodesign.pvtdesign.enabled', return_value=True):
-            self.assertIsNone(gainmodel._tail_applicable({'project': p, 'cell': {}}))
-            X.activate('murphy', 'nmos', X.parse_use(['component:tail_r=none']))
-            self.assertIn('component:tail_r=none', gainmodel._tail_applicable({'project': p, 'cell': {}}))
-        self.assertIsNone(X.chosen('hegazi', 'tail', 'component:tail_r'))
-
 
 class Flow(Registered):
     """The flow on the synthetic oscillator (test_autosize_synthetic): another array without a change of the flow code."""
@@ -241,15 +198,6 @@ class Flow(Registered):
             code = cli.main(['run', '--design', str(out / 'design')])           # the state stays at the refused step
         self.assertEqual((code, json.loads((out / 'design' / 'state.json').read_text())['next']), (2, 'bank'), err.getvalue())
 
-    def test_the_seed_step_refuses_before_it_writes(self):
-        out = folder(self) / 'cell'
-        cell = dict(CELL, family='hegazi', variant='tail')
-        with with_impl('aux_bank', 'aux_bank.ft'):
-            flow = cellflow.CellFlow.create(cell, out, log=lambda *a: None, lock_command=[])
-            with self.assertRaisesRegex(cellflow.StepRefused, 'step seed: aux_bank aux'):
-                flow.run_step('seed')
-        self.assertEqual(list((out / 'design').glob('steps/*')), [])
-
     def test_the_recovery_runs_the_stage_of_the_chosen_strategy(self):
         seen = []
 
@@ -271,12 +219,6 @@ class Flow(Registered):
             if not runs:
                 self.assertIn('component:tail_r=none', json.dumps(info['knobs_not_applicable']))
                 self.assertNotIn('stage_knobs', info)
-
-    def test_step_context_names_the_parts(self):
-        rows = {r['step']: r for r in steps.list_steps(('murphy', 'nmos', None))}
-        self.assertEqual(rows['recover']['strategies']['component:tail_r']['impl'], None)
-        self.assertEqual(rows['bank']['strategies']['component:bank']['slot'], 'main')
-
 
 class NoKindInTheFlow(unittest.TestCase):
     """The step code asks for a role: no register name decides what a part is, and no module of a binary array is called
@@ -300,27 +242,6 @@ class NoKindInTheFlow(unittest.TestCase):
                 if isinstance(x, ast.Attribute) and x.attr in self.MOVED or isinstance(x, ast.Name) and x.id in self.MOVED:
                     bad.append('%s.py:%d calls a part past its strategy' % (name, x.lineno))
         self.assertEqual(bad, [])
-
-    def test_the_built_in_strategies_call_their_own_module(self):
-        p = catalog.default_project('hegazi', 'tail')
-        for module, func, part, method in ((bank_binary, '_bank_pretune', 'bank', 'pretune'),
-                                           (aux_bank_binary, '_aux_size', 'aux_bank', 'size')):
-            with mock.patch.object(module, func, return_value={'x': 1}) as called:
-                self.assertEqual(getattr(X.component(part, p), method)(None, p, {}, 't'), {'x': 1})
-            self.assertEqual(called.call_count, 1)
-
-    def test_scaling_keeps_the_arrays_in_step(self):
-        p = catalog.default_project('hegazi', 'tail', 'demo_a')
-        b0, a0 = p['parameters']['bank_cap_scale'], p['parameters']['aux_cap_scale']
-        with mock.patch.object(A, '_legal', return_value=True), mock.patch.object(A, '_errors', return_value=[]):
-            f = A._scale_bank(p, 1.5)
-        self.assertEqual(f, 1.5)
-        self.assertAlmostEqual(p['parameters']['bank_cap_scale'], b0 * 1.5)
-        self.assertAlmostEqual(p['parameters']['aux_cap_scale'], a0 * 1.5)
-        p['registers']['main'].update(bits=4, value=8)
-        self.assertEqual((X.bank(p).coarsen(p), p['registers']['main']['value']), (3, 4))
-        self.assertIsNone(X.bank(p).coarsen(p))
-
 
 if __name__ == '__main__':
     unittest.main()

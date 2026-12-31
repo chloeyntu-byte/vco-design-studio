@@ -17,6 +17,11 @@
       "default": "flat",
       "description": "Historical projects omit this. New naming-v2 pilot projects explicitly select split."
     },
+    "modules": {
+      "type": "object",
+      "additionalProperties": {"enum": ["on", "off"]},
+      "description": "Modules taken out of or added to the structure, named as in packaged.json; only what differs from its default."
+    },
     "switch_device": {
       "enum": ["binding device", null],
       "description": "target PDK foundry LVT macro for the bank MSW. Missing or null keeps the historical binding."

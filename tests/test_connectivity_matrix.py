@@ -5,6 +5,7 @@ replicate bank styles and the logical split; checked with the generic placeholde
 synthetic PDK-like probed pin geometry (native export relayout)."""
 
 import fixture_env  # noqa: F401 - use only the shipped synthetic binding
+from fixture_env import needs_packs
 import copy
 import unittest
 
@@ -118,56 +119,6 @@ def problems(prep):
 class ConnectivityMatrix(unittest.TestCase):
     OPTIONS = ('2t', '3t', '3t-pwrap', '3t-mos5', '2t-pwrap-mos5', '3t-pwrap-mos5', '3t-replicate', '3t-mos5-split',
                '3t-thermo-split', '2t-pwrap-mos5-split')
-
-    def test_every_structure_and_option_is_connected(self):
-        combos = sorted(catalog.available_variants())
-        self.assertGreaterEqual(len(combos), 11)
-        for options in self.OPTIONS:
-            for family, variant in combos:
-                for tail in (False, True):
-                    if tail and (family, variant) in REFUSED_TAIL:
-                        continue
-                    with self.subTest(options=options, structure='%s/%s' % (family, variant), tail_r=tail):
-                        binding, geo = pdk_like(options)
-                        project = catalog.default_project(family, variant, binding)
-                        if tail:
-                            project['tail_r'] = {'r_lsb_ohm': 8, 'style': 'thermometer' if 'thermo' in options else 'binary'}
-                        if 'replicate' in options:
-                            project['bank_style'] = 'replicate'
-                        graph, resolved = make_graph(project)
-                        if tail:
-                            self.assertTrue(graph.get('tail_r'))
-                        prep = schematic.prepare(family, variant, graph=graph, binding=resolved['binding'],
-                                                 logical_split_cell='VCO_SPLIT' if 'split' in options else None)
-                        self.assertEqual(problems(prep), {}, 'generic geometry')
-                        probed = native.relayout_with_geometry(prep, copy.deepcopy(geo))   # raises on any error
-                        self.assertTrue(probed['connectivity']['ok'])
-                        self.assertEqual(placement_problems(prep['layout']), [], 'generic placement')
-                        self.assertEqual(placement_problems(probed['layout']), [], 'probed placement')
-                        cells = probed['layout']['cells']
-                        if '3t' in options:
-                            # the substrate pin of every 3-terminal passive is drawn and on VSS / the cell ground
-                            for cell in cells.values():
-                                for inst in cell['schematic']['instances']:
-                                    if inst['role'] in ('res', 'cap') and not inst.get('ideal'):
-                                        self.assertIn('b', inst['pins'], inst['name'])
-
-    def test_scalar_net_never_shares_the_base_name_of_a_bus(self):
-        # Virtuoso renamed the Hegazi voltage tail node TAIL next to the control bus TAIL<2:0> (OA net8)
-        cell = {'instances': [{'name': 'R0', 'nodes': {'p': 'TAIL', 'n': 'VSS'}, 'pins': {'p': (0, 0), 'n': (0, -1)}}],
-                'wires': [{'net': 'TAIL', 'pts': [[0, 0], [0, 1]]}, {'net': 'VSS', 'pts': [[0, -1], [0, -2]]}],
-                'labels': [{'net': 'TAIL', 'xy': [0, 1]}, {'net': 'VSS', 'xy': [0, -2]}],
-                'pins': [{'name': 'TAIL<2:0>', 'xy': [5, 5]}]}
-        errors = schematic.connectivity_check(cell)['errors']
-        self.assertTrue(any('base name of the bus TAIL' in e for e in errors), errors)
-        binding, _ = pdk_like('2t')
-        project = catalog.default_project('hegazi', 'voltage', binding)
-        project['tail_r'] = {'r_lsb_ohm': 8, 'style': 'binary'}
-        graph, _ = make_graph(project)
-        self.assertEqual(graph['tail_r']['sides']['n']['net'], 'TAIL_N')
-        nodes = {n for inst in graph['instances'] for n in inst['nodes'].values()}
-        self.assertIn('TAIL_N', nodes)
-        self.assertNotIn('TAIL', nodes)
 
     def test_offset_tail_resistor_terminals_route_orthogonally(self):
         # a res_tail master whose MINUS pin is one grid step right of PLUS: the series chain of a tail bit column

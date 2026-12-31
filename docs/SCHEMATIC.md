@@ -136,14 +136,45 @@ another name. The Design tab displays the name of the actual CDF property.
   capacitance value takes precedence over the geometric estimate. Otherwise the calculation uses the
   binding's capacitance model or the Studio's textbook estimates for MOM and uncharacterized plate
   geometry. Fixed capacitors, off-state loading and any active-device parasitics outside the supplied
-  estimate are excluded. The design frequency is `parameters.frequency_guess_ghz`, initialized to the
+  estimate are excluded (`ideal_passive.cfix_f` below counts them). The design frequency is `parameters.frequency_guess_ghz`, initialized to the
   target band center when the project is created from a spec. The suggested L is `1 / ((2πf)² C)`.
 - `ideal_passive.inductance_h` scales the current ideal windings to the requested lossless differential
   inductance at the main array port, using their mutual coupling. `q` sets each ideal winding's Q at
   the design frequency using the circuit's existing series and/or parallel loss resistors. Where both
   resistors exist, they share the loss in the template's proportions at that frequency. The Studio
-  initializes Q to 15. A generated project without these keys uses the template's parameters.
+  initializes Q to 15.
+- `ideal_passive.cfix_f` (farad, differential at the main array port) stands for everything on the tank except the main
+  array: devices, wiring, off switches, the aux array and the fixed capacitors of the schematic. Without `inductance_h`,
+  L is then `1 / ((2πf)² (cfix_f + C_main))` with C_main the main array at code `2^(n-1)`; the all-on estimate and
+  `fixed_parasitic_c_f` are not used, so nothing counts twice. `inductance_h` wins when both are given.
+  `"inductance_from": "cfix"` marks an `inductance_h` the Studio computed this way and keeps up to date. With coupled
+  windings, L is the one seen at the main array port with the others open, and all windings scale by one factor; a
+  separate magnet (a tail or head inductor) scales by the same factor and is not computed from `cfix_f`.
+- A generated project without these keys uses the template's parameters.
   Extracted and fitted passive models use their own model parameters.
+
+### Logic circuit sizes
+
+`logic_sizes` sizes the inverters that drive the switches, per module and polarity:
+
+```json
+{
+  "logic_sizes": {
+    "array": {"nmos": {"w": 1e-6, "l": 6e-8, "bits": "same"}, "pmos": {"nf": 4}},
+    "tail_array": {"nmos": {"nfin": 4}}
+  }
+}
+```
+
+- Modules: `array`, `aux_array`, `tail_array`. Fields: `w` (finger width), `nfin` (fins per finger, where the binding has a
+  `fin` rule), `l`, `nf`, `m`, all at bit 0. A field left out keeps the size of the topology.
+- `bits`: `scale` makes the device `2^k` times as wide at bit k, `same` gives every bit one size. Defaults: `scale` in the
+  capacitor banks, `same` in the tail array. A `replicate` bank has one inverter per identical unit, so `bits` does not
+  apply; the graph notes say so.
+- Cells: `inv` and `inv_x<2^k>` belong to the main array. A module with other sizes gets its own, `inv_aux…` and
+  `inv_tail…`; follow the `cell` of the instance in `packaged.json`, not a fixed name.
+- The devices are `module_roles.logic` ([BINDINGS.md](BINDINGS.md#devices-by-module)). Values outside the declared
+  limits of the device take the limit, with a note. A project without the key generates the same graph as before.
 
 ### Fixed device parameters
 
@@ -172,6 +203,31 @@ device settings dialog. Keys are the actual CDF names of the bound master; value
   parameter (`cdf_parameter_overrides`), never blocking.
 - A project without the key generates the same graph and hashes as before.
 
+## Optional modules
+
+A design can do without some of its modules, and some can be added. The switch has the name of the module in
+`packaged.json` (`modules[].name`):
+
+```bash
+./launch project-edit P.json --set modules.C0=off --output Q.json
+./launch project-edit Q.json --set modules.RTAIL_N=on --output R.json
+```
+
+One switch changes the circuit, the schematic, the Active_TOP / Passive_TOP split, the LVS source netlist and
+`packaged.json` together. The project key `modules` holds only what differs from the default of the structure, for example
+`{"C0": "off"}`: switching a module back removes the entry and gives the original circuit and `graph_hash`. A project
+without the key is unchanged.
+
+| Module | Default | Effect |
+|---|---|---|
+| fixed capacitors the structure pack names in `electrical.modules` (`C0`; also `CFP` of Murphy CMOS, `CDD` and `CDP` with `CDN` of Guo) | on | off leaves the capacitor out; its nets stay. The frequency rises, nothing is retuned. In Du `C0` and `C0B` go together |
+| `DECAP` | on | off is the same as `layout.decap.count` 0; the size the project states is kept |
+| `RTAIL_N`, `RTAIL_P` | off | the same as `tail_r=on` / `off` (next section), both sides together. Off, the core sources return to their rail |
+| `CGMSRC` | off | the same as `layout.gm_src_decap`: supply decoupling (VDD-VSS) beside the gm source; Lim and Du |
+
+The gm pairs, the tuning banks, the current sources and the magnets cannot be taken out: the command names the modules
+that can be switched. On the Design page the checkboxes are under **Tuning controls** > **Optional modules**.
+
 ## Tail resistor array
 
 On a structure with a declared tail attachment, set `tail_r` to enable the array. For example, use
@@ -182,7 +238,7 @@ On a structure with a declared tail attachment, set `tail_r` to enable the array
 - `parallel` (every new array): each bit is one resistor in series with its own switch, and all bits are in parallel
   between the core sources and the rail. The switch is at the rail: on the NMOS side the resistor is on top and the
   switch goes to VSS, on the PMOS side the switch goes to VDD on top and the resistor is below it. Bit k has 2^k times
-  the conductance of bit 0, so R = `r_lsb_ohm` / (7 - code): 10 Ω at code 0 (every branch on) to 70 Ω at code 6 (the LSB
+  the conductance of bit 0, so with 3 bits R = `r_lsb_ohm` / (7 - code): 10 Ω at code 0 (every branch on) to 70 Ω at code 6 (the LSB
   branch alone) with the default. Code 7 would turn every branch off and leave the core without a current path; it is
   refused in `code` and `table`. By default the resistor multiplier and the switch width follow the bit weight, and a
   switch is sized to 0.2 of its branch resistance (`ron_frac`).
@@ -190,9 +246,17 @@ On a structure with a declared tail attachment, set `tail_r` to enable the array
   switch bypasses each of them; code 0 is 0 Ω and code k is k LSB.
 
 In both, a control bit at 1 turns its switch off and a higher code is a larger resistance. The automatic design models
-and writes the series array; it leaves the codes of a project with a parallel one as they are.
+and writes the series array with 3 bits; it leaves the codes of a project with a parallel one, or with another number of
+bits, as they are.
 
-The Design page has a **Tail resistor array** checkbox with a style and a connection field under **Tuning controls** (the
+`bits` sets the number of bits, 1 to 5 (default 3). A parallel array has 2^bits - 1 usable codes, a series array 2^bits.
+
+`res_w_um` sets the strip width of the unit resistor (default: the widest the PDK allows, because in series the whole core
+current flows through every unit). The length follows from the resistance, so the area of the array falls with the square of
+the width. In a parallel array the current divides over the branches that are on: check the current density at the highest
+code the design uses, where the fewest branches carry it.
+
+The Design page has a **Tail resistor array** checkbox with style, bits and connection fields under **Tuning controls** (the
 array uses PDK devices; the ideal LSB `r_lsb_ohm` is a project / CLI value); from
 the command line use `launch project-edit P --output P2 --set tail_r=on` (parallel, LSB 70 Ω, edit it with
 `--set tail_r.r_lsb_ohm=12`, `--set tail_r.style=thermometer`), or `--set 'tail_r={"r_lsb_ohm": 8}'`.
@@ -208,8 +272,8 @@ designer option only (`auto_stage: false`): autosize does not add the tail-code 
 With the array on, the Topology tab draws it: the moved source pins meet on the source net (`SN` / `SP`), which
 reaches the rail through `RTAIL_N` / `RTAIL_P` (and the Lim link capacitor `CL_T`). The drawing follows the checkbox
 at once and is checked against the generated schematic like the base drawing.
-Both sides follow register `tail`. A binary array has three segments (branches) with weights 1, 2 and 4. A thermometer
-array has seven of weight 1 and uses a decoded control input for each.
+Both sides follow register `tail`. With 3 bits a binary array has three segments (branches) with weights 1, 2 and 4. A
+thermometer array has seven of weight 1 and uses a decoded control input for each.
 
 The switches inherit the main capacitor array's NMOS and PMOS masters. A three-terminal resistor's
 substrate connects to VSS on either side. The NMOS gate inverter uses the shared driver cell, and any structure
@@ -237,7 +301,7 @@ edit, the generator handles the segment weight of a series array as follows:
   side does not change the other side. Counts must be whole numbers, and devices must fit the binding's declared domain.
 
 Spectre and native export consume the same generated geometry. The Design page reports the unbypassed bit-zero
-resistor LSB and the total resistance of each side for codes 0–7. It uses the realized resistance parameter,
+resistor LSB and the total resistance of each side for every code. It uses the realized resistance parameter,
 a binding/CDF value adjusted for geometry and segment counts, or the binding's sheet model. Without those values
 it estimates from L/W and the segment counts using a generic 100 Ω/square. A series array sums the selected
 segments of each code and code 0 is 0 Ω; a parallel array adds the conductances of the branches that are on. Native simulation includes the bound MOS devices in the circuit.

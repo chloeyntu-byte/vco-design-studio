@@ -404,6 +404,9 @@ def probe_record(out):
         return {'status': 'failed', 'error': 'probe transient failed (%s)' % (point.get('failure_class') or 'failed'),
                 'run_dir': point.get('run_dir')}
     osc, f0, amp = _row_value(rows, 'start_osc'), _row_value(rows, 'start_f0'), _row_value(rows, 'start_amp')
+    if any('other_mode' in str(r.get('flags') or '').split() for r in rows):
+        return {'status': 'failed', 'error': 'the probe transient oscillates at %.4g GHz, not at the tank frequency' % ((f0 or 0.0) / 1e9),
+                'amplitude_v': amp, 'run_dir': point.get('run_dir')}
     if not osc or not f0:
         return {'status': 'failed', 'error': 'no sustained oscillation in the probe window (amp %.3g V)' % (amp or 0.0),
                 'amplitude_v': amp, 'run_dir': point.get('run_dir')}

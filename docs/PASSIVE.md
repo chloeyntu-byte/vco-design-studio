@@ -274,5 +274,39 @@ and quick views need the optional magnetic model tool. On a PDK whose binding do
 
 Use a split interface and a leg-end Touchstone file with native export. The pre-simulation freezes the reduced model
 with its port order and content digest, leaves designated open ports unloaded and preserves the Active connections.
-Set simulation.passive_nport to the frozen interface and Touchstone record to use that model in Spectre. Use
-simulation.passive_model for the mutually exclusive per-magnet mode. See [Native export](NATIVE.md).
+See [Native export](NATIVE.md).
+
+In the window: **Passive structures…** > **Whole Passive_TOP** > **Use EM result…**, choose the interface JSON that Flux wrote on
+its Passive_TOP page (it names the `.sNp`; otherwise the file is asked for). The result is checked against the design, the target
+cell becomes the cell of the interface, and **Generate** writes the native views with the model (`config_nport`). **Open VCO TB
+Generator** hands that view over: it is preset under **DUT views** there. It replaces the per-magnet models; **Clear** goes back to them.
+
+To simulate the schematic with it from the command line, before there is an extracted layout:
+
+```bash
+./launch project-edit PROJECT.json --passive-nport INTERFACE.json --output PROJECT-nport.json
+./launch generate PROJECT-nport.json --output DESIGN
+./measure run --plan PLAN.json --design DESIGN --out RUN --parallel 3
+```
+
+- `INTERFACE.json` is the interface of the layout the EM run was made for; it must belong to the same circuit. The Touchstone
+  file is the one it records in `passive.em.touchstone`; name another as the second value of `--passive-nport`. Give the
+  complete file with every port, not a reduced one: the generator opens the unloaded ports itself and writes the reduced
+  model beside the source, so that folder must be writable.
+- The project key is `simulation.passive_nport`. It excludes the per-magnet `simulation.passive_model`, which the command removes.
+- The plan ([Measurements](MEASURE.md)) lists the codes. This one gives the frequency at the lowest, middle and highest code;
+  views stay `schematic`, because the active part is the schematic:
+
+```json
+{"schema": "ic.measure.plan.v1", "id": "tuning", "code_table": null,
+ "conditions": {"TT": {"process": "tt", "temp_c": 27, "vdd_rel": 0}},
+ "groups": [{"id": "tr", "test": "OSC_HB", "fidelity": "design", "states": ["min", "mid", "max"],
+             "conditions": ["TT"], "views": ["schematic"]}]}
+```
+
+- `RUN/results.csv` has `f0` of each code. `measure run` takes the site's simulation slot itself: do not wrap it in a lock.
+- Expect a higher frequency than with the ideal magnets: a bank whose contacts sit between the coil and the gm pair sees less
+  inductance than the gm pair does.
+
+Structures whose magnets only connect to each other on a net (Guo: `HEAD`) keep that connection inside Passive_TOP. It has no pin,
+so the EM model has to contain the metal.

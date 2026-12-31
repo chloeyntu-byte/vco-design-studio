@@ -164,6 +164,9 @@ def default_project(family, variant=None, binding=None, spec=None, naming='v2'):
     from . import prelayout
     if prelayout.available(chosen_binding):
         out[prelayout.KEY] = True
+    from . import metal_resistor
+    if metal_resistor.available(ref if isinstance(ref, dict) else chosen_binding) and metal_resistor.used_by(v['graph']):
+        out[metal_resistor.KEY] = True
     from .naming import normalize_initial_conditions, version
     out['naming'] = version({'naming': naming})
     normalize_initial_conditions(out, warn=False)
@@ -259,12 +262,26 @@ def _check_winding_scales(scales, v):
                 raise ValueError('winding scale %s has an invalid target %s' % (key, name))
 
 
+def _removable_parts(v):
+    """``electrical.modules`` of a topology: the parts a project may take out (kernel/module_switch.py), checked."""
+    parts = deepcopy((v.get('electrical') or {}).get('modules') or {})
+    caps = {inst['name'] for inst in v['graph']['instances'] if inst['role'] == 'cap'}
+    named = [name for name, rec in parts.items() for name in [name] + list(rec.get('with') or [])]
+    if len(named) != len(set(named)) or not set(named) <= caps:
+        raise ValueError('electrical.modules must name fixed capacitors of the structure, each once: %s' % ', '.join(named))
+    for name, rec in parts.items():
+        if set(rec) - {'can', 'removed', 'with'} or rec.get('can', ['remove']) != ['remove'] or rec.get('removed', 'open') != 'open':
+            raise ValueError('electrical.modules.%s: a fixed capacitor can be removed, leaving its nets open' % name)
+    return parts
+
+
 def electrical(family, variant=None, naming='v1'):
     """The circuit facts of a structure, with their defaults filled in: ``output_dc`` (DC level of the outputs),
     ``ic_rule`` (start-up kick; {} = the differential kick), ``cm_modes`` (common-mode test modes; role
     ``design``: a network of the structure is tuned to 2 f0 in this mode, ``reported``: only observed; default: the first
     is the design mode), ``winding_scales`` (project parameter -> magnet elements it scales), ``power_knob`` (the parameter that
-    sets the current and its sign) and ``tail_r`` (attach point of the tail-resistor array, None without one). They hold
+    sets the current and its sign) and ``tail_r`` (attach point of the tail-resistor array, None without one),
+    ``modules`` (the parts a project may take out). They hold
     whatever design flow is used; how the flow uses them is the recipe (recipe())."""
     v = get_variant(family, variant)
     e = deepcopy(electrical_section(v))
@@ -280,6 +297,7 @@ def electrical(family, variant=None, naming='v1'):
     e.setdefault('winding_scales', {})
     e.setdefault('power_knob', {'param': 'core_width_scale', 'sign': 1})
     e.setdefault('tail_r', None)
+    e['modules'] = _removable_parts(v)
     if naming == 'v2':
         _v2_nets(e, family, v['id'])
     _check_winding_scales(e['winding_scales'], v)

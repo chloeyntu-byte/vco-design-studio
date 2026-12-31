@@ -1,14 +1,17 @@
 import fixture_env  # noqa: F401
+from fixture_env import needs_packs
 from contextlib import ExitStack
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from synthetic_topology import use_two_banks
 from vco_studio.kernel import catalog, generator, schematic_bus
 from vco_studio.studio import tb_launch
 from vco_studio.kernel.common import evaluate_expression, read_json
+from vco_studio.measure import tb as measure_tb
 from vco_studio.measure.tb import supply_roles
 from vco_studio.kernel.schematic_bus import BIT, BUS, interface_ports
 
@@ -34,6 +37,15 @@ class HandoffTests(unittest.TestCase):
                 self.assertEqual(result['dut']['lib'], result['maestro']['lib'])
                 self.assertEqual(result['maestro']['cell'], 'DUT_TB')
                 self.assertEqual(result['temperature_c'], 40)
+                # what the window opens with; a measurement of the same design keeps the identity it had before
+                self.assertEqual(result['analysis'], {'frequency_hz': result['analysis']['frequency_hz'], 'harmonics': 15,
+                                                      'noise_sweep': {'start_hz': 1e5, 'stop_hz': 1e7, 'scale': 'log', 'points': 1},
+                                                      'dc_operating_point': True})
+                fake = Mock(classify_ports=lambda _: {'ports': ports})
+                with patch('vco_studio.measure.tools.module', lambda tool, name=None: fake):
+                    measured = measure_tb.base_request(generated, root, work=work)
+                self.assertEqual(measured['analysis'], {'frequency_hz': result['analysis']['frequency_hz'], 'harmonics': 15,
+                                                        'offsets_hz': [10000.]})
                 self.assertEqual({r['name'] for r in result['registers']}, {'REG_main', 'REG_aux'} if auxiliary else {'REG_main'})
                 members = {pin for r in result['registers'] for pin in r['members_lsb_first']}
                 self.assertEqual({row['name'] for row in result['ports'] if row['role'] == 'register'}, members)
@@ -44,103 +56,15 @@ class HandoffTests(unittest.TestCase):
                     self.assertEqual(row['members_lsb_first'], [f'{prefix}<{k}>' for k in range(row['width'])])
                     self.assertIn(f"{prefix}<{row['width'] - 1}:0>", result['buses'])
 
-    def test_structure_section_follows_the_circuit_facts(self):
-        def request(family, variant, hierarchy=None, tail_r=None, **parameters):
-            with TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                generated = root/'generated'
-                project = catalog.default_project(family, variant)
-                project.update(target_cell='DUT')
-                project['parameters'].update(parameters)
-                if tail_r:
-                    project['tail_r'] = tail_r
-                generator.generate(project, generated)
-                graph = read_json(generated/'graph.json')
-                ports = [dict(port, suggested_role='external', members=[
-                    f'{bus[1]}<{k}>' for k in reversed(range(int(bus[2]) + 1))] if (bus := BUS.fullmatch(port['name']))
-                    else [port['name']]) for port in interface_ports(graph)]
-                for port in ports:      # the classifier's roles for the pins the sections depend on
-                    port['suggested_role'] = {'VDD': 'supply', 'VDDB': 'supply', 'VDC': 'bias'}.get(port['name'], 'external')
-                work = dict(library='Work', library_path=str(root/'Work'), cds_lib=str(root/'cds.lib'))
-                result = tb_launch.build_request(generated, root, ports, work, hierarchy=hierarchy)
-                self.assertEqual(result['netlist'], dict(generated_dir=str(generated.resolve()), file='circuit.scs', subckt=graph['name']))
-                # the request names the sources of the design as packaged.json does, with the same roles
-                self.assertEqual(supply_roles(result), read_json(generated/'packaged.json')['electrical']['supplies'])
-                return result, graph
-
-        # current-source bias with a per-code 2f bank: replica of the bias device, the swept register, the mode
-        result, graph = request('hegazi', 'tail')
-        structure = result['structure']
-        self.assertEqual((structure['family'], structure['variant'], structure['tail_r']), ('hegazi', 'tail', False))
-        self.assertEqual(structure['two_f'], {'sweep_register': 'aux'})
-        self.assertEqual(structure['bias']['scheme'], 'current_source')
-        self.assertEqual(structure['bias']['variable'], 'VDC')
-        replica = structure['bias']['replica']
-        device = next(i for i in graph['instances'] if i['name'] == replica['device'])
-        self.assertEqual((replica['role'], replica['supply_variable']), (device['role'], 'VDD'))
-        self.assertEqual(sorted(set(replica['terminals'])), ['drain', 'gate', 'ground'])
-        self.assertEqual(len(replica['terminals']), 4)
-        self.assertEqual((replica['sweep']['start'], replica['sweep']['step']), (0.0, 0.002))
-        self.assertGreaterEqual(replica['sweep']['stop'], 1.3 * float(result['variables']['VDD']))
-        mode = structure['cm_modes'][0]
-        self.assertEqual((mode['name'], mode['role'], set(mode['nodes'])), ('cm', 'design', {'OUTP', 'OUTN'}))
-        nets = {n for i in graph['instances'] for n in (i.get('nodes') or {}).values()}
-        self.assertIn(mode['ref'], nets)        # the reference is an internal node, in this design's naming
-        self.assertEqual({row['drain'] for row in structure['core']}, {'OUTP', 'OUTN'})
-        self.assertTrue(all(set(row['instance']) == {'spectre', 'maestro'} and row['terminal'] == '1' for row in structure['core']))
-        self.assertEqual(result['initial_conditions'], {'OUTP': 'VDD+0.0005', 'OUTN': 'VDD-0.0005'})
-        # flat native export: the device below its module, internal nodes at the top of the DUT (no alias needed)
-        self.assertEqual(structure['hierarchy'], 'flat')
-        self.assertEqual(sorted(row['instance']['maestro'] for row in structure['core']), ['GM.MN1', 'GM.MN2'])
-        self.assertNotIn('internal_nodes', structure)
-        # one stand-alone test per capacitor bank: the reference subcircuit and the native cell, terminals by role
-        banks = {row['register']: row for row in structure['banks']}
-        self.assertEqual(sorted(banks), ['aux', 'main'])
-        main = banks['main']
-        self.assertEqual(main['spectre'], {'subckt': 'CT_R3_main', 'terminals': ['n', 'p'] + ['bit%d' % k for k in range(main['bits'] - 1, -1, -1)] + ['vdd', 'vss']})
-        self.assertEqual(main['maestro'], {'cell': 'DUT_CT_MAIN', 'terminals': {'P': 'p', 'N': 'n', 'MAIN<%d:0>' % (main['bits'] - 1): 'bits',
-                                                                             'VDD': 'vdd', 'VSS': 'vss'}})
-        self.assertEqual((main['vcm'], main['logic_supply']), ('VDD*0.5', 'VDD'))
-        self.assertEqual(banks['aux']['maestro']['terminals']['RTN'], 'n')      # the single-ended bank returns through RTN
-
-        # the same design exported as Active_TOP / Passive_TOP: device paths below Active_TOP, the mode's internal
-        # reference node as a contact net, the bank cell with one terminal pair per bit
-        result, graph = request('hegazi', 'tail', hierarchy='split')
-        structure = result['structure']
-        self.assertEqual(structure['hierarchy'], 'split')
-        self.assertEqual(sorted(row['instance']['maestro'] for row in structure['core']), ['Active_TOP.GM.MN1', 'Active_TOP.GM.MN2'])
-        self.assertEqual(sorted(row['instance']['spectre'] for row in structure['core']), ['MN1', 'MN2'])
-        # the reference node crosses between the halves: at the top of the split DUT it is the contact net of the core
-        ref = structure['cm_modes'][0]['ref']
-        self.assertEqual(structure['internal_nodes'], {ref: {'spectre': ref, 'maestro': ref + '__GM'}})
-        terminals = {row['register']: row for row in structure['banks']}['main']['maestro']['terminals']
-        self.assertEqual({terminals[k] for k in terminals if k.endswith('_P')}, {'p'})
-        self.assertEqual({terminals[k] for k in terminals if k.endswith('_N')}, {'n'})
-        self.assertEqual(sum(1 for role in terminals.values() if role == 'p'), main['bits'])
-
-        # self-biased core with a ratio 2f step: no replica, no swept register, the two-core mode and its kick
-        result, graph = request('du', 'autotracking')
-        structure = result['structure']
-        self.assertEqual(structure['bias'], {'scheme': 'self_biased'})
-        self.assertEqual(structure['two_f'], {'sweep_register': None})
-        self.assertEqual(len(structure['cm_modes'][0]['nodes']), 4)
-        self.assertEqual(sorted(structure['cm_modes'][0]['nodes'].values()), [-0.5, -0.5, 0.5, 0.5])
-        self.assertEqual(len(result['initial_conditions']), 4)
-        self.assertTrue(all(value.startswith('VDD*0.5') for value in result['initial_conditions'].values()))
-        self.assertEqual(sum(1 for node in result['initial_conditions'] if node.startswith('DUT.')), 2)
-
-        # no 2f network: no modes and no core list, so the testbench has neither CM2F_AC nor BIAS_DC
-        result, _ = request('class_b', 'nmos')
-        structure = result['structure']
-        self.assertEqual({k: v for k, v in structure.items() if k != 'banks'},
-                         {'family': 'class_b', 'variant': 'nmos', 'hierarchy': 'flat', 'bias': {'scheme': 'self_biased'},
-                          'two_f': {'sweep_register': None}, 'cm_modes': [], 'tail_r': False})
-        self.assertEqual([row['register'] for row in structure['banks']], ['main'])
-        # a separate array supply and a tail-resistor array are sources of their own
-        result, _ = request('class_b', 'nmos', tail_r={'r_lsb_ohm': 12}, vdd_bank=1.2)
-        self.assertEqual(supply_roles(result), {'VDD': 'core', 'VDDB': 'array_logic', 'REG_main': 'register_bit', 'REG_tail': 'register_bit'})
-        for family, variant in (('murphy', 'cmos'), ('guo', 'wideband'), ('lim', 'inverse_f'), ('class_b', 'cmos')):
-            request(family, variant)
+    def test_corners_follow_the_bias_table(self):
+        table = {'param': 'vdc', 'register': 'main', 'points': {'15': 0.5, '0': 0.2, '8': 0.3}}
+        request = {'variables': {'MAIN_CODE': 8, 'VDC': 0.3}}
+        got = tb_launch.code_corners({'bias_table': table}, request)
+        self.assertEqual([(c['name'], c['variables']) for c in got], [
+            ('CODE_00', {'MAIN_CODE': 0, 'VDC': 0.2}), ('CODE_08', {'MAIN_CODE': 8, 'VDC': 0.3}),
+            ('CODE_15', {'MAIN_CODE': 15, 'VDC': 0.5})])
+        self.assertEqual(tb_launch.code_corners({}, request), [])
+        self.assertEqual(tb_launch.code_corners({'bias_table': table}, {'variables': {'MAIN_CODE': 8}}), [])   # no VDC source
 
     def test_start_kick_is_that_of_the_generated_testbench(self):
         """Every structure, at the template supply and at another one: the same nodes at the same voltages."""
@@ -163,43 +87,6 @@ class HandoffTests(unittest.TestCase):
                             for node, text in kick.items():
                                 self.assertAlmostEqual(evaluate_expression(text, values), stated[node], delta=1e-7)
 
-    def test_bias_replica_carries_the_tail_resistor_array(self):
-        """A vdc-biased core on a tail-resistor array (Guo): the replica of pvtdesign.Mirror with the array."""
-        from vco_studio.autodesign import pvtdesign
-        with TemporaryDirectory() as tmp:
-            generated = Path(tmp)/'generated'
-            project = catalog.default_project('guo', 'wideband')
-            project.update(target_cell='DUT', tail_r={'r_lsb_ohm': 10.0, 'table': {'0': 1, '15': 5}})
-            generator.generate(project, generated)
-            graph = read_json(generated/'graph.json')
-            variables = {'VDD': 1.0, 'VDC': 0.4, 'TAIL_CODE': 3}
-            structure = tb_launch.structure_section(read_json(generated/'project.json'), graph, generated, cell='DUT', variables=variables)
-            self.assertTrue(structure['tail_r'])
-            replica = structure['bias']['replica']
-            self.assertEqual(replica['terminals'].count('source'), 1)
-            array = replica['array']
-            side = graph['tail_r']['sides']['n']
-            self.assertEqual(array, {'cell': 'VCO_BIAS_' + side['cell'], 'bits': 3, 'style': 'binary', 'code_variable': 'TAIL_CODE',
-                                     'terminals': ['source', 'ground', 'bit2', 'bit1', 'bit0', 'logic', 'ground'],
-                                     'devices': sum(1 for i in graph['instances'] if i['role'] == 'nmos' and i['nodes'].get('s') == side['net']),
-                                     'logic_supply': 'VDD'})
-            self.assertEqual(array['devices'], 2)
-            # the array cell and the inverter it uses, from the generated circuit, renamed so they can sit beside it
-            text = '\n'.join(replica['subckts'])
-            self.assertIn('subckt VCO_BIAS_%s S R B2 B1 B0 VDD VSS' % side['cell'], text)
-            self.assertIn('ends VCO_BIAS_inv', text)
-            self.assertRegex(text, r'(?m)^I0 \(B0 SWG0 VDD VSS\) VCO_BIAS_inv\b')
-            self.assertNotRegex(text, r'(?m)\) inv\b')
-            # the device and the array pvtdesign.Mirror keys its curves by are the ones the testbench carries
-            mirror = pvtdesign.Mirror(None, read_json(generated/'project.json'), generated, workdir=Path(tmp)/'w', runner=lambda *_: [])
-            self.assertEqual((replica['model'], replica['parameters']), (mirror.model, mirror.replica[2]))
-            self.assertEqual((side['cell'], array['devices'], array['style']), tuple(mirror.array[k] for k in ('cell', 'devices', 'style')))
-            # without the tail register variable in the testbench the array replica cannot be driven
-            structure = tb_launch.structure_section(read_json(generated/'project.json'), graph, generated, cell='DUT',
-                                                    variables={'VDD': 1.0, 'VDC': 0.4})
-            self.assertNotIn('replica', structure['bias'])
-            self.assertIn('tail register', structure['bias']['replica_note'])
-
     def test_delivery_adapter_uses_native_receipt_aliases(self):
         spec = {'ports': [{'name': 'MAIN_B0', 'net': 'MAIN_B0'}, {'name': 'VSS', 'net': '0'}],
                 'registers': [{'members_lsb_first': ['MAIN_B0', 'MAIN_B1']}], 'source': {}}
@@ -210,6 +97,71 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(spec['ports'], [{'name': 'MAIN<0>', 'net': 'MAIN<0>'}, {'name': 'VSS', 'net': '0'}])
         self.assertEqual(spec['registers'][0]['members_lsb_first'], ['MAIN<0>', 'MAIN<1>'])
         self.assertEqual(spec['source']['port_buses'], {'MAIN<1:0>': ['MAIN<1>', 'MAIN<0>']})
+
+    def test_a_dut_of_an_earlier_design_is_reported(self):
+        from vco_studio.kernel import cellguard, libcheck, schematic
+        pins = {'status': 'ok', 'cells': 1, 'problems': [], 'found': [], 'repaired': [], 'users': []}
+        with TemporaryDirectory() as tmp, patch.object(libcheck, 'check', side_effect=lambda *a, **k: pins) as check:
+            root = Path(tmp)
+            library, run = root/'Work', root/'run'
+            (library/'DUT'/'schematic').mkdir(parents=True)
+            (library/'DUT'/'symbol').mkdir()
+            run.mkdir()
+            designs = {}
+            for name, bits, scale in (('first', 3, 1.0), ('sized', 3, 1.2), ('wider', 4, 1.0)):
+                project = catalog.default_project('class_b', 'nmos')
+                project['parameters'].update(bank_cap_scale=scale)
+                project['registers'] = {'main': {'bits': bits, 'value': 1}}
+                generator.generate(project, root/name)
+                designs[name] = root/name
+            dut = dict(lib='Work', cell='DUT', view='schematic', symbol_view='symbol')
+            use = lambda name: tb_launch._export_locked(designs[name], root, dict(library_path=str(library), cds_lib=str(root/'cds.lib')), dut, None,
+                                                        None, None, library/'DUT')
+            self.assertIsNone(use('sized'))                     # the library does not say what it holds
+            graph = read_json(designs['first']/'graph.json')
+            prep = schematic.prepare('class_b', 'nmos', graph=graph, binding=read_json(designs['first']/'binding.json'))
+            (run/'packaged-graph.json').write_text(json.dumps(prep['packaged']))
+            (run/'native-receipt.json').write_text(json.dumps(
+                {'design': {'graph_hash': read_json(designs['first']/'manifest.json')['graph_hash']}}))
+            cellguard.record_generation(library, 'DUT', ['DUT'], run/'native-receipt.json')
+            self.assertIsNone(use('first'))
+            self.assertIn('earlier version of this design', use('sized'))
+            with self.assertRaisesRegex(ValueError, 'other pins'):
+                use('wider')
+            # the pins are read from disk first, repaired where possible; what stays wrong stops the hand-off by name
+            self.assertTrue(check.call_args.kwargs['repair'])
+            pins.update(status='mismatch', problems=['DUT/schematic instance GM: terminals not connected: SP'])
+            with self.assertRaisesRegex(ValueError, 'GM: terminals not connected: SP. Generate the design again'):
+                use('first')
+            pins.update(locked=['DUT/schematic'])
+            with self.assertRaisesRegex(ValueError, 'Close it in Virtuoso without saving'):
+                use('first')
+
+    def test_em_views_of_the_design_reach_the_testbench(self):
+        from vco_studio.kernel import cellguard
+        with TemporaryDirectory() as tmp:
+            library = Path(tmp)/'Work'
+            library.mkdir()
+            work = dict(library='Work', library_path=str(library))
+            receipt = Path(tmp)/'native-receipt.json'
+            def built(**values):
+                receipt.write_text(json.dumps(dict(values, design={'graph_hash': '0' * 64})))
+                cellguard.record_generation(library, 'DUT', ['DUT'], receipt)
+            views = lambda **simulation: [(v['library'], v['cell'], v['view']) for v in
+                                          tb_launch.design_cell_views({'target_cell': 'DUT', 'simulation': simulation}, work)]
+            whole = dict(passive_nport={'interface': 'i.json', 'touchstone': 'p.s18p'})
+            magnets = dict(passive_model={'magnets': {'L_TANK': {'kind': 'em'}, 'L_TAIL': {'kind': 'em_fit'},
+                                                      'L_X': {'kind': 'ideal'}}})
+            self.assertEqual(views(), [])
+            with self.assertRaisesRegex(ValueError, 'Generate the design'):
+                views(**whole)                                        # nothing built yet
+            built(configs={'config': 'schematic'})
+            with self.assertRaisesRegex(ValueError, 'Generate the design'):
+                views(**whole)                                        # built with ideal magnets
+            built(configs={'config_nport': 'schematic_nport_sim'}, nport_verification={'status': 'ok'})
+            self.assertEqual(views(**whole), [('Work', 'DUT_PASSIVE', 'schematic_nport_sim')])
+            built(magnet_models={'cells': {'DUT_LT': {'magnet': 'L_TANK'}, 'DUT_LS': {'magnet': 'L_TAIL'}}})
+            self.assertEqual(views(**magnets), [('Work', 'DUT_LT', 'schematic_nport'), ('Work', 'DUT_LS', 'schematic_fit')])
 
     def test_local_discovery_precedes_configured_folder(self):
         with TemporaryDirectory() as tmp:

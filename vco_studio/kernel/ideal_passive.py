@@ -182,7 +182,8 @@ def estimate(graph, project, reference=None, pdk_results=None):
         caps = [_cell_capacitance(byname[name], devices, binding, cap_param, pdk_results) for name in names]
         banks[reg] = {'lsb_f': caps[0][0], 'sources': sorted(caps[0][1]),
                       'all_on_sources': sorted(set().union(*(sources for _, sources in caps))),
-                      'all_on_f': sum(counts[name] * cap for name, (cap, _) in zip(names, caps))}
+                      'all_on_f': sum(counts[name] * cap for name, (cap, _) in zip(names, caps)),
+                      **_middle(graph, reg, [cap for cap, _ in caps])}
     fixed = float(project.get('parameters', {}).get('fixed_parasitic_c_f',
                   (project.get('spec') or {}).get('fixed_parasitic_c_f', 0)))
     if not math.isfinite(fixed) or fixed < 0:
@@ -192,8 +193,20 @@ def estimate(graph, project, reference=None, pdk_results=None):
     if not total > 0:
         raise ValueError('No tuning bank capacitance')
     f = frequency_hz(project)
-    return {'banks': banks, 'fixed_caps_f': fixed_caps, 'fixed_parasitic_f': fixed, 'total_f': total,
-            'frequency_hz': f, 'inductance_h': 1 / ((math.tau * f) ** 2 * total)}
+    out = {'banks': banks, 'fixed_caps_f': fixed_caps, 'fixed_parasitic_f': fixed, 'total_f': total,
+           'frequency_hz': f}
+    cfix = settings(project).get('cfix_f')
+    if cfix is not None:
+        total = cfix + banks['main']['middle_f']
+        out['cfix_f'] = cfix
+    return dict(out, inductance_h=1 / ((math.tau * f) ** 2 * total))
+
+
+def _middle(graph, register, caps):
+    """Capacitance of a bank at its middle code 2^(n-1), i.e. the largest bit alone (off bits count as zero)."""
+    bits = next(int(r['bits']) for r in graph['registers'] if r['name'] == register)
+    code = 2 ** (bits - 1)
+    return {'middle_code': code, 'middle_f': caps[-1] if len(caps) == bits else caps[0] * code}
 
 
 _AC_GROUND = re.compile(r'^(VSS|VDD|VDDB|GND|gnd!|0|vdd!|vss!)$|^(VDD|VSS)_?\w*$', re.I)
@@ -248,10 +261,51 @@ def _tank_capacitance(graph, banks, binding, pdk_results):
 
 
 def settings(project):
+    """Validated ``ideal_passive``: {'inductance_h', 'q', 'cfix_f', 'inductance_from'}, each optional. ``cfix_f`` is the
+    differential capacitance on the main array port besides the main array (devices, wiring, fixed capacitors, the aux
+    array): with it L resonates Cfix + the main array at its middle code at the design frequency. ``inductance_from:
+    "cfix"`` marks an ``inductance_h`` computed that way (the Studio keeps it up to date; a value of the user has no
+    mark)."""
     raw = project.get('ideal_passive', {})
-    if not isinstance(raw, dict) or set(raw) - {'inductance_h', 'q'}:
-        raise ValueError('ideal_passive accepts inductance_h and q')
-    return {key: array_scaling.positive(value, 'ideal_passive.' + key) for key, value in raw.items()}
+    if not isinstance(raw, dict) or set(raw) - {'inductance_h', 'q', 'cfix_f', 'inductance_from'}:
+        raise ValueError('ideal_passive accepts inductance_h, q, cfix_f and inductance_from')
+    out = {}
+    for key, value in raw.items():
+        if key == 'inductance_from':
+            if value != 'cfix':
+                raise ValueError('ideal_passive.inductance_from must be cfix')
+            out[key] = value
+        elif key == 'cfix_f' and not isinstance(value, bool) and str(value).strip() in ('0', '0.0'):
+            out[key] = 0.0
+        else:
+            out[key] = array_scaling.positive(value, 'ideal_passive.' + key)
+    return out
+
+
+def windings(graph):
+    """How the ideal L applies to a structure: {'main': coils on the main array port, 'coupled': coils coupled to them,
+    'other': further magnets}, or None when it does not apply (no main array or no ideal winding)."""
+    main = next((i for i in graph['instances'] if i.get('master') in ('CT_R3_main', 'CT_MAIN')), None)
+    coils = [i for i in graph['instances'] if i['role'] == 'ind' and i.get('ideal')]
+    if main is None or not coils:
+        return None
+    root = _shorts((i['nodes']['p'], i['nodes']['n']) for i in graph['instances']
+                   if i['role'] == 'res' and i.get('ideal') and i['name'].startswith('RSL'))
+    port = {root(main['nodes']['P']), root(main['nodes']['N'])}
+    out = {'main': [i['name'] for i in coils if port & {root(i['nodes']['p']), root(i['nodes']['n'])}]}
+    linked = set(out['main'])
+    pairs = [{i['parameters']['ind1'], i['parameters']['ind2']} for i in graph['instances'] if i['role'] == 'mutual']
+    while any(pair & linked and pair - linked for pair in pairs):
+        linked.update(*(pair for pair in pairs if pair & linked))
+    names = [i['name'] for i in coils if i['name'] not in out['main']]
+    return dict(out, coupled=[n for n in names if n in linked], other=[n for n in names if n not in linked])
+
+
+def structure_inductance(graph):
+    """Differential inductance (H) of the ideal windings of ``graph`` as they are, at the main array port."""
+    coils = [i for i in graph['instances'] if i['role'] == 'ind' and i.get('ideal')]
+    series = [i for i in graph['instances'] if i['role'] == 'res' and i.get('ideal') and i['name'].startswith('RSL')]
+    return _main_inductance(graph, coils, series)
 
 
 def _main_inductance(graph, coils, series):
@@ -295,6 +349,10 @@ def apply(graph, project):
     """Apply the requested differential L and per-winding Q to existing ideal elements."""
     conf = settings(project)
     if not conf:
+        return
+    if 'cfix_f' in conf and 'inductance_h' not in conf:
+        conf['inductance_h'] = estimate(graph, project)['inductance_h']
+    if not {'inductance_h', 'q'} & conf.keys():
         return
     coils = [i for i in graph['instances'] if i['role'] == 'ind' and i.get('ideal')]
     if not coils:

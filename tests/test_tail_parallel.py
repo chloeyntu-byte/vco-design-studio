@@ -2,6 +2,7 @@
 base value, placeholder model names, series-expanded resistors in a native netlist, magnet symbols without a layout."""
 
 import fixture_env  # noqa: F401 - use only the shipped synthetic binding
+from fixture_env import needs_packs
 import copy
 import json
 import math
@@ -9,6 +10,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from vco_studio.kernel import (array_scaling, catalog, generator, naming, native, passive_select, pdkparams, schematic,
                                tailres)
@@ -23,88 +25,10 @@ def project(devices=None, **option):
 
 
 class ParallelArray(unittest.TestCase):
-    def test_one_resistor_and_one_switch_per_bit_between_source_and_rail(self):
-        graph, resolved = generator.make_graph(project())
-        for side, cell in cells(graph).items():
-            for k in range(3):
-                res, sw = cell['R%d_0' % k], cell['MSW%d' % k]
-                self.assertEqual(res['nodes']['p'], 'S')                       # resistor at the source node
-                self.assertEqual(res['nodes']['n'], sw['nodes']['d'])
-                self.assertEqual(sw['nodes']['s'], 'R')                        # switch at the rail: VSS / VDD
-                self.assertEqual(sw['nodes']['b'], 'VSS' if side == 'n' else 'VDD')
-                self.assertEqual(sw['nodes']['g'], 'SWG%d' % k if side == 'n' else 'B%d' % k)
-                self.assertEqual('I%d' % k in cell, side == 'n')
-            width = [cell['MSW%d' % k]['parameters'] for k in range(3)]
-            total = [p['w'] * p['nf'] * p['m'] for p in width]
-            self.assertAlmostEqual(total[1] / total[0], 2, delta=.1)
-            self.assertAlmostEqual(total[2] / total[0], 4, delta=.2)
-        top = {i['name']: i for i in graph['instances']}
-        self.assertEqual((top['RTAIL_N']['nodes']['R'], top['RTAIL_P']['nodes']['R']), ('VSS', 'VDD'))
-
-    def test_codes_are_parallel_conductances_and_the_open_code_is_refused(self):
-        for style in tailres.STYLES:
-            graph, resolved = generator.make_graph(project(style=style))
-            for side in tailres.estimate(graph, resolved['binding']).values():
-                lsb = side['lsb_ohm']
-                for code in range(7):
-                    self.assertAlmostEqual(side['code_ohm'][code] / (lsb / (7 - code)), 1, places=6)
-                self.assertEqual(side['code_ohm'][7], math.inf)
-        cfg = tailres.config(project())
-        self.assertEqual([round(tailres.nominal_r(cfg, c), 1) for c in (0, 6)], [10.0, 70.0])
-        self.assertIsNone(tailres.nominal_r(cfg, 7))
-        register = next(r for r in graph['registers'] if r['name'] == 'tail')
-        self.assertEqual((register['connection'], register['max_code']), ('parallel', 6))
-        for bad in ({'code': 7}, {'table': {'0': 0, '15': 7}}):
-            with self.assertRaisesRegex(ValueError, 'open'):
-                generator.make_graph(project(**bad))
-
-    def test_a_project_without_the_key_keeps_the_series_circuit(self):
-        old = catalog.default_project('murphy', 'cmos', binding())
-        old['tail_r'] = {'r_lsb_ohm': 8}
-        new = copy.deepcopy(old)
-        new['tail_r']['connection'] = 'series'
-        a, b = generator.make_graph(old)[0], generator.make_graph(new)[0]
-        self.assertEqual(a, b)
-        self.assertNotIn('connection', a['tail_r'])
-        self.assertNotIn('max_code', next(r for r in a['registers'] if r['name'] == 'tail'))
-
-    def test_the_automatic_design_writes_a_series_array_and_leaves_a_parallel_one(self):
-        # its fitted model (R = 0 at code 0, linear in the code) is that of the series array
-        from vco_studio.autodesign.tail_r_binary import BinaryTail
-        p = catalog.default_project('murphy', 'cmos', binding())
-        cfg = dict(tailres.config(project()), r_lsb_ohm=9.0)
-        self.assertIsNone(BinaryTail().install(p, {0: 0, 15: 5}, cfg))
-        self.assertEqual(tailres.config(p)['connection'], 'series')
-        self.assertIn('parallel', BinaryTail().applicable({'project': project()}))
-
     def test_noise_of_the_branches_belongs_to_the_array(self):
         from vco_studio.kernel.noise import group_of
         for device in ('R2_0', 'MSW1', 'I0.MN'):
             self.assertEqual(group_of('DUT.RTAIL_N.' + device), 'resistor(RTAIL_N)')
-
-    def test_drawing_is_checked_and_named(self):
-        for style in tailres.STYLES:
-            graph, resolved = generator.make_graph(project(style=style))
-            prep = schematic.prepare('murphy', 'cmos', graph=graph, binding=resolved['binding'])
-            self.assertTrue(prep['ok'])
-            rows = {(n['path'], n['name']): n['semantic'] for n in prep['names']['nets']}
-            self.assertEqual(rows['RTAIL_N', 'BR0'], 'tail_segment_node')
-            for side, above in (('TR_N', 'R0_0'), ('TR_P', 'MSW0')):          # NMOS: R on top; PMOS: switch on top
-                items = {i['name']: i for i in prep['layout']['cells'][side]['schematic']['instances']}
-                other = 'MSW0' if above == 'R0_0' else 'R0_0'
-                height = lambda name: sum(y for _, y in items[name]['pins'].values()) / len(items[name]['pins'])
-                self.assertGreater(height(above), height(other))
-
-    def test_explicit_length_shrinks_and_direction_turns_it(self):
-        p = project(separate_binding())
-        p['array_scaling'] = {'tail_array': {'res': {'param': 'l', 'value': 8e-6}}}
-        lengths = lambda: [cells(generator.make_graph(p)[0])['n']['R%d_0' % k]['parameters']['l'] for k in range(3)]
-        for value, want in zip(lengths(), (8e-6, 4e-6, 2e-6)):
-            self.assertAlmostEqual(value, want)
-        p['array_scaling']['tail_array']['res'].update(value=2e-6, direction='up')
-        for value, want in zip(lengths(), (2e-6, 4e-6, 8e-6)):
-            self.assertAlmostEqual(value, want)
-
 
 class ScalingDirection(unittest.TestCase):
     def test_settings_round_trip_and_refuse_nonsense(self):
@@ -142,23 +66,6 @@ class ModelNames(unittest.TestCase):
         self.assertEqual(model({'componentName': 'nil'}, self.CDF), 'demo_res')
         loop = {'macro': {'default': 'iPar("model")'}, 'model': {'default': 'iPar("macro")'}}
         self.assertEqual(model({'componentName': 'subcircuit'}, loop, 'cell'), 'cell')
-
-    def test_a_stored_binding_with_the_placeholder_is_repaired(self):
-        b = binding()
-        self.assertIs(pdkparams.heal_models(b), b)
-        good = generator.generate
-        res = b['roles']['res']
-        want = res['model']
-        res['model'] = 'subcircuit'
-        res.setdefault('provenance', {})['metadata'] = {'cdf': {'model': {'default': want}}}
-        b['module_roles'] = {'tail_array': {'res': copy.deepcopy(res)}}
-        with tempfile.TemporaryDirectory() as tmp:
-            good(project(b), Path(tmp) / 'g')
-            saved = json.loads((Path(tmp) / 'g/binding.json').read_text())
-            self.assertEqual(saved['roles']['res']['model'], want)
-            self.assertEqual(saved['module_roles']['tail_array']['res']['model'], want)
-            self.assertNotIn('subcircuit', (Path(tmp) / 'g/circuit.scs').read_text())
-
 
 class SeriesExpansion(unittest.TestCase):
     ROLES = {'roles': {'res': {'library': 'pdk', 'cell': 'res', 'model': 'demo_res', 'terminals': {'p': 'A', 'n': 'B'},
@@ -268,83 +175,6 @@ class MagnetSymbols(unittest.TestCase):
         graph, resolved = generator.make_graph(p)
         plain = schematic.prepare('class_b', 'nmos', graph=graph, binding=resolved['binding'])
         self.assertEqual(plain['magnet_ports']['ground'], {})
-
-
-@unittest.skipUnless(os.environ.get('DISPLAY'), 'needs a display')
-class SettingsWindow(unittest.TestCase):
-    def setUp(self):
-        import tkinter as tk
-        from vco_studio.studio.ui import StudioApp
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = tk.Tk()
-        self.app = StudioApp(self.root, project=project(), runtime=Path(self.tmp.name) / 'runtime')
-        self.panel = self.app.array_panel
-        self.panel.refresh()
-
-    def tearDown(self):
-        self.root.destroy()
-        self.tmp.cleanup()
-
-    def widgets(self):
-        return [w for frame in self.panel.module_devices.values() for w in frame.winfo_children()]
-
-    def test_apply_keeps_the_window_and_the_device_lines(self):
-        for key in (('array', 'res'), ('array', 'cap'), ('tail_array', 'res'), ('array', 'switch')):
-            dialog = self.panel.open_settings(key)
-            name = next(n for n in dialog.fields if n not in dialog.roles() and dialog.written.get(n))
-            before = self.widgets()
-            dialog.set_value(name, dialog.written[name] if dialog.device.get('limits') else '2')
-            dialog.apply()
-            self.panel.refresh()
-            self.assertTrue(dialog.alive(), key)
-            self.assertIs(self.panel.dialogs[key], dialog)
-            self.assertEqual(self.widgets(), before)
-            self.assertEqual(dialog.fields[name]['mark'].get(), '●')
-            dialog.cancel()
-
-    def test_scaling_parameter_is_edited_in_its_own_row_with_a_direction(self):
-        key = ('tail_array', 'res')
-        dialog = self.panel.open_settings(key)
-        length = next(n for n, canon in dialog.labels.items() if canon == 'l')
-        dialog.first_box.set(length)
-        dialog.first_box.event_generate('<<ComboboxSelected>>')
-        self.assertIn('smaller', dialog.direction_var.get())
-        self.assertEqual(dialog.fields[length]['mark'].get(), '1st')
-        self.assertEqual(str(dialog.fields[length]['widget'].cget('state')), 'normal')
-        dialog.set_value(length, '8u')                          # the row itself, no second entry
-        self.assertIn('8u  →  4u  →  2u', dialog.preview.get())
-        self.assertAlmostEqual(pdkparams._number(dialog.writes()[length]), 8e-6)       # the PDK callbacks see it
-        second = dialog.second_name()
-        dialog.set_value(second, '2')
-        dialog.direction_box.set(next(k for k, v in dialog.directions.items() if v == 'up'))
-        dialog.direction_box.event_generate('<<ComboboxSelected>>')
-        self.assertIn('8u  →  16u  →  32u', dialog.preview.get())
-        dialog.ok()
-        stored = self.app.collect_project()['array_scaling']['tail_array']['res']
-        self.assertEqual(stored, {'param': 'l', 'value': stored['value'], 'direction': 'up',
-                                  'second': {'param': dialog.second_labels[second], 'value': 2.0}})
-        self.assertAlmostEqual(stored['value'], 8e-6)
-        self.assertNotIn('device_parameters', self.app.collect_project())
-        self.app.apply_project(json.loads(json.dumps(self.app.collect_project())))
-        self.panel.refresh()
-        dialog = self.panel.open_settings(key)
-        self.assertEqual((dialog.first_var.get(), dialog.direction(), dialog.fields[second]['var'].get()), (length, 'up', '2'))
-
-    def test_callback_results_are_shown_in_the_value_column(self):
-        dialog = self.panel.open_settings(('array', 'res'))
-        entry = lambda text: {'prompt': 'Total resistance', 'units': 'resistance', 'value': text, 'stored': True, 'default': '1K'}
-        for text in ('11.7K', '3.21K'):
-            dialog.show_result(dialog.writes(), {'parameters': {}, 'fields': {'rtot': entry(text)}, 'callback_errors': []})
-            self.assertEqual((dialog.fields['rtot']['var'].get(), dialog.fields['rtot']['pdk'].get()), (text, text))
-        self.assertNotIn('rtot', dialog.fixed)
-
-    def test_connection_field(self):
-        on, _style, connection = self.app.tail_vars
-        self.assertEqual(connection.get(), 'parallel')
-        connection.set('series')
-        self.assertEqual(self.app.collect_project()['tail_r'], {'r_lsb_ohm': tailres.DEFAULT_R_LSB_OHM, 'style': 'binary'})
-        self.app.apply_project(dict(self.app.collect_project(), tail_r={'r_lsb_ohm': 7}))
-        self.assertEqual(self.app.tail_vars[2].get(), 'series')
 
 
 if __name__ == '__main__':

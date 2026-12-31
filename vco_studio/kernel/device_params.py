@@ -171,6 +171,12 @@ def apply(graph, binding, project):
         values = (config.get(module) or {}).get(slot)
         if not values:
             continue
+        device = device_of(group[0][1], binding)
+        fin = device.get('fin') or {}
+        if fin.get('width') in values and fin.get('parameter') in values:
+            notes.append('%s.%s.%s.%s: the PDK computes it from %s; the fixed value is not used'
+                         % (KEY, module, slot, fin['width'], fin['parameter']))
+            values = {name: value for name, value in values.items() if name != fin['width']}
         owned = scaled_names(group, binding) if module in SCALED else set()
         for name in sorted(set(values) & owned):
             notes.append('%s.%s.%s.%s: set by the array scaling per bit; the fixed value is not used'
@@ -191,6 +197,9 @@ def apply(graph, binding, project):
                         if note not in notes:
                             notes.append(note)
                         number = clamped
+                    if fin and key == fin.get('canonical', 'nfin') and pdkparams._number(number):
+                        number = pdkparams.fin_count(fin, number)
+                        inst['parameters']['w'] = pdkparams.fin_width(fin, number)
                     inst['parameters'][key] = number
                 else:
                     inst.setdefault('cdf_fixed', {})[name] = value
@@ -217,7 +226,7 @@ def written_values(inst, device):
     from . import cdfprobe
     from .common import si_text
     out = {}
-    for key, value in pdkparams.netlist_values(device, inst.get('parameters', {})).items():
+    for key, value in pdkparams.native_values(device, inst.get('parameters', {})).items():
         name = cdfprobe.actual_name(device, key)
         if name is not None:
             out[name] = si_text(value)
@@ -227,12 +236,45 @@ def written_values(inst, device):
     return out
 
 
+# canonical parameters whose fields the preview steps one by one to see which of them the PDK computes from the others
+TIED = ('w', 'l', 'nf', 'nfin', 'm', 'total_w', 'r', 'c', 'mf', 'nx', 'ny', 'nh', 'nv', 'segments', 'parallel')
+
+
+def computed_fields(rows, sizing):
+    """{field: [fields it follows]} of the sizing fields the PDK computes. ``rows``: {'': the fields as written, (name,
+    step): the fields after ``name`` alone was changed}. A field is computed when every step of another field moves it
+    and a change of its own moves none of those back: a value of its own would contradict them."""
+    from . import cdfprobe
+
+    def value(row, name):
+        return ((row or {}).get('fields') or {}).get(name, {}).get('value')
+
+    base = rows['']
+    steps = {name: [row for key, row in rows.items() if key and key[0] == name] for name in sizing}
+    moves = {}
+    for name in sizing:
+        taken = [row for row in steps[name] if not cdfprobe.equal(value(row, name), value(base, name))]
+        moves[name] = {other for other in sizing if other != name and len(taken) > 1
+                       and all(not cdfprobe.equal(value(row, other), value(base, other)) for row in taken)}
+        moves[name, 'any'] = {other for other in sizing if other != name
+                              and any(not cdfprobe.equal(value(row, other), value(base, other)) for row in steps[name])}
+    out = {}
+    for name in sizing:
+        drivers = [other for other in sizing if other != name and name in moves[other]]
+        if drivers and not any(other in moves[name, 'any'] for other in drivers):
+            out[name] = drivers
+    return out
+
+
 def probe_device(binding, device, role, writes, *, profile=None, runtime=None, cancel_event=None):
     """Write ``writes`` ({CDF name: text | bool}) on one scratch instance of the device's master, run the PDK CDF
     callbacks as the edit form does, and read every CDF field back. Returns {'parameters': {name: {requested,
     actual}}, 'fields': {name: {prompt, units, value, stored, default}}, 'callback_errors': [...]}.
+    The row also names the fields the PDK computes: ``locked`` (its form never lets the user edit them) and
+    ``computed`` (:func:`computed_fields`).
     A callback failure is reported, never raised; the caller shows it as a warning."""
     from . import cdfprobe, pdk
+    from .common import si_text
     profile = pdk.load_profile(profile, fallback=binding.get('profile'))
     mapping = cdfprobe.workspace(binding)
     if not mapping:
@@ -253,15 +295,32 @@ def probe_device(binding, device, role, writes, *, profile=None, runtime=None, c
         'unless(i error("Cannot instantiate CDF probe master"))\n') % (
         pdk.sq(lib), pdk.sq(folder / 'oa'), pdk.sq(lib), pdk.sq(out),
         pdk.sq(device['library']), pdk.sq(device['cell']), pdk.sq(device.get('view', 'symbol')))
-    body += cdfprobe.write_sequence(role, writes, 'probe', 'I0')
-    if role not in cdfprobe._VALUE_NAMES:
-        body += 'vcoCdfRead(i cdfOut nil t)\n'          # every CDF field after the callbacks (MOS too)
+    maps = device.get('parameter_map') or {}
+    cdf = pdkparams.cdf_parameters(device)
+    sizing, variants = [], {}
+    for name in dict.fromkeys(maps[key] for key in TIED if maps.get(key) in cdf):
+        number = pdkparams._number(writes.get(name, cdf[name].get('default')))
+        if number is None or number <= 0:
+            continue
+        sizing.append(name)
+        count = float(number).is_integer()
+        for step, changed in enumerate((number + 1, number + 2) if count else (number * 1.25, number * 1.5)):
+            variants[name, step] = 'I%d' % (len(variants) + 1), dict(writes, **{name: si_text(changed)})
+    for label, values in [('I0', writes), *variants.values()]:
+        if label != 'I0':
+            body += ('i=dbCreateParamInstByMasterName(cv %s %s %s %s list(0 0) "R0" 1 nil)\n' % (
+                pdk.sq(device['library']), pdk.sq(device['cell']), pdk.sq(device.get('view', 'symbol')), pdk.sq(label)))
+        body += cdfprobe.write_sequence(role, values, 'probe', label, guarded=set(values) - set(maps.values()))
+        if role not in cdfprobe._VALUE_NAMES:
+            body += 'vcoCdfRead(i cdfOut nil t)\n'      # every CDF field after the callbacks (MOS too)
     body += 'close(cdfOut)\ndbClose(cv)\n'
     pdk.run_skill(mapping, body, folder, profile, cancel_event=cancel_event, lock=pdk.site_lock())
     rows = cdfprobe.read_rows(out)
     row = rows.get(('probe', 'I0'))
     if row is None:
         raise RuntimeError('The PDK callback preview returned no readback')
+    row['computed'] = computed_fields({'': row, **{key: rows.get(('probe', label)) for key, (label, _) in variants.items()}},
+                                      sizing)
     return row
 
 

@@ -1,4 +1,5 @@
 """The frequency after layout from a table of parasitic elements (vco_studio/autodesign/layout_estimate.py)."""
+from fixture_env import needs_packs
 import copy
 import json
 import math
@@ -145,14 +146,6 @@ class General(unittest.TestCase):
                 units = L.sort_elements(arrays, L.estimate(arrays.folder))[0]
                 self.assertEqual(len(arrays.units['main'][3]), 8 if style == 'replicate' else 1)
                 self.assertAlmostEqual(units['main', 3] / units['main', 0], 8, delta=.5)
-
-    def test_every_structure(self):
-        for family, variant in (('hegazi', 'tail'), ('murphy', 'cmos'), ('lim', 'inverse_f'), ('du', 'autotracking'), ('guo', 'wideband')):
-            with self.subTest(family):
-                gen = design(family=family, variant=variant)[1]
-                units, places, unused = L.sort_elements(L.Arrays(gen), L.estimate(gen))
-                self.assertTrue(all(units.get(('main', k)) for k in range(4)))
-                self.assertEqual((places, unused), ({}, []))
 
     def test_the_array_on_its_own(self):
         cell = cell_of(self.project)

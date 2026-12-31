@@ -28,6 +28,8 @@ Repeat queries at all target offsets. `select` queries nominal temperature evide
 
 ## Mechanism shortlist
 
+`$S pack list` shows the installed structures. Class-B ships with the program; the others below are separate packs.
+
 | Family/variant | Mechanism and controls | Check before adoption |
 |---|---|---|
 | hegazi/tail | Explicit tail inductor and bypass capacitor; aux; vdc power control | Tail flicker, return loss and edge-code alignment |
@@ -57,7 +59,7 @@ A several-dB gap can justify a mechanism comparison after local loss/power issue
 ## Candidate experiment and fair reference
 
 ```sh
-$S seed --task "$W/task" --family murphy --variant nmos --output "$W/p-next.json"
+$S seed --task "$W/task" --family <family> --variant <variant> --output "$W/p-next.json"
 $S flow-add "$W/task" --project "$W/p-next.json" --reason "evidence, mechanism hypothesis, discriminating test" --evidence vco-card-procedure-structure-upgrade
 $S flow-measure "$W/task" <returned-candidate-id>
 $S flow-next "$W/task"

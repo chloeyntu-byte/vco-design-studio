@@ -48,10 +48,14 @@ MODULES = (
                ('switch_p', 'pmos', 'PMOS switch')),
      'ui': True, 'ui_slots': ('switch', 'cap', 'res')},
     {'id': 'bias', 'label': 'Bias / tail device', 'slots': (('nmos', 'nmos', 'nmos'), ('pmos', 'pmos', 'pmos'))},
-    {'id': 'driver', 'label': 'Bank switch drivers', 'slots': (('nmos', 'nmos', 'nmos'), ('pmos', 'pmos', 'pmos'))},
+    {'id': 'driver', 'label': 'Bank switch drivers', 'slots': (('nmos', 'nmos', 'nmos'), ('pmos', 'pmos', 'pmos')),
+     'fallback': 'logic'},
     {'id': 'tail_array', 'label': 'Tail resistor array',
      'slots': (('switch', 'nmos', 'NMOS switch'), ('switch_p', 'pmos', 'PMOS switch'), ('res', 'res', 'resistor')),
      'fallback': 'array', 'ui': True},
+    # one NMOS / PMOS pair for every logic circuit of a design (here the inverters of the switched arrays; other design
+    # systems read the same entry: effective(binding, 'logic', slot)). Without an entry: the global nmos / pmos
+    {'id': 'logic', 'label': 'Logic circuits', 'slots': (('nmos', 'nmos', 'nmos'), ('pmos', 'pmos', 'pmos')), 'ui': True},
     {'id': 'fixed', 'label': 'Fixed capacitors', 'slots': (('cap', 'cap', 'capacitor'), ('res', 'res', 'resistor'))},
 )
 BY_ID = {m['id']: m for m in MODULES}
@@ -65,7 +69,7 @@ IDEAL_IND = {'library': 'analogLib', 'cell': 'ind', 'view': 'symbol', 'model': '
              'netlist_terminal_order': ['p', 'n'], 'netlist_parameter_map': {'l': 'l'}}
 
 _BANK = re.compile(r'CT_R3(?:U|B\d+)?_(\w+)')
-_DRIVER = re.compile(r'inv(?:_x\d+)?')
+_DRIVER = re.compile(r'inv(?:_aux|_tail)?(?:_x\d+)?')
 _TAIL = re.compile(r'TR_[NP]')
 GROUND_NETS = ('VSS', 'GND', 'VSSA', 'AVSS', 'gnd')
 SUPPLY_NETS = ('VDD', 'VDDA', 'AVDD', 'VCC')
@@ -239,6 +243,11 @@ def assign(graph, binding):
     return out if out is not None else binding
 
 
+def is_driver(cell):
+    """True for a switch-driver inverter cell of the graph (logic.py names the modules' own ones)."""
+    return bool(_DRIVER.fullmatch(str(cell)))
+
+
 def module_net(sub, kind):
     """Ground ('ground') or supply ('supply') net of a cell: its port of that kind, else the global ground '0'."""
     ports = [p['name'] for p in sub.get('ports', [])]
@@ -364,6 +373,8 @@ def _kind(cell):
 
 _TIER_RANK = {'lvt': 0, 'svt': 1, 'rvt': 1, None: 1, 'ulvt': 2, 'slvt': 2, 'elvt': 2, 'mvt': 2, 'hvt': 3, 'uhvt': 4}
 
+_LOGIC_RANK = {'svt': 0, 'rvt': 0, None: 1, 'mvt': 2, 'hvt': 2, 'uhvt': 3, 'lvt': 3}
+
 
 def _mos_ok(cell):
     n = terminal_count(cell)
@@ -379,7 +390,8 @@ def guess(cells):
     """Per-module device guess from cell names ({cell: [views]}, a symbol view required): {module: {slot: cell}}.
     MOS: n/p + MOS word or Vt tier, never a >4-terminal (6t) master; gm: RF first, then lvt / standard tier, plain
     names first; array switch: lvt tier first, then RF. Capacitor: 3t first, then 2t / no suffix, RF first.
-    Resistor: 3t first. The aux array is the main array's choice."""
+    Resistor: 3t first. The aux array is the main array's choice. Logic circuits: the plain device, i.e. not RF and the
+    standard tier (else no tier in the name, else the slower tiers, a low-threshold one last)."""
     kinds = {}
     for cell, views in cells.items():
         if 'symbol' not in views:
@@ -402,11 +414,13 @@ def guess(cells):
     sw_key = lambda c: (_tier_rank(c), not _rf(c.lower()), len(c), c)            # noqa: E731
     cap_key = lambda c: (nt_rank(c), not _rf(c.lower()), len(c), c)               # noqa: E731
     res_key = lambda c: (nt_rank(c), not any(k in c.lower() for k in ('res', 'poly')), len(c), c)  # noqa: E731
-    out = {'gm': {}, 'array': {}}
+    logic_key = lambda c: (_rf(c.lower()), _LOGIC_RANK.get((vt_tier(c) or (None,))[0], 4), len(c), c)  # noqa: E731
+    out = {'gm': {}, 'array': {}, 'logic': {}}
     for slot in ('nmos', 'pmos'):
         c = best(slot, gm_key)
         if c:
             out['gm'][slot] = c
+            out['logic'][slot] = best(slot, logic_key)
     for slot, kind, key in (('switch', 'nmos', sw_key), ('cap', 'cap', cap_key), ('res', 'res', res_key)):
         c = best(kind, key)
         if c:

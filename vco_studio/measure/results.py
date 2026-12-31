@@ -67,6 +67,8 @@ FLAG_WORDS = {
     'unsteady': 'the periodic steady state converged, but the tstab transient before it ended without a detected '
                 'steady state (SPCRTRF-15311): the TB Generator does not qualify the point (qualified false, failure '
                 'class steady_state); the design steps read its values as measured, the delivery chain reads it as failed',
+    'other_mode': 'the start-up transient settled at a frequency more than three times above or below the frequency '
+                  'guess of the point: another mode of the network oscillates, not the tank (start_osc is 0)',
 }
 FAILURE_CLASSES = ('solver_crash', 'timeout', 'infrastructure', 'no_oscillation', 'steady_state', 'solver_error',
                    'extract_error', 'no_resonance')

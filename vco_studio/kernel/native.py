@@ -122,7 +122,7 @@ def _instance_writes(inst, device, parent_parameters, cell):
     direct = inst['role'] == 'subckt' or inst.get('ideal') or inst['role'] in ('mutual', 'vsource', 'isource')
     values = inst.get('parameters', {})
     if not direct:
-        values = pdkparams.netlist_values(device, values)
+        values = pdkparams.native_values(device, values)
     writes = {}
     for key, value in values.items():
         actual = cdfprobe.actual_name(device, key)
@@ -136,8 +136,8 @@ def _instance_writes(inst, device, parent_parameters, cell):
         return ''.join('dbReplaceProp(i %s "string" %s)\n' % (sq(name), sq(value))
                        for name, value in writes.items())
     writes.update(cdfprobe.model_write(device))
-    return cdfprobe.write_sequence(inst['role'], writes, cell, inst['name'],
-                                   fallback=_derived_props(inst, device))
+    return cdfprobe.write_sequence(inst['role'], writes, cell, inst['name'], fallback=_derived_props(inst, device),
+                                   guarded=inst.get('cdf_fixed') or ())
 
 
 def _cdf_receipt(folder, graph, binding, mapping, receipt, source_graph=None):
@@ -419,6 +419,46 @@ def _stale_users(path, receipt):
     return stale
 
 
+def _changed_pins(libpath, packaged, mapping):
+    """{cell: {'added': [...], 'removed': [...]}} of the cells whose pins differ from the last verified export of this
+    design in the library (its packaged graph); {} when there is none."""
+    from .symcheck import pin_changes
+    top = mapping[packaged['name']]
+    try:
+        record = json.loads((Path(libpath) / cellguard.RECORD).read_text())['tops'][top]
+        old = json.loads((Path(record['receipt']).parent / 'packaged-graph.json').read_text())
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return pin_changes(old, packaged, mapping)
+
+
+def _clear_unused(receipt, libpath, target, folder):
+    """Move the cells of the previous export that this design no longer uses out of the library
+    (``unused-cells`` of the run folder, recoverable). ``orphan_cells`` keeps what could not be moved: open in Virtuoso
+    or still named by another cell. Only cells an earlier export recorded are candidates (cellguard.orphan_cells)."""
+    unused = receipt.get('orphan_cells') or []
+    if not unused or target.get('keep_unused'):
+        return
+    locked = [c for c in unused if cellguard._locks(Path(libpath) / c)]
+    free, backup = [c for c in unused if c not in locked], Path(folder) / 'unused-cells'
+    users = cellguard.referenced(libpath, free) if free else {}
+    try:
+        moved = cellguard.remove_cells(libpath, free, backup, top=target['cell']) if free else []
+    except OSError as error:
+        receipt.setdefault('warnings', []).append('Cells the design no longer uses stay in the library: %s' % error)
+        return
+    receipt['orphan_cells'] = [c for c in unused if c not in moved]
+    receipt['unused_cells'] = {'moved': moved, 'backup': str(backup), 'locked': locked, 'used_by': users}
+    if locked:
+        receipt.setdefault('warnings', []).append(
+            'No longer used by %s but open in Virtuoso, so still in the library: %s. Close them and generate again.'
+            % (target['cell'], ', '.join(locked)))
+    for cell in free:
+        if cell not in moved:
+            receipt.setdefault('warnings', []).append('%s is no longer used by %s; it stays because %s uses it' % (
+                cell, target['cell'], ', '.join(users.get(cell, ['another cell']))))
+
+
 def _rollback_warnings(receipt):
     """One warning per cell the rollback did not touch (someone else's cell of the same name, ...)."""
     rb = receipt.get('rollback') or {}
@@ -453,7 +493,9 @@ def _refresh_entry(library, plan, libpath, folder, receipt):
     return {'script': str(path), 'ciw': command, 'replaced': replaced,
             'note': 'A Virtuoso session that had cells of %s open keeps the previous symbols and schematics in memory '
                     '(instance masters stay loaded after their window is closed). Run %s in its CIW (or File > '
-                    'Refresh...) or reopen Virtuoso.' % (library, command)}
+                    'Refresh...) or reopen Virtuoso, before any Check and Save: saving with the previous symbols drops '
+                    'the connections of new pins on disk, and a restart does not bring them back (`launch native '
+                    'check` does).' % (library, command)}
 
 
 def _record_generation(libpath, top, written, previous, folder):
@@ -728,6 +770,16 @@ def main(argv=None):
                    help='skip the PDK CDF preflight (escape when its Virtuoso probe cannot run); recorded as a warning')
     c.add_argument('--overwrite', action='store_true', help='export into an existing library of the workspace: replace '
                    'cells of the same names (default: refuse them)')
+    c.add_argument('--keep-unused', action='store_true', help='leave the cells of the previous export that the design no '
+                   'longer uses in the library (default: moved to <output>/unused-cells)')
+    c=commands.add_parser('check', help='compare every instance pin of a generated design in its library, as it is on '
+                          'disk, and restore connections a Virtuoso session dropped')
+    c.add_argument('--workspace', required=True, help='folder of the cds.lib, or the cds.lib file')
+    c.add_argument('--library', required=True)
+    c.add_argument('--cell', required=True, help='top cell of the generated design')
+    c.add_argument('--output', required=True, help='new folder for the worker files')
+    c.add_argument('--no-repair', action='store_true', help='report only')
+    c.add_argument('--profile')
     c=commands.add_parser('netlist-post')
     c.add_argument('receipt')
     c.add_argument('--interface', required=True, help='Interface with Active extraction and Passive nport identities')
@@ -735,6 +787,9 @@ def main(argv=None):
                    '(netlist-worker/) and the netlist as a device under test (post_netlist/: dut.scs, post.json)')
     c.add_argument('--extraction', metavar='JSON', help='extract_list.json of the extraction tool: who extracted, from '
                    'which geometry and at which parasitic corner, recorded in post.json')
+    c.add_argument('--leg-caps', metavar='JSON', help='capacitance between the coil legs and the Active metal under them '
+                   '(vco.layout.leg_over_active.v1 of the layout generator), added to the extracted Active cell; refused when it '
+                   'is of another layout')
     c.add_argument('--dry-run', action='store_true', help='Validate the frozen interface, views and models offline')
     c=commands.add_parser('workspace');c.add_argument('receipt');c.add_argument('--output');c.add_argument('--workspace');c.add_argument('--library-path');c.add_argument('--profile')
     args=parser.parse_args(argv)
@@ -755,6 +810,7 @@ def main(argv=None):
             raise ValueError('no workspace: give --workspace (or set site pdk_workspaces.<pdk>)')
         if args.profile:target['profile']=args.profile
         if args.overwrite:target['overwrite']=True
+        if args.keep_unused:target['keep_unused']=True
         from . import artifacts
         from .toolstatus import Run
         # contract v1.5: <output>/status.json with heartbeat; SIGTERM or <output>/control/cancel cancels (exit 3)
@@ -772,10 +828,21 @@ def main(argv=None):
             run.output(receipt=receipt if receipt.is_file() else None)
             if args.execute:
                 _record_export(made,receipt,generated,args)
+    elif args.command == 'check':
+        import sys
+        from . import libcheck
+        libpath = existing_library(args.workspace, args.library)
+        if not libpath:
+            raise ValueError('no library %s in %s' % (args.library, args.workspace))
+        result = libcheck.check({'workspace': args.workspace, 'library': args.library, 'library_path': libpath,
+                                 'cell': args.cell}, Path(args.output).resolve(), repair=not args.no_repair,
+                                profile=load_profile(args.profile))
+        for level, text in libcheck.lines(result):
+            print('%s: %s' % (level, text), file=sys.stderr)
     elif args.command == 'netlist-post':
         # an invalid input raises ValueError: `launch native` prints the JSON error of every command, exit 2
         if args.dry_run:
-            result = netlist_post(args.receipt, args.interface, args.output, dry_run=True)
+            result = netlist_post(args.receipt, args.interface, args.output, dry_run=True, leg_caps=args.leg_caps)
         else:
             from . import artifacts
             from .toolstatus import Run
@@ -786,7 +853,7 @@ def main(argv=None):
             with artifacts.Recorder(output) as made, Run(output, 'native netlist-post', stages=stages) as run:
                 made.run = run
                 run.stage('netlist_post', 'running')
-                result = netlist_post(args.receipt, args.interface, output, extraction=args.extraction)
+                result = netlist_post(args.receipt, args.interface, output, extraction=args.extraction, leg_caps=args.leg_caps)
                 run.stage('netlist_post', 'done', status=result['status'])
                 package = result['package']
                 run.output(receipt=output / 'netlist-post.json', netlist=result['path'],
@@ -799,6 +866,8 @@ def main(argv=None):
     if refresh.get('replaced'):
         import sys
         print('Note: '+refresh['note'],file=sys.stderr)
+    if args.command=='check' and result['status'] not in ('ok','repaired'):
+        return 1
 
 
 
@@ -1439,6 +1508,25 @@ def relayout_with_geometry(prep, geometry):
     return dict(prep, layout=layout, connectivity=conn, geometry_source='probed')
 
 
+def _without_cdl(packaged, binding):
+    """Devices ('role (cell)') of the circuit that have no CDL line: no mapping in the binding, or an ideal element; the magnets are no LVS devices."""
+    from .lvs_cdl import is_magnetic
+    roles, out = binding.get('roles') or {}, {}
+    for graph in _graphs(packaged):
+        if graph is not packaged and (is_magnetic(graph) or graph.get('kind') == 'passive_top'):
+            continue
+        for inst in graph['instances']:
+            if inst['role'] == 'subckt':
+                continue
+            key = inst.get('binding_role') or inst['role']
+            role = roles.get(key) or {}
+            if inst.get('ideal'):
+                out['ideal ' + inst['role']] = None
+            elif not role.get('cdl'):
+                out[key] = role.get('cell')
+    return ['%s (%s)' % (name, cell) if cell else name for name, cell in sorted(out.items())]
+
+
 def _export_aucdl(folder, workspace, binding, packaged, names, target, profile, cancel_event, split=False):
     """Run Cadence's auCdl netlister against the private library and verify the contract."""
     from .common import sha256
@@ -1724,16 +1812,23 @@ def _apply_config_model_overrides(path, overrides):
 
 def _netlist_layout(netfolder, design, packaged, binding, target, libpath, profile, cancel_event,
                     model_overrides=()):
-    try:
-        listing, path = _netlist_attempt(netfolder, design, packaged, binding, target, libpath, profile, cancel_event)
-    except NativeWorkerError as exc:
-        if not exc.sigsegv:
-            raise
-        if cancel_event is not None and cancel_event.is_set():
-            raise
-        retry = netfolder.with_name(netfolder.name + '-retry')
-        listing, path = _netlist_attempt(retry, design, packaged, binding, target, libpath, profile, cancel_event)
-        listing['retry'] = {'reason': 'SIGSEGV', 'returncode': exc.returncode, 'folder': str(netfolder)}
+    """A netlister writes only in its own folder: after a crash (once) or a stall (pdk.STALL_RETRIES times) it runs again in a
+    new one (``-retry``, ``-retry2``)."""
+    folder, failed = netfolder, []
+    while True:
+        try:
+            listing, path = _netlist_attempt(folder, design, packaged, binding, target, libpath, profile, cancel_event)
+            break
+        except (NativeWorkerError, _pdk.WorkerStalled) as exc:
+            crash = isinstance(exc, NativeWorkerError)
+            if (crash and not exc.sigsegv) or (cancel_event is not None and cancel_event.is_set()) \
+                    or sum(f['reason'] == ('SIGSEGV' if crash else 'stalled') for f in failed) >= (1 if crash else _pdk.STALL_RETRIES):
+                raise
+            failed.append({'reason': 'SIGSEGV' if crash else 'stalled', 'returncode': exc.returncode if crash else None,
+                           'folder': str(folder)})
+            folder = netfolder.with_name('%s-retry%s' % (netfolder.name, len(failed) if len(failed) > 1 else ''))
+    if failed:
+        listing['retry'] = dict(failed[0], count=len(failed)) if len(failed) > 1 else failed[0]
     _apply_config_model_overrides(path, model_overrides)
     return listing, path
 
@@ -1750,7 +1845,8 @@ def _netlist_attempt(netfolder, design, packaged, binding, target, libpath, prof
         pairs = ' '.join('list(' + sq(m['path']) + ' ' + sq(m.get('section', '')) + ')' for m in binding['model_includes'])
         netbody += 'modelFile(' + pairs + ')\n'
     netbody += 'net=createNetlist(?recreateAll t)\nunless(net error("Native Spectre netlisting failed"))\no=outfile(%s) fprintf(o "%%L\\n" net) close(o)\n' % sq(netfolder / 'netlist-path.txt')
-    listing = run_skill(workspace, netbody, netfolder, profile, cancel_event=cancel_event, ocean=True, timeout=600)
+    listing = run_skill(workspace, netbody, netfolder, profile, cancel_event=cancel_event, ocean=True, timeout=600,
+                        idle_stall=_pdk.START_SILENCE)
     main_netlist = netfolder / 'simulation' / target['cell'] / 'spectre' / design / 'netlist/netlist'
     return listing, main_netlist
 
@@ -2152,7 +2248,14 @@ def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
                 receipt['netlisting'] = listing
                 receipt['netlist_verification'] = verify_netlist(main_netlist, packaged, binding, mapping, names,
                                                                  model_overrides=bool(prep.get('split')), cdf_actual=cdf_actual)
-        if names['naming'] == 'v2' and any(r.get('cdl') for r in binding['roles'].values()):
+        unmapped = _without_cdl(packaged, binding)
+        if names['naming'] == 'v2' and any(r.get('cdl') for r in binding['roles'].values()) and unmapped:
+            # a device chosen in the window that the PDK entry has no CDL mapping for: the schematic and its netlist are
+            # verified, only the comparison with the auCdl netlist (for LVS) is left out
+            reason = 'no CDL mapping of ' + ', '.join(unmapped)
+            receipt['aucdl_verification'] = {'status': 'unavailable', 'reason': reason}
+            receipt.setdefault('warnings', []).append('The LVS source netlist was not checked: %s. Simulation is not affected.' % reason)
+        elif names['naming'] == 'v2' and any(r.get('cdl') for r in binding['roles'].values()):
             source_mapping = Path(receipt['netlisting']['folder']) / 'cds.lib'
             aucdl = _export_aucdl(folder / 'aucdl-worker', source_mapping, binding, packaged, names,
                                   target, profile, cancel_event, split=bool(prep.get('split')))
@@ -2166,8 +2269,12 @@ def _export_layout(prep, target, folder, execute, cancel_event, confirm=None):
             receipt['aucdl_verification'] = {'status': 'unavailable', 'reason': 'PDK binding has no CDL mappings'}
         receipt['status'] = 'verified'
         if existing:
+            changed = _changed_pins(libpath, packaged, mapping)
             _record_generation(libpath, target['cell'], written, previous, folder)
+            _clear_unused(receipt, libpath, target, folder)
             receipt['virtuoso_refresh'] = _refresh_entry(target['library'], plan, libpath, folder, receipt)
+            if changed:
+                receipt['virtuoso_refresh']['changed_pins'] = changed
         receipt['profile'] = profile
         receipt['workspace_entry'] = prepare_workspace(receipt, profile, folder / 'workspace')
     except BaseException as exc:
@@ -2258,13 +2365,16 @@ def _record_post(made, result):
         origin.append(artifacts.source('passive_nport', inputs['touchstone']))
     if inputs.get('extraction'):
         origin.append(artifacts.source('extraction', inputs['extraction']))
+    if inputs.get('leg_caps'):
+        origin.append(artifacts.source('leg_caps', inputs['leg_caps']))
     made.rows.append(artifacts.files_row(
         made.folder, 'post_netlist', 'post_netlist', folder, postpack.simulated_files(post),
         schema=post['schema'], stage='netlist_post', made_from=origin, identity={'design_id': post['design'].get('design_id'), 'layout_id': post['layout_id']},
         facts={'subckt': post['dut']['subckt'], 'post': artifacts.relative(folder / 'post.json', made.folder),
                'post_sha256': sha256(folder / 'post.json'), 'em_status': post['em_status'],
                'corners': sorted(post['pvt']['process']), 'extraction_corner': (post['extraction'].get('corner') or {}).get('name'),
-               'warnings': result['warnings']}))
+               'warnings': result['warnings'],
+               **({'leg_caps': {k: post['leg_caps'][k] for k in ('capacitors', 'total_f')}} if post.get('leg_caps') else {})}))
 
 
 def _post_design(receipt, interface):
@@ -2278,7 +2388,7 @@ def _post_design(receipt, interface):
             'family': family or None, 'variant': variant or None, 'pdk': None}
 
 
-def netlist_post(receipt_file, interface_file, output, *, dry_run=False, extraction=None):
+def netlist_post(receipt_file, interface_file, output, *, dry_run=False, extraction=None, leg_caps=None):
     """The post-layout netlist of a verified split export whose Active view is extracted. ``output`` gets the
     netlister's run (``netlist-worker``), the netlist as a device under test (``post_netlist``, kernel/postpack.py) and
     the result as ``netlist-post.json``."""
@@ -2295,6 +2405,10 @@ def netlist_post(receipt_file, interface_file, output, *, dry_run=False, extract
         raise ValueError('config_post needs a physical interface; this export is schematic-only')
     interface = read_json(interface_file)
     em = validate_active_identity(interface)       # EM freshness: warning + em_status (cross-tool, principle 3)
+    if leg_caps:
+        from . import legcaps
+        given = legcaps.load(leg_caps)
+        leg_caps = (given, receipt['hierarchy']['ACTIVE'], legcaps.check(given, interface))
     frozen_interface = Path(receipt['interface'])
     old = read_json(frozen_interface)
     post = receipt['post']
@@ -2355,10 +2469,13 @@ def netlist_post(receipt_file, interface_file, output, *, dry_run=False, extract
         record = postpack.write(path, folder, packaged, _post_design(receipt, interface),
                                 nport={'port_order': reduction['kept_ports'], 'reference': split['nport_reference']}
                                 if reduction else None, em_status=em['em_status'],
-                                extraction=postpack.extraction_record(extraction, receipt['hierarchy']['ACTIVE']) if extraction else None)
+                                extraction=postpack.extraction_record(extraction, receipt['hierarchy']['ACTIVE']) if extraction else None,
+                                leg_caps=leg_caps)
         result['package'] = {'status': 'written', 'folder': str(folder), 'dut': str(folder / 'dut.scs'),
                              'post': str(folder / 'post.json'), 'sha256': record['dut']['sha256']}
     except (ValueError, OSError) as exc:
+        if leg_caps:
+            raise                    # asked for with the leg capacitances: nothing without them stands for it
         # the netlist itself is good; without the package the measurements cannot take it as their circuit
         result['package'] = {'status': 'failed', 'error': str(exc)}
         result['warnings'].append('no post-layout netlist package: ' + str(exc))
@@ -2366,7 +2483,8 @@ def netlist_post(receipt_file, interface_file, output, *, dry_run=False, extract
                         'interface': str(interface_file), 'interface_sha256': sha256(interface_file),
                         **({'touchstone': str(post['snp']), 'touchstone_sha256': sha256(post['snp'])} if post['snp'] else {}),
                         **({'extraction': str(Path(extraction).resolve()), 'extraction_sha256': sha256(extraction)}
-                           if extraction else {})}
+                           if extraction else {}),
+                        **({'leg_caps': leg_caps[0]['path'], 'leg_caps_sha256': leg_caps[0]['sha256']} if leg_caps else {})}
     receiptio.dump(output / 'netlist-post.json', result)
     return result
 
@@ -2456,6 +2574,18 @@ def preflight_changes(before, after):
     return layout, other
 
 
+def readback_free_hashes(project, graph, binding):
+    """Graph hashes of the design without the PDK values an earlier build wrote into the project
+    (``cdf_parameter_overrides``): a layout made for that design still fits. Empty when one of the values changes the layout."""
+    if not project.get('cdf_parameter_overrides'):
+        return set()
+    from .generator import make_graph
+    from .identities import graph_hashes
+    before = {k: v for k, v in project.items() if k != 'cdf_parameter_overrides'}
+    plain, _ = make_graph(dict(before, binding={k: v for k, v in binding.items() if k != 'cdf_limits'}))
+    return set() if preflight_changes(plain, graph)[0] else graph_hashes(plain, binding)
+
+
 def _preflight_reason(layout_changes):
     if not layout_changes:
         return ''
@@ -2541,6 +2671,8 @@ def export_generated(generated, target, output_dir, execute=False, cancel_event=
                                               'a layout interface of the generated design is accepted'
                                               % ', '.join(other_changes))
             binding = prelayout.strip(resolved['binding'])
+            if interface is not None or decap_from is not None:
+                source_hashes = set(source_hashes) | readback_free_hashes(project, graph, binding)
             if binding.get('cdf_limits'):
                 write_json(out / 'resolved-binding.json', binding)
     from .resistors import require_faithful_export

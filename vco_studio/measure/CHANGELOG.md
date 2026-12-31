@@ -4,6 +4,9 @@ Versions of the measurement tool (`./measure --version`). Design Studio and the 
 
 ## Unreleased
 
+- `./measure stability --design GEN [--post POST] --out O`: does the design start at the tank frequency, or in a parasitic mode of
+  its leads far above it (docs/MEASURE.md).
+- `start_osc` is 0, with the flag `other_mode`, when the transient settles more than three times away from the frequency guess.
 - `elements.py`: a table of parasitic elements between nets of a design (names of its schematic, values that may follow a device
   size), its check, its values at another design, and the circuit netlist with the elements in it.
 - `./measure layout-context --elements E --design GEN --post POST -o FILE`: checks a table of parasitic elements against a

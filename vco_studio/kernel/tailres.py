@@ -2,20 +2,22 @@
 array", rule docs/RULES.md "Tail resistor array", method docs/METHODS.md).
 
 Structures without a tail/top current source (Murphy NMOS/CMOS, Lim inverse-F, Guo wideband, Du auto-tracking, Hegazi
-voltage-biased) get an optional 3-bit resistor array in series with the core sources: NMOS sources -> array -> VSS,
-PMOS sources -> array -> VDD (CMOS: both, same code); Hegazi voltage: below the tail inductor. No bypass capacitor
-: the array sits directly between the sources and the rail, so it also degenerates the RF / 2f
+voltage-biased) get an optional resistor array (3 bits by default) in series with the core sources: NMOS sources ->
+array -> VSS, PMOS sources -> array -> VDD (CMOS: both, same code); Hegazi voltage: below the tail inductor. No bypass
+capacitor: the array sits directly between the sources and the rail, so it also degenerates the RF / 2f
 currents that return through the sources (docs/METHODS.md). Hegazi tail/top have a current source and refuse it.
 
 Project option (absent = the old circuit, graph_hash unchanged)::
 
     "tail_r": {"r_lsb_ohm": 8.0,              # LSB (unit) resistance per side, TT 27 C target (required)
-               "style": "binary",              # binary (3 segments 1/2/4 units, default) | thermometer (7 units)
-               "code": 0,                      # fixed code 0..7 when no table
+               "bits": 3,                      # 1..5 (default 3; the automatic design works with 3)
+               "style": "binary",              # binary (segments of 1/2/4 units, default) | thermometer (7 units)
+               "code": 0,                      # fixed code 0..2^bits-1 when no table
                "table": {"0": 0, "8": 3, "15": 6},   # main code -> tail code (rounded linear between points)
                "r_lsb_ohm_p": 8.0,             # PMOS side LSB (default r_lsb_ohm)
-               "ron_frac": 0.8}                # bypass switch Ron (TT) as a fraction of r_lsb_ohm; one size for every bit
+               "ron_frac": 0.8,                # bypass switch Ron (TT) as a fraction of r_lsb_ohm; one size for every bit
                                                # (parallel: of the branch's own resistance, default 0.2)
+               "res_w_um": 4.0}                # strip width of the unit resistor (default: the widest legal strip)
 
 ``"connection"`` selects the circuit of the array:
 
@@ -24,8 +26,8 @@ Project option (absent = the old circuit, graph_hash unchanged)::
 * ``parallel`` (what a new array gets): one resistor in series with one switch per bit, all branches in parallel
   between the source node and the rail. The resistor is at the source node and the switch at the rail (NMOS side:
   resistor on top, switch to ground; PMOS side: switch to the supply on top, resistor below). Branch k has 2^k times
-  the conductance of the LSB branch, so R(code) = r_lsb / (7 - code): code 0 turns every branch on (smallest R), code
-  6 leaves the LSB branch alone (R = r_lsb), code 7 opens the source path and is refused. A control bit at 1 means
+  the conductance of the LSB branch, so with 3 bits R(code) = r_lsb / (7 - code): code 0 turns every branch on
+  (smallest R), code 6 leaves the LSB branch alone (R = r_lsb), code 7 opens the source path and is refused. A control bit at 1 means
   "branch off", so in both connections a higher code is a larger resistance.
 
 Register `tail`
@@ -42,7 +44,8 @@ from . import array_scaling, pdkparams, resistors
 from . import modules
 from .common import optional
 
-BITS = 3
+BITS = 3                  # of a project without tail_r.bits, and of the automatic design
+BITS_RANGE = (1, 5)
 STYLES = ('binary', 'thermometer')
 CONNECTIONS = ('parallel', 'series')
 LEGACY_CONNECTION = 'series'     # a tail_r without the key: the circuit it was designed with
@@ -69,13 +72,15 @@ def config(project):
     if not isinstance(raw, dict):
         raise ValueError('tail_r must be an object, got %r' % (raw,))
     known = {'connection', 'r_lsb_ohm', 'r_lsb_ohm_p', 'style', 'code', 'table', 'ron_frac', 'link_c_f', 'bits', 'switch_w_um',
-             'resistor'}
+             'res_w_um', 'resistor'}
     extra = set(raw) - known
     if extra:
         raise ValueError('tail_r has unknown keys %s' % sorted(extra))
-    bits = int(raw.get('bits', BITS))
-    if bits != BITS:
-        raise ValueError('tail_r is a fixed 3-bit array, got bits=%r' % raw.get('bits'))
+    bits = raw.get('bits', BITS)
+    if isinstance(bits, bool) or not isinstance(bits, (int, float)) or bits != int(bits) \
+            or not BITS_RANGE[0] <= bits <= BITS_RANGE[1]:
+        raise ValueError('tail_r.bits must be a whole number %d..%d, got %r' % (*BITS_RANGE, raw.get('bits')))
+    bits = int(bits)
     style = raw.get('style', 'binary')
     if style not in STYLES:
         raise ValueError('tail_r.style must be one of %s, got %r' % ('|'.join(STYLES), style))
@@ -89,7 +94,7 @@ def config(project):
     if not (math.isfinite(rp) and rp > 0):
         raise ValueError('tail_r.r_lsb_ohm_p must be positive')
     code = int(raw.get('code', 0))
-    top = max_code(connection)
+    top = max_code(connection, bits)
     opens = ' (a parallel array has no branch on at code %d: the source path is open)' % (top + 1) \
         if connection == 'parallel' else ''
     if not 0 <= code <= top:
@@ -110,11 +115,15 @@ def config(project):
     sw = raw.get('switch_w_um')
     if sw is not None and not float(sw) > 0:
         raise ValueError('tail_r.switch_w_um must be positive')
+    strip = raw.get('res_w_um')
+    if strip is not None and not (math.isfinite(float(strip)) and float(strip) > 0):
+        raise ValueError('tail_r.res_w_um must be positive')
     res = raw.get('resistor', 'auto')
     if res not in ('auto', 'res', 'res_tail'):
         raise ValueError('tail_r.resistor must be auto | res | res_tail')
-    return {'bits': BITS, 'connection': connection, 'style': style, 'r_lsb_ohm': r, 'r_lsb_ohm_p': rp, 'code': code, 'table': table,
+    return {'bits': bits, 'connection': connection, 'style': style, 'r_lsb_ohm': r, 'r_lsb_ohm_p': rp, 'code': code, 'table': table,
             'ron_frac': frac, 'switch_w_um': float(sw) if sw is not None else None, 'resistor': res,
+            'res_w_um': float(strip) if strip is not None else None,
             'link_c_f': float(link) if link is not None else None}
 
 
@@ -134,28 +143,29 @@ def code_at(cfg, main_code):
     return pts[-1][1]
 
 
-def max_code(connection=LEGACY_CONNECTION):
-    """Highest usable code: 7, or 6 for a parallel array (code 7 turns every branch off)."""
-    return 2 ** BITS - (2 if connection == 'parallel' else 1)
+def max_code(connection=LEGACY_CONNECTION, bits=BITS):
+    """Highest usable code: 2^bits - 1, or one less for a parallel array (its last code turns every branch off)."""
+    return 2 ** bits - (2 if connection == 'parallel' else 1)
 
 
-def segments(style):
-    """Units per segment (the segment of control bit k): binary 1/2/4, thermometer seven of 1."""
-    return [2 ** k for k in range(BITS)] if style == 'binary' else [1] * (2 ** BITS - 1)
+def segments(style, bits=BITS):
+    """Units per segment (the segment of control bit k): binary 1/2/4..., thermometer 2^bits - 1 of 1."""
+    return [2 ** k for k in range(bits)] if style == 'binary' else [1] * (2 ** bits - 1)
 
 
-def bit_values(style, code):
+def bit_values(style, code, bits=BITS):
     """Control bit values (LSB first) of a code: 1 = switch off (series: segment in the path; parallel: branch off)."""
     if style == 'binary':
-        return [(code >> k) & 1 for k in range(BITS)]
-    return [1 if code > j else 0 for j in range(2 ** BITS - 1)]
+        return [(code >> k) & 1 for k in range(bits)]
+    return [1 if code > j else 0 for j in range(2 ** bits - 1)]
 
 
 def nominal_r(cfg, code, side='n'):
     """Nominal resistor network resistance of one side at a code (None: a parallel array with every branch off)."""
     r = cfg['r_lsb_ohm_p'] if side == 'p' else cfg['r_lsb_ohm']
-    segs = segments(cfg['style'])
-    bits = bit_values(cfg['style'], code)
+    count = cfg.get('bits', BITS)
+    segs = segments(cfg['style'], count)
+    bits = bit_values(cfg['style'], code, count)
     if cfg.get('connection') == 'parallel':
         on = sum(n for n, b in zip(segs, bits) if not b)
         return r / on if on else None
@@ -232,7 +242,7 @@ def _cell(name, side, cfg, binding, res_role, sw_role, unit, bit_count, scaling)
     sw_device = roles[sw_role]
     grid = ((binding.get('cdf_limits') or {}).get(array_scaling.master_key(sw_device) or '', {}).get('_grid') or {}).get('mfg')
     sw = _switch_geometry(total_w, sw_device, grid)
-    segs = segments(cfg['style'])
+    segs = segments(cfg['style'], cfg['bits'])
     pins = ['B%d' % k for k in range(bit_count - 1, -1, -1)]
     # a VSS port only when something inside ties to ground: the NMOS side, a 3-terminal resistor, or an extra
     # confirmed switch terminal (the switch bulk 'b' is wired by the template itself: VDD on the PMOS side)
@@ -437,7 +447,7 @@ def _resistor_value(inst, device):
 
 
 def estimate(graph, binding, pdk_results=None):
-    """Per-side resistor LSB and network resistance for codes 0–7, from the realized graph (a parallel array with every
+    """Per-side resistor LSB and network resistance of every code, from the realized graph (a parallel array with every
     branch off: infinity)."""
     record = graph.get('tail_r')
     if not record:
@@ -447,7 +457,7 @@ def estimate(graph, binding, pdk_results=None):
     roles = binding['roles']
     result = {}
     for side, data in record['sides'].items():
-        resistances = [0.0] * len(segments(record['style']))
+        resistances = [0.0] * len(segments(record['style'], record['bits']))
         sources, lsb_sources = set(), set()
         for inst in cells[data['cell']]['instances']:
             role = inst['role']
@@ -469,17 +479,82 @@ def estimate(graph, binding, pdk_results=None):
                     if bit == 0:
                         lsb_sources.add(source)
         codes = []
-        for code in range(2 ** BITS):
-            bits = bit_values(record['style'], code)
+        for code in range(2 ** record['bits']):
+            bits = bit_values(record['style'], code, record['bits'])
             series = [r for r, bit in zip(resistances, bits) if bool(bit) != parallel]
             total = None if None in series else sum(series)
             codes.append(total if not parallel or total is None else 1 / total if total else math.inf)
         lsb = resistances[0]
-        result[side] = {'lsb_ohm': 1 / lsb if parallel and lsb else lsb, 'code_ohm': codes, 'sources': sorted(sources), 'lsb_sources': sorted(lsb_sources)}
+        result[side] = {'lsb_ohm': 1 / lsb if parallel and lsb else lsb, 'code_ohm': codes,
+                        'bit_ohm': [1 / r if parallel and r else r for r in resistances], 'sources': sorted(sources), 'lsb_sources': sorted(lsb_sources)}
     return result
 
 
-def unit_geometry(binding, r_lsb, role_name):
+def switch_ohms(cell, binding):
+    """On-resistance of the switch of every bit (LSB first) from the measured figure of the binding
+    (``switch_ron_ohm_um``: triode, full gate drive, TT 27 C), or None when the binding states none."""
+    ron = (binding or {}).get('switch_ron_ohm_um') or {}
+    out = {}
+    for inst in cell['instances']:
+        match = re.fullmatch(r'MSW(\d+)', inst['name'])
+        if match:
+            par, figure = inst['parameters'], ron.get(inst['role'])
+            width = par.get('w', 0) * par.get('nf', 1) * par.get('m', 1) * 1e6
+            out[int(match[1])] = float(figure) / width if figure and width else None
+    return [out[k] for k in sorted(out)] if out and None not in out.values() else None
+
+
+def total_ohms(record, bit_ohm, switch_ohm, code):
+    """Resistance of one side at a code with its switches (no wiring): parallel branches of resistor + switch, or series
+    segments bridged by their switch. None when a part is unknown."""
+    if switch_ohm is None or None in bit_ohm:
+        return None
+    bits = bit_values(record['style'], code, record['bits'])
+    if record.get('connection') == 'parallel':
+        return 1 / sum(1 / (r + s) for r, s, off in zip(bit_ohm, switch_ohm, bits) if not off)
+    return sum(r if up else r * s / (r + s) for r, s, up in zip(bit_ohm, switch_ohm, bits))
+
+
+def layout_facts(graph, binding, aliases=None):
+    """The arrays of a design for a layout generator (``tail_arrays`` of packaged.json), one entry per side: which
+    instances make which bit, how the bits are connected, and the resistance of every code. ``aliases``: {control pin of
+    the graph: port name of the exported cell}. ``r_device_ohm`` is the resistors alone, ``r_total_ohm`` adds the switches
+    at the conditions of ``r_total_at`` (null without a measured switch figure); neither holds any wiring."""
+    record = graph.get('tail_r')
+    if not record:
+        return []
+    aliases = aliases or {}
+    cells = {cell['name']: cell for cell in graph['subcircuits']}
+    top = {inst['master']: inst for inst in graph['instances'] if inst['role'] == 'subckt'}
+    connection = record.get('connection', LEGACY_CONNECTION)
+    weights, values = segments(record['style'], record['bits']), estimate(graph, binding)
+    out = []
+    for side, data in sorted(record['sides'].items()):
+        cell, inst = cells[data['cell']], top[data['cell']]
+        bits = []
+        for k, weight in enumerate(weights):
+            own = {role: [i['name'] for i in cell['instances'] if i['name'].startswith(prefix + str(k) + tail)]
+                   for role, prefix, tail in (('resistors', 'R', '_'), ('switches', 'MSW', ''), ('drivers', 'I', ''))}
+            pin = inst['nodes']['B%d' % k]
+            bits.append(dict(bit=k, weight=weight, pin='B%d' % k, control=aliases.get(pin, pin), **own))
+        usable = record.get('max_code', 2 ** record['bits'] - 1)
+        switch = switch_ohms(cell, binding)
+        codes = [{'code': code, 'control': bit_values(record['style'], code, record['bits']),
+                  'r_target_ohm': nominal_r({'style': record['style'], 'bits': record['bits'], 'connection': connection, 'r_lsb_ohm': data['r_lsb_ohm'],
+                                             'r_lsb_ohm_p': data['r_lsb_ohm']}, code, side),
+                  'r_device_ohm': values[side]['code_ohm'][code],
+                  'r_total_ohm': total_ohms(record, values[side]['bit_ohm'], switch, code)}
+                 for code in range(usable + 1)]
+        out.append({'module': inst['name'], 'cell': data['cell'], 'side': side, 'connection': connection,
+                    'encoding': record['style'], 'bits': bits, 'source_net': data['net'], 'rail': data['rail'],
+                    'driver_supply': inst['nodes'].get('VDD'), 'source_terminals': list(data['moved']),
+                    'control_one': 'branch off' if connection == 'parallel' else 'segment in the path',
+                    'max_code': usable, 'r_total_at': {'process': 'tt', 'temp_c': 27, 'switch': 'binding switch_ron_ohm_um'}
+                    if switch else None, 'codes': codes})
+    return out
+
+
+def unit_geometry(binding, r_lsb, role_name, width=None):
     """Geometry of one LSB unit resistor. The whole core current flows through every unit, so the widest legal strip
     is used (current density; silicided poly ~0.5-1 mA/um), then the length on the grid from the binding's
     resistance model, then parallel strips (m) only when a single strip at the widest width is below the length or
@@ -496,6 +571,10 @@ def unit_geometry(binding, r_lsb, role_name):
         return defaults
     grid = float(model.get('grid_m') or 5e-9)
     (lmin, lmax), (wmin, wmax) = limits['l'], limits['w']
+    if width is not None:
+        if not wmin * (1 - 1e-9) <= width <= wmax * (1 + 1e-9):
+            raise ValueError('tail_r.res_w_um: %g um is outside the %g..%g um of %s' % (width * 1e6, wmin * 1e6, wmax * 1e6, role_name))
+        wmin = wmax = width
     sq = squares or [0, float('inf')]
     for m in range(1, 4097 if 'm' in mapping else 2):
         target = float(r_lsb) * m
@@ -555,14 +634,14 @@ def apply(g, p, par, bit_name, scaling=None):
                                          '(add roles.res_tail, docs/NEW_PDK.md)' % rb.get('model'))
     main_code = int((p.get('registers') or {}).get('main', {}).get('value', 0))
     code = code_at(cfg, main_code)
-    bit_count = len(segments(cfg['style']))
+    bit_count = len(segments(cfg['style'], cfg['bits']))
     pins = [bit_name('tail', k, g) for k in range(bit_count - 1, -1, -1)]
     top = {i['name']: i for i in g['instances']}
     vdd_logic = 'VDDB' if any(x['name'] == 'VDDB' for x in g['ports']) else 'VDD'
-    record = {'style': cfg['style'], 'bits': BITS, 'control_pins': pins, 'code': code, 'main_code': main_code,
+    record = {'style': cfg['style'], 'bits': cfg['bits'], 'control_pins': pins, 'code': code, 'main_code': main_code,
               'table': cfg['table'], 'resistor_role': res_role, 'sides': {}}
     if cfg['connection'] != LEGACY_CONNECTION:
-        record.update(connection=cfg['connection'], max_code=max_code(cfg['connection']))
+        record.update(connection=cfg['connection'], max_code=max_code(cfg['connection'], cfg['bits']))
     new_subs, new_top = [], []
     for side, spec in sorted(attach.items()):
         rail = 'VSS' if side == 'n' else 'VDD'
@@ -580,7 +659,7 @@ def apply(g, p, par, bit_name, scaling=None):
             inst['nodes'][term] = net
             moved.append(ref)
         r_lsb = cfg['r_lsb_ohm_p'] if side == 'p' else cfg['r_lsb_ohm']
-        unit = unit_geometry(binding, r_lsb, res_role)
+        unit = unit_geometry(binding, r_lsb, res_role, cfg['res_w_um'] and cfg['res_w_um'] * 1e-6)
         cname = 'TR_' + side.upper()
         cell, sw = _cell(cname, side, cfg, binding, res_role, switch_roles[side], unit, bit_count, scaling)
         new_subs.append(cell)
@@ -598,7 +677,7 @@ def apply(g, p, par, bit_name, scaling=None):
             sw['total_w_um'] = sw['w'] * sw['nf'] * sw['m'] * 1e6
         record['sides'][side] = {'net': net, 'rail': rail, 'moved': moved, 'cell': cname, 'r_lsb_ohm': r_lsb,
                                  'r_nominal_ohm': nominal_r(cfg, code, side), 'switch': sw,
-                                 'units': sum(segments(cfg['style'])), 'unit': unit}
+                                 'units': sum(segments(cfg['style'], cfg['bits'])), 'unit': unit}
     # source link capacitors (electrical.tail_r.link, Lim only: its single PMOS and NMOS sources are not joined, the
     # RF current returns from one source to the other): a floating MOM between the two source nets,
     # so the arrays carry DC only at those nodes. No other structure gets a capacitor.
@@ -619,11 +698,11 @@ def apply(g, p, par, bit_name, scaling=None):
     last_bit = max((i for i, n in enumerate(names) if n.upper().startswith(('MAIN_B', 'AUX_B'))), default=len(names) - 1)
     for k, pin in enumerate(pins):
         g['ports'].insert(last_bit + 1 + k, {'name': pin, 'direction': 'inputOutput'})
-    reg = {'name': 'tail', 'bits': bit_count, 'code_bits': BITS, 'role': 'tail_resistor',
+    reg = {'name': 'tail', 'bits': bit_count, 'code_bits': cfg['bits'], 'role': 'tail_resistor',
            'style': cfg['style'], 'default': code, 'controllable': True, 'active_level': 'high',
            'pins_msb_first': pins, 'table': cfg['table']}
     if cfg['connection'] != LEGACY_CONNECTION:
-        reg.update(connection=cfg['connection'], max_code=max_code(cfg['connection']))
+        reg.update(connection=cfg['connection'], max_code=max_code(cfg['connection'], cfg['bits']))
     if cfg['table']:
         # the table expanded over every main code (registers.json: TAIL_CODE follows MAIN_CODE, no interpolation needed)
         reg['follows'] = 'main'
@@ -754,7 +833,8 @@ def summary(project):
     bits = int(((project.get('registers') or {}).get('main') or {}).get('bits', 4))
     out = {'style': cfg['style'], 'r_lsb_ohm': cfg['r_lsb_ohm'], 'r_lsb_ohm_p': cfg['r_lsb_ohm_p'], 'table': cfg['table'],
            'code': None if cfg['table'] else cfg['code'], 'code_map': code_map(cfg, bits),
-           **({'connection': cfg['connection'], 'max_code': max_code(cfg['connection'])}
+           **({'bits': cfg['bits']} if cfg['bits'] != BITS else {}),
+           **({'connection': cfg['connection'], 'max_code': max_code(cfg['connection'], cfg['bits'])}
               if cfg['connection'] != LEGACY_CONNECTION else {}),
            'rule': 'one tail code per main code (rounded linear between the table points), the same at every PVT condition'}
     side, _ = attachment(project.get('family'), project.get('variant'))

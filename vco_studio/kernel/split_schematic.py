@@ -26,9 +26,14 @@ def validate_interface(interface, graph, cell, *, binding=None, accept=()):
     if top['structure'] != '%s/%s' % (graph['family'], graph['variant']) or top['cell'] != cell:
         raise ValueError('Interface belongs to a different structure or top cell')
     for key, suffix, instance in (('active', 'ACTIVE', 'Active_TOP'), ('passive', 'PASSIVE', 'Passive_TOP')):
-        if (interface[key]['cell'], interface[key]['instance']) != (cell + '_' + suffix, instance):
+        # Flux may save the Passive layout under another cell name (a new version beside the first one): only the layout
+        # cell is meant, the schematic keeps its own
+        if interface[key]['instance'] != instance or key == 'active' and interface[key]['cell'] != cell + '_' + suffix:
             raise ValueError('Interface %s cell or instance does not follow the hierarchy contract' % key)
     em = validate_active_identity(interface)
+    if interface['passive']['cell'] != cell + '_PASSIVE':
+        em['warnings'].append('The Passive layout of the EM model is cell %s; the schematic cell stays %s_PASSIVE'
+                              % (interface['passive']['cell'], cell))
     identity = interface.get('versions', {}).get('graph_hash')
     if identity not in graph_hashes(graph, binding) and identity not in set(accept or ()):
         raise ValueError('Interface graph_hash differs from the generated design')
@@ -141,7 +146,7 @@ def magnetic_requests(interface, packaged):
         request = {
             'model': design['model'], 'params': params, 'layers': design['layers'], 'ports': ports,
             'class': cls, 'symbol_shape': shape, 'switched': switched,
-            'fit': dict(zip(('structure', 'proxy'), passive_class.fit_structure(registry, design['model']))),
+            'fit': dict(zip(('structure', 'proxy'), passive_class.fit_structure(registry, design['model'], cls))),
             'legs': {leg['leg']: {'length_um': leg['min_length_um'],
                                  **({'path_um': leg['path_um']} if leg.get('path_um') else {})} for leg in legs},
         }
@@ -226,6 +231,23 @@ def passive_open_ports(packaged, identity):
                           reference='0' if reference is None else nodes.get(reference))
 
 
+def _solver_order(path, digest):
+    """Port names of a Touchstone file in its own order, from the record the EM tool keeps beside its solve (nport.json, up to
+    two folders above), when that record is of this file; else None.  The file itself has no names: a layout interface from
+    before the EM run may list the same ports in another order."""
+    for folder in list(Path(path).resolve().parents)[:2]:
+        record = folder / 'nport.json'
+        if record.is_file():
+            try:
+                doc = read_json(record)
+                names = [p if isinstance(p, str) else p.get('name') or p.get('pin') for p in doc.get('ports') or []]
+            except (ValueError, AttributeError, TypeError):
+                continue
+            if doc.get('touchstone_sha256') == digest and names and all(names):
+                return names
+    return None
+
+
 def touchstone_identity(interface, path):
     """Bind file bytes to the ordered Passive terminals and physical interface."""
     passive = interface['passive']
@@ -262,6 +284,10 @@ def touchstone_identity(interface, path):
     if not path.is_file():
         raise ValueError('Passive Touchstone file is missing: ' + str(path))
     digest = sha256(path)
+    solved = _solver_order(path, digest)
+    if solved and solved != list(order):
+        raise ValueError('Passive Touchstone port order: the EM record beside the file (nport.json) has %s, interface.passive.port_order %s. '
+                         'Use the interface the EM tool wrote (interface.flux.json)' % (', '.join(solved), ', '.join(order)))
     for recorded in (em, attachment):
         for field, value, label in (
             ('touchstone_sha256', digest, 'SHA-256'),
@@ -403,7 +429,9 @@ def package(flat, interface=None, *, cell=None, shielded=None):
     by_name = {row['name']: row for row in rows}
     contacts = {r['name'] for r in rows if r['kind'] == 'contact'}
     if len(rows) != len(by_name) or contacts != set(split['contacts']) or set(by_name) != set(split['passive']):
-        raise ValueError('Interface contact/Passive pin set differs from the schematic')
+        only = [('only in the interface: ', set(by_name) - set(split['passive'])), ('only in the schematic: ', set(split['passive']) - set(by_name))]
+        raise ValueError('Interface contact/Passive pin set differs from the schematic (%s): draw the layout again from this design'
+                         % ('; '.join(text + ', '.join(sorted(names)) for text, names in only if names) or 'kinds or repeated names'))
     for name, (net, device) in split['contacts'].items():
         row = by_name[name]
         drawn = row.get('device')
