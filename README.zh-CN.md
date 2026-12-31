@@ -33,7 +33,7 @@
 
 ## 功能
 
-- 从已安装的**结构包**浏览 LC VCO 结构：论文画法的拓扑图；按封装层级逐个 cell 画出的**电路图**（每个网络都是一条实际连线，信息面板给出对应的 PDK 器件和网表实际写出的每个参数）；以及器件 / 连接表。结构包用 `launch pack ...` 或 **Structure packs** 对话框安装、校验、导出和移除；仓库自带 Class-B（NMOS、尾电流和 CMOS 三个变体），其他结构都是单独的结构包，不随仓库附带。
+- 从已安装的**结构包**浏览 LC VCO 结构：论文画法的拓扑图；按封装层级逐个 cell 画出的**电路图**（每个网络都是一条实际连线，信息面板给出对应的 PDK 器件和网表实际写出的每个参数）；以及器件 / 连接表。结构包用 `launch pack ...` 或 **Structure packs** 对话框安装、校验、导出和移除；仓库自带 Class-B（NMOS、尾电流和 CMOS 三个变体），其他结构都是[单独下载的结构包](#结构包在哪里下载怎么安装)。
 - 以**器件绑定**注册 PDK：供电电平取自绑定，设计身份与文件路径无关；`launch pdk check` 列出绑定在网表、可制造几何、原生导出、LVS 源网表上还缺什么。新 PDK 可用 `launch pdk onboard` 从 Virtuoso 工作区接入，器件参数按 CDF（参数名、提示文字、单位）**自动识别**；FinFET 器件的 fin 数和 finger 数分开处理。
 - 把项目绑定到 Virtuoso 工作区中的一个**工作库**：按它挂接的工艺库锁定对应的已注册 PDK，原生构建把新 cell 直接写进这个库，交给 Flux 时一并带上（`launch worklib ...`）。
 - 在 **Passive structures…** 对话框或用 `launch passive ...` 为每个电感、变压器 cell 选择**磁件结构**（需要 Flux Studio v1.3.0 及以上；找不到时保留结构包默认值，见可选集成）。中心抽头由拓扑决定；只有带屏蔽地（PGS）或地环时磁件 cell 才有 GND 脚。
@@ -81,6 +81,75 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 
 输出目录须为新目录或空目录，运行产物须与程序目录分离。
 
+## 结构包：在哪里下载，怎么安装
+
+仓库只自带 Class-B。其余五种结构各是一个单独的 zip，里面有电路结构包和自动设计用的配方，需要 VCO Design Studio **v1.4.0**
+及以上。[工具介绍页](https://rf-fieldwork.com/vco/#packs)上也有全部下载链接。
+
+| 结构 | 变体 | 下载 |
+|---|---|---|
+| **Hegazi 尾电感二次谐波滤波结构** | `tail`, `top`, `voltage` | [ds-pack-hegazi-1.1.1.zip](https://pll-vco-hub.pages.dev/downloads/packs/ds/ds-pack-hegazi-1.1.1.zip) |
+| **Murphy 隐式共模谐振结构** | `nmos`, `cmos` | [ds-pack-murphy-1.1.1.zip](https://pll-vco-hub.pages.dev/downloads/packs/ds/ds-pack-murphy-1.1.1.zip) |
+| **Lim 逆 F 类变压器耦合结构** | `inverse_f` | [ds-pack-lim-1.1.1.zip](https://pll-vco-hub.pages.dev/downloads/packs/ds/ds-pack-lim-1.1.1.zip) |
+| **Guo 宽带谐波整形结构** | `wideband` | [ds-pack-guo-1.1.1.zip](https://pll-vco-hub.pages.dev/downloads/packs/ds/ds-pack-guo-1.1.1.zip) |
+| **Du 双核二次谐波自动跟踪结构** | `autotracking` | [ds-pack-du-1.1.1.zip](https://pll-vco-hub.pages.dev/downloads/packs/ds/ds-pack-du-1.1.1.zip) |
+
+**下载规则。** 文件放在 PLL / VCO 知识站。在[讨论区](https://pll-vco-hub.pages.dev/forum/)每发一次言（发帖、回复都算）得 1 次下载次数，每个结构包扣
+**2 次**，各包分别计算；同一个文件 30 分钟内重复下载不再扣。次数记在浏览器里，发言和下载要用同一个浏览器。次数不够时，
+链接会打开说明页。
+
+**在界面里安装。** 点页眉的 **Structure packs**，再点 **Install zip…**，选下载的 zip（不用解压）。结构按钮立即出现，不用重启。
+选中结构包后点 **Verify** 可以核对。
+
+**用命令行安装**（以 Hegazi 为例）：
+
+```sh
+./launch pack install ds-pack-hegazi-1.1.1.zip
+./launch pack verify hegazi                 # "status": "ok"，含自检
+./launch pack verify hegazi.autodesign
+./launch project hegazi --variant tail --binding demo_a --output ../hegazi.json
+./launch generate ../hegazi.json --output ../hegazi-generated
+```
+
+包里只有数据，没有 Python 代码，不需要 `--trust-code`。默认装进程序目录的 `packs/`。如果希望换新版本程序目录后不用重装，就装到
+自己的目录：安装前和每次启动程序前都设好 `VCO_PACKS_PATH`（或在 site JSON 里写 `packs_dirs`）：
+
+```sh
+mkdir -p ~/vco-packs
+export VCO_PACKS_PATH=~/vco-packs
+```
+
+安装新版本的包之前要先移除旧的，先移除配方，再移除结构：`./launch pack remove hegazi.autodesign`，然后
+`./launch pack remove hegazi`。
+
+用 `sha256sum` 核对下载的文件：
+
+```
+635af42802481865404351de94083503ef90eb04f2683aa8a7171f22820722f2  ds-pack-hegazi-1.1.1.zip
+2947c7ae3658bfe30be5c2fb6ac40d8f745daa43918e48e8488f184c1f7b209e  ds-pack-murphy-1.1.1.zip
+99885675ebcc1e85c1ec8aa436118e936d6f40f589fa107a93c6453c145f57b3  ds-pack-lim-1.1.1.zip
+fe48e236b86c4c75a8b85806b2320b11dd6fe91e1e495eeeeeec7246aa8d8aca  ds-pack-guo-1.1.1.zip
+55fad4001df50a622ab36fbb2bce0a7121867187798eaca0c8e5744b22107c7c  ds-pack-du-1.1.1.zip
+```
+
+结构包采用 MIT 许可。电路按公开论文实现，包里不含论文的图和原文。论文引用见[介绍页](https://rf-fieldwork.com/vco/#packs)，
+包格式见 [docs/PACKS.md](docs/PACKS.md)（英文）。
+
+## 与 Flux Studio、VCO TB Generator 配合
+
+三个工具各自安装，之间用文件交接。本版本与 Flux Studio v1.5.0、VCO TB Generator v1.10.0 配套。
+
+| 步骤 | 工具 | 做什么 |
+|---|---|---|
+| 1 | VCO Design Studio | 选结构、绑定 PDK，点 **Generate**，得到网表和原生原理图，磁件先用理想模型。 |
+| 2 | [Flux Studio](https://github.com/chloeyntu-byte/flux-studio) | **Passive structures…** > **Hand off to Flux for EM…** 把每个电感、变压器交过去，在 Flux 里定尺寸、做 EM。 |
+| 3 | VCO Design Studio | 单个磁件用 **Import EM result…**，整个 Passive_TOP 用 **Use EM result…**，然后再点一次 **Generate**。 |
+| 4 | [VCO TB Generator](https://github.com/chloeyntu-byte/vco-testbench-generator) | **Advanced tools** > **Open VCO TB Generator** 把设计、EM 视图和控制码交过去，由它写出测试台的 schematic、config 和 maestro。 |
+
+Flux 也有自己的结构包：公开版 Flux 只自带差分电感，含变压器或八角电感的结构在第 2 步需要装对应的
+[Flux 结构包](https://rf-fieldwork.com/flux/#packs)。流程说明见[工具配合](https://rf-fieldwork.com/vco/#flow)，逐个文件的交接见
+[docs/MANUAL_FLOW.md](docs/MANUAL_FLOW.md)（英文）。
+
 ## 界面导览
 
 窗口由页眉（全局操作 **Structure packs**、**Passive structures…**、**Open project**、**Save project**）、结构家族按钮行、
@@ -109,7 +178,7 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 
 用 `VCO_STUDIO_NATIVE_PROFILE`（或 site JSON 的 `native_profile`）指定用户 JSON，其中填写 `virtuoso`，按需填写 `ocean`、`environment_script` 和 `runtime_root`；用 `pdk_workspaces` 把每个 PDK 对应到一个工作区。真实仿真使用 `VCO_SPECTRE`，可选 `VCO_CADENCE_ENV`。`VCO_SITE` 指向 site JSON，中性格式见 `examples/site.example.json`。仓库不附机器 profile 或工艺包。
 
-真实结构包放进 `packs_dirs` 或 `$VCO_PACKS_PATH` 所列目录（`launch pack install <zip|目录>`），见[结构包](docs/PACKS.md)。Flux Studio 通过 `$VCO_FLUX_PATH` 或 `tools.flux` 找到，见[无源结构](docs/PASSIVE.md)。
+结构包逐个[下载安装](#结构包在哪里下载怎么安装)；包格式和全部命令见 [docs/PACKS.md](docs/PACKS.md)（英文）。Flux Studio 通过 `$VCO_FLUX_PATH` 或 `tools.flux` 找到，见[无源结构](docs/PASSIVE.md)。
 
 ## 工作库与 PDK 锁定
 

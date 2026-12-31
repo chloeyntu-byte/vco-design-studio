@@ -9,7 +9,8 @@ Without the pack the family is absent everywhere, and a project that names it is
 Code: `vco_studio/kernel/packs.py`.
 
 **What ships.** The public repository bundles Class-B: its schematic pack and its autodesign pack. Every other structure
-(Du, Guo, Hegazi, Lim, Murphy) is a zip of its own with both packs, not part of the repository; the program is the same. Its
+(Du, Guo, Hegazi, Lim, Murphy) is a zip of its own with both packs, not part of the repository; the program is the same.
+Download links, checksums and installation: [README](../README.md#structure-packs-where-to-get-them-and-how-to-install). The
 `demo_a` binding is fictional. Pack generation and self-tests run offline with that binding.
 
 Schematic packs live at `<pack root>/schematic/<family>/`. The other kinds belong to other tools: `<family>.layout`

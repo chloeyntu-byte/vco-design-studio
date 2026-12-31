@@ -39,7 +39,7 @@ It also works on a phone:
 
 ## What it does
 
-- Browse LC VCO structures from installed **structure packs**: a paper-style topology drawing, a wired **circuit graph** of every cell of the packaged hierarchy (every net a drawn wire, a details panel with the PDK device and every parameter as the netlist writes it) and a device / net table. Packs are installed, verified, exported and removed with `launch pack ...` or the **Structure packs** dialog; this repository ships Class-B (NMOS, tail-biased and CMOS). Every other structure is a separate pack that is not part of it.
+- Browse LC VCO structures from installed **structure packs**: a paper-style topology drawing, a wired **circuit graph** of every cell of the packaged hierarchy (every net a drawn wire, a details panel with the PDK device and every parameter as the netlist writes it) and a device / net table. Packs are installed, verified, exported and removed with `launch pack ...` or the **Structure packs** dialog; this repository ships Class-B (NMOS, tail-biased and CMOS). Every other structure is a [separate pack to download](#structure-packs-where-to-get-them-and-how-to-install).
 - Register PDKs by their **device binding**: supply levels come from the binding, identities do not depend on file paths, and `launch pdk check` reports what a binding still lacks for netlists, fabrication, native export or LVS source netlists. A new PDK is onboarded from a Virtuoso workspace with `launch pdk onboard`; its device parameters are **recognized** from the CDF (names, prompts, units), with fins and fingers kept apart for FinFET masters.
 - Bind a project to a **work library** of your Virtuoso workspace: its technology attachment locks the matching registered PDK, native builds write the new cells into that library, and the Flux hand-off carries it (`launch worklib ...`).
 - Choose the **magnetic structure** of every inductor and transformer cell in the **Passive structures…** dialog or with `launch passive ...` (needs Flux Studio v1.3.0 or later; without it the pack defaults stay, see Integrations). Centre taps follow the topology, and a magnet cell gets a GND pin only when it has a ground shield or ring.
@@ -83,9 +83,85 @@ The same example from the CLI:
 ./launch pack verify class_b
 ```
 
-The bundled structure is Class-B with NMOS, tail-biased and CMOS variants; other structures are separate packs. The demo_a binding is fictional. Use your own measurements for comparisons.
+The bundled structure is Class-B with NMOS, tail-biased and CMOS variants; other structures are [separate packs](#structure-packs-where-to-get-them-and-how-to-install). The demo_a binding is fictional. Use your own measurements for comparisons.
 
 Output directories must be new or empty. Keep runtime outputs outside the program directory.
+
+## Structure packs: where to get them and how to install
+
+This repository includes Class-B only. The other five structures are separate zips, one per structure, each with the
+schematic pack and the recipes of the automatic design. They need VCO Design Studio **v1.4.0** or later. All links are
+also on the [VCO Design Studio page](https://rf-fieldwork.com/vco/#packs).
+
+| Structure | Variants | Download |
+|---|---|---|
+| **Hegazi: Tail second-harmonic filter** | `tail`, `top`, `voltage` | [ds-pack-hegazi-1.1.1.zip](https://pll-vco-hub.pages.dev/downloads/packs/ds/ds-pack-hegazi-1.1.1.zip) |
+| **Murphy: Implicit common-mode resonance** | `nmos`, `cmos` | [ds-pack-murphy-1.1.1.zip](https://pll-vco-hub.pages.dev/downloads/packs/ds/ds-pack-murphy-1.1.1.zip) |
+| **Lim: Inverse class-F, transformer coupled** | `inverse_f` | [ds-pack-lim-1.1.1.zip](https://pll-vco-hub.pages.dev/downloads/packs/ds/ds-pack-lim-1.1.1.zip) |
+| **Guo: Wideband harmonic shaping** | `wideband` | [ds-pack-guo-1.1.1.zip](https://pll-vco-hub.pages.dev/downloads/packs/ds/ds-pack-guo-1.1.1.zip) |
+| **Du: Dual core with automatic second-harmonic tracking** | `autotracking` | [ds-pack-du-1.1.1.zip](https://pll-vco-hub.pages.dev/downloads/packs/ds/ds-pack-du-1.1.1.zip) |
+
+**How the download works.** The files are on the PLL / VCO knowledge site. Every post or reply in its
+[forum](https://pll-vco-hub.pages.dev/forum/) earns one download credit, and each pack costs **two credits**, counted per pack. Requesting the same
+file again within 30 minutes is not charged again. Credits belong to the browser: post and download with the same one. A
+link opened without enough credits shows a page that explains this.
+
+**Install in the window.** Click **Structure packs** in the header, then **Install zip…**, and choose the zip as
+downloaded (do not unpack it). The structure button appears at once, no restart. Select the pack and click **Verify** to
+check it.
+
+**Install from the command line** (Hegazi as the example):
+
+```sh
+./launch pack install ds-pack-hegazi-1.1.1.zip
+./launch pack verify hegazi                 # "status": "ok", self-tests included
+./launch pack verify hegazi.autodesign
+./launch project hegazi --variant tail --binding demo_a --output ../hegazi.json
+./launch generate ../hegazi.json --output ../hegazi-generated
+```
+
+The packs hold data only, no Python code, so `--trust-code` is not needed. They go into `packs/` of the program folder. To
+keep them when you replace that folder with a new version, install them in a folder of your own: set `VCO_PACKS_PATH` (or
+`packs_dirs` in the site JSON) before you install and whenever you start the program:
+
+```sh
+mkdir -p ~/vco-packs
+export VCO_PACKS_PATH=~/vco-packs
+```
+
+A new version of a pack does not replace the installed one: remove the old one first, the recipes before the structure:
+`./launch pack remove hegazi.autodesign`, then `./launch pack remove hegazi`.
+
+Check a download with `sha256sum`:
+
+```
+635af42802481865404351de94083503ef90eb04f2683aa8a7171f22820722f2  ds-pack-hegazi-1.1.1.zip
+2947c7ae3658bfe30be5c2fb6ac40d8f745daa43918e48e8488f184c1f7b209e  ds-pack-murphy-1.1.1.zip
+99885675ebcc1e85c1ec8aa436118e936d6f40f589fa107a93c6453c145f57b3  ds-pack-lim-1.1.1.zip
+fe48e236b86c4c75a8b85806b2320b11dd6fe91e1e495eeeeeec7246aa8d8aca  ds-pack-guo-1.1.1.zip
+55fad4001df50a622ab36fbb2bce0a7121867187798eaca0c8e5744b22107c7c  ds-pack-du-1.1.1.zip
+```
+
+The packs are under the MIT license. The circuits follow published papers; the packs contain no figures or text of the
+papers. Citations are on the [web page](https://rf-fieldwork.com/vco/#packs), the pack format is in
+[docs/PACKS.md](docs/PACKS.md).
+
+## Working with Flux Studio and VCO TB Generator
+
+Three tools, each installed on its own; they exchange files. This release pairs with Flux Studio v1.5.0 and VCO TB
+Generator v1.10.0.
+
+| Step | Tool | What happens |
+|---|---|---|
+| 1 | VCO Design Studio | Choose a structure, bind your PDK, **Generate**: netlist and native schematic, magnets still ideal. |
+| 2 | [Flux Studio](https://github.com/chloeyntu-byte/flux-studio) | **Passive structures…** > **Hand off to Flux for EM…** passes each inductor or transformer on; size and solve it there. |
+| 3 | VCO Design Studio | **Import EM result…** for one magnet, or **Use EM result…** for the whole Passive_TOP, then **Generate** again. |
+| 4 | [VCO TB Generator](https://github.com/chloeyntu-byte/vco-testbench-generator) | **Advanced tools** > **Open VCO TB Generator** passes the design, its EM views and codes on; it writes schematic, config and maestro of the testbench. |
+
+Flux has structure packs of its own: the public Flux includes the differential inductor, and a structure with a
+transformer or an octagonal inductor needs the matching [Flux pack](https://rf-fieldwork.com/flux/#packs) for step 2.
+Walk-through: [the tools together](https://rf-fieldwork.com/vco/#flow). File by file:
+[docs/MANUAL_FLOW.md](docs/MANUAL_FLOW.md).
 
 ## Interface tour
 
@@ -121,7 +197,7 @@ Write a binding for your PDK (start from `data/pdk_bindings/demo_a.json`, or run
 
 Set `VCO_STUDIO_NATIVE_PROFILE` (or `native_profile` in the site JSON) to a user JSON containing `virtuoso` and, if needed, `ocean`, `environment_script` and `runtime_root`; map each PDK to a workspace with `pdk_workspaces`. Set `VCO_SPECTRE` and optionally `VCO_CADENCE_ENV` for simulation. `VCO_SITE` selects the site JSON; `examples/site.example.json` documents its neutral shape. No machine profile or technology package is shipped.
 
-Real structure packs go into a directory listed in `packs_dirs` or `$VCO_PACKS_PATH` (`launch pack install <zip|dir>`); see [structure packs](docs/PACKS.md). Flux Studio is found through `$VCO_FLUX_PATH` or `tools.flux`; see [passive structures](docs/PASSIVE.md).
+Structure packs are [downloaded and installed](#structure-packs-where-to-get-them-and-how-to-install) one by one; the format and all commands are in [docs/PACKS.md](docs/PACKS.md). Flux Studio is found through `$VCO_FLUX_PATH` or `tools.flux`; see [passive structures](docs/PASSIVE.md).
 
 ## Work library and PDK lock
 
