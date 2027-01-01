@@ -1,9 +1,7 @@
-"""Split-hierarchy naming rules of vco.interface.v1 (NAMING.md section 12): connection-point pin names, feeds, per-bit
+"""Split-hierarchy naming rules of vco.interface.v1: connection-point pin names, feeds, per-bit
 array ports, magnet roles and the Active_TOP / Passive_TOP partition of a packaged graph.
 
-Extracted from public DS ``vco_studio/hierarchy.py`` (v1.3.7) and private DS ``vco_studio/layout/hier.py`` /
-``ringfit.py`` (88fb46d), which are identical apart from where ``USE_ALIAS`` comes from. Golden vectors:
-``golden/naming``.
+One implementation for every tool of the chain. Golden vectors: ``golden/naming``.
 
 ``USE_ALIAS`` (instance / device name -> connection-point use) is data: ``data/use_alias.json`` holds the core entry
 and the entries contributed by the structure packs known at this version; a tool that loads further packs merges
@@ -35,7 +33,7 @@ def load_use_alias_data():
 
 
 def merge_use_alias(*tables):
-    """Merge alias tables in order: the first definition of a key wins (private DS ``packreg.vocab`` rule).
+    """Merge alias tables in order: the first definition of a key wins.
     Returns (merged dict, conflicts [(key, kept, ignored)])."""
     merged, conflicts = {}, []
     for table in tables:
@@ -108,7 +106,7 @@ def _ground_port(sub):
     """The ground terminal of a magnet subcircuit (``flux_inductor.ground_port``), or None.
 
     0.1.2: without that record (a packaged graph / CDL that carries only the ports, e.g. the public DS packaged.json)
-    a port named ``GND`` is the magnetic port revision 2 ground, never a supply feed (layout-gen T-0826 A3 (6))."""
+    a port named ``GND`` is the magnetic port revision 2 ground, never a supply feed."""
     names = [p['name'] for p in sub.get('ports', [])]
     port = (sub.get('flux_inductor') or {}).get('ground_port')
     if port:
@@ -127,7 +125,7 @@ def bit_ports(name, ports, magnet_ports, magnet_roles):
 
 
 def use_of(name, diff_array=False, bit=None, use_alias=None):
-    """Connection-point use of a top-level instance / device (NAMING.md 12.4)."""
+    """Connection-point use of a top-level instance / device."""
     if diff_array:
         reg = name[3:]
         return 'B%d' % bit if reg == 'MAIN' else '%s_B%d' % (reg, bit)
@@ -148,7 +146,7 @@ def feed_name(feeds, magnet, terminal, net):
 
 
 def port_point(net, uses):
-    """Use whose connection point carries the outer port of ``net`` (G40), or None (then the coil end __OUT)."""
+    """Use whose connection point carries the outer port of ``net``, or None (then the coil end __OUT)."""
     for u in PORT_USES:
         if u in uses:
             return pin_name(net, u)
@@ -160,7 +158,7 @@ def partition_magnet_terminals(magnets, active_nets, ports, ground_pins=None):
 
     0.1.2: a magnet's ground terminals (``ground_pins``, default :data:`GROUND_PINS`: revision-2 ``GND`` and Flux's
     ``GND_PGS`` / ``GND_RING``, tied to VSS in a flat graph) are no winding terminals -- neither legs nor supply feeds
-    -- and are dropped first (layout-gen T-0826 A3 (6)). ``ground_pins=()`` keeps every terminal (0.1.1 behaviour).
+    -- and are dropped first. ``ground_pins=()`` keeps every terminal (0.1.1 behaviour).
 
     0.3.7: ``joined``: terminals of a net that only two or more magnets share (Guo's HEAD between the transformer and the
     head coil). The connection is metal of Passive_TOP, so the net has no pin there; before, each terminal was a feed.

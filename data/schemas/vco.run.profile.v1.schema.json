@@ -65,7 +65,8 @@
         "options": {"type": ["string", "null"]},
         "cell": {"type": "string"},
         "hierarchy": {"enum": ["split", "flat"], "description": "run policy: written by Layout RCopt, not by DS to-layout"},
-        "drc": {"type": "boolean", "description": "run policy: written by Layout RCopt, not by DS to-layout"}
+        "drc": {"type": "boolean", "description": "DRC in the layout flow; DS writes true when the user asks for it, else Layout RCopt decides"},
+        "leg_caps": {"type": ["boolean", "string"], "description": "capacitance between the coil legs and the devices under them: true (same rule as drc), or a finished leg_over_active.json"}
       }
     },
     "passive": {

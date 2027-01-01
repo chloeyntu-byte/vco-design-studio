@@ -131,7 +131,9 @@ class StudioApp:
         self.job_token = 0
         self.revision = 0
         self.generated_revision = None
-        self._waiting = None                # after id of a task that waits for the PDK values of the devices
+        self._waiting = None                # after id of a task that waits for the PDK (its library or device values)
+        self._waiting_what = None
+        self.recognizing = False            # the running job reads the PDK of the work library
         self.generated_dir = None
         self.project_file = None
         self.file_identity = None
@@ -259,13 +261,13 @@ class StudioApp:
             ttk.Label(target, text=label).grid(row=row, column=0, sticky='w', pady=4)
             ttk.Entry(target, textvariable=var, width=24).grid(row=row, column=1, sticky='ew', pady=4)
         target.columnconfigure(1, weight=1)
-        ttk.Label(design, text='Dimensions are synthetic seeds. Validate user devices, startup, noise and tuning coverage before adoption.', wraplength=300, foreground=fw.WARN).pack(fill='x', pady=8)
+        ttk.Label(design, text='Dimensions are example seeds. Validate user devices, startup, noise and tuning coverage before adoption.', wraplength=300, foreground=fw.WARN).pack(fill='x', pady=8)
         self.netlist_button = ttk.Button(left, text='Generate', command=self.generate, style='Primary.TButton')
         self.netlist_button.pack(fill='x', pady=4)
         # the work library first (docs/WORK_LIBRARY.md): workspace + library picked from lists, PDK locked from it
         from .ui_worklib import WorkLibPanel, ParamMapPanel
         # library and PDK detection (cds.lib, work library, technology -> PDK, registered PDKs, device discovery) is
-        # folded behind one button with a one-line summary; the device bindings below stay visible (user 2026-12-18)
+        # folded behind one button with a one-line summary; the device bindings below stay visible
         self.detect_shown = tk.BooleanVar(value=False)
         detecttoggle = ttk.Button(pdkpage, text='Library and PDK detection [+]')
         detecttoggle.pack(fill='x', pady=(0, 2))
@@ -372,7 +374,7 @@ class StudioApp:
         lower = message.lower()
         state = ('error' if any(word in lower for word in ('failed', 'failure:', 'error:')) else
                  'running' if self.busy or self._waiting is not None else
-                 'warn' if any(word in lower for word in ('unresolved', 'cancel', 'unbound')) else
+                 'warn' if any(word in lower for word in ('unresolved', 'cancel', 'unbound', 'skipped')) else
                  'done' if any(word in lower for word in ('generated', 'saved', 'loaded', 'completed', 'returned')) else 'idle')
         self.status_chip.set(state, message)
         self.status_chip._msg.configure(wraplength=max(320, self.root.winfo_width()-600))
@@ -383,19 +385,19 @@ class StudioApp:
         self.empty_state = ttk.Frame(self.topology, padding=24, style='Panel.TFrame')
         self.empty_state.place(relx=.5, rely=.42, anchor='center')
         ttk.Label(self.empty_state, text='Explore an LC VCO topology', style='Title.TLabel').pack(pady=8)
-        ttk.Label(self.empty_state, text='Load a synthetic example or choose a family above.',
+        ttk.Label(self.empty_state, text='Load the example or choose a family above.',
                   style='PanelDim.TLabel').pack(pady=8)
         ttk.Button(self.empty_state, text='Load example', style='Primary.TButton',
                    command=self.load_example).pack(pady=16)
 
     def load_example(self):
-        if self.busy:
+        if self._blocked():
             return
         from ..kernel.common import read_json
         self.apply_project(read_json(INSTALL_ROOT / 'examples/project.json'))
         self.empty_state.place_forget()
-        self.root.title('VCO Design Studio — Synthetic example')
-        self.status.set('Loaded synthetic example; no simulation evidence')
+        self.root.title('VCO Design Studio — Example')
+        self.status.set('Loaded example; no simulation evidence')
 
     def _scrollable(self, parent):
         wrapper = ttk.Frame(parent)
@@ -428,6 +430,8 @@ class StudioApp:
     def _changed(self):
         if not self._loading:
             self.revision += 1
+            if hasattr(self, 'handoff_panel'):
+                self.handoff_panel.refresh()
             self._schedule_circuit(300)     # the draft graph follows the inputs (debounced; Redraw redraws now)
             if hasattr(self, 'device_rows'):
                 self._update_tail_devices()
@@ -478,7 +482,7 @@ class StudioApp:
     def open_passive(self):
         """Dialog "Passive structures": the Flux structure of every magnetic cell (vco_studio/studio/ui_passive.py, docs/PASSIVE.md)."""
         from .ui_passive import PassiveDialog
-        if self.busy:
+        if self._blocked():
             return None
         self.passive_dialog = PassiveDialog(self)
         return self.passive_dialog
@@ -1012,7 +1016,11 @@ class StudioApp:
             raise PackNotInstalled(project.get('family'), 'schematic')
         cap = capacitor_unit(project) or {}
         switch = switch_unit(project) or {}
+        if self._waiting is not None:
+            self.cancel()                                       # a task that waited was meant for the former project
         self._loading = True
+        self.generated_dir = self.generated_revision = None     # they belong to the design that was open before
+        self.handoff_panel.reset()
         try:
             self.extra_project['naming'] = version(project)
             self._choose_family(project['family'])
@@ -1066,10 +1074,10 @@ class StudioApp:
         self._changed()
 
     def load_project(self, path=None):
-        if self.busy:
+        if self._blocked():
             return
         path = path or filedialog.askopenfilename(title='Open project', filetypes=[('VCO project', '*.json')], parent=self.root)
-        if not path:
+        if not path or self._blocked():             # a task may have started while the dialog was open
             return
         try:
             from ..kernel.bank_device import LEGACY_SCHEMA, PROJECT_SCHEMA
@@ -1314,7 +1322,7 @@ class StudioApp:
         self.status.set('Ready · PDK %s (%s)' % (pid or 'custom binding', state))
 
     def load_binding(self):
-        if self.busy:
+        if self._blocked():
             return
         path = filedialog.askopenfilename(title='Load device binding', filetypes=[('JSON', '*.json')], parent=self.root)
         if path:
@@ -1354,7 +1362,7 @@ class StudioApp:
             return []
 
     def load_registered_binding(self):
-        if self.busy or not self.registered_pdk.get():
+        if not self.registered_pdk.get() or self._blocked():
             return
         try:
             from ..kernel import pdkreg
@@ -1440,6 +1448,12 @@ class StudioApp:
         if self._waiting is not None and not again:
             return True                                 # a second click while the first one waits
         waited, self._waiting = self._waiting is not None, None
+        if not waited:
+            self._waiting_what = None
+        if self.recognizing:
+            self._waiting = self.root.after(200, lambda: self._waiting_for(action, again=True))
+            self._say_waiting('the PDK of the work library')
+            return True
         panel = self.array_panel
         if panel.pending is not None and panel.probe_job is None:
             panel.refresh()                             # the debounced preview, now; it may start a probe
@@ -1449,15 +1463,43 @@ class StudioApp:
                 self.root.after_idle(action)
             return waited
         self._waiting = self.root.after(200, lambda: self._waiting_for(action, again=True))
-        if not waited:
-            self.status.set('Reading device values from the PDK first; the task starts by itself')
-            self._log('INFO', 'Waiting for the device values of the PDK')
-            self.cancel_button.configure(state='normal')
+        self._say_waiting('device values from the PDK')
         return True
+
+    def _say_waiting(self, what):
+        self.cancel_button.configure(state='normal')
+        if self._waiting_what != what:
+            self._waiting_what = what
+            self.status.set('Reading %s first; the task starts by itself' % what)
+            self._log('INFO', 'The task waits: reading ' + what)
+
+    def _blocked(self, action=None):
+        """True when a running task keeps ``action`` from starting; the status bar then says which one. An ``action``
+        given here starts by itself once the PDK of the work library is read."""
+        if not self.busy:
+            return False
+        if self.recognizing and action is not None:
+            return self._waiting_for(action)
+        text = '%s is running; wait for it or cancel it' % (
+            'Reading the PDK of the work library' if self.recognizing else self.job_label)
+        self.status.set(text)
+        self._log('WARN', text)
+        return True
+
+    def _recognition_ended(self, ok):
+        """A task that waited for the PDK goes on only with resolved devices; otherwise the status bar keeps the reason."""
+        self.recognizing = False
+        if self._waiting is None:
+            return
+        if not ok or self.binding.get('unresolved') or self.binding.get('status') != 'resolved':
+            self.root.after_cancel(self._waiting)
+            self._waiting = None
+            self._log('WARN', 'The waiting task was not started: the devices of the work library are not resolved')
+            self._status_changed()
 
     def generate(self):
         from ..kernel import pdk, pdkreg, worklib
-        if self.busy or self._waiting_for(self.generate):
+        if self._blocked(self.generate) or self._waiting_for(self.generate):
             return
         if self.binding_edited and self.binding.get('roles') and self.workspace.get().strip():
             self._log('INFO', 'The devices were changed: reading their terminals and CDF first, then generating.')
@@ -1766,7 +1808,7 @@ class StudioApp:
         self._start(tool, work, self._tool_completed)
 
     def _open_tbgen(self):
-        if self.busy or self._waiting_for(self._open_tbgen):
+        if self._blocked() or self._waiting_for(self._open_tbgen):
             return
         from ..kernel import generator
         from . import tb_launch
@@ -1866,11 +1908,14 @@ class StudioApp:
         else:
             self.status.set('Analysis completed; inspect qualification in the receipt')
 
-    def _start(self, label, work, done):
+    def _start(self, label, work, done, recognizing=False):
+        """Run ``work`` in the background. ``recognizing``: it reads the work library, not the design, so its result
+        also holds for inputs changed meanwhile, and Generate stays enabled and waits for it."""
         if self.busy:
             self._log('WARN', 'A task is active. Wait for completion or cancel it.')
             return
         self.busy = True
+        self.recognizing = recognizing
         self.job_token += 1
         token = self.job_token
         revision = self.revision
@@ -1878,12 +1923,14 @@ class StudioApp:
         self.cancel_button.configure(state='normal')
         for button in [self.netlist_button, self.discover_button, self.resolve_button] + list(self.family_buttons.values()) + self.tool_buttons:
             button.configure(state='disabled')
+        if recognizing:
+            self.netlist_button.configure(state='normal')
         self.variant_box.configure(state='disabled')
-        self.status.set(label + ' running')
         self.job_label = label
+        self.status.set(label + ' running')
         self.progress.configure(mode='indeterminate')
         self.progress.start(15)
-        self._log('INFO', label + ' started; inputs frozen.')
+        self._log('INFO', label + (' started.' if recognizing else ' started; inputs frozen.'))
         def worker():
             try:
                 result = work(self.cancel_event, lambda text: self.events.put(('log', token, str(text))))
@@ -1929,6 +1976,8 @@ class StudioApp:
                         self._log('ERROR', payload[1])
                         self._log('ERROR', '%s %s: %s' % (label, 'cancelled' if self.cancel_event.is_set() else 'failed',
                                                           payload[0].splitlines()[0] if payload[0] else ''))
+                        if self.recognizing:
+                            self._recognition_ended(False)
                     else:
                         result, done, revision = payload
                         failed = isinstance(result, dict) and result.get('status') in ('failed', 'cancelled')
@@ -1937,7 +1986,7 @@ class StudioApp:
                             label, 'finished: ' + str(result.get('status')) if failed else
                             'ended without the cells in the library: ' + unbuilt if unbuilt else 'completed'))
                         self.status.set('Cancelled; task returned' if self.cancel_event.is_set() else 'Task returned; inspect its receipt')
-                        if revision != self.revision:
+                        if revision != self.revision and not self.recognizing:
                             self._log('WARN', 'Inputs changed while running; receipt retained without applying stale results.')
                             if isinstance(result, dict):
                                 for warning in result.get('native', {}).get('warnings', ()):
@@ -1946,10 +1995,15 @@ class StudioApp:
                                     self._log('INFO', note)
                             self._set_text(self.artifacts, json.dumps(result, ensure_ascii=False, indent=2))
                         else:
+                            ok = not self.cancel_event.is_set()
                             try:
                                 done(result)
                             except Exception as error:
+                                ok = False
                                 self._error(error)
+                            if self.recognizing:
+                                self._recognition_ended(ok)
+                    self.handoff_panel.refresh()
         except queue.Empty:
             pass
         if self.root.winfo_exists():
@@ -1959,6 +2013,9 @@ class StudioApp:
         if self._waiting is not None:
             self.root.after_cancel(self._waiting)
             self._waiting = None
+            if self.busy:                   # the library is still being read; a second click cancels that as well
+                self.status.set('The waiting task was cancelled; still reading the PDK of the work library')
+                return
             self.cancel_button.configure(state='disabled')
             self.status.set('Cancelled')
             return

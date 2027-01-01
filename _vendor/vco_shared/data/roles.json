@@ -1,6 +1,6 @@
 {
  "schema": "vco.shared.roles.v1",
- "description": "Words for the electrical facts of a design file (packaged.json, contract v1.6 K5 / K6). Register roles, module kinds and net classes are the ones ds.packaged.v1 already uses. A block pack may add words (vco_shared.roles.merge).",
+ "description": "Words for the electrical facts of a design file (packaged.json, tool contract v1.6). Register roles, module kinds and net classes are the ones ds.packaged.v1 already uses. A block pack may add words (vco_shared.roles.merge).",
  "register_role": {
   "main_tuning": "main tuning bank",
   "second_harmonic_tuning": "auxiliary bank: common-mode resonance at twice the oscillation frequency",

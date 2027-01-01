@@ -3,9 +3,9 @@
 Who fills it (an estimate from the device sizes, an annotation from an extraction) and who uses it (a calculation, a netlist
 with the elements added) do not matter to the table. One row:
 
-    {"id": "CT_MAIN/IB3/p.gate", "type": "C", "nodes": ["CT_MAIN/IB3/BOT_P", "CT_MAIN/IB3/SWG"], "value": 3.1168e-14,
+    {"id": "CT_MAIN/IB3/p.gate", "type": "C", "nodes": ["CT_MAIN/IB3/BOT_P", "CT_MAIN/IB3/SWG"], "value": 3.0e-14,
      "source": "annotated",
-     "scale": {"instance": "CT_MAIN/IB3/MSW", "param": "w", "ref": 311.68, "fixed": 0.0, "per_unit": 1.0e-16}}
+     "scale": {"instance": "CT_MAIN/IB3/MSW", "param": "w", "ref": 300.0, "fixed": 0.0, "per_unit": 1.0e-16}}
 
 ``nodes``     hierarchical names of the schematic (names.json of a generated design): instance names down to the cell, then the
               net in that cell; for a device (``C0/p``) the net at that terminal. ``0`` is the reference ground. A net of a cell that is a port is the net outside it; the name

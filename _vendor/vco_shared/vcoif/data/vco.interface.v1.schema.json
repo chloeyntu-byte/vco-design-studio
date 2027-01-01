@@ -33,7 +33,7 @@
             "x_span_um": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
             "direction": {"enum": ["up", "down"]}, "root_box": {"$ref": "#/definitions/box"},
             "farthest_point_y_um": {"type": "number"},
-            "path_um": {"description": "optional (layout api 1.8): centre-line way points [[x, y], ...] in the TOP frame from the root (coil side) to the free end; 90 / 45 degree corners only; width = min_width_um; absent = straight leg",
+            "path_um": {"description": "optional: centre-line way points [[x, y], ...] in the TOP frame from the root (coil side) to the free end; 90 / 45 degree corners only; width = min_width_um; absent = straight leg",
                         "type": "array", "items": {"$ref": "#/definitions/xy"}, "minItems": 2}
           },
           "additionalProperties": false}},
@@ -47,19 +47,19 @@
           "properties": {"name": {"type": "string"}, "layer": {"type": "string"}, "bbox": {"$ref": "#/definitions/box"},
                          "kind": {"enum": ["contact", "contact_strip", "m9", "m8_declared"], "description": "Keepout classification supplied by the external tool. The legacy kind strings are interface identifiers. Preserve the contact association and clearance metadata from the producing tool."},
                          "points": {"type": "array", "items": {"type": "string"}, "description": "connection points on this structure"},
-                         "net": {"type": "string", "description": "api 1.15, contact_strip only: net of the strip (the connection point's net, e.g. OUTP), written by external layout tool"},
-                         "connection_point": {"type": "string", "description": "api 1.15, contact_strip only: the connection point the strip carries (e.g. OUTP__B2, SN__AUX); the strip meets that point's box with positive area or reaches it through touching contact strips of the same net, layer and point (api 1.16; self-checked; pin check contact_strip_point)"},
-                         "clearance_um": {"type": "number", "description": "api 1.18 / 1.19, contact_strip only (contract 19, Flux interface_v1.contact_strip_clearance, EM_DEP_VERSION 6): smallest edge-to-edge distance (nm grid) from the strip minus its connection-point boxes to Passive M9 (coil bodies, legs / leads as drawn, the coil terminal stub from a leg root to its coil body, rings in Flux) minus the own-leg windows (box +- CONTACT_STRIP_WINDOW_FACTOR (2) x 5 = 10 um along the leg centre line, not past its ends); a contact structure needs nothing left or strictly > CONTACT_STRIP_MIN_PASSIVE_GAP_UM (5.0); a candidate at <= 5 um is unmarked (kind contact without points / net / connection_point)"},
-                         "clearance_to": {"type": "string", "description": "api 1.18, contact_strip only: the nearest Passive M9 piece (e.g. L_TANK.L1, L_TAIL.L2 segment 2, L_TANK coil body)"},
-                         "cut_from": {"$ref": "#/definitions/box", "description": "api 1.16: the drawn M9 shape this keep-out is a piece of (cut at a coil body edge, contract 19)"},
-                         "provisional": {"type": "boolean", "description": "vco-shared 0.1.3 (Flux 3f79d53, G75): true while the keep-out is drawn against a provisional Passive_TOP (the external layout tool's own legacy passive), false once the passive is delivered by Flux. Absent: inferred from passive.owner. The EM dependency takes the effective value: an explicit value equal to the inferred one leaves em_dep unchanged"}},
+                         "net": {"type": "string", "description": "contact_strip only: net of the strip (the connection point's net, e.g. OUTP), written by external layout tool"},
+                         "connection_point": {"type": "string", "description": "contact_strip only: the connection point the strip carries (e.g. OUTP__B2, SN__AUX); the strip meets that point's box with positive area or reaches it through touching contact strips of the same net, layer and point"},
+                         "clearance_um": {"type": "number", "description": "contact_strip only: smallest edge-to-edge distance from the strip, without the boxes of its connection points, to the thick metal of the passive, without the part of its own leg next to those boxes. The producing tool computes it and decides from it whether a contact counts as a strip"},
+                         "clearance_to": {"type": "string", "description": "contact_strip only: the piece of the passive clearance_um is measured to (e.g. L_TANK.L1, L_TANK coil body)"},
+                         "cut_from": {"$ref": "#/definitions/box", "description": "the drawn shape this keep-out is a piece of, when it was cut at the edge of a coil body"},
+                         "provisional": {"type": "boolean", "description": "since 0.1.3: true while the keep-out is drawn against a provisional Passive_TOP (the external layout tool's own legacy passive), false once the passive is delivered by Flux. Absent: inferred from passive.owner. The EM dependency takes the effective value: an explicit value equal to the inferred one leaves em_dep unchanged"}},
           "additionalProperties": false}},
         "layer_rules": {"type": "object", "properties": {
           "leg_layers": {"type": "array", "items": {"type": "string"}},
           "leg_shadow_layers": {"type": "array", "items": {"type": "string"}}}, "additionalProperties": false},
         "hcells": {"type": "array", "items": {"type": "string"}},
         "geometry_hash": {"type": "string"},
-        "decap": {"type": ["object", "null"], "description": "api 1.12: DECAP the layout drew (vco.layout.decap.v1, same as layout-receipt.json decap; data/schemas/vco.layout.decap.v1.schema.json); null = no DECAP. Read by lvs_cdl.decap_from / schematic cdl --decap-from"}
+        "decap": {"type": ["object", "null"], "description": "DECAP the layout drew (vco.layout.decap.v1, same as layout-receipt.json decap; data/schemas/vco.layout.decap.v1.schema.json); null = no DECAP. Read by lvs_cdl.decap_from / schematic cdl --decap-from"}
       },
       "additionalProperties": false
     },
@@ -129,8 +129,8 @@
         "order": {"type": ["integer", "null"]}, "kind": {"enum": ["contact", "output", "feed", "pgs"]},
         "device": {"type": ["string", "array", "null"]}, "pin_length_um": {"type": ["number", "null"]},
         "min_leg_width_um": {"type": ["number", "null"]},
-        "outer_port": {"type": "string", "description": "G40: the <TOP> port (OUTP / OUTN) wired to this connection point"},
-        "optional": {"type": "boolean", "description": "G40: optional pin (the coil-end <net>__OUT)"}
+        "outer_port": {"type": "string", "description": "the <TOP> port (OUTP / OUTN) wired to this connection point"},
+        "optional": {"type": "boolean", "description": "optional pin (the coil-end <net>__OUT)"}
       },
       "additionalProperties": false
     },
@@ -147,7 +147,7 @@
         "openings": {"type": "array", "items": {"type": "object"},
                      "description": "One record per crossing with side, crossing, cut and width_um"},
         "connectivity": {"type": "object",
-                         "description": "layout api 1.9: {connected: bool, pieces: n, via: how the pieces meet (ring itself / Active VDD net)}"}
+                         "description": "layout {connected: bool, pieces: n, via: how the pieces meet (ring itself / Active VDD net)}"}
       },
       "additionalProperties": false
     }

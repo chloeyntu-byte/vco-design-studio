@@ -37,6 +37,13 @@ FAMILIES = sorted({family for family, _ in STRUCTURES})
 ENTRY = ABSENT + 'from vco_studio import autodesign_cli\nsys.exit(autodesign_cli.main(sys.argv[2:]))\n'
 
 
+def without_notes(value):
+    """``value`` without its remarks: the packs published since (1.1.1) word them differently."""
+    if isinstance(value, dict):
+        return {k: without_notes(v) for k, v in value.items() if not k.endswith('note')}
+    return [without_notes(v) for v in value] if isinstance(value, list) else value
+
+
 class Roots(unittest.TestCase):
     """Two pack roots made from the bundled packs: ``bare`` holds the structure packs alone (they carry no design
     recipe), ``full`` holds them with their autodesign packs. ``made``: where the autodesign packs are copied from."""
@@ -52,10 +59,15 @@ class Roots(unittest.TestCase):
         shutil.copytree(packs.BUNDLED / 'schematic', cls.full / 'schematic')
         shutil.copytree(packs.BUNDLED / 'autodesign', cls.full / 'autodesign')
         for family, variant in STRUCTURES:
-            assert 'design_recipe' not in catalog.get_variant(family, variant) and packs.get(family).version == '1.1.0'
+            assert 'design_recipe' not in catalog.get_variant(family, variant) and packs.get(family).version.startswith('1.1.')
 
     def setUp(self):
         self.work = Path(tempfile.mkdtemp(prefix='work-', dir=str(self.tmp)))
+
+    @staticmethod
+    def shipped(family):
+        """The version of the bundled structure pack."""
+        return json.loads((packs.BUNDLED / 'schematic' / family / 'pack.json').read_text(encoding='utf-8'))['version']
 
     @staticmethod
     def env(root):

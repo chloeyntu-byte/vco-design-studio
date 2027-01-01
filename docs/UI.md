@@ -1,6 +1,6 @@
 # Desktop interface
 
-The entry point is `launch gui`; `--runtime` chooses an output directory separate from the program. Load the synthetic example or choose a family to inspect it. `--page topology|viewer|devices|guide|tools` selects the first page (`guide` opens the topology page with its structure notes, `tools` unfolds the advanced tools).
+The entry point is `launch gui`; `--runtime` chooses an output directory separate from the program. Load the example or choose a family to inspect it. `--page topology|viewer|devices|guide|tools` selects the first page (`guide` opens the topology page with its structure notes, `tools` unfolds the advanced tools).
 
 The theme is the shared one of all tools, `_vendor/vco_shared/uikit/fieldwork_tk.py` (never edited here). Main and log windows use a header, neutral global actions and product-purple focus. **Generate** writes circuit files and builds into the work library when Virtuoso is available. The status chip reports idle, running, completion, warning or error. Background work has a progress indicator and cancellation; errors and task receipts remain in the log. Drawings use the theme Canvas palette.
 
@@ -121,7 +121,7 @@ with earlier symbols dropped ([NATIVE.md](NATIVE.md) "After a regeneration").
 
 ## Screenshots
 
-Screenshots use only synthetic data (the Class-B example pack and the fictional `demo_a` binding): empty.png,
+Screenshots show the default sizes of the Class-B pack with the fictional `demo_a` binding, no measured result: empty.png,
 example.png (topology page), graph.png (circuit graph with the details panel), devices.png, tools.png (advanced tools
 folded), notes.png (structure notes), worklib.png (Device binding page with a synthetic work library, made by
 `examples/make_work_library.py`), parammap.png (the Device parameter mapping of `demo_a`), running.png and result.png

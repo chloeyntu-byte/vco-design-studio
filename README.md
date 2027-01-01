@@ -73,7 +73,8 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 ./launch gui --runtime ../vco-runtime
 ```
 
-Choose **Load example**, inspect the graph and click **Generate**. This writes a new design under the selected runtime directory; it does not run a simulator. The example has fictional device names and geometry. Its placeholder include defines no working semiconductor models.
+Choose **Load example**, inspect the graph and click **Generate**. This writes a new design under the selected runtime directory; it does not run a simulator. The example binding has fictional device names, limits and supply levels; the circuit sizes are the defaults of the
+Class-B pack (see below). Its placeholder include defines no working semiconductor models.
 
 The same example from the CLI:
 
@@ -83,7 +84,8 @@ The same example from the CLI:
 ./launch pack verify class_b
 ```
 
-The bundled structure is Class-B with NMOS, tail-biased and CMOS variants; other structures are [separate packs](#structure-packs-where-to-get-them-and-how-to-install). The demo_a binding is fictional. Use your own measurements for comparisons.
+The bundled structure is Class-B with NMOS, tail-biased and CMOS variants; other structures are [separate packs](#structure-packs-where-to-get-them-and-how-to-install). The demo_a binding is fictional. The default sizes and the coil of Class-B are those of an example design of ours; they contain no
+PDK files or models and are no measured result. Use your own measurements for comparisons.
 
 Output directories must be new or empty. Keep runtime outputs outside the program directory.
 
@@ -354,7 +356,7 @@ See the [interface contract](docs/INTERFACE_V1.md) and [chaining the tools by ha
 
 ## Vendored libraries
 
-`_vendor/vco_shared` is a verbatim copy of **vco-shared 0.3.8**: the `vco.interface.v1` hash rule and split naming
+`_vendor/vco_shared` is a verbatim copy of **vco-shared 0.3.12**: the `vco.interface.v1` hash rule and split naming
 (`vcoif`), the cds.lib reader (`edautil.cdslib`), Touchstone passivity (`touchstone`), the pack rules (`packkit`) and
 the desktop theme (`uikit`) shared with the layout tool, Flux and the other tools of the chain. DS imports it through `vco_studio/kernel/vendored.py`, which adds `_vendor` to
 `sys.path` once and refuses any other copy. The golden vectors are not shipped; `tests/test_vendored.py` runs them

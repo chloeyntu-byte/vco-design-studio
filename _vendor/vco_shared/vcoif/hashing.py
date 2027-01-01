@@ -6,9 +6,8 @@ Section hash = sha256 of the canonical JSON of a section:
     negative zero); ints, bools, strings and None unchanged; tuples become lists;
   * ``json.dumps(..., sort_keys=True, separators=(',', ':'), default=str)``.
 
-Bit-identical to Flux ``passive_top.digest``, public DS ``interface_v1.section_hash`` and private DS
-``layout.hier.section_hash`` (golden vectors in ``golden/interface``). Public DS ``hierarchy.section_hash`` is a
-different rule (no grid) and is deliberately not provided here.
+The grid is part of the rule: coordinates that differ by less than half of it are the same place. It is a rounding
+step of this format, not a property of a process.
 """
 import hashlib
 import json
@@ -19,14 +18,14 @@ SECTIONS = ('top', 'active', 'passive', 'top_assembly')
 
 
 def snap(value, grid=GRID):
-    """One layout coordinate on ``grid`` (6 decimals), as the layout generator draws it (private DS
-    ``layout.pcells.snap``). Not the hash rule: use :func:`snap_tree` for hashing."""
+    """One layout coordinate on ``grid`` (6 decimals), as the layout generator draws it. Not the hash rule: use
+    :func:`snap_tree` for hashing."""
     return round(round(value / grid) * grid, 6)
 
 
 def snap_tree(value):
-    """The hash rule's float snapping, applied recursively (``hier._snapv`` / Flux ``passive_top._grid``).
-    NaN and infinities raise ValueError / OverflowError, exactly as the three original implementations do."""
+    """The hash rule's float snapping, applied recursively.
+    NaN and infinities raise ValueError / OverflowError."""
     if isinstance(value, bool) or value is None:
         return value
     if isinstance(value, float):

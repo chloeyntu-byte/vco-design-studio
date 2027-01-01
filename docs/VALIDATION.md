@@ -15,7 +15,7 @@
 
 Validation used Python 3.11.15, Tk 8.6 and NumPy on Linux (CentOS 7 / glibc 2.17), in a clean clone with its own
 HOME, TMPDIR and PATH. No Cadence tool, no Spectre run, no Virtuoso session, no Flux Studio and no magnetic fitting
-tool were used; every test runs on the bundled synthetic pack, fictional bindings, synthetic CDF data and synthetic
+tool were used; every test runs on the bundled Class-B pack, fictional bindings, synthetic CDF data and synthetic
 workspaces, and keeps its temporary files in one folder that is removed at the end of the run (the clone's TMPDIR was
 empty afterwards).
 
@@ -42,7 +42,7 @@ empty afterwards).
   EM import / nport export, which need the user's own Touchstone file (with a synthetic `L_TANK.s3p` in its place the
   import, generation and nport export exit 0 and write `config_magnet_nport`).
 - The release scanner reported zero findings for each commit (`git archive`) with the reviewed allowlist `.oss-allow`.
-- Screenshots (synthetic Class-B example, `demo_a`, a fictional workspace from `examples/make_work_library.py`):
+- Screenshots (Class-B example, `demo_a`, a fictional workspace from `examples/make_work_library.py`):
   empty, example (Topology), graph, devices, tools, notes, worklib, parammap, running, result and compact (1280×800;
   the main notebook takes 67.9 % of the width).
 
@@ -52,7 +52,7 @@ The Virtuoso check of a work library, native construction into it, Flux Studio i
 ## v1.2.0
 
 Validation used Python 3.11.15, Tk 8.6 and NumPy on Linux (CentOS 7 / glibc 2.17). No Cadence tool, no Spectre run,
-no Flux Studio and no magnetic fitting tool were used; every test runs on the bundled synthetic pack and fictional
+no Flux Studio and no magnetic fitting tool were used; every test runs on the bundled Class-B pack and fictional
 bindings, and keeps its temporary files in one folder that is removed at the end of the run.
 
 - `VCO_STUDIO_PYTHON=<python-3.11> ./tools/check.sh` with a private X display: 249 tests, all passed, **8 skipped**

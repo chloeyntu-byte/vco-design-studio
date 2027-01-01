@@ -838,7 +838,7 @@ def make_graph(project):
     if naming.version(p) == 'v2':
         g['naming'] = 'v2'
         g['aliases'] = naming.rename_graph(g, p['family'], p['variant'])
-    # Active_TOP / Passive_TOP hierarchy (NAMING.md 12.1): recorded only for split, so flat designs keep their graph_hash
+    # Active_TOP / Passive_TOP hierarchy (docs/NAMING.md): recorded only for split, so flat designs keep their graph_hash
     hv = p.get('hierarchy', 'flat')
     if hv not in ('flat', 'split'):
         raise ValueError('hierarchy must be flat or split, got %r' % (hv,))

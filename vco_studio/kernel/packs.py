@@ -959,7 +959,7 @@ def verify(id, selftest=True):
         st = schematic_selftest(p)
         checks['selftest'] = st['status']
         out['selftest'] = st
-        errs += ['selftest case %s differs' % c for c in st.get('failed') or []]
+        errs += st.get('errors', []) + ['selftest case %s differs' % c for c in st.get('failed') or []]
     elif p.provides.get('selftest'):
         checks['selftest'] = 'skipped'
     return dict({'schema': 'vco.pack.verify.v1', 'id': p.id, 'status': 'ok' if not errs else 'failed', 'checks': checks,
@@ -969,6 +969,31 @@ def verify(id, selftest=True):
 SELFTEST_FILE = 'selftest.json'
 SELFTEST_SCHEMA = 'vco.pack.schematic_selftest.v1'
 NETLIST_FILES = ('circuit.scs', 'tb.scs')
+
+
+def _selftest_errors(p, doc):
+    """What is wrong with a selftest document ([] = nothing); checked before any case runs."""
+    if not isinstance(doc, dict) or doc.get('schema') != SELFTEST_SCHEMA:
+        return ['selftest: schema must be %s' % SELFTEST_SCHEMA]
+    cases = doc.get('cases')
+    if not isinstance(cases, list) or not cases or not all(isinstance(c, dict) for c in cases):
+        return ['selftest: cases must be a list with at least one case']
+    out, seen, known = [], set(), [v['id'] for v in p.variants()]
+    for n, c in enumerate(cases):
+        name = c.get('id')
+        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', name):    # it names a folder
+            out.append('selftest case %d: id %r is not a file name' % (n + 1, name))
+        elif name in seen:
+            out.append('selftest case %d: id %s is used twice' % (n + 1, name))
+        else:
+            seen.add(name)
+        if c.get('variant') not in known:
+            out.append('selftest case %d: the pack has no variant %r' % (n + 1, c.get('variant')))
+        if not isinstance(c.get('binding', ''), str):
+            out.append('selftest case %d: binding must be a name' % (n + 1))
+        out += ['selftest case %d: %s must be an object' % (n + 1, k) for k in ('project_overrides', 'expect')
+                if not isinstance(c.get(k) or {}, dict)]
+    return out
 
 
 def _schematic_case(p, case, work):
@@ -1023,6 +1048,9 @@ def schematic_selftest(p, write=False):
                        'structure / generator change.' % (p.id, p.id),
                'cases': [{'id': '%s-%s' % (v['id'], _default_binding()), 'variant': v['id'], 'binding': _default_binding()}
                          for v in p.variants()]}
+    errors = _selftest_errors(p, doc)
+    if errors:
+        return {'status': 'failed', 'errors': errors, 'failed': [], 'skipped': [], 'cases': []}
     work = Path(tempfile.mkdtemp(prefix='vco-pack-selftest-'))
     rows, bad, skipped = [], [], []
     try:
@@ -1056,7 +1084,9 @@ def write_selftest(id):
     """Regenerate schematic self-test values and refresh files_sha256."""
     if _external(id, handled=False):
         return _external(id, handled=False)
-    schematic_selftest(require(id), write=True)
+    errors = schematic_selftest(require(id), write=True).get('errors')
+    if errors:
+        raise ValueError('; '.join(errors))
     return write_manifest(id)
 
 
@@ -1101,9 +1131,14 @@ def _read_sources(src, tmp):
         if row['errors'] and _installs(manifest.get('kind', OWN)):
             raise ValueError('pack %s failed checks: %s' % (manifest.get('id', row['prefix']), '; '.join(row['errors'])))
         folder = Path(tmp) / str(n) / PurePosixPath(row['prefix']).name
-        for rel, data in row['files'].items():
-            (folder / rel).parent.mkdir(parents=True, exist_ok=True)
-            (folder / rel).write_bytes(data)
+        inside = Path(tmp).resolve()
+        places = {folder / rel: data for rel, data in row['files'].items()}
+        for place in places:                                        # all of them before the first is written
+            if inside not in place.resolve().parents:
+                raise ValueError('pack %s refused: a file name leads out of the pack' % manifest.get('id', row['prefix']))
+        for place, data in places.items():
+            place.parent.mkdir(parents=True, exist_ok=True)
+            place.write_bytes(data)
         out.append((folder, manifest))
     return out
 
@@ -1203,6 +1238,8 @@ def remove(id, root=None, force=False):
         cand = [(lbl, r) for lbl, r in roots() if Path(r).resolve() == Path(root).resolve()] or [('given', Path(root))]
         fam, _, kind = id.partition('.')
         kind = kind or 'schematic'
+        if not re.fullmatch(r'\w+', fam) or not re.fullmatch(r'\w+', kind):
+            raise ValueError('%r is not a pack id' % id)
         target = Path(cand[0][1]) / kind / fam
         if not (target / MANIFEST).is_file():
             raise PackNotInstalled(fam, kind, 'not found under %s' % root)

@@ -150,7 +150,7 @@ def export(ref, out, packs):
 
 
 def pack_zips(ref, zdir):
-    """<family>-<version>.zip of every structure at ``ref``: its schematic pack and its autodesign pack."""
+    """ds-pack-<family>-<version>.zip of every structure at ``ref``: its schematic pack and its autodesign pack."""
     zdir = Path(zdir)
     zdir.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -164,7 +164,7 @@ def pack_zips(ref, zdir):
         for main in sorted((Path(tmp) / 'packs' / 'schematic').iterdir()):
             version = json.loads((main / 'pack.json').read_text(encoding='utf-8'))['version']
             design = Path(tmp) / 'packs' / 'autodesign' / main.name
-            z = zdir / ('%s-%s.zip' % (main.name, version))
+            z = zdir / ('ds-pack-%s-%s.zip' % (main.name, version))
             packkit.build_zip([main] + ([design] if (design / 'pack.json').is_file() else []), z)
             made.append(str(z))
     return made

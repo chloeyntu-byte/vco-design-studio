@@ -370,6 +370,160 @@ class WorkLibUITests(unittest.TestCase):
             self.assertTrue((app.generated_dir / 'graph.json').is_file())
             self.assertIn('existing cells were kept', app.status.get())
 
+    def test_a_project_without_a_library_record(self):
+        """Projects of the command line only name their workspace and library; projects of older versions name none."""
+        app, panel = self.app, self.app.worklib
+        app.load_example()
+        plain = {k: v for k, v in app.collect_project().items() if k != 'work_library'}
+        self.assertEqual(plain['binding']['pdk']['id'], 'demo_a')
+        panel.load_workspace(str(self.ws.cds))
+        panel.choose_library('WORK', probe=False)
+        for names in ({'workspace': '', 'target_library': ''},                     # the library of the window stays
+                      {'workspace': str(self.ws.root / 'ws'), 'target_library': 'WORK'}):
+            app.apply_project(dict(plain, **names))
+            self.assertEqual((panel.record['library'], panel.record['locked']), ('WORK', True))
+            self.assertEqual((app.workspace.get(), app.target_library.get()), (str(self.ws.root / 'ws'), 'WORK'))
+            self.assertIsNotNone(panel.export_target('x')[0])
+        panel.clear()                                                              # a new window: only the project names it
+        app.apply_project(dict(plain, workspace=str(self.ws.root / 'ws'), target_library='WORK'))
+        self.assertEqual((panel.record['library'], panel.library.get()), ('WORK', 'WORK'))
+        self.assertEqual(app.binding['pdk']['id'], 'demo_a')
+        self.assertIn('work_library', app.collect_project())
+        # named in part: the selected library only when it is that one; the names of the project stay
+        for names, expect in (({'workspace': '', 'target_library': 'WORK'}, 'WORK'), ({'workspace': '', 'target_library': 'THEIRS'}, None),
+                              ({'workspace': '/other/workspace', 'target_library': ''}, None)):
+            panel.load_workspace(str(self.ws.cds))
+            panel.choose_library('WORK', probe=False)
+            app.apply_project(dict(plain, **names))
+            self.assertEqual(panel.record and panel.record['library'], expect)
+            if expect is None:
+                self.assertEqual((app.workspace.get(), app.target_library.get()), (names['workspace'], names['target_library']))
+                self.assertIsNone(panel.export_target('x')[0])
+        # a library of another PDK, or one that is not there, is not taken
+        for name in ('OTHER', 'NOT_THERE'):
+            with mock.patch.object(app, '_log', wraps=app._log) as log:
+                app.apply_project(dict(plain, workspace=str(self.ws.root / 'ws'), target_library=name))
+            self.assertIsNone(panel.record)
+            self.assertTrue(any(c.args[0] == 'WARN' and name in c.args[1] for c in log.call_args_list))
+        panel.choose_library('WORK', probe=False)
+        panel.clear()                                                              # cleared by the user: stays cleared
+        app.apply_project(app.collect_project())
+        self.assertIsNone(panel.record)
+
+    def held_recognition(self):
+        """Choose WORK with a recognition that ends when the returned event is set."""
+        import threading
+        go, bind = threading.Event(), worklib.bind
+
+        def held(cds, name, **kw):
+            go.wait(10)
+            return bind(cds, name, probe=False)
+        patcher = mock.patch.object(worklib, 'bind', side_effect=held)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(go.set)
+        self.app.worklib.load_workspace(str(self.ws.cds))
+        with mock.patch.object(pdk, 'virtuoso_profile', return_value=None):
+            self.app.worklib.choose_library('WORK')
+        return go
+
+    def test_generate_during_the_recognition_waits(self):
+        app = self.app
+        app.load_example()
+        go = self.held_recognition()
+        self.assertEqual(str(app.netlist_button.cget('state')), 'normal')
+        with mock.patch.object(pdk, 'virtuoso_profile', return_value=None):
+            app.netlist_button.invoke()
+            self.assertIn('the task starts by itself', app.status.get())
+            app.netlist_button.invoke()                                            # a second click changes nothing
+            app.load_project('/not/opened.json')
+            self.assertIn('is running; wait for it', app.status.get())
+            app._changed()                                                         # an input edited meanwhile
+            go.set()
+            t = time.monotonic() + 15
+            while app.generated_dir is None and time.monotonic() < t:
+                self.root.update()
+                time.sleep(.01)
+            self.wait_for_job()
+        self.assertTrue(app.worklib.record['locked'])
+        self.assertIn('CDF resolved', app.worklib.info.get())
+        self.assertTrue((app.generated_dir / 'graph.json').is_file())
+        self.assertEqual(len(list(app.generated_dir.parent.iterdir())), 1)
+        self.assertIn('native build skipped', app.status.get())
+        self.assertNotEqual(app.status_chip._state.cget('text'), 'Done')
+
+    def test_a_recognition_of_another_library_is_not_applied(self):
+        from vco_studio.studio import handoff
+        app, panel = self.app, self.app.worklib
+        app.load_example()
+        go = self.held_recognition()
+        # no other design is opened meanwhile, by whichever way
+        with mock.patch('tkinter.filedialog.askopenfilename') as ask:
+            app.handoff_panel.open()
+            app.load_project()
+        ask.assert_not_called()
+        with self.assertRaisesRegex(ValueError, 'A task is running'):
+            handoff.apply_profile(app, '/not/read.json')
+        # and if the record changed nevertheless, the late result is dropped
+        other = dict(panel.record, library='OTHER')
+        panel.record = dict(other)
+        go.set()
+        self.wait_for_job()
+        self.assertEqual(panel.record, other)
+
+    def test_cancel_and_failure_of_the_recognition_drop_the_waiting_task(self):
+        app = self.app
+        app.load_example()
+        go = self.held_recognition()
+        app.netlist_button.invoke()
+        app.cancel()                                                               # the waiting task only
+        self.assertIsNone(app._waiting)
+        self.assertFalse(app.cancel_event.is_set())
+        app.netlist_button.invoke()
+        app.cancel()
+        app.cancel()                                                               # now the recognition
+        self.assertTrue(app.cancel_event.is_set())
+        go.set()
+        self.wait_for_job()
+        with mock.patch.object(worklib, 'bind', side_effect=RuntimeError('no answer')):
+            app.worklib.choose_library('WORK')
+            app.netlist_button.invoke()
+            self.wait_for_job()
+        self.assertIsNone(app._waiting)
+        self.assertFalse(app.recognizing)
+        self.assertIn('no answer', app.status.get())
+        self.assertIsNone(app.generated_dir)
+
+    def test_the_hand_off_page_belongs_to_the_open_project(self):
+        app, page = self.app, self.app.handoff_panel
+        app.load_example()
+        project = app.collect_project()
+        with mock.patch.object(pdk, 'virtuoso_profile', return_value=None):
+            app.netlist_button.invoke()
+            self.assertEqual(str(page.write_button.cget('state')), 'disabled')
+            t = time.monotonic() + 15
+            while app.generated_dir is None and time.monotonic() < t:
+                self.root.update()
+                time.sleep(.01)
+            self.wait_for_job()
+        self.assertEqual((page.generated.get(), str(page.write_button.cget('state'))), (str(app.generated_dir), 'normal'))
+        self.assertIn('The design is generated', page.status.get())
+        both, neither = (Path(self.temp.name) / name for name in ('both.json', 'neither.json'))
+        with mock.patch('tkinter.filedialog.asksaveasfilename', side_effect=[str(both), str(neither)]):
+            page.save()
+            layout = json.loads(both.read_text())['layout']
+            self.assertEqual((layout['drc'], layout['leg_caps']), (True, True))
+            page.drc.set(False)
+            page.leg_caps.set(False)
+            page.save()
+            self.assertFalse({'drc', 'leg_caps'} & set(json.loads(neither.read_text())['layout']))
+        self.assertEqual(str(page.launch_button.cget('state')), 'normal')
+        app.apply_project(project)
+        self.assertEqual((page.generated.get(), page.profile, app.generated_dir), ('', None, None))
+        self.assertIn('Generate circuit files', page.status.get())
+        self.assertEqual({str(b.cget('state')) for b in (page.write_button, page.launch_button)}, {'disabled'})
+        self.assertTrue(page.drc.get() and page.leg_caps.get())
+
     def test_param_panel_edit(self):
         import copy
         from vco_studio.kernel import pdkreg

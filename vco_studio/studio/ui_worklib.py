@@ -184,7 +184,7 @@ class WorkLibPanel:
                     if 'error' in result:
                         log(result['error'])
                     return result
-                app._start(self.info.get(), identify, self._recognized)
+                app._start(self.info.get(), identify, self._recognized, recognizing=True)
             else:
                 self._recognized(worklib.bind(cds, name, probe=False))
         except Exception as error:  # noqa: BLE001
@@ -202,6 +202,11 @@ class WorkLibPanel:
             self._refresh()
             return
         rec, binding, path = (result[k] for k in ('record', 'binding', 'path'))
+        now = self.record or {}
+        if (now.get('cds_lib'), now.get('library')) != (rec.get('cds_lib'), rec.get('library')):
+            app._log('WARN', 'The recognition of work library %s is not used: the open project has another one'
+                     % rec.get('library'))
+            return
         self.record = worklib.stored(rec)
         self.detection_status = result.get('issue')
         error = (rec.get('tech_probe') or {}).get('error')
@@ -370,6 +375,8 @@ class WorkLibPanel:
     def clear(self):
         if self.app.busy:
             return
+        if self.record and self.app.target_library.get() == self.record['library']:
+            self.app.target_library.set('')     # a project saved now must not come back with this library
         self.record = self.registration = self.detection_status = None
         self.cds_lib.set('')
         self.library.set('')
@@ -427,9 +434,13 @@ class WorkLibPanel:
         self.registration = self.detection_status = None
         wl = project.get('work_library')
         if not isinstance(wl, dict) or not wl.get('cds_lib'):
-            self.record = None
-            self._refresh()
-            return
+            wl = self._named_library(project)
+            if wl is None:
+                self.record = None
+                self._refresh()
+                return
+            self.app.workspace.set(wl['workspace'])
+            self.app.target_library.set(wl['library'])
         self.record = copy.deepcopy(wl)
         self.cds_lib.set(wl['cds_lib'])
         self.library.set(wl.get('library', ''))
@@ -441,10 +452,42 @@ class WorkLibPanel:
         except Exception:  # noqa: BLE001 - a moved workspace: the record is still shown
             pass
         self._refresh()
+        if not self.app.binding.get('roles') and wl.get('library'):
+            self.app.root.after_idle(self.choose_library, wl['library'])    # no devices yet: read them from the library
+            return
         if self.record.get('locked') and Path(wl['cds_lib']).is_file():
             # a reopened project whose PDK is already locked: the device rows get the workspace's devices as after
             # a fresh lock (the cached discovery when the library mapping is unchanged, else a background run)
             self.auto_discover()
+
+    def _named_library(self, project):
+        """Work library of a project without a record of its own (written by the command line or an earlier version): the
+        library it names, or the one already selected in the window when it names none. None when that library cannot be
+        read, belongs to another PDK than the devices of the project, or is named in part only and is not the selected
+        one; the names of the project stay as they are then."""
+        from ..kernel import pdkreg, worklib
+        app, rec = self.app, self.record
+        folder, name = project.get('workspace'), project.get('target_library')
+        same = bool(rec) and (not name or rec['library'] == name) \
+            and (not folder or Path(rec['workspace']).resolve() == Path(folder).resolve())
+        if not same and bool(folder) != bool(name):
+            app._log('WARN', 'The project names only the %s %s: choose its work library on the Device binding page'
+                     % (('workspace', folder) if folder else ('library', name)))
+            return None
+        if not same and folder:
+            try:
+                rec = worklib.stored(worklib.describe(folder, name, probe=False))
+            except (OSError, ValueError) as error:
+                app._log('WARN', 'Work library of the project not available: %s' % error)
+                return None
+        if not rec or not app.binding.get('roles'):
+            return rec
+        pid = pdkreg.binding_pdk_id(app.binding)[0]
+        if (pdkreg.canonical(pid) or pid) != rec.get('pdk'):
+            app._log('WARN', 'Work library %s (PDK %s) does not fit the devices of the project (PDK %s): choose a work '
+                             'library' % (rec['library'], rec.get('pdk') or 'unknown', pid or 'unknown'))
+            return None
+        return rec
 
     def export_target(self, cell):
         """(target dict, conflicts) for an export of ``cell`` into the work library, or (None, [])."""

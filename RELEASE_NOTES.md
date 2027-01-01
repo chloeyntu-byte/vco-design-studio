@@ -1,3 +1,21 @@
+# VCO Design Studio v1.4.1
+
+Fixes in the window for the way from a project to its schematics and its layout, and a security fix.
+
+- **Security:** a structure pack zip with irregular file names is refused. Earlier versions could write files of such a zip
+  outside the pack folder. Please update.
+- **Opening a project keeps the work library.** A project without a stored work library took away the library the window had
+  recognized, and **Generate** then wrote circuit files only.
+- **Generate while the work library is being recognized** waits and starts by itself. Before, the click did nothing. Other
+  actions say which task is running.
+- A native build that was skipped is shown as a warning, not as done.
+- **Design hand-off** is cleared when another project is opened, and has switches for DRC and for the capacitance under the coil
+  legs in the layout flow (`./launch to-layout --drc --leg-caps`).
+- **Structure packs 1.1.1:** neutral notes and no metal names in the magnet recipes; Flux Studio takes the metals from the
+  technology. Circuits and design recipes are unchanged. The README says where to get the packs.
+
+Pairs with VCO TB Generator 1.10.0 and Flux Studio 1.5.0. See CHANGELOG.md.
+
 # VCO Design Studio v1.4.0
 
 From a structure to a simulated design with its EM model, in one window.

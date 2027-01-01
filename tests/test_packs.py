@@ -238,11 +238,63 @@ class Cli(unittest.TestCase):
             self.assertIn('installed is', packs.errors()[0]['error'])
 
 class SchematicSelftest(unittest.TestCase):
+    def test_ids_that_are_paths_are_refused(self):
+        """Ids of a pack file name folders: none may lead out of the place it belongs to."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ('../x', '..', 'a/b.schematic', 'class_b.../x'):
+                with self.assertRaises(ValueError):
+                    packs.remove(name, root=tmp)
+
     def test_bundled_selftest_passes(self):
         st = packs.schematic_selftest(packs.get('class_b'))
         self.assertEqual(st['status'], 'ok', st)
         self.assertEqual([c['id'] for c in st['cases']], ['nmos-demo_a', 'tail-demo_a', 'cmos-demo_a',
                                                           'nmos-tail_r-demo_a', 'cmos-tail_r-demo_a'])
+
+    def test_a_broken_selftest_fails_before_it_runs(self):
+        p = packs.get('class_b')
+        good = {'id': 'a', 'variant': 'nmos', 'binding': 'demo_a', 'expect': {}}
+
+        def errors(cases, schema=packs.SELFTEST_SCHEMA):
+            return ' | '.join(packs._selftest_errors(p, {'schema': schema, 'cases': cases}))
+        self.assertEqual(errors([good]), '')
+        self.assertIn('schema must be', errors([good], 'other'))
+        for none in ([], None, {}, ['a']):
+            self.assertIn('at least one case', errors(none))
+        for name in ('../out', '', ' ', 'a/b', '.a', 1, True, None):
+            self.assertIn('is not a file name', errors([dict(good, id=name)]))
+        self.assertIn('used twice', errors([good, good]))
+        self.assertIn('no variant', errors([dict(good, variant='x')]))
+        self.assertIn('binding must be a name', errors([dict(good, binding=3)]))
+        tmp = _tmp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / 'schematic').mkdir()
+        shutil.copytree(p.dir, tmp / 'schematic' / 'class_b')
+        (tmp / 'schematic' / 'class_b' / 'selftest.json').write_text(json.dumps({'schema': packs.SELFTEST_SCHEMA, 'cases': []}))
+        with PackEnv(tmp):
+            out = packs.verify('class_b')
+        self.assertEqual((out['status'], out['checks']['selftest']), ('failed', 'failed'))
+
+    def test_a_zip_cannot_write_outside_its_folder(self):
+        import zipfile
+        tmp = _tmp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        manifest = (packs.get('class_b').dir / 'pack.json').read_text()
+        for n, name in enumerate(('class_b//%s/out.txt' % tmp, 'class_b/../../out.txt', 'class_b/./x')):
+            bad = tmp / ('%d.zip' % n)
+            with zipfile.ZipFile(bad, 'w') as z:
+                z.writestr('class_b/pack.json', manifest)
+                z.writestr(name, 'x')
+            for read in (packs.source_info, lambda path: packs.install(path, to=tmp / 'root')):
+                with self.assertRaises(Exception):
+                    read(bad)
+        # the reader of Design Studio checks the places itself, whatever the shared reader lets through
+        row = {'manifest': json.loads(manifest), 'errors': [], 'prefix': 'class_b', 'files': {'ok.txt': b'x', str(tmp / 'out.txt'): b'x'}}
+        with mock.patch.object(packs.packkit, 'read_zip', return_value=[row]), tempfile.TemporaryDirectory() as work:
+            with self.assertRaisesRegex(ValueError, 'leads out of the pack'):
+                packs._read_sources(tmp / '0.zip', work)
+            self.assertEqual(list(Path(work).rglob('*')), [])
+        self.assertEqual(sorted(x.name for x in tmp.iterdir()), ['0.zip', '1.zip', '2.zip'])
 
     def test_mismatch_is_reported(self):
         tmp = _tmp()

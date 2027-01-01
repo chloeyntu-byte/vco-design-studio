@@ -34,7 +34,8 @@ A project can bind one **existing library of your Virtuoso workspace** as its *w
 3. **Flux hand-off.** The EM hand-off to Flux Studio names the same workspace, `cds.lib` and library.
 
 **Generate** writes circuit files. With a work library and a working native runtime, it builds cells in the
-same run under the site lock and asks before replacing cells. If the native build is skipped, the status bar
+same run under the site lock and asks before replacing cells. While the window still reads the PDK of the library, Generate
+waits for it and then starts by itself. If the native build is skipped, the status bar
 gives the reason. The CLI `launch native export --library ...` can select its own target.
 
 ## Choosing the library
@@ -63,7 +64,9 @@ Device binding page, **Work library** panel:
 - The work-library summary and status bar show progress and review items. A file picker opens for missing models.
   The folded **Registered PDK** chooser can override the match after confirmation.
 
-The work library is saved with the project (`work_library`). A site default for new windows may be given in the site
+The work library is saved with the project (`work_library`). A project without that record (written by the command
+line or an earlier version) uses the library its `workspace` and `target_library` name; when it names none, the library
+already selected in the window stays. Neither applies when the PDK of the library differs from the project's devices. A site default for new windows may be given in the site
 JSON as `"work_library": {"cds_lib": "/path/to/workspace/cds.lib", "library": "MYLIB"}`.
 
 ## How the PDK is matched

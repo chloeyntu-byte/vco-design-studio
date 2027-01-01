@@ -1,4 +1,4 @@
-"""Role vocabulary of the design files and the shape check of ``slots[]`` (contract v1.6 K5 / K6; data/roles.json).
+"""Role vocabulary of the design files and the shape check of ``slots[]`` (tool contract v1.6; data/roles.json).
 
     table = roles.load()                     # or roles.merge(roles.load(), {'slot_role': {...}}) with a block pack's words
     roles.check(packaged, table)             # words the table does not know, malformed slots; [] = consistent"""

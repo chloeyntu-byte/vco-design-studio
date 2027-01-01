@@ -145,10 +145,10 @@ class Files(unittest.TestCase):
 
     def test_write_read_round_trip(self):
         run = self.tmp / 'out' / 'OSC_PN' / 'abc'
-        data = rows({'main': 10, 'aux': 8, 'bias': {'VDC': 0.54}}, 11509064921.76884, -114.87160115719739)
+        data = rows({'main': 10, 'aux': 8, 'bias': {'VDC': 0.54}}, 10123456789.01234, -110.12345678901234)
         data[0].update(run_dir=str(run), attachment=str(run / 'curves' / 'x.json'), receipt_sha256='e' * 64, qualified=True,
                        corner='H1', flags='retried cached', params={'f_ref_hz': 9.2e9})
-        data.append(R.row(metric='supply_power', qual={'supply': 'VDD'}, value=2.6719e-3, **dict(BASE, state={'main': 10})))
+        data.append(R.row(metric='supply_power', qual={'supply': 'VDD'}, value=2.5e-3, **dict(BASE, state={'main': 10})))
         data.append(R.row(metric='f0', value=None, status='failed', failure_class='no_oscillation', qualified=False,
                           **dict(BASE, state={'main': 0})))
         manifest = R.write(self.path, data, supply_roles={'VDD': 'core'})
@@ -166,13 +166,13 @@ class Files(unittest.TestCase):
         back = R.read(self.path)
         self.assertEqual(len(back), 5)
         first = back[0]
-        self.assertEqual(first['value'], 11509064921.76884)           # exact: repr round trip
+        self.assertEqual(first['value'], 10123456789.01234)           # exact: repr round trip
         self.assertEqual(first['state'], {'main': 10, 'aux': 8, 'bias': {'VDC': 0.54}})
         self.assertEqual((first['supplies'], first['params'], first['qual']), ({'VDD': 1.0}, {'f_ref_hz': 9.2e9}, {}))
         self.assertEqual((first['run_dir'], first['attachment']), ('OSC_PN/abc', 'OSC_PN/abc/curves/x.json'))
         self.assertEqual(R.resolve(self.path, first['run_dir']), str(run.resolve()))
         self.assertEqual((first['qualified'], first['corner'], first['flags'], first['temp_c']), (True, 'H1', 'retried cached', 27.0))
-        self.assertEqual((back[1]['value'], back[1]['qual']), (-114.87160115719739, {'offset_hz': 1e6}))
+        self.assertEqual((back[1]['value'], back[1]['qual']), (-110.12345678901234, {'offset_hz': 1e6}))
         self.assertEqual(back[3]['qual'], {'supply': 'VDD'})
         self.assertEqual((back[4]['value'], back[4]['status'], back[4]['failure_class'], back[4]['qualified']),
                          (None, 'failed', 'no_oscillation', False))

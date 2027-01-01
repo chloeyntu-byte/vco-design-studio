@@ -214,8 +214,9 @@ def build_zip(folders, out):
 
 
 def _safe(name):
+    # the plain form only: `a//b` or `./a` would read as another (even absolute) path once the pack folder is cut off
     path = PurePosixPath(name)
-    return not (path.is_absolute() or '..' in path.parts or '\\' in name or ':' in path.parts[0])
+    return path.as_posix() == name and not (path.is_absolute() or '..' in path.parts or re.search(r'[\\:\x00-\x1f]', name))
 
 
 def read_zip(path):

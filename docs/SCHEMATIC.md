@@ -57,7 +57,7 @@ wires by matching the net labels. [Naming](NAMING.md) lists the member names and
 Per-variant packaging, symbols and topology drawings come from the family's **structure pack**
 (`schematic/<variant>.json` and `schematic/<variant>.ui.json` inside the pack, see [PACKS.md](PACKS.md)).
 `VCO_STUDIO_SCHEMATIC_DIR` (one or more folders separated by `os.pathsep`, each laid out
-`<dir>/<family>/<variant>[.ui].json`) overrides the pack's files. The bundled synthetic example pack
+`<dir>/<family>/<variant>[.ui].json`) overrides the pack's files. The bundled example pack
 `packs/schematic/class_b` carries packaging specs for `nmos` and `tail`, and a topology drawing for `nmos`.
 Schematic placement uses the generated layout rules with the selected symbols.
 

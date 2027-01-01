@@ -336,8 +336,10 @@ def passive_selection(project):
 
 
 def build_profile(generated_dir, run_root, variant=None, interface=None, cell=DEFAULT_CELL, created_by='ds',
-                  force=False, no_emx=False):
+                  force=False, no_emx=False, drc=False, leg_caps=False):
     """Build a vco.run.profile.v1 for the external layout tool and RCopt.
+    ``drc`` / ``leg_caps`` ask the layout flow for DRC and for the capacitance under the coil legs; without them the
+    keys are not written and Layout RCopt applies its own default.
     ``force`` is accepted for compatibility. Layout capability checks belong to the external tool."""
     from ..kernel import packs
     facts = design_facts(generated_dir)
@@ -357,9 +359,11 @@ def build_profile(generated_dir, run_root, variant=None, interface=None, cell=DE
         'created': dt.datetime.now(dt.timezone.utc).astimezone().isoformat(timespec='seconds'),
         'structure': structure,
         'design': {'generated_dir': facts['generated_dir'], 'graph_hash': facts['graph_hash'], 'pdk': design_pdk(facts['project'])[0]},
-        # design facts only: run policy (hierarchy, DRC, run name) and tool pins are added by Layout RCopt
-        'layout': {'interface': iface, 'template': ref, 'template_source': tsource, 'template_path': tpath,
+        # design facts, and the two checks the user asked for; other run policy (hierarchy, run name) and the tool
+        # pins are added by Layout RCopt
+        'layout': dict({'interface': iface, 'template': ref, 'template_source': tsource, 'template_path': tpath,
                    'options': None, 'cell': cell or DEFAULT_CELL},
+                  **{k: True for k, v in (('drc', drc), ('leg_caps', leg_caps)) if v}),
         'passive': dict({'reuse': None, 'tune': None}, **({'emx': 'none'} if no_emx else {})),
         'emx': {'f_max_hz': f_max, 'f_max_source': f_src, 'f_max_file': f_file, 'f_min_hz': f_min, 'f0_hz': f0,
                 'options': None},
@@ -561,6 +565,8 @@ def read_status(run_root):
 
 def apply_profile(app, profile_path):
     """Open the design recorded by a validated run profile."""
+    if app.busy:
+        raise ValueError('A task is running: open the profile when it has ended, or cancel it')
     profile = read_profile(profile_path)
     generated = Path(profile['design']['generated_dir'])
     facts = design_facts(generated)
@@ -636,7 +642,8 @@ COMMANDS = {
                  'inputs': ['project.json'], 'outputs': ['DIR/manifest.json', 'DIR/graph.json', 'DIR/packaged.json',
                                                          'DIR/circuit.scs']},
     'to_layout': {'usage': 'launch to-layout --design D [--layout-variant V] [--interface I] '
-                           '[--out-root O | --profile-out P] [--run-root R] [--page P] [--no-launch] [--no-emx]',
+                           '[--out-root O | --profile-out P] [--run-root R] [--page P] [--no-launch] [--no-emx] '
+                           '[--drc] [--leg-caps]',
                   'inputs': ['generated design directory', 'interface.json (vco.interface.v1, optional)'],
                   'outputs': ['profile.json (vco.run.profile.v1)', 'packaged.json (ds.packaged.v1)',
                               'artifacts.json (ic.artifacts.v1)']},
@@ -864,6 +871,9 @@ def add_to_layout_arguments(p):
     p.add_argument('--run-root', help='RCopt run root (default: rcopt/ beside the profile)')
     p.add_argument('--page', default='flow', choices=PAGES)
     p.add_argument('--no-launch', action='store_true', help='only write the profile')
+    p.add_argument('--drc', action='store_true', help='ask the layout flow for DRC (profile layout.drc)')
+    p.add_argument('--leg-caps', action='store_true', help='ask the layout flow for the capacitance between the coil legs '
+                   'and the devices under them (profile layout.leg_caps)')
     p.add_argument('--no-emx', action='store_true', help='draw the Passive only: the profile gets passive.emx "none" (Flux '
                    'assembles Passive_TOP, no EMX; RCopt marks it em_status not_solved, never a trusted Passive)')
     p.add_argument('--force', action='store_true', help='accepted for compatibility with earlier hand-off commands')
@@ -893,7 +903,8 @@ def record_profile(path, profile):
 def cli_to_layout(args):
     path, profile = write_profile(args.design, out_root=args.out_root, profile_out=args.profile_out,
                                   run_root=args.run_root, variant=args.layout_variant, interface=args.interface,
-                                  cell=args.cell, force=args.force, no_emx=getattr(args, 'no_emx', False))
+                                  cell=args.cell, force=args.force, no_emx=getattr(args, 'no_emx', False),
+                                  drc=getattr(args, 'drc', False), leg_caps=getattr(args, 'leg_caps', False))
     out = {'status': 'written', 'profile': str(path), 'run_root': profile['run']['root'],
            'structure': profile['structure'], 'f_max_hz': profile['emx']['f_max_hz'],
            'f_max_source': profile['emx']['f_max_source'], 'freeze': profile['freeze'],

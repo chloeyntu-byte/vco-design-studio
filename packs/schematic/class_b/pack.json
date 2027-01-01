@@ -9,7 +9,7 @@
   "summary": {
     "en": "Cross-coupled LC tank with a switched main bank."
   },
-  "version": "1.1.0",
+  "version": "1.1.1",
   "order": 60,
   "api": {
     "ds": ">=1.3.8"
@@ -102,7 +102,7 @@
     "README.md": "4706520d2fe9c2da1375b596dc1e298187c29121013015e2893c48619f8eaf35",
     "concept.json": "5d80ddce4fe7f6625d4d1cd8b3d91290da82d5f253dc961e1a685467e4a6e48c",
     "knowledge/structure.md": "b909bf90b923e665de37e25c42a20d29e535389d5622f53b57af3ad040312286",
-    "magnets.json": "363eb4b9ac3f0392d1c1e3cf8b5f67bca698c4a656557dc714cf34effb269f9c",
+    "magnets.json": "953f0a0e6e1a0ce5ac27da2945b6069bf88391e3456ad28f1f45c54b4143c2c0",
     "schematic/cmos.json": "1a29ceaca04b0dc0f92f16fa8117645c65628bab57c2e8ea673b7aeea77a024a",
     "schematic/cmos.ui.json": "3dfb0a055dd09817814f7016d57801230a0584408bbf86f43a26c123d495a04d",
     "schematic/nmos.json": "cef9398c4e2a9cdbff69e5051213dfd194e495c56b8b2dca015f752d657efa58",

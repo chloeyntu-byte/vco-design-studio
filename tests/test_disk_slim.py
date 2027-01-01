@@ -1,4 +1,4 @@
-"""Disk slimming (T-0846): purged psf, step snapshot pruning, Maestro result de-duplication. Synthetic replay only (a
+"""Disk slimming: purged psf, step snapshot pruning, Maestro result de-duplication. Synthetic replay only (a
 file-copy stub stands in for Spectre); nothing here is measured evidence."""
 import fixture_env  # noqa: F401
 import gzip

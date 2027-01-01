@@ -59,10 +59,10 @@ HB_ALLOWANCE = 5                     # HB runs the measurement may use beyond th
 NO_OSC_GAIN = 'resonance'
 # Priors per PDK x structure (flow option pvt_prior, vco_studio/autodesign/flowopts.py): the relative shrink of the tuning range
 # from the TT design to the guaranteed PVT band, k = 1 - PVT TR / TT TR, and the H1 / TT lowest-code loop-gain ratio.
-# Both are stable per structure (42-cell regression on one 65 nm process: k 0.26-0.37, standard deviation 0.04 over all cells; ratio
-# 0.65-0.89 by structure), so the first round can start at the TT TR target and TT gain targets the measurement would
-# otherwise set after a whole round. Values: the coefficient tables (coefficients.table): the PDK-wide
-# `default` in data/coefficients.json, the structure's own in its pack's coefficients.json; none -> no prior.
+# Both vary little from cell to cell of one structure and PDK, so the first round can start at the TT TR target and TT
+# gain targets the measurement would otherwise set after a whole round. Values: the coefficient tables
+# (coefficients.table): the PDK-wide `default` in data/coefficients.json, the structure's own in its pack's
+# coefficients.json; none -> no prior.
 PRIOR_SHRINK = CoefficientTable('pvt_shrink')
 PRIOR_GAIN_RATIO = CoefficientTable('pvt_gain_ratio')
 PRIOR_KEYS = (('pvt_shrink', PRIOR_SHRINK), ('pvt_gain_ratio', PRIOR_GAIN_RATIO))

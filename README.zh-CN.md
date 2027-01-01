@@ -67,7 +67,7 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 ./launch gui --runtime ../vco-runtime
 ```
 
-点击 **Load example** 查看拓扑图和电路图，再点击 **Generate**。程序会在所选运行目录下创建电路文件，不启动仿真。示例中的器件名和尺寸为虚构数据；占位 include 不定义可工作的半导体模型。
+点击 **Load example** 查看拓扑图和电路图，再点击 **Generate**。程序会在所选运行目录下创建电路文件，不启动仿真。示例绑定里的器件名、尺寸限制和电源电压是虚构的，电路尺寸是 Class-B 结构包的默认值（见下文）；占位 include 不定义可工作的半导体模型。
 
 也可使用 CLI：
 
@@ -77,7 +77,7 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 ./launch pack verify class_b
 ```
 
-自带的结构包 `packs/schematic/class_b/`（变体 `nmos`、`tail`、`cmos`）和绑定 `data/pdk_bindings/demo_a.json` 都是**合成的**：所有数值均为虚构，不来自任何真实设计或 PDK。比较须使用用户自己的测量。
+自带的结构包 `packs/schematic/class_b/`（变体 `nmos`、`tail`、`cmos`）的默认尺寸和线圈取自我们自己的一个示例设计，不含 PDK 文件和模型，也不是实测结果；绑定 `data/pdk_bindings/demo_a.json` 是虚构的。比较须使用用户自己的测量。
 
 输出目录须为新目录或空目录，运行产物须与程序目录分离。
 
@@ -318,7 +318,7 @@ Flux Studio、磁件拟合工具、Tank Scan Lab、Cap Array Lab 和 **external 
 
 ## 内置共用库（Vendored libraries）
 
-`_vendor/vco_shared` 是 **vco-shared 0.3.8** 的原样拷贝：`vco.interface.v1` 的哈希规则与分离命名（`vcoif`）、
+`_vendor/vco_shared` 是 **vco-shared 0.3.12** 的原样拷贝：`vco.interface.v1` 的哈希规则与分离命名（`vcoif`）、
 cds.lib 解析（`edautil.cdslib`）、Touchstone 无源性判据（`touchstone`）、包规则（`packkit`）和界面主题（`uikit`），与版图工具、Flux 等共用。DS 经
 `vco_studio/kernel/vendored.py` 导入（只把 `_vendor` 加入一次 `sys.path`，拒绝其他来源的副本）。金标向量不随仓库发布；
 设置 `VCO_SHARED_GOLDEN` 指向 vco-shared 的 `golden/` 后 `tests/test_vendored.py` 会逐条核对，否则跳过。

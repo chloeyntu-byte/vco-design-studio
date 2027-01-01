@@ -23,7 +23,7 @@ docs/README.md "cds.lib rules" for the evidence):
 * an INCLUDE file that exists but cannot be read (permissions, a broken mount) is treated like a missing one: skipped
   with a warning, ``CdsLibError`` under ``strict_include`` (0.1.1); an unreadable top-level file raises CdsLibError.
 
-``FMP_9323F88`` holds the options under which :func:`parse` reproduces flux-modelpack 9323f88
+``MODELPACK_RULES`` holds the options under which :func:`parse` reads a file as the model fitter does
 ``virtuoso.parse_cds_lib`` exactly (golden: golden/cdslib).
 """
 import os
@@ -37,7 +37,7 @@ _NARGS = {'DEFINE': 2, 'SOFTDEFINE': 2, 'UNDEFINE': 1, 'INCLUDE': 1, 'SOFTINCLUD
 _VAR = re.compile(r'\$(?:\{([^}]*)\}|(\w+))')
 
 DEFAULTS = dict(strict_include=False, resolve_symlink=False, comments='cadence', unset='keep')
-FMP_9323F88 = dict(strict_include=True, resolve_symlink=True, comments='standalone', unset='keep')
+MODELPACK_RULES = dict(strict_include=True, resolve_symlink=True, comments='standalone', unset='keep')
 
 
 class CdsLibError(ValueError):
@@ -46,7 +46,7 @@ class CdsLibError(ValueError):
 
 # ------------------------------------------------------------------------------------------------ tokenizing
 def strip_standalone_comment(line):
-    """flux-modelpack 9323f88 rule: a '#' / '--' outside quotes ('...' or "...") starts a comment at the start of the
+    """rule of the model fitter: a '#' / '--' outside quotes ('...' or "...") starts a comment at the start of the
     line or when it stands alone as a word (blank before it, blank or end of line after it)."""
     quote = None
     for i, ch in enumerate(line):
@@ -153,7 +153,7 @@ def _read(named, env, opts, doc, chain, fmp):
             lines = fh.read().splitlines()
     except OSError as exc:
         if fmp:
-            raise                       # flux-modelpack 9323f88 behaviour (golden parity)
+            raise                       # as the model fitter does (golden vectors)
         if not chain:
             raise CdsLibError('cds.lib %s cannot be read: %s' % (named, exc))
         # an INCLUDE that exists but cannot be read (permissions, a broken mount): like a missing one
@@ -228,10 +228,10 @@ def parse(path, strict_include=None, resolve_symlink=None, env=None, comments=No
 
 
 def parse_fmp(path, env=None):
-    """flux-modelpack 9323f88 ``parse_cds_lib`` behaviour exactly: (libs {name: str}, warnings) -- real-directory
+    """exactly what ``parse_cds_lib`` of the model fitter does: (libs {name: str}, warnings) -- real-directory
     base, both quote kinds, standalone comment markers, missing INCLUDE raises, ``Path`` joining without ``..``
     collapsing, no informational warnings."""
-    opts = dict(FMP_9323F88)
+    opts = dict(MODELPACK_RULES)
     doc = {'libs': {}, 'files': [], 'duplicates': [], 'warnings': []}
     env = dict(os.environ if env is None else env)
     real = os.path.realpath(str(path))

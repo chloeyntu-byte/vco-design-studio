@@ -1,14 +1,12 @@
 {
   "schema": "vco.flux-pilot-magnets.v1",
   "source": {
-    "id": "flux-pilot-select-20261130",
-    "sha256_of_all_magnets": "e6700b85b79681b14b63e7fb3f6f33e9e263f88772369cdc0a5ba428f36179bd",
-    "file": "data/flux-pilot-selection.json (split per structure pack, 2026-12-14)"
+    "id": "example-coil"
   },
   "magnets": {
     "class_b/cmos": {
       "L_TANK": {
-        "case": "F1_cbE",
+        "case": "class_b-cmos",
         "model": "differential_inductor",
         "parameters": {
           "turns": 2,
@@ -30,14 +28,7 @@
           "pgs_connect_ring": true,
           "rule_policy": "warn"
         },
-        "layers": {
-          "body": "M9",
-          "crossing": "M8",
-          "tap": "M7",
-          "pgs": "M1",
-          "ground_route": "M2",
-          "ring": "AP"
-        }
+        "layers": {}
       }
     }
   }

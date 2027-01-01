@@ -33,6 +33,13 @@ def text(value):
     return json.dumps(value)
 
 
+def plain(value):
+    """``value`` without its notes and the measured sample of a structure: the packs published since (1.1.1) state neither."""
+    if isinstance(value, dict):
+        return {k: plain(v) for k, v in value.items() if not k.endswith('note') and k not in ('reference_sample', 'provenance')}
+    return [plain(v) for v in value] if isinstance(value, list) else value
+
+
 class Installed:
     """Context: the packs under ``root`` come first; ``bundled=False`` leaves the repository's packs out."""
 

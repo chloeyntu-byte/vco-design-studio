@@ -29,7 +29,11 @@ Use **Save layout profile** in the Design hand-off page to write the same file. 
 to the profile when it is under the profile directory. `--layout-variant` forwards an external variant, including
 layout-only variants, and `--interface` records an existing interface. A null `layout.template` delegates template
 selection to the external tool. An externally registered pack can supply a logical `pack:` template reference.
-The profile holds design facts only. Run policy (`layout.hierarchy`, `layout.drc`, `run.name`) and the other
+Two switches of the page, both on at first, ask the layout flow for DRC (`layout.drc`) and for the capacitance between
+the coil legs and the devices under them (`layout.leg_caps`); on the command line these are `--drc` and `--leg-caps`. A
+switch that is off leaves its key out, and Layout RCopt applies its own default. Other layout templates than the
+structure's own are chosen in Layout RCopt: Flow > **Layout inputs…**.
+The rest of the profile holds design facts only. Other run policy (`layout.hierarchy`, `run.name`) and the other
 tools' locations and pinned revisions (`tools.flux`, `tools.rcannot`, `tools.layout_gen`, ...) are added by Layout
 RCopt (`lrcopt profile new --from-ds`); the Studio no longer reads the external layout tool's configuration.
 

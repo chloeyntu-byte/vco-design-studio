@@ -108,14 +108,14 @@ def part_cdslib(golden):
             os.makedirs(root)
             entry, env = materialize(case, root)
             env = {k: v for k, v in dict(os.environ, **env).items() if k != 'VCO_SHARED_UNSET_VAR'}
-            # fmp 9323f88 compatibility
+            # fmp reference compatibility
             n_fmp += 1
             try:
                 libs, warns = cdslib.parse_fmp(entry, env=env)
                 got = {'libs': libs, 'warnings': warns}
             except Exception as e:     # noqa: BLE001
                 got = {'error': type(e).__name__, 'message': str(e)}
-            want = case['expected']['fmp_9323f88']
+            want = case['expected']['modelpack_rules']
             got = json.loads(json.dumps(got).replace(root, '<root>'))
             if 'error' in want:
                 if got.get('error') not in (want['error'], 'CdsLibError') or got.get('message') != want['message']:

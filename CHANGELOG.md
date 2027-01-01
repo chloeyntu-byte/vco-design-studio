@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.4.1
+
+- Structure packs 1.1.1 (autodesign packs 1.0.1): notes rewritten for readers outside the project, no measured sample in the
+  topology files, no metal names in the magnet recipes. Circuits and design recipes are unchanged.
+- **Opening a project keeps the work library.** A project without a stored work library took away the library the window had
+  recognized, and Generate then wrote circuit files only. Now the library the project names is used, or the one of the window.
+- Generate during the recognition of the work library waits and starts by itself; other actions say which task is running. An
+  input changed during the recognition no longer discards its result.
+- A skipped native build is shown as a warning, not as done.
+- **Design hand-off:** opening another project clears the page; two new switches ask the layout flow for DRC and for the
+  capacitance under the coil legs (`to-layout --drc --leg-caps`); the page says where other layout templates are chosen.
+- **Security:** a structure pack zip with irregular file names is refused. Earlier versions could write files of such a zip
+  outside the pack folder. Install packs from sources you trust, and update.
+- vco-shared 0.3.12.
+- The self-test of a pack is checked before it runs (schema, at least one case, names); `pack remove --root` refuses an id that
+  is not a pack id.
+- README: the default sizes and the coil of the Class-B pack come from an example design of ours. Earlier versions called all
+  its values fictional. They contain no PDK files or models.
+- README: where to get the structure packs and how to install them; how the three tools work together.
+
 ## v1.4.0
 
 - **The public repository ships Class-B only.** The other structures are separate packs, one zip each with the schematic pack and

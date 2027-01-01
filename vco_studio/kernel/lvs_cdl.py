@@ -370,7 +370,7 @@ def write(generated, out, cell='VCO_DUT', svrf=None, allow_ideal=False, decap=No
     split = None
     if hier.mode_of(graph, hierarchy) == hier.SPLIT:
         if names['naming'] != 'v2':
-            raise ValueError('hierarchy split needs naming v2 (NAMING.md 12.1)')
+            raise ValueError('hierarchy split needs naming v2 (docs/NAMING.md)')
         pk, split, names, built = split_view(prep, graph, binding, project, cell, decap)
         res = dict(built, problems=res['problems'])
     out = Path(out)

@@ -36,8 +36,8 @@ LEGACY_CAPACITOR = 'mim'         # a project / frozen design / lookup record wit
 # resumed design, a lookup record) keeps its MIM banks
 DESIGN_CAPACITOR = {'array': 'mom', 'fixed': 'mom', 'decap': 'mom'}   # every capacitor MOM (was fixed / decap MIM)
 # the VDD-VSS DECAP of a NEW design-flow cell: 10 pF in total, 8 units of 1.25 pF (project
-# layout.decap.c_unit_f; MOM by DESIGN_CAPACITOR); without it the binding default (8 x MIM 20 x 20 um mimflag 3 =
-# 8 x 0.82 pF, or its MOM equivalent) stays, so a stored project keeps its graph_hash
+# layout.decap.c_unit_f; MOM by DESIGN_CAPACITOR); without it the binding default or DECAP_DEFAULT stays (MIM, or its
+# MOM equivalent), so a stored project keeps its graph_hash
 DESIGN_DECAP = {'count': 8, 'c_unit_f': 1.25e-12}
 
 
