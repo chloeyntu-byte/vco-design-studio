@@ -410,6 +410,64 @@ class WorkLibUITests(unittest.TestCase):
         app.apply_project(app.collect_project())
         self.assertIsNone(panel.record)
 
+    def test_the_values_of_the_pdk_are_read_only_when_wanted(self):
+        from vco_studio.kernel import catalog, cdfprobe
+        app, panel = self.app, self.app.array_panel
+        calls = []
+
+        def answer(binding, cases, **_):
+            calls.append(len(cases))
+            return {case: {'parameters': {}, 'callback_errors': [], 'limits': {}} for case in cases}
+        profile = {'virtuoso': 'virt'}
+        with mock.patch.object(pdk, 'virtuoso_profile', side_effect=lambda *a, **k: dict(profile)), \
+                mock.patch.object(cdfprobe, 'probe_many', side_effect=answer), \
+                mock.patch.object(cdfprobe, 'probe_fins', return_value={}):
+            project = dict(catalog.default_project('class_b', 'nmos', binding='demo_a'), workspace=str(self.ws.cds.parent), target_library='')
+            app.apply_project(project)
+            self.wait_for_values()
+            self.assertEqual((calls, panel.probe_job), ([], None))                  # looking at a project starts nothing
+            self.assertIn('estimated from the device binding. Virtuoso is not started', panel.source_note.get())
+            self.assertTrue(panel.read_button.winfo_manager())
+            dialog = panel.open_settings(('array', 'switch'))
+            self.pump(.3)
+            self.assertIn('after a work library is selected', dialog.status.get())
+            dialog.close()
+            with mock.patch.object(app, '_start') as start:                         # and Generate waits for nothing
+                app.generate()
+                start.assert_called_once()
+            panel.read_button.invoke()
+            self.wait_for_values()
+            self.assertEqual(len(calls), 1)
+            self.assertIn('read from the PDK', panel.source_note.get())
+            self.assertFalse(panel.read_button.winfo_manager())
+            app.apply_project(project)                                              # asked for one project, not for the next
+            self.assertFalse(panel.may_read())
+            panel.probe_cache.values.clear()
+            app.worklib.record = {'library': 'WORK', 'cds_lib': str(self.ws.cds)}
+            panel.refresh()
+            self.wait_for_values()
+            self.assertEqual(len(calls), 2)
+            app.worklib.record = None
+            profile.clear()
+        with mock.patch.object(pdk, 'virtuoso_profile', return_value=None):
+            panel.probe_cache.values.clear()
+            panel.refresh()
+            self.assertIn('no Virtuoso workspace', panel.source_note.get())
+            self.assertFalse(panel.read_button.winfo_manager())
+
+    def pump(self, seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.root.update()
+            time.sleep(.01)
+
+    def wait_for_values(self):
+        end = time.monotonic() + 10
+        while not self.app.array_panel.settled() and time.monotonic() < end:
+            self.root.update()
+            time.sleep(.01)
+        self.assertTrue(self.app.array_panel.settled())
+
     def held_recognition(self):
         """Choose WORK with a recognition that ends when the returned event is set."""
         import threading
@@ -516,7 +574,8 @@ class WorkLibUITests(unittest.TestCase):
             page.drc.set(False)
             page.leg_caps.set(False)
             page.save()
-            self.assertFalse({'drc', 'leg_caps'} & set(json.loads(neither.read_text())['layout']))
+            layout = json.loads(neither.read_text())['layout']
+            self.assertEqual((layout['drc'], layout['leg_caps']), (False, False))
         self.assertEqual(str(page.launch_button.cget('state')), 'normal')
         app.apply_project(project)
         self.assertEqual((page.generated.get(), page.profile, app.generated_dir), ('', None, None))

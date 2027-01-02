@@ -28,6 +28,7 @@
     "schema": {"const": "ds.packaged.v1"},
     "producer": {"type": "object", "required": ["tool", "version"],
                  "properties": {"tool": {"const": "ds"}, "version": {"type": "string"}}},
+    "block": {"type": "string", "description": "id of the block; a record"},
     "family": {"type": "string"},
     "variant": {"type": "string"},
     "naming": {"enum": ["v1", "v2"]},
@@ -58,7 +59,21 @@
                  "properties": {"form": {"enum": ["current_source", "gate_voltage", "self_biased"]}, "net": {"type": ["string", "null"]},
                                 "devices": {"type": "array", "items": {"type": "string"}}}},
         "supplies": {"type": "object", "description": "role of every supply, bias source and register bit source (REG_<register>)",
-                     "additionalProperties": {"enum": ["core", "array_logic", "bias", "register_bit"]}}
+                     "additionalProperties": {"enum": ["core", "array_logic", "bias", "register_bit"]}},
+        "ground": {"type": "string", "description": "the reference net"},
+        "pairs": {"type": "array", "description": "differential net pairs, from the symmetry of the circuit: its own nets (the outputs first), the nets inside the modules under their full names (CT_MAIN/IB0/BOT_P), then the contact nets of the split view",
+                  "items": {"type": "object", "required": ["p", "n"], "properties": {"p": {"type": "string"}, "n": {"type": "string"}}}}
+      }
+    },
+    "device_bindings": {
+      "type": "object",
+      "description": "the PDK devices of the design",
+      "required": ["roles", "used"],
+      "properties": {
+        "roles": {"type": "object", "description": "device role (binding_role, else role, of the instances; also the project's switch_device word) to the device cell",
+                  "additionalProperties": {"type": "string"}},
+        "used": {"type": "object", "description": "by device cell; count with the multiplicity of the cells",
+                 "additionalProperties": {"type": "object", "required": ["model", "cell", "count"]}}
       }
     },
     "slots": {

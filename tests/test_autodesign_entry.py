@@ -36,7 +36,7 @@ def parser_commands():
     def leaves(parser, words):
         subs = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
         if not subs:
-            yield '_'.join(words), words
+            yield ' '.join(words), words
             return
         for name, sub in subs[0].choices.items():
             yield from leaves(sub, words + [name])
@@ -57,7 +57,7 @@ class Describe(unittest.TestCase):
     def test_identity(self):
         d = self.d
         self.assertEqual((d['tool'], d['contract'], d['contract_revision'], d['kinds']),
-                         ('autodesign', 'vco.tool.contract.v1.6', '1.6', ['autodesign']))
+                         ('autodesign', 'vco.tool.contract.v1.7', '1.7', ['autodesign']))
         self.assertEqual(d['version'], (ROOT / 'vco_studio' / 'autodesign' / 'VERSION').read_text().strip())
         self.assertIn('## ' + d['version'], (ROOT / 'vco_studio' / 'autodesign' / 'CHANGELOG.md').read_text(encoding='utf-8'))
         self.assertIn('dirty', d)
@@ -120,7 +120,7 @@ class Describe(unittest.TestCase):
     def test_launch_describe_names_the_provider(self):
         studio = handoff.describe()['commands']
         owned = {k for k, v in studio.items() if v['usage'].split()[1] in cli_ext.owned('autodesign')}
-        self.assertLessEqual({'run', 'step_run', 'step_list', 'autosize', 'campaign'}, owned)
+        self.assertLessEqual({'run', 'step run', 'step list', 'autosize', 'campaign'}, owned)
         self.assertEqual({k for k, v in studio.items() if v.get('provided_by') == 'autodesign'}, owned)
         for name in owned:
             mine = self.d['commands'][name]

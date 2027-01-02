@@ -5,6 +5,7 @@ post-layout netlist. It measures and writes a table; whether the design is good 
 
 ```
 ./measure plan  --task T -o T/plan.json                                    # the standard plan of a frozen task
+./measure plan  --smoke --design GEN -o smoke-plan.json                     # the cheapest plan: does a netlist of the design work?
 ./measure run   --plan T/plan.json --design GEN --out O                    # on the design
 ./measure run   --plan T/plan.json --design GEN --post POST --out O        # on the design and its post-layout netlist
 ./measure run   --plan T/accept/plan.json --design GEN --post POST --out O # after layout only: the plan brings its bias record
@@ -42,6 +43,7 @@ command in it, the lock is not reentrant. A prefix of `""` runs without a lock.
 | `fidelity` | `design` (7 harmonics), `delivery` (21), `converge` (32, 120 ns tstab) |
 | `test` | `OSC_HB`, `OSC_PN`, `OSC_START`, `CM2F_AC`, `BIAS_DC`, `BANK_AC`, `BANK_AC_<REGISTER>`, `TANK_SCAN`, `STARTUP_GAIN` |
 | `design_id` | optional: the plan is refused for another design |
+| `purpose` | optional: `smoke`, the cheapest plan that tells whether a netlist works (`measure plan --smoke`: OSC_HB at min, mid and max, nominal models). `fidelity` is then how the points are solved; the rows all have the fidelity `smoke` and are no acceptance data |
 
 A mistake in the plan, a test the structure does not have, a corner without model sections or a missing tool stops the
 command before a solver starts, with the place in the plan.

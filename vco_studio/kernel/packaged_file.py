@@ -78,7 +78,7 @@ def build(graph, binding, project, cell='VCO_DUT', interface=None, graph_hash=No
     prep = prepare(family, variant, graph=graph, binding=binding)
     if not prep['equivalence'].get('equivalent'):
         raise ValueError('packaged hierarchy is not equivalent to the graph: ' + json.dumps(prep['equivalence'])[:300])
-    doc = {'schema': SCHEMA, 'producer': {'tool': 'ds', 'version': version()},
+    doc = {'schema': SCHEMA, 'producer': {'tool': 'ds', 'version': version()}, 'block': 'vco',
            'family': family, 'variant': variant, 'naming': naming.version(graph), 'cell': cell,
            'graph_hash': graph_hash or electrical_hash(graph),
            'control_ports': control_ports(graph), 'control_bit_aliases': member_aliases(graph)}
@@ -87,7 +87,7 @@ def build(graph, binding, project, cell='VCO_DUT', interface=None, graph_hash=No
         doc['split'] = _split(prep, graph, binding, project, cell, interface)
     except ValueError as exc:
         doc['split'] = {'status': 'error', 'reason': str(exc)}
-    design_facts.add(doc, project, graph)
+    design_facts.add(doc, project, graph, binding)
     if doc['split']['status'] == 'ok':
         doc['split']['magnet_dots'] = magnetics.magnet_dots(graph, doc['modules'])
     present = {row['name'] for row in doc['modules']}       # without fabrication rules there is no DECAP, for example

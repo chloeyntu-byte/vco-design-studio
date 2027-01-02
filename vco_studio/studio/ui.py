@@ -115,6 +115,18 @@ def ui_flag(family, key, default):
     return (pack.manifest.get('ui') or {}).get(key, default) if pack is not None else default
 
 
+def _key_order(value):
+    """The keys of a dictionary in their order, with those of the dictionaries in it: {key: the same of its value or None}."""
+    return {k: _key_order(v) for k, v in value.items()} if isinstance(value, dict) else None
+
+
+def _in_order_of(order, value):
+    """``value`` with its keys in the order of ``_key_order``; keys that are not in it follow."""
+    if not isinstance(value, dict) or not order:
+        return value
+    return {k: _in_order_of(order.get(k), value[k]) for k in [*(k for k in order if k in value), *(k for k in value if k not in order)]}
+
+
 class StudioApp:
     def __init__(self, root, workspace=None, project=None, runtime=None, page=None, profile=None):
         from ..kernel import catalog
@@ -142,6 +154,7 @@ class StudioApp:
         self.current_variant = {}
         self.extra_project = {}
         self.binding_edited = False     # a device row or model file changed since the binding was applied
+        self.opened = None              # the keys of the opened project and the window's own values it did not have
         self.project_lacks = ()         # defaults of new projects that the opened project does not have
         self.switch_device = None       # bank_device choice of the opened project; None = the default of the binding
         self.families = catalog.list_studio_families()
@@ -603,6 +616,7 @@ class StudioApp:
         self.current_variant.setdefault('family', self.family_id)
         if not self._loading:
             self.project_lacks = ()
+            self.opened = None
             self.extra_project.pop('overrides', None)
             self.extra_project.pop('bank_style', None)
             # the magnets belong to the variant; the Passive structures dialog shows what a new design starts with
@@ -668,7 +682,7 @@ class StudioApp:
             ttk.Entry(self.parameters_frame, textvariable=var, width=13).grid(row=row, column=1, sticky='e', pady=4)
             var.trace_add('write', lambda *a: self._changed())
         self.extra_parameters = {k: v for k, v in parameters.items() if k not in self.parameter_vars}
-        self.register_vars = {}
+        self.register_vars, self.register_extra, self.register_notes = {}, {}, {}
         definitions = register_definitions(self.current_variant)
         defaults_regs = project.get('registers', {})
         for row, (bank, definition) in enumerate(definitions.items()):
@@ -676,7 +690,12 @@ class StudioApp:
             bits = tk.StringVar(value=str(default.get('bits', definition.get('bits', 4))))
             value = tk.StringVar(value=str(default.get('value', definition.get('default', 0))))
             self.register_vars[bank] = (bits, value)
-            ttk.Label(self.register_frame, text='Main tuning' if bank == 'main' else 'Auxiliary tuning').grid(row=row*2, column=0, sticky='w', pady=4)
+            self.register_extra[bank] = {k: copy.deepcopy(v) for k, v in default.items() if k not in ('bits', 'value')}
+            head = ttk.Frame(self.register_frame)
+            head.grid(row=row*2, column=0, columnspan=2, sticky='w', pady=4)
+            ttk.Label(head, text='Main tuning' if bank == 'main' else 'Auxiliary tuning').pack(side='left')
+            self.register_notes[bank] = ttk.Label(head, foreground=fw.DIM)
+            self.register_notes[bank].pack(side='left', padx=(6, 0))
             fields = ttk.Frame(self.register_frame)
             fields.grid(row=row*2+1, column=0, columnspan=2, sticky='w')
             ttk.Label(fields, text='bits').pack(side='left')
@@ -691,8 +710,16 @@ class StudioApp:
             self.ac_codes.set('0,' + str(2**main_bits-1))
         if 'aux' not in definitions:
             ttk.Label(self.register_frame, text='Main tuning only', wraplength=290, foreground=fw.DIM).grid(row=8, column=0, sticky='w', pady=(8, 0))
+        self._show_register_rules()
         self._build_tail_fields()
         self._build_module_fields()
+
+    def _show_register_rules(self):
+        """Beside a register that takes its code from another one: which, and how many codes apart."""
+        from ..kernel.generator import code_rule
+        for bank, note in self.register_notes.items():
+            rule = code_rule(self.register_extra[bank])
+            note.configure(text='follows %s%s' % (rule['track'], ' %+d' % rule['offset'] if rule['offset'] else '') if rule else '')
 
     def _build_tail_fields(self):
         """Tail resistor array checkbox + style (Tuning controls) for a structure whose pack declares a tail attach
@@ -943,13 +970,23 @@ class StudioApp:
             bits, value = int(bits_var.get()), int(value_var.get())
             if not 1 <= bits <= 12 or not 0 <= value < 2**bits:
                 raise ValueError(bank + ' requires 1–12 bits and a code within range')
-            project['registers'][bank] = {'bits': bits, 'value': value}
+            # the fields without an entry here (how the register follows another one) stay as the project has them
+            project['registers'][bank] = dict(copy.deepcopy(self.register_extra[bank]), bits=bits, value=value)
         project['hierarchy'] = self.hierarchy.get()
         self._collect_array_options(project)
         if self.bank_style.get() != BANK_STYLE_PER_REGISTER:
             project['bank_style'] = self.bank_style.get()
         project = self.worklib.to_project(project)
         self.array_panel.collect(project, include_ideal=include_ideal, include_scaling=include_scaling)
+        if self.opened is not None:
+            # written as it was opened: what it does not say and was not changed here stays unsaid, in its own order
+            for key, value in self.opened['window'].items():
+                if key not in self.opened['keys'] and project.get(key) == value:
+                    project.pop(key, None)
+            chosen, word = self.opened['switch']
+            if word is not None and project.get('switch_device') == chosen:
+                project['switch_device'] = word        # the name the project stores for the same array switch
+            project = _in_order_of(self.opened['keys'], project)
         return project
 
     def switch_choice(self):
@@ -1039,16 +1076,17 @@ class StudioApp:
                     raise ValueError('Topology has no independent register ' + bank)
                 self.register_vars[bank][0].set(str(values['bits']))
                 self.register_vars[bank][1].set(str(values.get('value', 0)))
+                self.register_extra[bank] = {k: copy.deepcopy(v) for k, v in values.items() if k not in ('bits', 'value')}
+            self._show_register_rules()
             for key in ('workspace', 'target_library', 'target_cell', 'output_root'):
                 if key in project:
                     getattr(self, key).set(project[key])
             self.extra_project = {key: copy.deepcopy(value) for key, value in project.items() if key not in ('switch_device', 'family', 'variant', 'binding', 'parameters', 'registers', 'workspace', 'target_library', 'target_cell', 'output_root', 'work_library')}
             from ..kernel import metal_resistor, prelayout
-            self.project_lacks = tuple(k for k in (prelayout.KEY, metal_resistor.KEY) if k not in project)
+            from ..kernel.generator import RULES
+            self.project_lacks = tuple(k for k in (prelayout.KEY, metal_resistor.KEY, RULES) if k not in project)
             self.array_panel.load(project)
             self._drop_magnet_geometry()
-            if 'switch_device' in project:
-                self.extra_project['schema'] = bank_device.PROJECT_SCHEMA
             self.extra_project.setdefault('naming', 'v1')
             self.hierarchy.set(project.get('hierarchy', 'flat'))
             self.extra_project.setdefault('capacitor', LEGACY_CAPACITOR)
@@ -1069,6 +1107,10 @@ class StudioApp:
                     self.extra_parameters['vdd'] = vdd
             self.worklib.from_project(project)
             self._update_passive_summary()
+            self.opened = {'keys': _key_order(project), 'window': {'hierarchy': self.hierarchy.get(), 'output_root': self.output_root.get(),
+                                                             'switch_device': self.switch_choice()},
+                           'switch': (self.switch_choice(), project.get('switch_device') if self.switch_choice() == bank_device.selection(project)
+                                      else None)}
         finally:
             self._loading = False
         self._changed()
@@ -1079,9 +1121,14 @@ class StudioApp:
         path = path or filedialog.askopenfilename(title='Open project', filetypes=[('VCO project', '*.json')], parent=self.root)
         if not path or self._blocked():             # a task may have started while the dialog was open
             return
+        design = Path(path) if Path(path).is_dir() else None       # a generated design directory: its project, generated already
+        path = design / 'project.json' if design else path
         try:
             from ..kernel.bank_device import LEGACY_SCHEMA, PROJECT_SCHEMA
             self.apply_project(read_json(path, (LEGACY_SCHEMA, PROJECT_SCHEMA)))
+            if design and (design / 'manifest.json').is_file():
+                self.generated_dir, self.generated_revision = design.resolve(), self.revision
+                self.handoff_panel.refresh()
             self.project_file = Path(path)
             self.root.title('VCO Design Studio — ' + Path(path).name)
             self.file_identity = self.project_file.stat().st_mtime_ns
@@ -1545,7 +1592,7 @@ class StudioApp:
             em = native_export_options(project)
             if em and target and project.get('hierarchy') != 'split':
                 raise ValueError('The EM models of the magnets need the Active / Passive hierarchy (split).')
-            output = Path(project['output_root']).expanduser().resolve() / (dt.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + self.window_id + '-' + uuid.uuid4().hex[:6])
+            output = Path(self.output_root.get()).expanduser().resolve() / (dt.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + self.window_id + '-' + uuid.uuid4().hex[:6])
             if output == INSTALL_ROOT or INSTALL_ROOT in output.parents:
                 raise ValueError('Choose an output folder outside the program directory')
             revision = self.revision
@@ -2133,9 +2180,10 @@ class StudioApp:
 
 def main(workspace=None, project=None, runtime=None, page=None, profile=None):
     import signal
-    from ..kernel import site
+    from ..kernel import site, uilang
     site.fill_environment()
     root = tk.Tk()
+    uilang.apply(root, 'studio')
     app = StudioApp(root, workspace=workspace, project=project, runtime=runtime, page=page, profile=profile)
     # The CLI turns SIGTERM into KeyboardInterrupt, which a Tk callback only prints: close the window instead.
     try:

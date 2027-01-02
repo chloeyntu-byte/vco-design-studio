@@ -34,11 +34,12 @@ doc = {'schema': 'vco.tool.status.v1', 'run_id': str(os.getpid()), 'pid': os.get
        'stages': [{'id': 'prepare', 'label': 'P', 'state': 'running', 'steps': [{'id': 'seed', 'label': 'S', 'state': 'running'}]}]}
 for _ in range(600):
     doc['heartbeat'] = at()
-    if cancel.exists():
+    stop = cancel.exists()                 # once per round: it must not appear between the last write and the exit
+    if stop:
         doc.update(state='cancelled', current=None)
     (root / 'status.tmp').write_text(json.dumps(doc))
     os.replace(root / 'status.tmp', root / 'status.json')
-    if cancel.exists():
+    if stop:
         sys.exit(3)
     time.sleep(0.05)
 '''

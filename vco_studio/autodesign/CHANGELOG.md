@@ -5,6 +5,8 @@ the repository root.
 
 ## Unreleased
 
+- `describe --json`: command keys as typed (`step run`), stages with a role, `open`; the window also opens a task by its
+  `freeze.json` or `delivery.json`; it appears in English when the site profile says `ui.language` `en`. The freeze and delivery records name `block` and `design_id`.
 - A new design task is judged on the band its layout will leave: `layout_estimate.py` predicts the frequency after layout from the
   measured one and the parasitic elements of the array switches, by default a general estimate from their width and length
   ([docs/METHODS.md](../../docs/METHODS.md), "Layout estimate"). It is used by the array pre-tune, presize, the three codes, the

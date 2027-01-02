@@ -112,6 +112,15 @@ def load(path):
     return doc
 
 
+def design_id(record):
+    """``design_id`` of a freeze or delivery record. ``physical_identity`` is its former name and stays beside it; two
+    different values are an error."""
+    known = {record.get(k) for k in ('design_id', 'physical_identity')} - {None}
+    if len(known) > 1:
+        raise ValueError('the record names two designs: design_id %s, physical_identity %s' % (record['design_id'], record['physical_identity']))
+    return known.pop() if known else None
+
+
 def qualification(freeze):
     """Explicit qualification propagates everywhere; legacy unknown completeness is provisional."""
     provisional = (not freeze or freeze.get('main_codes_complete') is not True

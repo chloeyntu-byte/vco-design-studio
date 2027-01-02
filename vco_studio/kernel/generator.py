@@ -53,6 +53,8 @@ def resolve_project(project):
     if 'magnetics' not in project:base.pop('magnetics',None)
     if prelayout.KEY not in project:base.pop(prelayout.KEY,None)          # no key = off, as simulated
     if metal_resistor.KEY not in project:base.pop(metal_resistor.KEY,None)
+    if RULES not in project:base.pop(RULES,None)                          # no key = the identity does not state them
+    structure={reg:dict(conf) for reg,conf in base['registers'].items()}
     base['parameters'].update(project.get('parameters',{}))
     incoming=project.get('registers',{})
     if isinstance(incoming,list):incoming={r['name']:r for r in incoming}
@@ -70,6 +72,9 @@ def resolve_project(project):
             # same width: same code; otherwise the same fraction of full scale; plus an optional code offset (single-ended
             # aux bank on the tank nodes: the aux share of the tank C follows the main code, the offset places 2f)
             conf['value']=_tracked_value(base['registers'],conf)
+    if RULES in base:
+        rules={reg:code_rule(conf) for reg,conf in base['registers'].items()}
+        base[RULES]={reg:rule for reg,rule in rules.items() if rule!=code_rule(structure[reg])}
     binding=base['binding']
     if isinstance(binding,str):
         from .catalog import resolve_binding_ref
@@ -92,6 +97,17 @@ def resolve_project(project):
     if table:base['parameters'][table['param']]=bias_at(table,int(base['registers'][table.get('register','main')]['value']))
     return base
 
+# Project key: how each register gets its code ({register: {track, offset, split}} where it differs from the structure),
+# part of the design identity. New projects have it; one written before it keeps the identity it was recorded with.
+RULES='register_rules'
+RULE_FIELDS=('track','offset','split')
+
+def code_rule(conf):
+    """The rule a register of a design gets its code by, {} for an independent one. A project set to one code of a design
+    (set_codes) keeps the rule of the design in ``rule``."""
+    conf=conf.get('rule') or conf
+    return {'track':conf['track'],'offset':int(conf.get('offset') or 0),'split':bool(conf.get('split'))} if conf.get('track') else {}
+
 def _tracked_value(registers,conf):
     src=registers[conf['track']];sb,db=int(src['bits']),int(conf['bits']);sv=int(src['value'])
     v=sv if sb==db else int(round(sv*(2**db-1)/(2**sb-1)))
@@ -99,12 +115,13 @@ def _tracked_value(registers,conf):
 
 def set_codes(project,codes):
     """Set register codes explicitly (in place). A split-tank aux that tracks main (autosize marks it split=True) is
-    detached when its code is given; a structural tracking register (Lim: drain bank = gate bank) only accepts its
+    detached when its code is given (``rule`` then keeps the rule of the design: the same design at another code); a structural tracking register (Lim: drain bank = gate bank) only accepts its
     tracked code, anything else is refused."""
     regs=project['registers']
     for reg,value in codes.items():
         conf=regs[reg]
         if conf.get('track') and conf.get('split'):
+            if RULES in project:conf['rule']=code_rule(conf)
             conf.pop('track',None);conf.pop('offset',None);conf.pop('split',None)
         conf['value']=int(value)
     for reg,value in codes.items():

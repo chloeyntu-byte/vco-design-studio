@@ -42,8 +42,11 @@ def cli_register(sub):
                                                                           '(default 90)')
     h.add_argument('--timeout', type=_positive_float, default=10800, help='limit of one solver process in seconds (default 10800)')
     h.add_argument('--parallel', type=int, help='codes running at the same time (default: site sim_parallel)')
-    p = s.add_parser('plan', help='the standard measurement plan of a frozen task')
-    p.add_argument('--task', required=True, help='task folder with freeze.json and delivery/lut.json')
+    p = s.add_parser('plan', help='the standard measurement plan of a frozen task, or the smoke plan of a design')
+    p.add_argument('--task', help='task folder with freeze.json and delivery/lut.json')
+    p.add_argument('--smoke', action='store_true', help='the cheapest plan that tells whether a netlist of the design works: the frequency at '
+                                                        'the lowest, middle and highest code; its results are no acceptance data')
+    p.add_argument('--design', help='generated design directory (with --smoke)')
     p.add_argument('--code-table', help='code table (vco.lut.v1; default T/delivery/lut.json)')
     p.add_argument('-o', '--output', help='write the plan here (default: print it)')
     c = s.add_parser('check', help='are the tools and the site ready to measure?')
@@ -72,7 +75,14 @@ def _check(_args):
 def _plan(args):
     from . import plan
     target = Path(args.output).resolve() if args.output else None
-    doc = plan.standard(args.task, args.code_table, target.parent if target else None)
+    if args.smoke:
+        if not args.design or args.task or args.code_table:
+            raise plan.PlanError('plan --smoke takes --design GEN, and neither --task nor --code-table')
+        doc = plan.smoke(args.design)
+    else:
+        if not args.task or args.design:
+            raise plan.PlanError('plan takes --task T (the standard plan of a frozen task), or --smoke --design GEN')
+        doc = plan.standard(args.task, args.code_table, target.parent if target else None)
     if target is None:
         return doc, EXIT_OK
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -118,7 +128,7 @@ def _run(args):
         made.run = status
         ex = _refused(lambda: start(log=log, status=status))
         made.about = _about(ex)
-        status.plan([(sid, label, 'sim') for sid, label in ex.stages()])
+        status.plan([(sid, label, 'sim', 'measure') for sid, label in ex.stages()])
         for text in ex.warnings():
             log('note: ' + text)
         status.update(message='%d point(s) in %d call(s)' % (sum(len(c['points']) for c in ex.calls), len(ex.calls)))

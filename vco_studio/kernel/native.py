@@ -815,7 +815,7 @@ def main(argv=None):
         from .toolstatus import Run
         # contract v1.5: <output>/status.json with heartbeat; SIGTERM or <output>/control/cancel cancels (exit 3)
         with artifacts.Recorder(args.output) as made, \
-                Run(args.output,'native export',stages=[('native_export','Native schematic export','schematic')]) as run:
+                Run(args.output,'native export',stages=[('native_export','Native schematic export','schematic','export')]) as run:
             made.run=run
             run.stage('native_export','running',execute=bool(args.execute))
             result=export_generated(generated,target,args.output,args.execute,decap_from=args.decap_from,
@@ -849,7 +849,7 @@ def main(argv=None):
             output = Path(args.output).resolve()
             if output.exists() and any(output.iterdir()):
                 raise FileExistsError('netlist-post writes into a new folder; %s is not empty' % output)
-            stages = [('netlist_post', 'Post-layout netlist (config_post)', 'sim')]
+            stages = [('netlist_post', 'Post-layout netlist (config_post)', 'sim', 'netlist')]
             with artifacts.Recorder(output) as made, Run(output, 'native netlist-post', stages=stages) as run:
                 made.run = run
                 run.stage('netlist_post', 'running')

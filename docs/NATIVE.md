@@ -3,7 +3,7 @@
 Generate a design before exporting it. For a standalone logical split with the bundled Class-B CMOS seed:
 
     ./launch project class_b --variant cmos --output example-project.json
-    ./launch generate example-project.json --output example-design
+    ./launch generate --project example-project.json --out example-design
     ./launch native export example-design --hierarchy split --no-layout --library Demo --cell VCO --workspace . --output native-out
 
 The exporter writes SKILL, the packaged graph, a names table and a request receipt before native execution.

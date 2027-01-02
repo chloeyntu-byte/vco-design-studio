@@ -25,6 +25,7 @@ from pathlib import Path
 
 from ..kernel import artifacts as A
 from ..kernel.common import read_json, sha256, write_json
+from ..kernel.receiptio import design_id
 from ..measure import bias as B
 from ..measure import execute as X
 from ..measure import plan as PL
@@ -60,8 +61,12 @@ class Task:
         self.was = recorded.parents[1] if recorded.is_absolute() and recorded.parent.name == 'candidates' else self.root
         self.design = self.here(recorded)
         self.facts = P.design_facts(self.design)
-        if self.facts['design_id'] != self.freeze['physical_identity']:
-            raise AcceptError('the design %s is not the frozen one (%s, not %s)' % (self.design, self.facts['design_id'], self.freeze['physical_identity']))
+        try:
+            frozen = design_id(self.freeze)
+        except ValueError as exc:
+            raise AcceptError('%s: %s' % (self.root / 'freeze.json', exc)) from exc
+        if self.facts['design_id'] != frozen:
+            raise AcceptError('the design %s is not the frozen one (%s, not %s)' % (self.design, self.facts['design_id'], frozen))
         self.conditions = PL.conditions(self.spec.get('temp_c', 27))
 
     def here(self, path):

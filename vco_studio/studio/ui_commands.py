@@ -58,13 +58,13 @@ def _parameter(name):
 
 # argument ('' = positional), label, kind (open, folder, save, new folder, text, words, check), required, first value
 FORMS = {
-    'schematic_cdl': ('LVS source…', 'CDL netlist, black-box rules and device models of the design, for LVS and extraction',
+    'schematic cdl': ('LVS source…', 'CDL netlist, black-box rules and device models of the design, for LVS and extraction',
                       ('schematic', 'cdl'),
                       (('', 'Generated design', 'folder', True, _generated),
                        ('--cell', 'Top cell', 'text', False, lambda app: app.target_cell.get()),
                        ('--decap-from', 'Layout interface (DECAP)', 'open', False, None),
                        ('--out', 'CDL file', 'save', True, _new('lvs-source.cdl')))),
-    'native_netlist_post': ('Post-layout netlist…', 'config_post netlist from the extracted Active and the EM model of the Passive',
+    'native netlist-post': ('Post-layout netlist…', 'config_post netlist from the extracted Active and the EM model of the Passive',
                             ('native', 'netlist-post'),
                             (('', 'Native receipt', 'open', True, _in_design('native/native-receipt.json')),
                              ('--interface', 'Layout interface', 'open', True, None),
@@ -82,7 +82,7 @@ FORMS = {
                  ('--vdc', 'Bias voltage (V)', 'text', False, None),
                  ('--output', 'Output folder', 'new folder', True, _new('postcal')),
                  ('--dry-run', 'Check the inputs only', 'check', False, None))),
-    'mco_variables': ('MCO variables…', 'tuned device parameters with ranges, for the Maestro circuit optimizer', ('mco-variables',),
+    'mco-variables': ('MCO variables…', 'tuned device parameters with ranges, for the Maestro circuit optimizer', ('mco-variables',),
                       (('', 'Native export folder', 'folder', True, _in_design('native')),
                        ('--design', 'Generated design', 'folder', False, _generated),
                        ('--lut', 'Code table (JSON)', 'open', False, None),

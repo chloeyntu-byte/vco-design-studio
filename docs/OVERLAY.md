@@ -14,7 +14,7 @@ repository. Nothing in the shared code names a technology; the overlay only adds
 
 | Overlay path | Used for |
 |---|---|
-| `config/site.json` | Site profile, after `$VCO_SITE` and `config/site.json` (a `$VCO_SITE` naming a missing file falls through and is listed as `site_file_missing`) |
+| `config/site.json` | Site profile, after `$VCO_SITE` and `config/site.json` (a `$VCO_SITE` naming a missing file falls through and is listed as `site_file_missing`). Its key `ui.language` (`zh` or `en`) is the language of every window; without it each window keeps its own (the Studio English, the automatic design Chinese). The texts are in `data/ui/`; one without an entry appears as written |
 | any repository-relative path | `site.resolve`: a stored path such as `data/...` that does not exist in the repository is looked up in the overlay (also an absolute path under this checkout) |
 | `data/pdk_bindings/*.json`, `index.json` | Binding registry (source `private`, after `$VCO_BINDINGS_PATH` and site `binding_dirs`); catalog rows for `launch bindings` |
 | `packs/<kind>/<family>/pack.json` | Complete structure packs (searched after site `packs_dirs`, before the bundled packs) |

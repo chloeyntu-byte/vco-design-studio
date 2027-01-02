@@ -49,7 +49,7 @@ class Tracker:
         self.flow = flow
         chain = flow._chain_name()
         from .describe import version
-        self.run = Run(run_dir, command, tool='autodesign', tool_version=version(), stages=[(s['id'], s['zh'], 'sim') for s in T.stages(chain)],
+        self.run = Run(run_dir, command, tool='autodesign', tool_version=version(), stages=[(s['id'], s['zh'], 'sim', s['role']) for s in T.stages(chain)],
                        poll_s=poll_s or POLL_S)
         self.cancel_path = self.run.cancel_path
         for row, s in zip(self.run.doc['stages'], T.stages(chain)):

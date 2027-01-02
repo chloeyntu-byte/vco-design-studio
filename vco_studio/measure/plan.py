@@ -15,6 +15,8 @@
 * ``views``: ``schematic`` (the design) and ``extracted`` (its post-layout netlist); without it both.
 * ``test``: a test of the measure layer (``TESTS``; ``BANK_AC_<REGISTER>``); ``fidelity``: design | delivery | converge.
 * ``design_id`` (optional): the plan is for this design only.
+* ``purpose`` (optional): ``smoke`` for the cheapest plan that tells whether a netlist works (``smoke``).  ``fidelity`` of its groups is how the
+  points are solved; the rows it gives all have the fidelity ``smoke``, so that nobody takes them for acceptance data.
 * ``bias`` (optional): a bias record (``vco.measure.bias.v1``, relative to the plan file) delivered with the plan: the values
   the design was qualified with.  ``measure run --post`` then measures the post-layout netlist only and reads it.
 
@@ -27,6 +29,7 @@ import re
 from pathlib import Path
 
 from ..kernel.common import read_json
+from ..kernel.receiptio import design_id
 from . import flow_records as FR
 from . import points as P
 from . import pvtcond
@@ -38,8 +41,9 @@ GAIN_TEST = 'STARTUP_GAIN'         # loop gain at start-up: OSC_HB and the tank 
 TESTS = ('OSC_HB', 'OSC_PN', 'OSC_START', 'CM2F_AC', 'BIAS_DC', 'BANK_AC', 'TANK_SCAN', GAIN_TEST)
 WORDS = ('min', 'mid', 'max', 'f_min', 'f_max')
 CONDITION_KEYS = ('process', 'temp_c', 'vdd_rel')
-PLAN_KEYS = ('schema', 'id', 'block', 'design_id', 'conditions', 'code_table', 'bias', 'groups', 'note', 'source')
+PLAN_KEYS = ('schema', 'id', 'purpose', 'block', 'design_id', 'conditions', 'code_table', 'bias', 'groups', 'note', 'source')
 GROUP_KEYS = ('id', 'test', 'fidelity', 'states', 'conditions', 'views', 'note')
+PURPOSES = (R.SMOKE,)
 PROCESSES = ('tt', 'ss', 'ff', 'sf', 'fs')
 
 
@@ -85,11 +89,15 @@ def check(doc, place='plan'):
         _bad(place + '.schema', '%r, not %s' % (doc.get('schema'), SCHEMA))
     if not isinstance(doc.get('id'), str) or not doc['id']:
         _bad(place + '.id', 'a name is required')
+    if doc.get('purpose') not in (None,) + PURPOSES:
+        _bad(place + '.purpose', '%r is not one of %s' % (doc['purpose'], ', '.join(PURPOSES)))
     conditions = doc.get('conditions')
     if not isinstance(conditions, dict) or not conditions:
         _bad(place + '.conditions', 'at least one named condition is required')
     out = {'schema': SCHEMA, 'id': doc['id'], 'design_id': doc.get('design_id'), 'code_table': doc.get('code_table'), 'bias': doc.get('bias'),
            'conditions': {}, 'groups': []}
+    if doc.get('purpose'):
+        out['purpose'] = doc['purpose']
     for name, item in conditions.items():
         where = '%s.conditions.%s' % (place, name)
         if not re.fullmatch(r'[A-Za-z0-9][\w.+-]*', name):
@@ -299,6 +307,10 @@ def standard(task, code_table_path=None, folder=None, bias=None):
     if not freeze_file.is_file():
         raise PlanError('%s is not a frozen task (freeze.json is missing)' % task)
     freeze = read_json(freeze_file)
+    try:
+        frozen = design_id(freeze)
+    except ValueError as exc:
+        raise PlanError('%s: %s' % (freeze_file, exc)) from exc
     state = read_json(task / 'task.json')
     path = Path(code_table_path).resolve() if code_table_path else task / 'delivery' / 'lut.json'
     if not path.is_file():
@@ -326,9 +338,28 @@ def standard(task, code_table_path=None, folder=None, bias=None):
               group('band_low', 'OSC_HB', 'delivery', ['f_min'], 'H3'), group('band_high', 'OSC_HB', 'delivery', ['f_max'], 'H2'),
               group('h1_gain', GAIN_TEST, 'delivery', three if table.get('tail_r') else [low], 'H1'),
               group('h1_start', 'OSC_START', 'delivery', [low], 'H1')]
-    doc = {'schema': SCHEMA, 'id': 'vco.accept', 'block': 'vco', 'design_id': freeze.get('physical_identity'),
+    doc = {'schema': SCHEMA, 'id': 'vco.accept', 'block': 'vco', 'design_id': frozen,
            'conditions': conditions(state['spec'].get('temp_c', 27)),
            'code_table': where, **({'bias': bias} if bias else {}), 'groups': groups,
            'source': {'task': os.path.relpath(task, here) if together else str(task), 'candidate': freeze.get('candidate'), 'freeze_provisional': freeze.get('provisional')}}
     check(doc)
     return doc
+
+
+def smoke(design):
+    """The smoke plan of a generated design (``measure plan --smoke``): the oscillation frequency and amplitude at the lowest,
+    middle and highest main code, at the design's own temperature and supply with the nominal models, before or after layout."""
+    facts = P.design_facts(design)
+    if 'main' not in facts['registers']:
+        raise PlanError('the design has no main register: the smoke plan names its states by the main code')
+    own = P.own_point(facts)['condition']
+    doc = {'schema': SCHEMA, 'id': 'vco.smoke', 'purpose': R.SMOKE, 'block': 'vco', 'design_id': facts['design_id'],
+           'conditions': {'TT': {'process': P.NOMINAL, 'temp_c': float(own.get('temp_c', 27)), 'vdd_rel': 0}}, 'code_table': None,
+           'groups': [{'id': 'smoke', 'test': 'OSC_HB', 'fidelity': 'design', 'states': ['min', 'mid', 'max'], 'conditions': ['TT']}]}
+    check(doc)
+    return doc
+
+
+def label(plan, rows):
+    """The rows of a run of the plan as its table holds them: those of a smoke plan have the fidelity ``smoke``."""
+    return [dict(row, fidelity=R.SMOKE) for row in rows] if plan.get('purpose') == R.SMOKE else rows

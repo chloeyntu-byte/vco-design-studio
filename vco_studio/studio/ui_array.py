@@ -154,6 +154,9 @@ class ArrayPanel:
         self.probe_events = queue.SimpleQueue()
         self.probe_closing = False
         self.fins_failed = False
+        self.read_asked = False             # the user asked for the values of the PDK although no work library is selected
+        self.read_failed = False
+        self.source_note = tk.StringVar()
         self.manual_l = False
         self.project_l = False      # an opened project without an L: its own windings stay until the user asks for another
         self.exact = {}
@@ -169,6 +172,10 @@ class ArrayPanel:
         box = ttk.LabelFrame(parent, text='Circuit modules', padding=(6, 4))
         box.pack(fill='x', pady=4)
         self.box = box
+        source = ttk.Frame(box)
+        source.pack(fill='x', pady=(0, 2))
+        ttk.Label(source, textvariable=self.source_note, style='Dim.TLabel', wraplength=290, justify='left').pack(anchor='w')
+        self.read_button = ttk.Button(source, text='Read device values from the PDK', command=self.read_values)
         self.sections = {key: Section(box, title) for key, title in MODULE_TITLES.items()}
         self.module_devices = {}
         for key in ('gm', 'array', 'aux_array', tailres.MODULE):
@@ -360,6 +367,7 @@ class ArrayPanel:
                           if key in passive}
         finally:
             self.quiet = False
+        self.read_asked = self.read_failed = False
         self._show_rows({})
         self.schedule()
 
@@ -447,9 +455,42 @@ class ArrayPanel:
             self.probe_cancel.set()
         return self.probe_job is None or not self.probe_job.is_alive()
 
+    def may_read(self):
+        """Virtuoso is started for device values only with a work library or when the user asks: looking at a project starts
+        nothing."""
+        return self.read_asked or self.app.worklib.record is not None
+
+    def read_values(self):
+        self.read_asked, self.read_failed, self.fins_failed = True, False, False
+        for req in [req for req, value in self.probe_cache.values.items() if value is None]:
+            self.probe_cache.values.pop(req)            # not answered before: asked again
+        self.refresh()
+
+    def _show_source(self, possible, read, total):
+        """Where the C and R values of the devices come from, and the button when they can be read but are not."""
+        if self.probe_job is not None:
+            text = 'reading the values of the PDK (Virtuoso)…'
+        elif total and read == total:
+            text = 'read from the PDK (CDF, Virtuoso)'
+        else:
+            text = 'estimated from the device binding'
+            if read:
+                text = '%d of %d read from the PDK, the others %s' % (read, total, text)
+            if self.read_failed:
+                text += '; reading the PDK failed (log)'
+            elif not possible:
+                text += '; no Virtuoso workspace to read them from'
+            elif not self.may_read():
+                text += '. Virtuoso is not started until a work library is selected or you ask for it'
+        self.source_note.set('Device values: ' + text)
+        if possible and self.probe_job is None and (self.read_failed or not self.may_read()) and read < total:
+            self.read_button.pack(anchor='w', pady=(2, 2))
+        else:
+            self.read_button.pack_forget()
+
     def _probe(self, graph, binding):
         profile, identity = self._probe_profile(binding)
-        if self.probe_closing or not profile:
+        if self.probe_closing:
             return
         cases = dict(cdfprobe.requests_for_graph(graph, binding))
         array_cases, sizing = cdfprobe.array_cases(graph, binding)
@@ -457,7 +498,12 @@ class ArrayPanel:
         missing = {req: device for req, device in cases.items() if req not in self.probe_cache.values}
         # MOS masters with a fin count and a finger width: how the PDK ties them (read once per binding)
         fins = cdfprobe.fin_candidates(self.app.binding) if not self.fins_failed else {}
-        if not (missing or fins) or self.probe_job is not None:
+        self._start_reading(binding, missing, fins, sizing, profile, identity)
+        read = sum(self.probe_cache.values.get(req) is not None for req in cases)
+        self._show_source(bool(profile), read, len(cases))
+
+    def _start_reading(self, binding, missing, fins, sizing, profile, identity):
+        if not profile or not self.may_read() or not (missing or fins) or self.probe_job is not None:
             return
         self.probe_cancel = cancel = threading.Event()
         runtime = self.app.runtime / 'cdf-probe'
@@ -523,6 +569,7 @@ class ArrayPanel:
             self.analysis = (None, None)
             if self._design_devices() != before if current else changed:
                 self.app._changed()
+            self.read_failed = bool(error)
             if error:
                 self.app._log('WARN', 'PDK value probe: ' + error)
         self.schedule()
@@ -662,6 +709,8 @@ class ArrayPanel:
                 self.sections[key].summary.set('no binding')
             self.style_note.set('')
             self.cap_note.set('Load a device binding to see unit parameters and capacitance.')
+            self.source_note.set('')
+            self.read_button.pack_forget()
             return
         try:
             project = self.app.collect_project(include_ideal=False, include_scaling=False)

@@ -590,7 +590,7 @@ def freeze(workspace,candidate_id,adopted_results,convergence_results=None,parti
     budget_state=copy.deepcopy(state)
     budget_candidate=next(row for row in budget_state['candidates'] if row['id']==candidate_id)
     budget_candidate['results']=sorted(set(budget_candidate.get('results',[])) | {row['file'] for row in adopted+independent})
-    frozen={'schema':'vco.freeze.v1','candidate':candidate_id,'physical_identity':physical,
+    frozen={'schema':'vco.freeze.v1','candidate':candidate_id,'block':'vco','design_id':physical,'physical_identity':physical,
             'adopted_results':[r['file'] for r in adopted],'convergence_results':[r['file'] for r in independent],
             'adopted_control_states':[json.loads(row['code']) for row in adopted],
             'frequency_range_hz':[fs[0],fs[-1]],'max_step_hz':gap,'magnetic_q_checks':qchecks,'convergence_tolerances':tolerances,'convergence_comparisons':comparisons,

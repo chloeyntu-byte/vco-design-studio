@@ -13,19 +13,21 @@ when site ``tools.lrcopt`` is absent the button is disabled with the reason and 
 """
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import json
 import os
 import subprocess
 from pathlib import Path
 
-from ..kernel.common import ROOT, optional
+from ..kernel.common import ROOT, optional, write_json
 
 PROFILE_SCHEMA = 'vco.run.profile.v1'
 STATUS_SCHEMA = 'vco.tool.status.v1'
-CONTRACT = 'vco.tool.contract.v1.6'
+CONTRACT = 'vco.tool.contract.v1.7'
 CONTRACT_FIELDS = {'hierarchy': '§27.14', 'tool': 'v1'}
 DEFAULT_CELL = 'VCO_DUT'
+BLOCK = 'vco'
 STALE_S = 30                      # contract v1.1: no heartbeat for 30 s = lost
 PAGES = ('flow', 'passive', 'setup', 'hierarchy', 'verification')
 CONFIG_HINT = ('In the site profile selected by $VCO_SITE, set '
@@ -120,7 +122,7 @@ def design_facts(generated_dir):
         raise ValueError('Generated design needs project.json and manifest.json in %s' % g)
     project, manifest = _read(g / 'project.json'), _read(g / 'manifest.json')
     return {'generated_dir': str(g), 'family': project['family'], 'variant': project['variant'],
-            'graph_hash': manifest.get('graph_hash'), 'project': project}
+            'design_id': manifest.get('physical_identity'), 'graph_hash': manifest.get('graph_hash'), 'project': project}
 
 
 def find_interface(generated_dir):
@@ -155,17 +157,10 @@ def find_band(generated_dir):
             state = _read(task)
         except (OSError, ValueError):
             break
-        freeze = d / 'freeze.json'
-        if freeze.is_file():
-            try:
-                fz = _read(freeze)
-                cand = next((c for c in state.get('candidates', []) if c.get('id') == fz.get('candidate')), {})
-                cdir = Path(cand['directory']).resolve() if cand.get('directory') else None
-                rng = fz.get('frequency_range_hz')
-                if cdir is not None and (cdir == g or cdir in g.parents) and rng:
-                    return float(max(rng)), 'lut', str(freeze), float(min(rng)), _center(state.get('spec'), rng)
-            except (OSError, ValueError, TypeError, KeyError):
-                pass
+        freeze, fz, _other = freeze_record(g) if (g / 'manifest.json').is_file() else (None, None, None)
+        rng = (fz or {}).get('frequency_range_hz')
+        if rng and freeze.parent == d:
+            return float(max(rng)), 'lut', str(freeze), float(min(rng)), _center(state.get('spec'), rng)
         band = (state.get('spec') or {}).get('frequency_band_hz')
         if band:
             return float(max(band)), 'spec', str(task), float(min(band)), _center(state.get('spec'), band)
@@ -254,58 +249,65 @@ def design_pdk(project):
 
 
 
+def freeze_record(generated_dir):
+    """(file, record, other) of the freeze evidence of a generated design: the ``freeze.json`` or ``delivery.json`` of a folder
+    above it that names its design_id; (None, None, the first one of another design or None) without. Folders only tell
+    where to look: a task copied or moved with its design keeps its evidence."""
+    from ..kernel.identities import matches_physical
+    from ..kernel.receiptio import design_id
+    g = Path(generated_dir).resolve()
+    manifest, other = _read(g / 'manifest.json'), None
+    for folder in [g, *g.parents][:6]:
+        for name in ('freeze.json', 'delivery.json'):
+            file = folder / name
+            if not file.is_file():
+                continue
+            try:
+                doc = _read(file)
+                known = design_id(doc) or (doc.get('netlist') or {}).get('physical_identity')
+            except (OSError, ValueError, AttributeError):
+                continue
+            if name == 'delivery.json' and doc.get('schema') != 'vco.delivery.v1' or not known:
+                continue
+            if matches_physical(g, manifest, known):
+                return file, doc, None
+            other = other or file
+    return None, None, other
+
+
 def freeze_state(generated_dir):
     """Freeze qualification and verification verdict of the task that holds the design (records only, never blocks):
     {'qualification', 'provisional', 'file', 'candidate', 'verification': {...} | None, 'warnings': [...]}."""
-    g = Path(generated_dir).resolve()
     out = {'qualification': None, 'provisional': None, 'file': None, 'candidate': None, 'verification': None,
            'warnings': []}
-    task_dir = state = None
-    for d in [g, *g.parents][:6]:
-        if (d / 'task.json').is_file():
-            task_dir = d
-            try:
-                state = _read(d / 'task.json')
-            except (OSError, ValueError):
-                state = {}
-            break
-    freeze = None
-    if task_dir is not None and (task_dir / 'freeze.json').is_file():
-        try:
-            fz = _read(task_dir / 'freeze.json')
-            cand = next((c for c in (state or {}).get('candidates', []) if c.get('id') == fz.get('candidate')), {})
-            cdir = Path(cand['directory']).resolve() if cand.get('directory') else None
-            if cdir is not None and (cdir == g or cdir in g.parents):
-                freeze = fz
-        except (OSError, ValueError, TypeError):
-            freeze = None
+    file, freeze, other = freeze_record(generated_dir)
     if freeze is None:
-        out['warnings'].append('The generated design has no recorded freeze evidence.')
+        out['warnings'].append('The generated design has no recorded freeze evidence%s.'
+                               % (': %s belongs to another design' % other if other else ''))
+        return out
+    from ..kernel.receiptio import qualification
+    q = ({k: freeze[k] for k in ('provisional', 'qualification')} if file.name == 'delivery.json' else qualification(freeze))
+    out.update(q, file=str(file), candidate=freeze.get('candidate'), main_codes_complete=freeze.get('main_codes_complete'))
+    if q['provisional']:
+        out['warnings'].append('The freeze evidence is provisional.')
+    task = file.parent if file.name == 'freeze.json' else file.parent.parent
+    vfile = task / 'verification' / 'status.json'
+    if vfile.is_file():
+        try:
+            vs = _read(vfile)
+        except (OSError, ValueError):
+            vs = {}
+        stages = {k: (v or {}).get('status') for k, v in vs.items() if isinstance(v, dict)}
+        failed = [k for k, v in vs.items() if isinstance(v, dict) and (v.get('status') == 'failed'
+                  or (isinstance(v.get('summary'), dict) and v['summary'].get('pass') is False))]
+        out['verification'] = {'file': str(vfile), 'stages': stages, 'failed': failed,
+                               'passed': not failed and stages.get('pvt') == 'done'}
+        if failed:
+            out['warnings'].append('Verification failed (%s)' % ', '.join(failed))
+        elif stages.get('pvt') != 'done':
+            out['warnings'].append('Verification is incomplete (PVT: %s)' % stages.get('pvt'))
     else:
-        from ..kernel.receiptio import qualification
-        q = qualification(freeze)
-        out.update(q, file=str(task_dir / 'freeze.json'), candidate=freeze.get('candidate'),
-                   main_codes_complete=freeze.get('main_codes_complete'))
-        if q['provisional']:
-            out['warnings'].append('The freeze evidence is provisional.')
-    if task_dir is not None and freeze is not None:
-        vfile = task_dir / 'verification' / 'status.json'
-        if vfile.is_file():
-            try:
-                vs = _read(vfile)
-            except (OSError, ValueError):
-                vs = {}
-            stages = {k: (v or {}).get('status') for k, v in vs.items() if isinstance(v, dict)}
-            failed = [k for k, v in vs.items() if isinstance(v, dict) and (v.get('status') == 'failed'
-                      or (isinstance(v.get('summary'), dict) and v['summary'].get('pass') is False))]
-            out['verification'] = {'file': str(vfile), 'stages': stages, 'failed': failed,
-                                   'passed': not failed and stages.get('pvt') == 'done'}
-            if failed:
-                out['warnings'].append('Verification failed (%s)' % ', '.join(failed))
-            elif stages.get('pvt') != 'done':
-                out['warnings'].append('Verification is incomplete (PVT: %s)' % stages.get('pvt'))
-        else:
-            out['warnings'].append('No verification status file is present.')
+        out['warnings'].append('No verification status file is present.')
     return out
 
 
@@ -335,11 +337,28 @@ def passive_selection(project):
     return {'selection': rec, 'switch': passive_select.switch_specs(project, lib) or None}
 
 
+def partition(facts, cell=DEFAULT_CELL):
+    """The one part of the design that is drawn, in the form of an ``ic.block.v1`` partition (contract v1.7): Active_TOP and
+    Passive_TOP of one cell (chain ``split``), with the roles of its magnets (words of vco_shared.roles, each once)."""
+    from ..kernel.packaged_file import FILENAME, from_generated
+    file = Path(facts['generated_dir']) / FILENAME
+    modules = (_read(file) if file.is_file() else {}).get('modules') or []
+    if not any('role' in m for m in modules):                # a design from before the module roles
+        modules = from_generated(facts['generated_dir'])['modules']
+    return {'id': 'top', 'cell': cell, 'chain': 'split',
+            'magnets': list(dict.fromkeys(m['role'] for m in modules if m.get('kind') == 'inductor'))}
+
+
+def defaults(part):
+    """The checks of a hand-off nobody chose: DRC, and the capacitance under the coil legs when there are magnets."""
+    return {'drc': True, 'leg_caps': bool(part['magnets'])}
+
+
 def build_profile(generated_dir, run_root, variant=None, interface=None, cell=DEFAULT_CELL, created_by='ds',
-                  force=False, no_emx=False, drc=False, leg_caps=False):
+                  force=False, no_emx=False, drc=True, leg_caps=None):
     """Build a vco.run.profile.v1 for the external layout tool and RCopt.
-    ``drc`` / ``leg_caps`` ask the layout flow for DRC and for the capacitance under the coil legs; without them the
-    keys are not written and Layout RCopt applies its own default.
+    ``drc`` / ``leg_caps`` ask the layout flow for DRC and for the capacitance between the coil legs and the devices under
+    them; ``leg_caps`` None: when the design has magnets (:func:`defaults`).
     ``force`` is accepted for compatibility. Layout capability checks belong to the external tool."""
     from ..kernel import packs
     facts = design_facts(generated_dir)
@@ -354,16 +373,21 @@ def build_profile(generated_dir, run_root, variant=None, interface=None, cell=DE
     if base:
         structure['base_variant'] = base
     iface = _abs(interface) if interface else find_interface(facts['generated_dir'])
+    part = partition(facts, cell or DEFAULT_CELL)
+    if leg_caps is None:
+        leg_caps = defaults(part)['leg_caps']
     profile = {
         'schema': PROFILE_SCHEMA, 'created_by': created_by,
         'created': dt.datetime.now(dt.timezone.utc).astimezone().isoformat(timespec='seconds'),
         'structure': structure,
-        'design': {'generated_dir': facts['generated_dir'], 'graph_hash': facts['graph_hash'], 'pdk': design_pdk(facts['project'])[0]},
-        # design facts, and the two checks the user asked for; other run policy (hierarchy, run name) and the tool
-        # pins are added by Layout RCopt
+        'design': {'generated_dir': facts['generated_dir'], 'block': BLOCK, 'design_id': facts['design_id'],
+                   'graph_hash': facts['graph_hash'], 'pdk': design_pdk(facts['project'])[0]},
+        'partitions': [part],
+        # design facts, and the two checks of the hand-off; other run policy (hierarchy, run name) and the tool pins
+        # are added by Layout RCopt
         'layout': dict({'interface': iface, 'template': ref, 'template_source': tsource, 'template_path': tpath,
                    'options': None, 'cell': cell or DEFAULT_CELL},
-                  **{k: True for k, v in (('drc', drc), ('leg_caps', leg_caps)) if v}),
+                  drc=bool(drc), leg_caps=bool(leg_caps)),
         'passive': dict({'reuse': None, 'tune': None}, **({'emx': 'none'} if no_emx else {})),
         'emx': {'f_max_hz': f_max, 'f_max_source': f_src, 'f_max_file': f_file, 'f_min_hz': f_min, 'f0_hz': f0,
                 'options': None},
@@ -420,8 +444,12 @@ def write_profile(generated_dir, out_root=None, profile_out=None, run_root=None,
         profile['run']['root_rel'] = Path(profile['run']['root']).relative_to(path.parent).as_posix()
     except ValueError:
         pass
+    plan = smoke_plan(facts['generated_dir'], path)         # refuses before anything is written
     profile['design']['packaged'] = write_packaged(facts['generated_dir'], path, profile['layout']['cell'],
                                                    profile['layout']['interface'])
+    if plan and not plan[0].exists():
+        write_json(*plan)
+    profile['design']['smoke_plan'] = str(plan[0]) if plan else None
     errors = validate(profile)
     if errors:
         raise ValueError('Profile does not satisfy %s: %s' % (PROFILE_SCHEMA, '; '.join(errors[:8])))
@@ -429,6 +457,34 @@ def write_profile(generated_dir, out_root=None, profile_out=None, run_root=None,
     tmp.write_text(json.dumps(profile, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     os.replace(tmp, path)
     return path, profile
+
+
+def smoke_plan(generated_dir, profile_path):
+    """(path, document) of ``smoke-plan.json`` (``<stem>.smoke-plan.json``) beside the profile: the cheapest measurement that
+    tells whether a netlist of the design works, before or after layout. None when the measure layer is not installed or refuses
+    the design. Another file of that name is the user's: FileExistsError. The plan is no artifact of the design and is not listed
+    in artifacts.json."""
+    plan = optional('measure.plan')
+    if plan is None:
+        return None
+    from ..measure.points import PointError
+    profile_path = Path(profile_path)
+    out = profile_path.with_name('smoke-plan.json' if profile_path.name == 'profile.json' else profile_path.stem + '.smoke-plan.json')
+    try:
+        doc = plan.smoke(generated_dir)
+    except (plan.PlanError, PointError, KeyError) as exc:
+        import warnings
+        warnings.warn('no smoke plan: %s' % exc)
+        return None
+    if out.exists():
+        try:
+            same = _read(out) == doc
+        except (OSError, ValueError):
+            same = False
+        if not same:
+            raise FileExistsError('%s exists and is another file. Nothing was written. Choose another folder or name for the '
+                                  'profile: its measurement plan goes beside it.' % out)
+    return out, doc
 
 
 def write_packaged(generated_dir, profile_path, cell, interface=None):
@@ -570,8 +626,9 @@ def apply_profile(app, profile_path):
     profile = read_profile(profile_path)
     generated = Path(profile['design']['generated_dir'])
     facts = design_facts(generated)
-    if profile['design'].get('graph_hash') not in (None, facts['graph_hash']):
-        raise ValueError('The hand-off profile graph hash differs from the generated design')
+    for key, text in (('graph_hash', 'graph hash'), ('design_id', 'design id')):
+        if profile['design'].get(key) not in (None, facts[key]):
+            raise ValueError('The hand-off profile %s differs from the generated design' % text)
     app.apply_project(facts['project'])
     app.generated_dir = generated
     app.generated_revision = app.revision
@@ -620,8 +677,8 @@ def _probe_rcopt():
     try:
         cfg = lrcopt_config()
     except NotConfigured as exc:
-        return {'available': False, 'reason': str(exc), 'needed_by': ['to-layout without --no-launch']}
-    return {'available': True, 'bin': cfg['bin'], 'needed_by': ['to-layout without --no-launch']}
+        return {'available': False, 'reason': str(exc), 'needed_by': ['to-layout --launch']}
+    return {'available': True, 'bin': cfg['bin'], 'needed_by': ['to-layout --launch']}
 
 
 def optional_tools():
@@ -638,22 +695,23 @@ def optional_tools():
 COMMANDS = {
     'gui': {'usage': 'launch gui [--profile P] [--page %s] [--workspace W] [--project J] [--runtime R]',
             'inputs': ['profile (vco.run.profile.v1)'], 'outputs': []},
-    'generate': {'usage': 'launch generate PROJECT --output DIR',
+    'generate': {'usage': 'launch generate --project P --out DIR',
                  'inputs': ['project.json'], 'outputs': ['DIR/manifest.json', 'DIR/graph.json', 'DIR/packaged.json',
                                                          'DIR/circuit.scs']},
-    'to_layout': {'usage': 'launch to-layout --design D [--layout-variant V] [--interface I] '
-                           '[--out-root O | --profile-out P] [--run-root R] [--page P] [--no-launch] [--no-emx] '
-                           '[--drc] [--leg-caps]',
+    'to-layout': {'usage': 'launch to-layout --design D (--profile-out P | --out-root O) [--run-root R] [--launch] [--page P] '
+                           '[--layout-variant V] [--interface I] [--no-drc] [--no-leg-caps] [--no-emx]',
                   'inputs': ['generated design directory', 'interface.json (vco.interface.v1, optional)'],
                   'outputs': ['profile.json (vco.run.profile.v1)', 'packaged.json (ds.packaged.v1)',
-                              'artifacts.json (ic.artifacts.v1)']},
-    'schematic_cdl': {'usage': 'launch schematic cdl GENERATED --out F [--cell C] [--hierarchy flat|split] [--decap-from R]',
+                              'smoke-plan.json (ic.measure.plan.v1)', 'artifacts.json (ic.artifacts.v1)']},
+    'project-edit': {'usage': 'launch project-edit --project P --out P2 [--set KEY=VALUE] [--override SUBCKT/INST:PARAM=VALUE]',
+                     'inputs': ['project.json'], 'outputs': ['P2 (project.json)']},
+    'schematic cdl': {'usage': 'launch schematic cdl GENERATED --out F [--cell C] [--hierarchy flat|split] [--decap-from R]',
                       'inputs': ['generated design directory', 'DECAP receipt or interface.json (optional)'],
                       'outputs': ['F (CDL)', 'F stem .lvsbox.svrf', '.hcells', '.names.json', '.mos_models.json']},
-    'schematic_packaged': {'usage': 'launch schematic packaged GENERATED --out F [--cell C] [--interface I]',
+    'schematic packaged': {'usage': 'launch schematic packaged GENERATED --out F [--cell C] [--interface I]',
                            'inputs': ['generated design directory', 'interface.json (optional)'],
                            'outputs': ['F (ds.packaged.v1)']},
-    'native_export': {'usage': 'launch native export GENERATED --cell C --output O [--library L] [--workspace W] '
+    'native export': {'usage': 'launch native export GENERATED --cell C --output O [--library L] [--workspace W] '
                                '[--hierarchy flat|split] [--interface I] [--snp S] [--segmented-fit M] '
                                '[--flux-interface F] [--decap-from R] [--magnet-views V] [--no-layout] [--execute]',
                       'inputs': ['generated design directory', 'interface.json (vco.interface.v1)', 'Touchstone',
@@ -661,7 +719,7 @@ COMMANDS = {
                       'outputs': ['O/native-receipt.json', 'O/active-cells.json (split)', 'O/status.json',
                                   'O/artifacts.json (ic.artifacts.v1)'],
                       'status': True},
-    'native_netlist_post': {'usage': 'launch native netlist-post RECEIPT --interface I --output O [--extraction E] [--leg-caps C] [--dry-run]',
+    'native netlist-post': {'usage': 'launch native netlist-post RECEIPT --interface I --output O [--extraction E] [--leg-caps C] [--dry-run]',
                             'inputs': ['native-receipt.json (verified split export)',
                                        'interface.json with the Active extraction and Passive nport',
                                        'Active_TOP av_extracted view (written by the extraction tool)',
@@ -671,27 +729,27 @@ COMMANDS = {
                                         'O/post_netlist/post.json (vco.post_netlist.v1)', 'O/status.json',
                                         'O/artifacts.json (ic.artifacts.v1)'],
                             'status': True},
-    'native_workspace': {'usage': 'launch native workspace RECEIPT [--output O] [--workspace W] [--profile P]',
+    'native workspace': {'usage': 'launch native workspace RECEIPT [--output O] [--workspace W] [--profile P]',
                          'inputs': ['native-receipt.json'], 'outputs': ['O (Virtuoso workspace entry)']},
     'postcal': {'usage': 'launch postcal --netlist N --frequency-guesses G --main K... --vdd V --output O '
                          '[--project J] [--lut L] [--vdc X | --bias-table B] [--spec S] [--workers W] [--dry-run]',
                 'inputs': ['split Spectre deck', 'frequency guesses JSON', 'LUT JSON', 'project.json'],
                 'outputs': ['O/evidence.csv', 'O/lut-delta.json', 'O/source.json', 'O/status.json'],
                 'status': True},
-    'passive_handoff': {'usage': 'launch passive handoff PROJECT --magnet M [--interface I] [--open-flux]',
+    'passive handoff': {'usage': 'launch passive handoff PROJECT --magnet M [--interface I] [--open-flux]',
                         'inputs': ['project.json'], 'outputs': ['ds.flux_handoff.v1 package'], 'requires': ['flux']},
-    'passive_import_snp': {'usage': 'launch passive import-snp PROJECT SNP --magnet M [--flux-meta C | --ports P,N,CT --reference R] '
+    'passive import-snp': {'usage': 'launch passive import-snp PROJECT SNP --magnet M [--flux-meta C | --ports P,N,CT --reference R] '
                                     '[--accept] [--enable]',
                            'inputs': ['Touchstone', 'Flux candidate JSON (optional)'], 'outputs': ['project.json']},
-    'passive_adopt': {'usage': 'launch passive adopt PROJECT --magnet M --from F',
+    'passive adopt': {'usage': 'launch passive adopt PROJECT --magnet M --from F',
                       'inputs': ['Flux candidate or design JSON'], 'outputs': ['project.json'], 'requires': ['flux']},
-    'passive_fit': {'usage': 'launch passive fit PROJECT --magnet M [--accept] [--enable]', 'inputs': ['Touchstone'], 'outputs': ['segmented model'],
+    'passive fit': {'usage': 'launch passive fit PROJECT --magnet M [--accept] [--enable]', 'inputs': ['Touchstone'], 'outputs': ['segmented model'],
                     'requires': ['fmp']},
     'describe': {'usage': 'launch describe --json', 'inputs': [], 'outputs': []},
     # commands that run external EDA tools (Spectre / Virtuoso)
     'simulate': {'usage': 'launch simulate GENERATED [--output O] [--timeout S]', 'inputs': ['generated design directory'],
                  'outputs': ['O/result.json', 'O/receipt.json']},
-    'bank_ac': {'usage': 'launch bank-ac GENERATED --output O [--bank B] [--codes C] [--freq-ghz F]',
+    'bank-ac': {'usage': 'launch bank-ac GENERATED --output O [--bank B] [--codes C] [--freq-ghz F]',
                 'inputs': ['generated design directory'],
                 'outputs': ['O/result.json', 'O/matrix_samples.json', 'O/provenance.json']},
     'representative': {'usage': 'launch representative GENERATED --output O --codes C',
@@ -699,21 +757,21 @@ COMMANDS = {
                        'outputs': ['O/representative-evaluation.json']},
     'optimize': {'usage': 'launch optimize GENERATED --output O --variables V [--budget N]',
                  'inputs': ['generated design directory', 'variables JSON'], 'outputs': ['O/receipt.json']},
-    'flow_init': {'usage': 'launch flow-init --spec S --workspace TASK', 'inputs': ['spec JSON'], 'outputs': ['TASK/task.json (vco.task.v2)']},
-    'flow_measure': {'usage': 'launch flow-measure TASK CANDIDATE [--timeout S]', 'inputs': ['design task'],
+    'flow-init': {'usage': 'launch flow-init --spec S --workspace TASK', 'inputs': ['spec JSON'], 'outputs': ['TASK/task.json (vco.task.v2)']},
+    'flow-measure': {'usage': 'launch flow-measure TASK CANDIDATE [--timeout S]', 'inputs': ['design task'],
                      'outputs': ['TASK/task.json (paths of the result.json files)']},
-    'flow_sweep': {'usage': 'launch flow-sweep TASK CANDIDATE --codes C [--timeout S]',
+    'flow-sweep': {'usage': 'launch flow-sweep TASK CANDIDATE --codes C [--timeout S]',
                    'inputs': ['design task', 'codes JSON'],
                    'outputs': ['TASK/task.json (paths of the result.json files)']},
-    'flow_converge': {'usage': 'launch flow-converge TASK CANDIDATE --results R', 'inputs': ['design task', 'results JSON'],
+    'flow-converge': {'usage': 'launch flow-converge TASK CANDIDATE --results R', 'inputs': ['design task', 'results JSON'],
                       'outputs': ['TASK/task.json (paths of the result.json files)']},
-    'flow_calibrate': {'usage': 'launch flow-calibrate TASK CANDIDATE [--codes C]', 'inputs': ['design task'],
+    'flow-calibrate': {'usage': 'launch flow-calibrate TASK CANDIDATE [--codes C]', 'inputs': ['design task'],
                        'outputs': ['TASK/calibration/cal_NNNN/calibration.json']},
     'loopgain': {'usage': 'launch loopgain GENERATED --output O', 'inputs': ['generated design directory'],
                  'outputs': ['O/loopgain.json']},
-    'tank_scan': {'usage': 'launch tank-scan --project J --output O', 'inputs': ['project.json'],
+    'tank-scan': {'usage': 'launch tank-scan --project J --output O', 'inputs': ['project.json'],
                   'outputs': ['O/tankscan.json']},
-    'cm_test': {'usage': 'launch cm-test --project J --output O --codes C --f-ghz F', 'inputs': ['project.json'],
+    'cm-test': {'usage': 'launch cm-test --project J --output O --codes C --f-ghz F', 'inputs': ['project.json'],
                 'outputs': ['O/cmtest.json']},
     'autosize': {'usage': 'launch autosize --pdk P --family F --f0-ghz F0 --power-mw P --output O [--skip STEP,...] [...]',
                  'inputs': ['PDK binding'],
@@ -726,51 +784,51 @@ COMMANDS = {
             'outputs': ['T/design/state.json', 'T/design/steps/NNN-<step>/step.json', 'T/design/work/autosize.json',
                         'T/delivery/delivery.json (full chain)', 'T/status.json (--design: D/status.json)'],
             'status': True},
-    'step_run': {'usage': 'launch step run [STEP] --task T [--managed] [--set KEY=VALUE] [--skip] [--rerun]',
+    'step run': {'usage': 'launch step run [STEP] --task T [--managed] [--set KEY=VALUE] [--skip] [--rerun]',
                  'inputs': ['design task or design directory'],
                  'outputs': ['T/design/state.json', 'T/design/steps/NNN-<step>/step.json', 'T/status.json'], 'status': True},
-    'step_list': {'usage': 'launch step list [--task T | --family F [--variant V]] [--chain full|design]',
+    'step list': {'usage': 'launch step list [--task T | --family F [--variant V]] [--chain full|design]',
                   'inputs': [], 'outputs': ['the flow table: stages, steps, skippable, strategy slots (stdout JSON)']},
     'campaign': {'usage': 'launch campaign GRID --outdir O', 'inputs': ['grid JSON'],
                  'outputs': ['O/results.jsonl', 'O/cells/<key>/autosize.json']},
     'verify': {'usage': 'launch verify --stage pvt|mc|postsim ...', 'inputs': ['design task'],
                'outputs': ['TASK/verification/status.json']},
-    'pdk_onboard': {'usage': 'launch pdk onboard --out B [--workspace W] [--from BASE] [--roles R]',
+    'pdk onboard': {'usage': 'launch pdk onboard --out B [--workspace W] [--from BASE] [--roles R]',
                     'inputs': ['Virtuoso workspace directory', 'role selections JSON'], 'outputs': ['B (PDK binding JSON)']},
-    'worklib_set': {'usage': 'launch worklib set PROJECT --cds-lib F --library L [--no-probe]',
+    'worklib set': {'usage': 'launch worklib set PROJECT --cds-lib F --library L [--no-probe]',
                     'inputs': ['project.json', 'cds.lib'], 'outputs': ['project.json']},
     'tb': {'usage': 'launch tb --project J [--open-ui] [--output O]', 'inputs': ['project.json (bound work library)'],
            'outputs': ['O/generated', 'O/handoff (TB Generator request)']},
-    'mco_variables': {'usage': 'launch mco-variables EXPORT_DIR [--design D] [--lut L] [--output F]',
+    'mco-variables': {'usage': 'launch mco-variables EXPORT_DIR [--design D] [--lut L] [--output F]',
                       'inputs': ['native export directory', 'generated design directory (optional)', 'LUT JSON (optional)'],
                       'outputs': ['F (ds.mco_variables.v1)']},
     'deliver': {'usage': 'launch deliver TASK [--candidate C] [--output O] [--provisional]', 'inputs': ['design task'],
                 'outputs': ['O/delivery.json', 'O/lut.json']},
-    'pack_list': {'usage': 'launch pack list [--json]', 'inputs': [], 'outputs': ['pack rows (stdout JSON)']},
-    'pack_install': {'usage': 'launch pack install SOURCE [--to ROOT] [--trust-code]', 'inputs': ['pack zip or folder'], 'outputs': []},
-    'pack_export': {'usage': 'launch pack export ID --out ZIP', 'inputs': [], 'outputs': ['ZIP']},
-    'caplab_export': {'usage': 'launch caplab-export GENERATED --output O [--port P,N]', 'inputs': ['generated design directory'],
+    'pack list': {'usage': 'launch pack list [--json]', 'inputs': [], 'outputs': ['pack rows (stdout JSON)']},
+    'pack install': {'usage': 'launch pack install SOURCE [--to ROOT] [--trust-code]', 'inputs': ['pack zip or folder'], 'outputs': []},
+    'pack export': {'usage': 'launch pack export ID --out ZIP', 'inputs': [], 'outputs': ['ZIP']},
+    'caplab-export': {'usage': 'launch caplab-export GENERATED --output O [--port P,N]', 'inputs': ['generated design directory'],
                       'outputs': ['O/action.json', 'O/result.json', 'O/receipt.json', 'O/caplab-workbook.json']},
     'z11': {'usage': 'launch z11 GENERATED --output O --freq-ghz F [--port P,N]', 'inputs': ['generated design directory'],
             'outputs': ['O/action.json', 'O/receipt.json', 'O/impedance.json', 'O/network.json (Z11 Studio)']},
     'isf': {'usage': 'launch isf --project J [--level L-a|L-b|L-c|L-d] [--output O] [--gm I] [--open-ui]', 'inputs': ['project.json'],
             'outputs': ['O/generated', 'O/explorer/action.json', 'O/explorer/result.json']},
-    'tool_run': {'usage': 'launch tool-run ACTION', 'inputs': ['action.json (vco.tool-action.v1; caplab, isf)'],
+    'tool-run': {'usage': 'launch tool-run ACTION', 'inputs': ['action.json (vco.tool-action.v1; caplab, isf)'],
                  'outputs': ['result.json beside it (vco.tool-result.v1)']},
-    'pdk_ids': {'usage': 'launch pdk ids [--out F]', 'inputs': [], 'outputs': ['F (ic.pdk_ids.v1)']},
-    'pdk_profile': {'usage': 'launch pdk profile [--runtime-root DIR] [--out F]', 'inputs': [],
+    'pdk ids': {'usage': 'launch pdk ids [--out F]', 'inputs': [], 'outputs': ['F (ic.pdk_ids.v1)']},
+    'pdk profile': {'usage': 'launch pdk profile [--runtime-root DIR] [--out F]', 'inputs': [],
                     'outputs': ['F (native runtime profile for native export --profile)']},
-    'pack_resolve': {'usage': 'launch pack resolve REF [REF ...]', 'inputs': [],
+    'pack resolve': {'usage': 'launch pack resolve REF [REF ...]', 'inputs': [],
                      'outputs': ['paths of the references (vco.pack.resolve.v1, stdout JSON)']},
 }
 
 # contract v1.5 items 1 and 4: the lock resource of the external tool a command runs, and who applies the command
 # wrapper: 'tool' = the command puts it in front of each external process; 'caller' = one bounded solver command that
 # never locks by itself (the caller runs the whole command under its lock; autosize and verify do so internally).
-_RESOURCES = {'spectre': {'tool': ('postcal', 'autosize', 'campaign', 'verify', 'run', 'step_run', 'flow_measure', 'flow_sweep',
-                                   'flow_converge', 'flow_calibrate'),
-                          'caller': ('simulate', 'bank_ac', 'representative', 'optimize', 'loopgain', 'tank_scan', 'cm_test')},
-              'virtuoso': {'tool': ('native_export', 'native_netlist_post', 'pdk_onboard', 'worklib_set', 'tb', 'isf', 'tool_run'),
+_RESOURCES = {'spectre': {'tool': ('postcal', 'autosize', 'campaign', 'verify', 'run', 'step run', 'flow-measure', 'flow-sweep',
+                                   'flow-converge', 'flow-calibrate'),
+                          'caller': ('simulate', 'bank-ac', 'representative', 'optimize', 'loopgain', 'tank-scan', 'cm-test')},
+              'virtuoso': {'tool': ('native export', 'native netlist-post', 'pdk onboard', 'worklib set', 'tb', 'isf', 'tool-run'),
                            'caller': ()}}
 for _entry in COMMANDS.values():
     _entry.update(external_eda=False, resources=[], wrapped_by=None)
@@ -779,7 +837,7 @@ for _resource, _users in _RESOURCES.items():
         for _name in _names:
             COMMANDS[_name].update(external_eda=True, resources=[_resource], wrapped_by=_who)
 # the design flow also runs batch Virtuoso in its delivery steps (schematic, tb, maestro)
-for _name in ('run', 'step_run'):
+for _name in ('run', 'step run'):
     COMMANDS[_name]['resources'] = ['spectre', 'virtuoso']
 for _entry in COMMANDS.values():
     _entry['eda'] = _entry['external_eda']          # former name, kept for callers that read it
@@ -789,12 +847,12 @@ def _flow_stages():
     """The stages of the design flow (flow table, vco_studio/autodesign/flowtable.py) as status.json of `launch run` / `step run` /
     `autosize` reports them; their steps are in each stage's `steps`."""
     T = optional('autodesign.flowtable')
-    return [] if T is None else [{'id': s['id'], 'label': s['zh'], 'label_en': s['en'], 'kind': 'sim', 'command': 'run', 'steps': list(s['steps'])}
+    return [] if T is None else [{'id': s['id'], 'label': s['zh'], 'label_en': s['en'], 'kind': 'sim', 'role': s['role'], 'command': 'run', 'steps': list(s['steps'])}
             for s in T.stages('full')]
 
 
 def describe():
-    """``launch describe --json``: the tool self-description of the contract v1.6 (``consumes`` / ``produces`` of the
+    """``launch describe --json``: the tool self-description of the contract v1.7 (``consumes`` / ``produces`` of the
     commands: tool_exchange)."""
     from ..kernel import site
     from ..kernel.cliutil import COMMAND_WRAPPER_ENV
@@ -814,19 +872,21 @@ def describe():
         'tool': 'ds', 'name': 'VCO Design Studio', 'version': version(),
         'commit': commit,
         'dirty': bool(_git(ROOT, 'status', '--porcelain', '--untracked-files=no')) if commit else None,
-        'contract': CONTRACT, 'contract_revision': '1.6',
+        'contract': CONTRACT, 'contract_revision': '1.7',
         'blocks': [{'block': 'vco', 'pdks': pdkreg.ids(),
                     'structures': ['%s/%s' % (f['id'], v['id']) for f in catalog.list_studio_families() for v in f['variants']]}],
         'kinds': ['schematic'],
         'depends': tool_exchange.depends(),
         'commands': commands,
         'pages': list(GUI_PAGES),
+        # the artifacts the window shows, and the command that opens it on one
+        'open': [{'kind': 'run_profile', 'argv': ['gui', '--profile', '{path}']}, {'kind': 'design_dir', 'argv': ['gui', '--project', '{path}']}],
         # kind sim: started by the console or the user only; schematic: a native Virtuoso export, not a simulation
-        'stages': [s for s in [{'id': 'native_export', 'label': 'Native schematic export', 'kind': 'schematic',
-                    'command': 'native_export'},
-                   {'id': 'netlist_post', 'label': 'Post-layout netlist (config_post)', 'kind': 'sim',
-                    'command': 'native_netlist_post'},
-                   {'id': 'postcal', 'label': 'Post-layout code calibration', 'kind': 'sim', 'command': 'postcal'}]
+        'stages': [s for s in [{'id': 'native_export', 'label': 'Native schematic export', 'kind': 'schematic', 'role': 'export',
+                    'command': 'native export'},
+                   {'id': 'netlist_post', 'label': 'Post-layout netlist (config_post)', 'kind': 'sim', 'role': 'netlist',
+                    'command': 'native netlist-post'},
+                   {'id': 'postcal', 'label': 'Post-layout code calibration', 'kind': 'sim', 'role': 'measure', 'command': 'postcal'}]
                   + _flow_stages() if s['command'] in commands],
         'requires': {'profile_fields': ['schema', 'design.generated_dir'], 'optional_tools': tools},
         'capabilities': {'packaged_graph': 'ds.packaged.v1', 'cdl_hierarchy': ['flat', 'split'],
@@ -855,8 +915,8 @@ def describe():
 GUI_PAGES = ('topology', 'viewer', 'devices', 'guide', 'tools', 'handoff')
 
 
-TO_LAYOUT_HELP = ('write a vco.run.profile.v1 for a generated design and (unless --no-launch) open the Layout RCopt '
-                  'Flow page on it (tool contract v1)')
+TO_LAYOUT_HELP = ('write a vco.run.profile.v1 for a generated design; with --launch also open the Layout RCopt Flow page on '
+                  'it (tool contract v1.7)')
 
 
 def add_to_layout_arguments(p):
@@ -870,10 +930,11 @@ def add_to_layout_arguments(p):
     g.add_argument('--profile-out', help='exact profile path (must not exist)')
     p.add_argument('--run-root', help='RCopt run root (default: rcopt/ beside the profile)')
     p.add_argument('--page', default='flow', choices=PAGES)
-    p.add_argument('--no-launch', action='store_true', help='only write the profile')
-    p.add_argument('--drc', action='store_true', help='ask the layout flow for DRC (profile layout.drc)')
-    p.add_argument('--leg-caps', action='store_true', help='ask the layout flow for the capacitance between the coil legs '
-                   'and the devices under them (profile layout.leg_caps)')
+    p.add_argument('--launch', action='store_true', help='open Layout RCopt on the profile (default: only write the files)')
+    p.add_argument('--no-launch', action='store_true', help='only write the files: the default, kept for callers that state it')
+    p.add_argument('--drc', action=argparse.BooleanOptionalAction, default=True, help='ask the layout flow for DRC (profile layout.drc)')
+    p.add_argument('--leg-caps', action=argparse.BooleanOptionalAction, default=None, help='ask the layout flow for the capacitance '
+                   'between the coil legs and the devices under them (profile layout.leg_caps; default: when the design has magnets)')
     p.add_argument('--no-emx', action='store_true', help='draw the Passive only: the profile gets passive.emx "none" (Flux '
                    'assembles Passive_TOP, no EMX; RCopt marks it em_status not_solved, never a trusted Passive)')
     p.add_argument('--force', action='store_true', help='accepted for compatibility with earlier hand-off commands')
@@ -904,12 +965,13 @@ def cli_to_layout(args):
     path, profile = write_profile(args.design, out_root=args.out_root, profile_out=args.profile_out,
                                   run_root=args.run_root, variant=args.layout_variant, interface=args.interface,
                                   cell=args.cell, force=args.force, no_emx=getattr(args, 'no_emx', False),
-                                  drc=getattr(args, 'drc', False), leg_caps=getattr(args, 'leg_caps', False))
+                                  drc=getattr(args, 'drc', True), leg_caps=getattr(args, 'leg_caps', None))
     out = {'status': 'written', 'profile': str(path), 'run_root': profile['run']['root'],
            'structure': profile['structure'], 'f_max_hz': profile['emx']['f_max_hz'],
            'f_max_source': profile['emx']['f_max_source'], 'freeze': profile['freeze'],
            'passive_emx': profile['passive'].get('emx', 'solve'),
-           'packaged': profile['design'].get('packaged'),
+           'packaged': profile['design'].get('packaged'), 'smoke_plan': profile['design'].get('smoke_plan'),
+           'partitions': profile['partitions'], 'drc': profile['layout']['drc'], 'leg_caps': profile['layout']['leg_caps'],
            'warnings': handoff_notes(profile['design']['generated_dir'])}
     if (profile['design'].get('packaged') or {}).get('error'):
         out['warnings'].append('The packaged graph file was not written: %s' % profile['design']['packaged']['error'])
@@ -918,13 +980,13 @@ def cli_to_layout(args):
     out['artifacts'], problem = record_profile(path, profile)
     if problem:
         out['warnings'].append(problem)
-    if not args.no_launch:
+    if args.launch and not args.no_launch:
         try:
             record = launch_rcopt(path, args.page)
         except (NotConfigured, OSError) as exc:
             # the profile is written; RCopt could not be started -> exit 2 (missing dependency), the reason named
             out.update(status='written_not_launched', exit_code=2,
-                       error='Layout RCopt could not be started: %s (the profile is written: %s; rerun with --no-launch '
+                       error='Layout RCopt could not be started: %s (the profile is written: %s; leave --launch out '
                              'to only write it)' % (exc, path))
         else:
             record.pop('process', None)

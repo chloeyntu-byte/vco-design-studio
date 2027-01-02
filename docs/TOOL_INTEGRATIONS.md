@@ -7,15 +7,16 @@ uses a verified export receipt. Post-layout calibration reads the extracted deck
 
 ## Tool contract
 
-`./launch describe --json` describes the Studio for a caller (contract `vco.tool.contract.v1.6`; `contract_revision` 1.6; `commit` and `dirty` of the installation): every
+`./launch describe --json` describes the Studio for a caller (`contract` and `contract_revision` name its format; `commit` and `dirty` of the installation): every
 command a caller can start with its usage, input and output files, the lock resources it uses (`resources`:
 `spectre`, `virtuoso`, or none; `external_eda` true when it runs an external EDA tool (`eda`: the same value under its former name); `wrapped_by` `tool` when it puts the
-command wrapper in front of each external process, `caller` when the caller must run the command under its lock) (`generate`, `to_layout`, `schematic_cdl`,
-`schematic_packaged`, `native_export`, `native_netlist_post`, `native_workspace`, `postcal`, the `passive_*`
-commands, and the commands that run Spectre or Virtuoso: `simulate`, `bank_ac`, `representative`, `optimize`, the
-`flow_*` measurements, `autosize`, `campaign`, `loopgain`, `cm_test`, `tank_scan`, `verify`, `pdk_onboard`,
-`worklib_set`, `tb`), the stages with their kind (`native_export` is `schematic`; `netlist_post` and `postcal` are `sim` and are
-started by a console or a user only), the exit codes, and cheap probes of the optional tools in
+command wrapper in front of each external process, `caller` when the caller must run the command under its lock). The key of a
+command is what is typed after `launch`, with one space between the words: `generate`, `to-layout`, `schematic cdl`, `native export`,
+`native netlist-post`, `postcal`. The description also lists the stages with their kind (`native_export` is `schematic`;
+`netlist_post` and `postcal` are `sim` and are started by a console or a user only) and their `role`, one of the fixed words
+`draw`, `passive`, `assemble`, `verify`, `export`, `extract`, `netlist`, `measure`, `tune`, `report` (also in `status.json`);
+`open`, the artifacts the window shows with the command that opens it on one (`{"kind": "run_profile", "argv": ["gui", "--profile",
+"{path}"]}`); the exit codes, and cheap probes of the optional tools in
 `requires.optional_tools` (`flux`, `fmp`, `virtuoso`, `spectre`, `lrcopt`: `available`, path or reason, and the
 commands that need the tool). A probe never starts a tool, and a failing probe is reported, not raised.
 

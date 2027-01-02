@@ -26,6 +26,13 @@ from .kernel.common import read_json, write_json, ROOT
 from .kernel.runner import SolverInterrupted
 
 
+def _project_and_out(c):
+    """``--project P --out O`` (tool contract v1.7); the positional project and ``--output`` are the former spelling."""
+    c.add_argument('project', nargs='?', help='former spelling of --project')
+    c.add_argument('--project', dest='project_file', metavar='P', help='project JSON')
+    c.add_argument('--out', '--output', dest='output', required=True, metavar='O', help='what is written; must not exist')
+
+
 def build_parser():
     from .kernel.site import version
     p = argparse.ArgumentParser(
@@ -80,8 +87,7 @@ def build_parser():
     c = cmd('native', 'native Virtuoso schematic export: launch native export|workspace|netlist-post ... (docs/NATIVE.md)')
     c.add_argument('argv', nargs='*', help='arguments of python -m vco_studio.kernel.native')
     c = cmd('project-edit', 'edit an existing project: parameters/registers (--set), instance overrides (--override), simulation settings (--simulation)')
-    c.add_argument('project')
-    c.add_argument('--output', required=True)
+    _project_and_out(c)
     c.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
                    help='same keys as `launch project --set`, e.g. --set tail_r=on --set tail_r.r_lsb_ohm=12 '
                         '--set tail_r=off')
@@ -100,8 +106,7 @@ def build_parser():
                    help='override parameters.KEY, registers.NAME.bits/value, tail_r=on|off|{...} / tail_r.<field>, bank_style, capacitor, switch_device, naming, hierarchy=flat|split or magnetics.<M>.structure|mode|params.<p>|legs.<p>|pgs.<k>|ring.<k> (docs/PASSIVE.md), e.g. --set L_scale=1.2 --set main.bits=5 --set bank_style=scaled')
     c.add_argument('--output', required=True)
     c = cmd('generate', 'generate netlist/testbench/manifest for a project into a NEW directory')
-    c.add_argument('project')
-    c.add_argument('--output', required=True)
+    _project_and_out(c)
     c = cmd('simulate', 'run one bounded HB/PN simulation of a generated design (use your scheduler if needed)')
     c.add_argument('generated')
     c.add_argument('--output')
@@ -211,7 +216,35 @@ dependency, 3 cancelled.
 """
 
 
+def _set_register(project, reg, field, value):
+    """One field of a register. ``track`` names the register whose code it follows (``off``: its own code again), ``offset``
+    the codes between them; ``split`` true lets a measurement set its code apart. These three are part of the design identity."""
+    from .kernel.generator import RULES, code_rule
+    conf = project['registers'][reg]
+    if field in ('bits', 'value'):
+        conf[field] = int(value)
+        return
+    before = code_rule(conf)
+    conf.pop('rule', None)
+    if field == 'track':
+        if value in (None, False, 'off'):
+            conf.update(track=None, offset=0, split=False)
+        elif value == reg or value not in project['registers']:
+            raise InvalidRequest('%s.track names another register (%s) or off, not %r' % (reg, ', '.join(r for r in project['registers'] if r != reg), value))
+        else:
+            conf['track'] = value
+    elif field == 'split':
+        if not isinstance(value, bool):
+            raise InvalidRequest('%s.split is true or false, not %r' % (reg, value))
+        conf['split'] = value
+    else:
+        conf['offset'] = int(value)
+    if code_rule(conf) != before:
+        project.setdefault(RULES, {})               # an older project: its identity states the rule from now on
+
+
 def _set_overrides(project, items):
+    from .kernel.generator import RULE_FIELDS
     for item in items:
         if '=' not in item:
             raise InvalidRequest('--set expects KEY=VALUE, got %r' % item)
@@ -318,9 +351,10 @@ def _set_overrides(project, items):
             key = key[len('registers.'):]           # registers.<reg>.<field> = <reg>.<field>
         if '.' in key:
             reg, field = key.split('.', 1)
-            if reg not in project['registers'] or field not in ('bits', 'value'):
-                raise InvalidRequest('unknown register override %r (registers: %s; fields: bits, value)' % (key, ', '.join(project['registers'])))
-            project['registers'][reg][field] = int(parsed)
+            if reg not in project['registers'] or field not in ('bits', 'value') + RULE_FIELDS:
+                raise InvalidRequest('unknown register override %r (registers: %s; fields: bits, value, track, offset, split)'
+                                     % (key, ', '.join(project['registers'])))
+            _set_register(project, reg, field, parsed)
         else:
             if key not in project['parameters']:
                 raise InvalidRequest('unknown parameter %r; known: %s' % (key, ', '.join(sorted(project['parameters']))))
@@ -405,6 +439,10 @@ def dispatch(args):
         with Path(args.output).open('x') as f:
             f.write(json.dumps(out, allow_nan=False) + '\n')
         return out, EXIT_OK
+    if c in ('generate', 'project-edit'):
+        if (args.project is None) == (args.project_file is None):
+            raise InvalidRequest('%s needs one project: --project P' % c)
+        args.project = args.project or args.project_file
     if c == 'project-edit':
         if Path(args.output).exists():
             raise FileExistsError('Project already exists: %s (choose a new --output)' % args.output)

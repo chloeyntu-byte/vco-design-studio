@@ -344,8 +344,8 @@ def main(argv=None):
         cli.error(str(exc))
     from ..kernel.toolstatus import Run
     CANCEL.clear()
-    with Run(args.output, 'postcal', stages=[('measure', 'Measure aux-code candidates', 'sim'),
-                                             ('select', 'Select codes', 'sim')]) as run:
+    with Run(args.output, 'postcal', stages=[('measure', 'Measure aux-code candidates', 'sim', 'measure'),
+                                             ('select', 'Select codes', 'sim', 'tune')]) as run:
         return _measure_all(args, deck, source, jobs, baselines, widths, ports, tail, drains, vdd_bank, spec, run)
 
 

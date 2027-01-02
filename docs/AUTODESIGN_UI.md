@@ -2,7 +2,7 @@
 
 `./autodesign ui [--task DIR] [--page task|run|results|deliver|files]` opens it; `--run-dir` is another name of
 `--task`. It needs an X display (without one: exit code 2 and a message) and works without Design Studio. Its texts are
-Chinese. The code is `vco_studio/autodesign/ui/`; no design module imports it.
+Chinese, or English when the site profile has `"ui": {"language": "en"}` ([OVERLAY.md](OVERLAY.md)). The code is `vco_studio/autodesign/ui/`; no design module imports it.
 
 The window starts commands and reads the files they write. It runs no design code, and it does not read a log to know
 the state: that is `status.json` ([tool contract](TOOL_INTEGRATIONS.md#tool-contract)). A console can use the same

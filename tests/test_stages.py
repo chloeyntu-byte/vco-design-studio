@@ -316,6 +316,8 @@ Path('spectre.log').write_text('Offline PSF replay stub; no circuit was solved.\
         stages.verify(self.task, 'pvt', corners=('tt',), temps=(27,), vdd_pct=(0,), dry_run=True)
         out = stages.deliver(self.task)
         dest = Path(out['output']); data = read_json(dest / 'delivery.json')
+        self.assertEqual(data['block'], 'vco'); self.assertTrue(data['design_id'])
+        self.assertLessEqual({'provisional', 'qualification'}, set(data))
         self.assertFalse(data['provisional'])
         self.assertEqual(data['knowledge_card_ids'], ['card-alpha', 'card-beta'])
         self.assertEqual(data['verification']['pvt']['status'], 'prepared')

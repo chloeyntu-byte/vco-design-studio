@@ -35,7 +35,7 @@ class LayoutHandoffTests(unittest.TestCase):
         self.assertEqual(profile['run']['root_rel'], 'rcopt')
         # design facts only: run policy and other tools' pins come from Layout RCopt
         self.assertNotIn('hierarchy', profile['layout'])
-        self.assertNotIn('drc', profile['layout'])
+        self.assertEqual((profile['layout']['drc'], profile['layout']['leg_caps']), (True, True))      # unless switched off
         self.assertNotIn('name', profile['run'])
         self.assertLessEqual(set(profile['tools']), {'ds', 'python', 'site'})
 

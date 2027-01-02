@@ -153,7 +153,7 @@ class Entry(unittest.TestCase):
         self.assertEqual([o.returncode for o in outs], [0, 0, 0], outs[0].stderr)
         self.assertTrue(outs[0].stdout == outs[1].stdout == outs[2].stdout)
         d = json.loads(outs[0].stdout)
-        self.assertEqual((d['tool'], d['contract'], d['contract_revision']), ('measure', 'vco.tool.contract.v1.6', '1.6'))
+        self.assertEqual((d['tool'], d['contract'], d['contract_revision']), ('measure', 'vco.tool.contract.v1.7', '1.7'))
         self.assertIn('## ' + d['version'], (ROOT / 'vco_studio' / 'measure' / 'CHANGELOG.md').read_text(encoding='utf-8'))
         known = set(shared.registry()['tools'])
         for name, row in d['commands'].items():

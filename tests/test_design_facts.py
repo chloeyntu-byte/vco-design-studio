@@ -111,6 +111,82 @@ class PackagedFacts(unittest.TestCase):
         self.assertTrue(any(m.get('wrapper') is False for m in doc['modules']))
         self.assertFalse(any('wrapper' in m for m in doc['views']['v1']['modules']))
 
+    def test_ground_and_pairs_follow_the_circuit(self):
+        want = {'du': {('LP', 'LN')}, 'lim': {('DP', 'DN')}, 'guo': {('DP', 'DN')}}
+        for family, variant in STRUCTURES:
+            with self.subTest(structure='%s/%s' % (family, variant)):
+                doc = document(family, variant)
+                facts, split = doc['electrical'], doc['split']
+                self.assertEqual(facts['ground'], 'VSS')
+                rows = [(r['p'], r['n']) for r in facts['pairs']]
+                self.assertEqual(rows[0], ('OUTP', 'OUTN'))
+                self.assertLessEqual(want.get(family, set()), set(rows))
+                flat = [n for r in rows for n in r]
+                self.assertEqual(len(flat), len(set(flat)))
+                self.assertFalse({'VDD', 'VDDB', 'VSS'} & set(flat))
+                if split['status'] == 'ok':             # every contact of a pair has its counterpart at the same kind of pin
+                    of = {c: row[0] for c, row in split['contacts'].items()}
+                    own = {n: k for k, r in enumerate(rows) if not set(r) & set(of) for n in r if '/' not in n}
+                    self.assertEqual({c for c, net in of.items() if net in own}, {n for r in rows for n in r if n in of})
+                    for p, n in rows:
+                        if p in of:
+                            self.assertEqual(own[of[p]], own[of[n]])
+                            self.assertNotEqual(of[p], of[n])
+
+    def test_pairs_cover_the_inside_of_the_modules(self):
+        """A reader of the list pairs nothing else: every two nets of one module that are the P and N side of each other are there."""
+        from vco_studio.kernel import netpairs
+        for family, variant in STRUCTURES:
+            with self.subTest(structure='%s/%s' % (family, variant)):
+                doc = document(family, variant)
+                graph, rows = doc['packaged'], [(r['p'], r['n']) for r in doc['electrical']['pairs']]
+                nets = {n for role, ends in netpairs.devices(graph) for n in ends}
+                twins = {(n, n[:-1] + 'N') for n in nets if '/' in n and n.endswith('_P') and n[:-1] + 'N' in nets}
+                kinds = {s['name']: s.get('kind') for s in graph['subcircuits']}
+                arrays = [i for i in graph['instances'] if i['name'].startswith('CT_') and {'P', 'N'} <= set(i['nodes'])]
+                self.assertTrue(arrays)
+                for inst in arrays:             # both plates of every bit
+                    self.assertTrue({t for t in twins if t[0].startswith(inst['name'] + '/')})
+                self.assertLessEqual(twins, set(rows))
+                magnets = tuple(i['name'] + '/' for i in graph['instances'] if kinds.get(i.get('master')) == 'inductor')
+                taps = {net for i in graph['instances'] if kinds.get(i.get('master')) == 'inductor'
+                        for term, net in i['nodes'].items() if term.endswith('CT')}
+                gates = {net for i in netpairs.devices(graph) for net, ends in i[1].items()}
+                gates -= {net for role, ends in netpairs.devices(graph) for net, kind in ends.items() if kind != ('g',)}
+                for p, n in rows:
+                    self.assertFalse(p.startswith(magnets) or n.startswith(magnets), (p, n))
+                    self.assertFalse({p, n} & (taps | gates), (p, n))
+
+    def test_pairs_do_not_depend_on_names_or_values(self):
+        from vco_studio.kernel import netpairs
+        for family, variant in STRUCTURES:
+            graph = document(family, variant)['packaged']
+            rails = ['VDD', 'VDDB', 'VSS']
+            plain = netpairs.pairs(graph, rails)
+            other = {n: n if n in rails or n in netpairs.OUTPUTS or any(p['name'] == n for p in graph['ports']) else 'net%02d' % (97 - k)
+                     for k, n in enumerate(dict.fromkeys(n for i in graph['instances'] for n in i['nodes'].values()))}
+            renamed = copy.deepcopy(graph)
+            for inst in renamed['instances']:
+                inst['nodes'] = {t: other[n] for t, n in inst['nodes'].items()}
+                inst['parameters'] = dict(inst.get('parameters') or {}, c=1e-15 * len(inst['name']))
+            with self.subTest(structure='%s/%s' % (family, variant)):
+                self.assertEqual(netpairs.pairs(renamed, rails), [{k: other.get(v, v) for k, v in r.items()} for r in plain])
+
+    def test_device_bindings_give_the_cell_of_every_device(self):
+        graph, project = generator.make_graph(dict(catalog.default_project('class_b', 'nmos', naming='v2'), switch_device='nmos'))
+        binding = project['binding']
+        rows = packaged_file.build(graph, binding, project)['device_bindings']
+        cells = {k: v['cell'] for k, v in binding['roles'].items()}
+        self.assertEqual(rows['roles'], {k: cells[k] for k in rows['roles']})
+        self.assertIn('nmos', rows['roles'])
+        self.assertEqual({r['cell'] for r in rows['used'].values()}, set(rows['roles'].values()))
+        # the low-Vt array switch under the word the project stores
+        low = dict(binding, roles=dict(binding['roles'], bank_switch_lvt={'library': 'L', 'cell': 'lowvt', 'model': 'm'}))
+        for word, alias in (('switch_lvt', {}), ('older_name', {'older_name': 'switch_lvt'})):
+            with patch('vco_studio.kernel.bank_device._site_aliases', return_value=alias):
+                rows = design_facts.device_bindings(dict(project, switch_device=word), {'instances': [], 'subcircuits': []}, low)
+            self.assertEqual(rows['roles'], {'bank_switch_lvt': 'lowvt', word: 'lowvt'})
+
     def test_tail_slot_is_listed_while_off(self):
         slot = rows(document('class_b', 'nmos'), 'slot', 'slots')['tail_r']
         self.assertEqual((slot['impl'], slot['registers'], slot['modules'], slot['nets']), (None, [], [], ['SN']))

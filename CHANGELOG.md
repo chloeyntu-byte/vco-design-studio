@@ -1,5 +1,37 @@
 # Changelog
 
+## v1.5.0
+
+- **The follow setting of an auxiliary array is kept.** Opening a project in the window and then saving it or generating from it
+  dropped the setting of the register (`track`, `offset`, `split`), and the design id did not show the difference. Hegazi and
+  Murphy: only projects with `track` are affected; the circuit and the code of the project were right, but the auxiliary code no
+  longer moved with the main code. Lim: only projects with an offset are affected; the auxiliary code still moved, but without the
+  offset, so it was another one at every main code, the one of the project included. The window now keeps and shows the setting,
+  `project-edit --set aux.track=…`, `aux.offset=…`, `aux.split=…` change it, and it is part of the design id of new projects
+  (`register_rules`). RELEASE_NOTES.md says how to check and repair a design. Class-B, Du and Guo have no auxiliary array.
+- **An opened project is written back as it was:** words, order and digits.
+- **Changed default: `to-layout` only writes files.** Add `--launch` to open Layout RCopt as well.
+- **Changed default: the layout hand-off asks for DRC** and, for a design with magnets, for the capacitance under the coil legs, in
+  the window and on the command line. `--no-drc` and `--no-leg-caps` switch them off.
+- **Changed default: no Virtuoso without being asked.** Without a work library the window does not start Virtuoso to read device
+  values; **Read device values from the PDK** does it. The page says where the values come from. A library the site profile
+  names, or the only design library of the workspace, counts as chosen.
+- **The windows in Chinese or English:** `ui.language` (`zh` or `en`) of the site profile sets the language of the Studio and of the
+  automatic design window; without it the Studio is in English and the automatic design window in Chinese, as before. The log
+  and the figures keep the language they are written in.
+- **The freeze evidence of a design is found by its design id:** a copied or moved task stays frozen.
+- The layout hand-off names the modules of the design, its design id and a short measurement plan (`smoke-plan.json`) for a first
+  check after layout. `./measure plan --smoke --design D` writes the same plan. Another file of that name beside the profile is
+  kept: the hand-off then writes nothing and ends with exit code 2.
+- `packaged.json`: `device_bindings` (the device cell behind every role and behind `switch_device`), `electrical.ground` and
+  `electrical.pairs` (the differential net pairs, from the symmetry of the circuit, with the nets inside the modules under their
+  full names).
+- `generate` and `project-edit` take `--project P --out O`; the former spelling keeps working. `gui --project` also takes a
+  generated design.
+- `launch describe --json`: the keys of the commands are the words that are typed (`schematic cdl`), stages have a role, and `open`
+  tells how to open a file in a window. A caller that looks commands up by the former keys has to follow.
+- vco-shared 0.3.14: stopping a command no longer stops the Cadence name server of the account, which other sessions use.
+
 ## v1.4.1
 
 - Structure packs 1.1.1 (autodesign packs 1.0.1): notes rewritten for readers outside the project, no measured sample in the

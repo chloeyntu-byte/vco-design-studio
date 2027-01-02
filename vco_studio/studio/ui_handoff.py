@@ -65,6 +65,7 @@ class HandoffPanel:
         if values and self.offered_for != self.generated.get():
             self.offered_for = self.generated.get()
             self.variant.set(values[0])
+            self._set_defaults()
 
     def reset(self):
         """Another project was opened: nothing of the former design stays on the page."""
@@ -75,6 +76,15 @@ class HandoffPanel:
         self.leg_caps.set(True)
         self.launch_button.configure(state='disabled')
         self.refresh()
+
+    def _set_defaults(self):
+        """The checks of a new hand-off, the same as those of ``launch to-layout``."""
+        try:
+            chosen = handoff.defaults(handoff.partition(handoff.design_facts(self.generated.get())))
+        except (OSError, ValueError, KeyError):
+            return                                          # saving the profile says what is wrong with the design
+        self.drc.set(chosen['drc'])
+        self.leg_caps.set(chosen['leg_caps'])
 
     def follow(self, path, profile):
         self.profile = Path(path)

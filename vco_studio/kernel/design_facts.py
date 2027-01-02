@@ -11,6 +11,7 @@ import re
 
 MOS = ('nmos', 'pmos')
 SLOT_VERSION = 1
+GROUND = 'VSS'                                # reference net of every structure, a pin of the design
 TAIL_BANK = 'tail_resistor_bank'
 RAILS = {'VDD': 'core', 'VDDB': 'array_logic', 'VDC': 'bias'}      # role of a driven pin; register bits have their own
 R_MOS, R_WIRE, R_LEAK = 1e3, 1e-3, 1e12       # dc_ports: one value per channel / winding, so a balanced pair cancels
@@ -48,12 +49,50 @@ def supplies(packaged):
 
 def electrical(project, graph, packaged):
     """The ``electrical`` section of the document, nets in the design's naming."""
-    from . import catalog, naming
+    from . import catalog, naming, netpairs
     out = catalog.electrical(project['family'], project['variant'], naming.version(graph))
     out.pop('modules')              # module_options of the document
     out['bias'] = bias_form(packaged)
     out['supplies'] = supplies(packaged)
+    out['ground'] = GROUND
+    out['pairs'] = netpairs.pairs(packaged, _rails(out['supplies']))
     return out
+
+
+def _rails(roles):
+    return {GROUND} | {net for net, role in roles.items() if role in ('core', 'array_logic')}
+
+
+def device_bindings(project, packaged, binding):
+    """The PDK devices of the design: ``roles`` {device role of the instances (``binding_role``, else ``role``) or the word
+    ``switch_device`` of the project: device cell}, ``used`` {device cell: {model, cell, count}} with the multiplicity of
+    the cells. Ideal parts and roles without a PDK device are left out."""
+    from . import bank_device
+    entries = (binding.get('roles') if isinstance(binding, dict) else None) or {}
+    subs = {s['name']: s for s in packaged['subcircuits']}
+    roles, used = {}, {}
+
+    def walk(instances, times):
+        for inst in instances:
+            if inst['role'] == 'subckt':
+                walk(subs[inst['master']]['instances'], times)
+                continue
+            key = inst.get('binding_role') or inst['role']
+            entry = entries.get(key) or {}
+            if inst.get('ideal') or not entry.get('cell') or entry.get('library') == 'analogLib':
+                continue
+            roles[key] = entry['cell']
+            row = used.setdefault(entry['cell'], {'model': entry.get('model'), 'cell': entry['cell'], 'count': 0})
+            row['count'] += times
+    walk(packaged['instances'], 1)
+    word = project.get('switch_device')
+    if word is not None:
+        key = bank_device.ROLE if bank_device.selection(project) == bank_device.MODEL else 'nmos'
+        cell = (entries.get(key) or {}).get('cell')
+        if cell:
+            roles.setdefault(key, cell)
+            roles[word] = cell
+    return {'roles': dict(sorted(roles.items())), 'used': dict(sorted(used.items()))}
 
 
 # ------------------------------------------------------------------------------------------------ DC current
@@ -291,10 +330,15 @@ def slots(project, graph, packaged, modules, facts):
     return out + ([tail] if tail else []) + [_magnet_slot(m, project) for m in modules if m.get('kind') == 'inductor']
 
 
-def add(doc, project, graph):
-    """Add ``electrical`` and ``slots`` to a ds.packaged.v1 document and complete its module table (in place)."""
-    packaged = doc['packaged']
-    doc['electrical'] = electrical(project, graph, packaged)
+def add(doc, project, graph, binding=None):
+    """Add ``electrical``, ``device_bindings`` and ``slots`` to a ds.packaged.v1 document and complete its module table
+    (in place). The pairs of the split view's contact nets follow those of the circuit's own nets."""
+    from . import netpairs
+    packaged, split = doc['packaged'], doc.get('split') or {}
+    facts = doc['electrical'] = electrical(project, graph, packaged)
+    if split.get('status') == 'ok':
+        facts['pairs'] += netpairs.contact_pairs(split, facts['pairs'], _rails(facts['supplies']))
+    doc['device_bindings'] = device_bindings(project, packaged, binding)
     doc['modules'] = module_table(packaged, doc['modules'], doc['names'])
     _module_roles(doc['modules'], packaged, project)
     doc['slots'] = slots(project, graph, packaged, doc['modules'], doc['electrical'])

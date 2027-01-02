@@ -209,8 +209,8 @@ A design can do without some of its modules, and some can be added. The switch h
 `packaged.json` (`modules[].name`):
 
 ```bash
-./launch project-edit P.json --set modules.C0=off --output Q.json
-./launch project-edit Q.json --set modules.RTAIL_N=on --output R.json
+./launch project-edit --project P.json --set modules.C0=off --out Q.json
+./launch project-edit --project Q.json --set modules.RTAIL_N=on --out R.json
 ```
 
 One switch changes the circuit, the schematic, the Active_TOP / Passive_TOP split, the LVS source netlist and
@@ -258,7 +258,7 @@ code the design uses, where the fewest branches carry it.
 
 The Design page has a **Tail resistor array** checkbox with style, bits and connection fields under **Tuning controls** (the
 array uses PDK devices; the ideal LSB `r_lsb_ohm` is a project / CLI value); from
-the command line use `launch project-edit P --output P2 --set tail_r=on` (parallel, LSB 70 Ω, edit it with
+the command line use `launch project-edit --project P --out P2 --set tail_r=on` (parallel, LSB 70 Ω, edit it with
 `--set tail_r.r_lsb_ohm=12`, `--set tail_r.style=thermometer`), or `--set 'tail_r={"r_lsb_ohm": 8}'`.
 `--set tail_r=off` (or unticking the checkbox) removes the array and its sizing `array_scaling.tail_array`.
 

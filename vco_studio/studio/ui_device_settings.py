@@ -547,6 +547,10 @@ class DeviceSettingsDialog:
         if not self.alive():
             return
         binding, profile = self._probe_target()
+        if profile is not None and binding is not None and not self.panel.may_read():
+            self.status.set('PDK callbacks run after a work library is selected (Device binding page) or after Read device '
+                            'values from the PDK. Values are written as entered; the native export reports what the PDK keeps.')
+            return
         if binding is None or profile is None or not self.device.get('library') or self.inst.get('ideal'):
             self.status.set('PDK callbacks run when a Virtuoso workspace is attached (Device binding page). '
                             'Values are written as entered; the native export reports what the PDK keeps.')

@@ -1,4 +1,4 @@
-"""Who the automatic design is: ``./autodesign describe --json`` (tool contract v1.6), its version, and the files it
+"""Who the automatic design is: ``./autodesign describe --json`` (tool contract v1.7), its version, and the files it
 exchanges (``consumes`` / ``produces``; the chaining table of docs/AUTODESIGN_FILES.md).
 
     python -m vco_studio.autodesign.describe            print the chaining table
@@ -17,7 +17,7 @@ from ..measure.elements import SCHEMA as LAYOUT_CONTEXT
 from . import flowtable as T
 from . import strategies
 
-CONTRACT = 'vco.tool.contract.v1.6'
+CONTRACT = 'vco.tool.contract.v1.7'
 STATUS_SCHEMA = 'vco.tool.status.v1'
 FORMATS = ('cdl', 'gds', 'oa', 'spectre', 'svrf', 'touchstone', 'dspf', 'json')
 DOC = ROOT / 'docs' / 'AUTODESIGN_FILES.md'
@@ -82,7 +82,7 @@ _CONTEXT = _in(LAYOUT_CONTEXT, '--layout-context', 'measure', note='what a layou
 _SPEC = 'spec JSON (launch spec-fields)'
 _EDA = ['spectre', 'virtuoso']
 
-# describe key (the command words joined with _): the command. The test compares the keys with the argument parser.
+# describe key (the command words): the command. The test compares the keys with the argument parser.
 COMMANDS = {
     'run': _cmd('run (--task T | --design D) [--until STEP] [--from STEP] [--skip STEP,...] [--use SLOT=STRATEGY] '
                 '[--set cell.KEY=VALUE] [--layout-context FILE]', _FLOW,
@@ -94,28 +94,28 @@ COMMANDS = {
                 _EDA, 'tool', status=True),
     'ui': _cmd('ui [--task DIR] [--page task|run|results|deliver|files]',
                'the window: new task, run, results, delivery (starts the commands of this table and launch flow-init)',
-               [_task(False, 'open this task'), _in('vco.design.state.v1', '--task', 'autodesign', note='output directory of autosize')],
+               [_task(False, 'open this task; also by one of its files, for example freeze.json'), _in('vco.design.state.v1', '--task', 'autodesign', note='output directory of autosize')],
                [_out('json', 'T/spec.json', 'user', note='spec of a new task; launch flow-init reads it')]),
-    'step_list': _cmd('step list [--task T | --family F [--variant V]] [--chain full|design]',
+    'step list': _cmd('step list [--task T | --family F [--variant V]] [--chain full|design]',
                       'the flow table: stages, steps, skippable, strategy slots', [_task(False)], group=_STEP),
-    'step_show': _cmd('step show NAME [--task T | --family F]', 'the contract of one step', [_task(False)], group=_STEP),
-    'step_run': _cmd('step run [STEP] --task T [--managed] [--set KEY=VALUE] [--skip] [--rerun]',
+    'step show': _cmd('step show NAME [--task T | --family F]', 'the contract of one step', [_task(False)], group=_STEP),
+    'step run': _cmd('step run [STEP] --task T [--managed] [--set KEY=VALUE] [--skip] [--rerun]',
                      'run one step (default: the next one)', [_task(note='or a design directory with a design state')],
                      _RUN_OUT[:2] + [_LIST, _status('T/status.json')], _EDA, 'tool', status=True, group=_STEP),
-    'step_context': _cmd('step context [STEP] --task T', 'context pack before a step', [_task()], group=_STEP),
-    'step_record': _cmd('step record --task T --decision D --why W', 'record a decision on a step', [_task()], group=_STEP),
-    'step_status': _cmd('step status --task T', 'design state summary and the next step', [_task()], group=_STEP),
-    'step_artifacts': _cmd('step artifacts --task T [--measure-missing]',
+    'step context': _cmd('step context [STEP] --task T', 'context pack before a step', [_task()], group=_STEP),
+    'step record': _cmd('step record --task T --decision D --why W', 'record a decision on a step', [_task()], group=_STEP),
+    'step status': _cmd('step status --task T', 'design state summary and the next step', [_task()], group=_STEP),
+    'step artifacts': _cmd('step artifacts --task T [--measure-missing]',
                            'write T/accept and T/artifacts.json of a delivered task (or a copy of one) from its records',
                            [_task()], _ACCEPT + [_LIST], ['spectre'], 'tool', group=_STEP),
-    'step_layout': _cmd('step layout --task T [--post RESULTS.csv] [--layout-context FILE]',
+    'step layout': _cmd('step layout --task T [--post RESULTS.csv] [--layout-context FILE]',
                         'the layout estimate of the chosen design beside the frequencies measured after layout',
                         [_task(), _in('ic.results.v1', '--post', 'user', note='of ./measure run --post'), _CONTEXT], group=_STEP),
-    'step_mode': _cmd('step mode unmanaged|managed --task T --why W', 'switch the mode (recorded)', [_task()], group=_STEP),
-    'step_prune': _cmd('step prune --task T [--dry-run]', 'remove step input snapshots no rerun needs', [_task()], group=_STEP),
-    'step_init': _cmd('step init --task T [--family F] [--chain full|design]', 'create the design state of a task', [_task()],
+    'step mode': _cmd('step mode unmanaged|managed --task T --why W', 'switch the mode (recorded)', [_task()], group=_STEP),
+    'step prune': _cmd('step prune --task T [--dry-run]', 'remove step input snapshots no rerun needs', [_task()], group=_STEP),
+    'step init': _cmd('step init --task T [--family F] [--chain full|design]', 'create the design state of a task', [_task()],
                       _RUN_OUT[:1], group=_STEP),
-    'step_tool': _cmd('step tool NAME --task T -- ARGUMENTS', 'run a local tool between steps as one step record (managed)',
+    'step tool': _cmd('step tool NAME --task T -- ARGUMENTS', 'run a local tool between steps as one step record (managed)',
                       [_task()], _RUN_OUT[1:2], _EDA, 'tool', group=_STEP),
     'autosize': _cmd('autosize --pdk P --family F --f0-ghz F0 --power-mw P --output O [--skip STEP,...] [...]',
                      'size one topology for one (PDK, f0, power cap) cell with real HB/PN runs',
@@ -148,10 +148,10 @@ COMMANDS = {
                  [_in('json', '--spec', 'user', required=True, note=_SPEC)], [_out('json', '--output', 'user')]),
     'recipe': _cmd('recipe [--family F [--variant V]] [--markdown [--output O]]',
                    'design flow of a structure (common steps + its design recipe), or of every structure as markdown'),
-    'kb_cards': _cmd('kb cards [--stage S] [--symptom C] [--task T]', 'find curated cards', [_task(False)], group=_KB),
-    'kb_show': _cmd('kb show ID', 'show a card or knowledge record', group=_KB),
-    'kb_search': _cmd('kb search QUERY [--task T]', 'search the user knowledge backend', [_task(False)], group=_KB),
-    'kb_check': _cmd('kb check', 'validate all curated cards', group=_KB),
+    'kb cards': _cmd('kb cards [--stage S] [--symptom C] [--task T]', 'find curated cards', [_task(False)], group=_KB),
+    'kb show': _cmd('kb show ID', 'show a card or knowledge record', group=_KB),
+    'kb search': _cmd('kb search QUERY [--task T]', 'search the user knowledge backend', [_task(False)], group=_KB),
+    'kb check': _cmd('kb check', 'validate all curated cards', group=_KB),
     'diagnose-result': _cmd('diagnose-result RESULT --spec S', 'diagnosis codes and cards for one result.json',
                             [_in('json', 'result', 'ds', 'user', required=True, note='result.json of a measured design'),
                              _in('json', '--spec', 'user', required=True, note=_SPEC)]),
@@ -243,11 +243,13 @@ def describe():
     wrapper = os.environ.get(COMMAND_WRAPPER_ENV)
     return {
         'tool': 'autodesign', 'name': 'VCO Automatic Design', 'version': version(), 'commit': who.get('commit'),
-        'dirty': who.get('dirty'), 'contract': CONTRACT, 'contract_revision': '1.6',
+        'dirty': who.get('dirty'), 'contract': CONTRACT, 'contract_revision': '1.7',
         'blocks': blocks, 'kinds': ['autodesign'], 'depends': _depends(who.get('commit')), 'commands': commands,
-        'stages': [{'id': s['id'], 'label': s['zh'], 'label_en': s['en'], 'kind': 'sim', 'command': 'run',
+        'stages': [{'id': s['id'], 'label': s['zh'], 'label_en': s['en'], 'kind': 'sim', 'role': s['role'], 'command': 'run',
                     'steps': list(s['steps'])} for s in T.stages('full')],
         'pages': ['task', 'run', 'results', 'deliver', 'files'],
+        # the artifacts the window shows, and the command that opens it on one
+        'open': [{'kind': kind, 'argv': ['ui', '--page', 'deliver', '--task', '{path}']} for kind in ('freeze', 'delivery')],
         'requires': {'profile_fields': []},
         'capabilities': _capabilities(),
         'exit_codes': {'0': 'done', '1': 'failed (including a failed measurement and a solver timeout)',
@@ -255,7 +257,7 @@ def describe():
         'resources': sorted({r for v in commands.values() for r in v['resources']}),
         'status': {'schema': STATUS_SCHEMA, 'heartbeat_s': 5,
                    'files': {'autosize': '<--output>/status.json', 'run': '<--task or --design>/status.json',
-                             'step_run': '<--task>/status.json'},
+                             'step run': '<--task>/status.json'},
                    'cancel': ['SIGTERM to pgid', '<folder of status.json>/control/cancel']},
         'command_wrapper': {'option': '--command-wrapper', 'env': COMMAND_WRAPPER_ENV,
                             'site_fallback': 'sim_lock_command', 'wraps': ['spectre', 'virtuoso'],
@@ -279,7 +281,7 @@ def markdown():
     lines = ['| Input: from, file, argument | Command | Output: to, file, path |', '|---|---|---|']
     for name, row in COMMANDS.items():
         if (row['consumes'] or row['produces']) and not row.get('internal'):
-            lines.append('| %s | `%s` | %s |' % (_cell(row['consumes'], 'from', 'arg'), ' '.join(['./autodesign'] + name.split('_')),
+            lines.append('| %s | `%s` | %s |' % (_cell(row['consumes'], 'from', 'arg'), './autodesign ' + name,
                                                  _cell(row['produces'], 'to', 'path')))
     return '\n'.join(lines)
 

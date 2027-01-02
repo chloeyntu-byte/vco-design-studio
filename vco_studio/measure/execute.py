@@ -288,7 +288,7 @@ class Run:
                                              ' (%s)' % note if note else ''))
 
     def _keep(self, rows):
-        self.rows = merge(self.rows, rows)
+        self.rows = merge(self.rows, PL.label(self.plan, rows))
 
     def _count(self, view, test, fidelity, points, groups):
         counts = {}
@@ -421,7 +421,7 @@ class Run:
     # ---------------------------------------------------------------- what is written
     def save(self):
         """The table with its manifest, as far as the run is."""
-        about = {'plan': {'id': self.plan['id'], 'path': self.plan.get('path')}, 'design_dir': self.design,
+        about = {'plan': dict({'id': self.plan['id'], 'path': self.plan.get('path')}, **({'purpose': self.plan['purpose']} if self.plan.get('purpose') else {})), 'design_dir': self.design,
                  'views': list(self.views), 'bias': BIAS if self.bias.record.rows else None, 'support': self.support,
                  'power_rule': 'power of the core supply, bias and register bit sources'}
         if self.package or 'post' in (self._manifest().get('run') or {}):

@@ -4,6 +4,8 @@ Versions of the measurement tool (`./measure --version`). Design Studio and the 
 
 ## Unreleased
 
+- `./measure plan --smoke --design GEN`: the cheapest plan that tells whether a netlist works; its rows have the fidelity `smoke`.
+- `describe --json`: the stages have a role.
 - `./measure stability --design GEN [--post POST] --out O`: does the design start at the tank frequency, or in a parasitic mode of
   its leads far above it (docs/MEASURE.md).
 - `start_osc` is 0, with the flag `other_mode`, when the transient settles more than three times away from the frequency guess.

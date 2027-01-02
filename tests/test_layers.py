@@ -270,7 +270,7 @@ class WithoutOptionalParts(unittest.TestCase):
         out = child(CLI, 'describe', '--json')
         self.assertEqual(out.returncode, 0, out.stderr[-2000:])
         d = json.loads(out.stdout)
-        self.assertLess({'generate', 'native_export', 'schematic_packaged', 'tb'}, set(d['commands']))
+        self.assertLess({'generate', 'native export', 'schematic packaged', 'tb'}, set(d['commands']))
         self.assertFalse({'run', 'autosize', 'deliver', 'postcal'} & set(d['commands']))
         self.assertLessEqual({s['command'] for s in d['stages']}, set(d['commands']))
 
@@ -287,7 +287,7 @@ class WithoutOptionalParts(unittest.TestCase):
         out = child(CLI, 'describe', '--json', gone='autodesign')
         self.assertEqual(out.returncode, 0, out.stderr[-2000:])
         commands = set(json.loads(out.stdout)['commands'])
-        self.assertLess({'generate', 'native_export', 'postcal'}, commands)
+        self.assertLess({'generate', 'native export', 'postcal'}, commands)
         self.assertFalse({'run', 'autosize', 'deliver'} & commands)
         for command in ('run', 'deliver'):
             out = child(CLI, command, gone='autodesign')

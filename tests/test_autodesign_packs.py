@@ -142,7 +142,8 @@ class WithoutAutodesignPacks(Roots):
         for row in packaged['modules']:
             row.pop('removable')
         if family == 'guo':
-            packaged.pop('split')
+            contacts = (packaged.pop('split').get('contacts') or {})
+            packaged['electrical']['pairs'] = [r for r in packaged['electrical']['pairs'] if r['p'] not in contacts]
         manifest['files'].pop('packaged.json')
         return dict(files, **{'packaged.json': packaged, 'manifest.json': manifest})
 

@@ -100,7 +100,7 @@ and `./launch pdk check demo_a --purpose simulate` exits 2 (`models.content`: th
    (move model paths to another root), `--profile`, `--force` (replace `--out`), `--dry-run` (diff and check only).
 3. Fill what the check reports: `launch pdk check /path/to/bindings/mypdk.json --text`.
 4. Create a project and generate: `launch project <family> --variant <v> --binding mypdk --output p.json`, then
-   `launch generate p.json --output gen/`. A spec with `"pdk": "mypdk"` runs the spec-driven flow. A new PDK has no
+   `launch generate --project p.json --out gen/`. A spec with `"pdk": "mypdk"` runs the spec-driven flow. A new PDK has no
    measured lookup: selection says so and lists the installed structures; coefficients fall back to their defaults.
 
 In the Studio, choose a work library on the **Device binding** page to recognize and register its PDK.

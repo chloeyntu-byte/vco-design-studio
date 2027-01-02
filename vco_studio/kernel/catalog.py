@@ -154,7 +154,7 @@ def default_project(family, variant=None, binding=None, spec=None, naming='v2'):
            'parameters': params, 'registers': regs,
            'simulation': deepcopy(v['defaults'].get('simulation', {})),
            'workspace': '', 'target_library': '', 'target_cell': 'VCO_' + family + '_' + v['id'],
-           'bank_style': DEFAULT_BANK_STYLE, 'capacitor': DEFAULT_CAPACITOR}
+           'bank_style': DEFAULT_BANK_STYLE, 'capacitor': DEFAULT_CAPACITOR, 'register_rules': {}}
     out['simulation']['harmonics'] = DEFAULT_HARMONICS
     out['simulation']['oversample'] = DEFAULT_OVERSAMPLE
     from .passive_select import KEY, new_project_selection

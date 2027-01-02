@@ -19,7 +19,7 @@ class Unavailable(RuntimeError):
 def parser():
     p = argparse.ArgumentParser(prog='autodesign ui', description='the window of the automatic design (needs an X display)')
     p.add_argument('--task', '--run-dir', dest='task', metavar='DIR',
-                   help='open this task directory (or the output directory of autosize); nothing is started')
+                   help='open this task directory (or the output directory of autosize, or a file of the task such as freeze.json); nothing is started')
     p.add_argument('--page', choices=PAGES, help='page to show first')
     return p
 

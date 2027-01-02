@@ -80,7 +80,7 @@ The same example from the CLI:
 
 ```sh
 ./launch project class_b --variant nmos --binding demo_a --output ../example-project.json
-./launch generate ../example-project.json --output ../example-generated
+./launch generate --project ../example-project.json --out ../example-generated
 ./launch pack verify class_b
 ```
 
@@ -119,7 +119,7 @@ check it.
 ./launch pack verify hegazi                 # "status": "ok", self-tests included
 ./launch pack verify hegazi.autodesign
 ./launch project hegazi --variant tail --binding demo_a --output ../hegazi.json
-./launch generate ../hegazi.json --output ../hegazi-generated
+./launch generate --project ../hegazi.json --out ../hegazi-generated
 ```
 
 The packs hold data only, no Python code, so `--trust-code` is not needed. They go into `packs/` of the program folder. To
@@ -150,7 +150,7 @@ papers. Citations are on the [web page](https://rf-fieldwork.com/vco/#packs), th
 
 ## Working with Flux Studio and VCO TB Generator
 
-Three tools, each installed on its own; they exchange files. This release pairs with Flux Studio v1.5.0 and VCO TB
+Three tools, each installed on its own; they exchange files. This release pairs with Flux Studio v1.5.1 and VCO TB
 Generator v1.10.0.
 
 | Step | Tool | What happens |
@@ -169,6 +169,7 @@ Walk-through: [the tools together](https://rf-fieldwork.com/vco/#flow). File by 
 
 The window has a header with the global actions (**Structure packs**, **Passive structures…**, **Open project**,
 **Save project**), a row of structure-family buttons, a side panel and four pages. See [docs/UI.md](docs/UI.md).
+Its texts are English, or Chinese with `"ui": {"language": "zh"}` in the site profile.
 
 - **Side panel, Design**: topology variant, design frequency, tuning controls, tuning array units (the scaling
   parameter of each device with its real name and value), ideal passive configuration (L, Q) and the output
@@ -209,6 +210,7 @@ INCLUDEd mapping file that is missing or that you may not read (for example a co
 only the library you choose has to be readable. Loading the mapping registers newly discovered PDKs in the
 background. Choose a work library to recognize its PDK, load its models and lock the binding. On first use, the
 Studio reads terminal and CDF mappings in Virtuoso when available. The file picker opens if no model file is found.
+Since v1.5.0 the window does not start Virtuoso by itself while no work library is chosen: press **Read device values from the PDK**.
 
 Devices are chosen **per circuit module**: gm core (nmos, pmos), main capacitor array (switch, capacitor, bias
 resistor), aux capacitor array (the main array's devices unless you separate it) and the inductor / transformer, which
@@ -285,7 +287,7 @@ locked to `demo_a`, and the native export without `--library` targets `MY_VCO_LI
 ./launch worklib libs ../example-workspace
 ./launch worklib set ../example-project.json --cds-lib ../example-workspace --library MY_VCO_LIB --no-probe --output ../example-project-wl.json
 ./launch worklib show ../example-project-wl.json
-./launch generate ../example-project-wl.json --output ../example-generated-wl
+./launch generate --project ../example-project-wl.json --out ../example-generated-wl
 ./launch native export ../example-generated-wl --cell MYVCO --output ../native-wl
 ```
 
@@ -304,7 +306,7 @@ the `L_TANK` cell (ports in file order P, N, CT; reference `stack_bottom`); see 
 
 ```sh
 ./launch passive import-snp ../example-project.json ../L_TANK.s3p --magnet L_TANK --ports P,N,CT --reference stack_bottom --accept --enable
-./launch generate ../example-project.json --output ../example-generated-em
+./launch generate --project ../example-project.json --out ../example-generated-em
 ./launch native export ../example-generated-em --library MYLIB --cell MYVCO --workspace ../ws --output ../native-nport --magnet-views nport
 ```
 
@@ -351,12 +353,18 @@ Use `./launch site` to inspect configured tool roots. Missing tools make their o
 
 The native exporter builds Active_TOP and Passive_TOP under a common top. Use `--hierarchy split` for a
 logical split or supply an external `vco.interface.v1` file to replay the physical partition and Passive model.
-The layout generator is a separate tool. Studio writes file-based hand-offs for it, Layout RCopt and Flux.
+The layout tools are separate: [VCO Layout Generator](https://github.com/chloeyntu-byte/vco-layout-gen) v2.1.0, [rc-annot](https://github.com/chloeyntu-byte/rc-annot) v2.6.0 and
+[Layout RCopt](https://github.com/chloeyntu-byte/layout-rcopt) v1.2.0 go with this release. The Studio writes file-based hand-offs for them and for Flux. To open
+Layout RCopt from the hand-off page, put its folder into the site profile (`tools.lrcopt.root`,
+[examples/site.example.json](examples/site.example.json)).
+Since v1.5.0 `launch to-layout` only writes files: add `--launch` to open Layout RCopt as well. The hand-off asks for DRC and, for
+a design with magnets, for the capacitance under the coil legs; `--no-drc` and `--no-leg-caps`, or the two checks of the page,
+switch them off.
 See the [interface contract](docs/INTERFACE_V1.md) and [chaining the tools by hand](docs/MANUAL_FLOW.md).
 
 ## Vendored libraries
 
-`_vendor/vco_shared` is a verbatim copy of **vco-shared 0.3.12**: the `vco.interface.v1` hash rule and split naming
+`_vendor/vco_shared` is a verbatim copy of **vco-shared 0.3.14**: the `vco.interface.v1` hash rule and split naming
 (`vcoif`), the cds.lib reader (`edautil.cdslib`), Touchstone passivity (`touchstone`), the pack rules (`packkit`) and
 the desktop theme (`uikit`) shared with the layout tool, Flux and the other tools of the chain. DS imports it through `vco_studio/kernel/vendored.py`, which adds `_vendor` to
 `sys.path` once and refuses any other copy. The golden vectors are not shipped; `tests/test_vendored.py` runs them

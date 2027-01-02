@@ -7,12 +7,18 @@
     "my_pdk": "/path/to/virtuoso-workspace"
   },
   "native_profile": "/path/to/native-profile.json",
+  "ui": {
+    "language": "en"
+  },
   "kb": {
     "enabled": false
   },
   "tools": {
     "flux": "/path/to/flux-studio",
-    "fmp": "/path/to/fitting-tool/fmp"
+    "fmp": "/path/to/fitting-tool/fmp",
+    "lrcopt": {
+      "root": "/path/to/layout-rcopt"
+    }
   },
   "evidence_indexes": [],
   "sim_lock_command": []

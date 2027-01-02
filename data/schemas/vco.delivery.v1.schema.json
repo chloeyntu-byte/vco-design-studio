@@ -39,6 +39,14 @@
       "type": "string",
       "description": "flow candidate id (task.json candidates)"
     },
+    "block": {
+      "type": "string",
+      "description": "id of the block (ic.block.v1)"
+    },
+    "design_id": {
+      "type": ["string", "null"],
+      "description": "identity of the delivered design, the same as design.physical_identity"
+    },
     "provisional": {
       "type": "boolean"
     },

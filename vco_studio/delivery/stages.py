@@ -18,7 +18,7 @@ from pathlib import Path
 
 from ..kernel.common import read_json, write_json, sha256, electrical_hash
 from ..kernel.identities import matches_physical
-from ..kernel.receiptio import qualification
+from ..kernel.receiptio import design_id, qualification
 from ..kernel.runner import SolverInterrupted
 from ..measure.metricrules import GAIN_MIN_H1, band_ok
 from ..measure.pvtcond import PASSIVE, derive_corner, model_sections, _section_options
@@ -76,7 +76,7 @@ def _context(root, candidate=None, require_freeze=False):
     moved = _closure_changed(manifest.get('model_closure'), read_json(directory / 'project.json').get('binding'))
     if moved:
         raise ValueError('Candidate model include changed: ' + ', '.join(moved))
-    if freeze and not matches_physical(directory, manifest, freeze.get('physical_identity')):
+    if freeze and not matches_physical(directory, manifest, design_id(freeze)):
         raise ValueError('Frozen physical identity differs from candidate')
     return state, freeze, c, directory, read_json(directory / 'project.json')
 
@@ -1199,7 +1199,8 @@ def deliver(task, provisional=False, output=None, candidate=None):
                   'Model files and raw PSF remain referenced by original paths and hashes in evidence.json; they are not redistributed.', '',
                   '## Unresolved / unqualified', ''] + ['- ' + str(x) for x in unresolved]
         (dest / 'report.md').write_text('\n'.join(lines) + '\n')
-        data = {'schema': 'vco.delivery.v1', 'candidate': c['id'], **qualification(freeze), 'created': _now(),
+        data = {'schema': 'vco.delivery.v1', 'candidate': c['id'], 'block': 'vco',
+                'design_id': read_json(directory / 'manifest.json').get('physical_identity'), **qualification(freeze), 'created': _now(),
                 'spec': state['spec'], 'measured_frequency_range_hz': measured_range, 'measured_max_step_hz': measured_step, 'worst_metrics': observed,
                 'codes': codes, 'knowledge_card_ids': sorted(cards), 'unresolved': unresolved, 'verification': verification,
                 'commands': commands, 'evidence': evidence, 'source_directory': str(directory),

@@ -1,3 +1,64 @@
+# VCO Design Studio v1.5.0
+
+**Please update if you use a structure with an auxiliary array** (the Hegazi, Murphy and Lim packs).
+
+- **Fixed: the setting of the auxiliary code was lost.** When a project was opened in the window of 1.4.1 or earlier and then
+  saved or generated again, the follow setting of its auxiliary array (`track`, `offset`, `split` under `registers` > `aux`) was
+  dropped. The design id did not show it. What that means depends on the structure:
+
+  *Hegazi and Murphy* are affected only if the original project has `track`, that is, if its auxiliary array was set to follow
+  the main array. The lost setting leaves the circuit and the code of the project as they were, but at every other main code the
+  auxiliary code stands still. Results at the main code of the project stay valid. Repeat what was simulated at other main codes:
+  tuning range, code tables, bias tables.
+
+  *Lim* is affected only if the original project has an `offset` other than 0. The two arrays still follow each other, because the
+  structure couples them, but without the offset the auxiliary code is another one **at every main code, the one of the project
+  included**. Repeat all results of the design.
+
+  *How to check a design:* compare `registers` > `aux` in its `project.json` with the project it came from. Without the original,
+  check whether the auxiliary code was meant to follow, or to have an offset.
+  *What to do:* open the original project in 1.5.0 and generate again. Or put back exactly the fields the original has, with its
+  values. Hegazi and Murphy:
+  `./launch project-edit --project P --out O --set aux.track=<track> --set aux.offset=<offset> --set aux.split=<split>`;
+  Lim, the offset only: `./launch project-edit --project P --out O --set aux.offset=<offset>`.
+- **Three defaults changed.** `to-layout` only writes files; `--launch` opens Layout RCopt as before. The layout hand-off asks for
+  DRC and, with magnets, for the capacitance under the coil legs (`--no-drc`, `--no-leg-caps`). Without a work library the
+  window does not start Virtuoso by itself to read device values: press **Read device values from the PDK**.
+- **Windows in Chinese or English:** `"ui": {"language": "zh"}` in the site profile.
+- **A frozen design stays frozen** when its task folder is copied or moved: the evidence is found by the design id.
+- An opened project is saved as it was, with its own words, order and digits.
+
+The structure packs are unchanged (1.1.1); there is nothing to download again.
+Pairs with Flux Studio 1.5.1, VCO TB Generator 1.10.0, VCO Layout Generator 2.1.0, rc-annot 2.6.0 and Layout RCopt 1.2.0.
+See CHANGELOG.md.
+
+## 中文说明
+
+**用到带辅助阵列的结构（Hegazi、Murphy、Lim）时请更新。**
+
+- **修复：辅助码的设置会丢。** 在 1.4.1 及更早版本的窗口里打开工程，再保存或重新生成，辅助阵列的跟随设置
+  （`registers` 下 `aux` 的 `track`、`offset`、`split`）会丢，设计编号也看不出差别。影响按结构不同：
+
+  *Hegazi 和 Murphy：* 只有原工程设了 `track`（辅助阵列跟随主阵列）才受影响。丢失后，电路和工程当前码不变，但换到其他主码时
+  辅助码不动。当前主码上的结果仍然有效；在其他主码上仿过的（调谐范围、码表、偏置表）要重做。
+
+  *Lim：* 只有原工程设了不为 0 的 `offset` 才受影响。两组阵列由结构绑定，仍会跟随，但少了偏移，**每个主码上的辅助码都不对，
+  包括工程当前的主码**。这个设计的结果要全部重做。
+
+  *怎么自查：* 对比设计的 `project.json` 和它来自的原工程，看 `registers` 下的 `aux`。找不到原工程时，请确认辅助码本来是否要跟随、
+  是否带偏移。
+  *怎么处理：* 用 1.5.0 打开原工程重新生成；或只补回原工程里有的那几项，数值照原工程填。Hegazi、Murphy：
+  `./launch project-edit --project P --out O --set aux.track=<track> --set aux.offset=<offset> --set aux.split=<split>`；
+  Lim 只补偏移：`./launch project-edit --project P --out O --set aux.offset=<offset>`。
+- **三处缺省变了。** `to-layout` 只写文件，要同时打开 Layout RCopt 请加 `--launch`。交接给版图时缺省要求跑 DRC，有磁件时还抽取线圈腿下的电容
+  （`--no-drc`、`--no-leg-caps` 可关）。没有选定工作库时，窗口不再自动启动 Virtuoso 读器件值，需要时按 **Read device values from the PDK**。
+- **窗口可选中文或英文：** 在站点配置里写 `"ui": {"language": "zh"}`。
+- **冻结的设计**在任务目录复制或移动后仍是冻结状态，证据按设计编号查找。
+- 打开的工程按原样写回，键名、顺序和数字位数都不变。
+
+结构包没有变化（1.1.1），不用重新下载。
+配套版本：Flux Studio 1.5.1、VCO TB Generator 1.10.0、VCO Layout Generator 2.1.0、rc-annot 2.6.0、Layout RCopt 1.2.0。
+
 # VCO Design Studio v1.4.1
 
 Fixes in the window for the way from a project to its schematics and its layout, and a security fix.

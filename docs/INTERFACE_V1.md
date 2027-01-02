@@ -17,29 +17,36 @@ For a physical split design, run the tools in this order (each step reads the fi
 
 ## Design Studio to the layout tool and Layout RCopt
 
-`vco.run.profile.v1` points to the generated directory and records its graph hash, technology, structure and
+`vco.run.profile.v1` points to the generated directory and records its block, design id, graph hash, technology, structure and
 layout variant, requested cell, the Studio's own revision, frequency band, EM intent and run root. The directory contains
 `project.json`, `manifest.json`, `graph.json` and `binding.json`. Keep the graph and binding with the profile.
 The [profile schema](../data/schemas/vco.run.profile.v1.schema.json) defines the complete record.
 
-    ./launch to-layout --design example-design --profile-out profile.json --no-launch --no-emx
+    ./launch to-layout --design example-design --profile-out profile.json --no-emx
     ./launch gui --profile profile.json --page handoff
 
 Use **Save layout profile** in the Design hand-off page to write the same file. The run root is also stored relative
 to the profile when it is under the profile directory. `--layout-variant` forwards an external variant, including
 layout-only variants, and `--interface` records an existing interface. A null `layout.template` delegates template
 selection to the external tool. An externally registered pack can supply a logical `pack:` template reference.
-Two switches of the page, both on at first, ask the layout flow for DRC (`layout.drc`) and for the capacitance between
-the coil legs and the devices under them (`layout.leg_caps`); on the command line these are `--drc` and `--leg-caps`. A
-switch that is off leaves its key out, and Layout RCopt applies its own default. Other layout templates than the
+Two checks of the layout flow are on unless they are switched off, in the page and on the command line alike: DRC (`layout.drc`,
+`--no-drc`) and, for a design with magnets, the capacitance between the coil legs and the devices under them
+(`layout.leg_caps`, `--no-leg-caps`). `partitions` lists what is drawn: for a VCO one entry with `chain` `split` (Active_TOP and
+Passive_TOP of one cell) and the roles of its magnets. `design.smoke_plan` names `smoke-plan.json` beside the profile, the
+cheapest measurement plan that tells whether a netlist of the design works ([Measuring](MEASURE.md)); its results are no
+acceptance data. Beside a profile with another name it is `<stem>.smoke-plan.json`. When that file exists with other contents,
+nothing is written and the command ends with exit code 2. Other layout templates than the
 structure's own are chosen in Layout RCopt: Flow > **Layout inputs…**.
 The rest of the profile holds design facts only. Other run policy (`layout.hierarchy`, `run.name`) and the other
 tools' locations and pinned revisions (`tools.flux`, `tools.rcannot`, `tools.layout_gen`, ...) are added by Layout
 RCopt (`lrcopt profile new --from-ds`); the Studio no longer reads the external layout tool's configuration.
 
-Open the profile in the Layout RCopt Flow page, or configure `tools.lrcopt.root` and omit `--no-launch` to open
-it from the command line. `--no-emx` sets `passive.emx` to `none` for geometry-only work. Profiles draw their
-frequency and freeze information from the available design evidence. A magnetic selection is forwarded in
+Open the profile in the Layout RCopt Flow page, or configure `tools.lrcopt.root` and add `--launch` to open
+it from the command line. `--no-emx` sets `passive.emx` to `none` for geometry-only work. The freeze state of a profile
+comes from the freeze or delivery record above the design that names its design id, also after the task was copied or moved.
+The frequency band comes from the task folder (`task.json`): the range in the freeze record of the design, else the band of
+the task specification; without a task from a `spec.json` in the design folder or the one above. The band in a delivery record
+is not read: a design that has only that record gets a profile without a band. A magnetic selection is forwarded in
 `passive.selection` and `passive.switch` for the external tool to apply.
 
 ## Packaged graph and source CDL for the layout tool
@@ -57,12 +64,13 @@ The file uses schema `ds.packaged.v1` ([schema](../data/schemas/ds.packaged.v1.s
 | Field | Content |
 |---|---|
 | `schema`, `producer` | `ds.packaged.v1`; `{"tool": "ds", "version"}` |
-| `family`, `variant`, `naming`, `graph_hash` | the design and its manifest `graph_hash` |
+| `block`, `family`, `variant`, `naming`, `graph_hash` | the design and its manifest `graph_hash`; `block` is `vco` |
 | `cell` | top cell the names use; CDL cells are `<cell>_<subcircuit>` |
 | `packaged` | packaged graph in the design naming: `name`, `ports`, `parameters`, `instances` (`name`, `role`, `master`, `nodes`, `parameters`), `subcircuits` |
 | `modules`, `names`, `equivalent` | schematic module table (`name`, `cell`, `kind`, `members`, `ports`, `port_order`), names table ([Naming](NAMING.md)) and the packaging equivalence verdict |
 | `control_ports`, `control_bit_aliases` | OA control port to MSB-first members, and Studio control net to OA/CDL member name (see "Control ports") |
 | `split` | `status` `ok`, `unsupported` (structure without a split) or `error` with `reason`. With `ok`: `source` (`logical` or `interface`), `packaged` (TOP = `Active_TOP` + `Passive_TOP`), `names`, `cells` (subcircuit to CDL cell), `active_ports`, `passive_ports`, `contacts` (connection point to `[net, device.terminal]`), `outputs`, `feeds`, `joined` (`[magnet, terminal, net]` of nets that only magnet terminals share, of one magnet or several: metal inside Passive_TOP without a pin; absent when there is none), `magnet_dots` (the dotted terminals: per magnet with two coupled windings `k` > 0 and two `windings` of `dot`, `end` and their nets `dot_net`, `end_net`; currents into the dotted terminals add their flux. Terminals are those of `modules[].ports`; the windings are P1-P2 and S1-S2 of a transformer, the halves P-CT and CT-N of a tapped coil. A layout or EM model whose coupling has the other sign is connected the wrong way round), `port_points`, `control_ports` of Active_TOP, `native_nets` (below) |
+| `device_bindings` | the PDK devices. `roles`: device role to device cell, by the role the instances carry (`binding_role`, else `role`) and by the project's `switch_device` word, so `roles[slots[].params.switch_device]` is the cell of the array switch. `used`: by device cell, its `model`, `cell` and `count` with the multiplicity of the cells |
 | `electrical`, `slots` | circuit facts and replaceable parts of the design ("Electrical facts and slots" below) |
 | `views.v1` | naming v2 designs only: the same design packaged under its naming v1 names (`packaged`, `modules`, `names`, `equivalent`) |
 
@@ -93,6 +101,8 @@ that interface.
 | `tail_r` | attach point of the switched tail-resistor array, `refused` with the reason, or null |
 | `bias` | `form` (`current_source`, `gate_voltage`, `self_biased`), the bias `net` and the modules it drives; derived from the graph |
 | `supplies` | role of each source that drives the design: `VDD` `core`, `VDDB` `array_logic` (separate supply of the array drivers), `VDC` `bias`, `REG_<register>` `register_bit`. The testbench request names the same sources |
+| `ground` | the reference net |
+| `pairs` | differential net pairs `{p, n}`: the circuit's own nets with the outputs first, then the nets inside the modules under their full names (`CT_MAIN/IB0/BOT_P`, both plates of every bit), then the contact nets of the split view in the same places (`OUTP__GM` / `OUTN__GM`). They follow from the symmetry of the circuit, not from names; device values do not count. Centre taps, control nets and the inside of a magnet are not listed. The list is complete: a net that is not in it has no counterpart |
 
 The rows of `modules` also carry `dc_ports` (ports through which the operating current flows; the balanced legs of a
 pair count only when they carry it), `use` (the connection-point use in `<net>__<use>`; the bits of an array have their

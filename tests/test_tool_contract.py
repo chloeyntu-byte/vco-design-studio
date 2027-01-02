@@ -59,8 +59,8 @@ class DescribeTests(unittest.TestCase):
                     self.assertNotEqual('schema' in x, 'format' in x, name)
                     self.assertTrue(x[who] and set(x[who]) <= tools, (name, x))
                     self.assertNotEqual(bool(x[where]), 'via' in x, (name, x))       # run by the Studio: no argument
-            words = row['usage'].split()[1:]
-            argv = words[:2] if name in X.TWO_WORDS else words[:1]
+            argv = name.split()
+            self.assertTrue(row['usage'].startswith('launch ' + name), name)
             text = subprocess.run([str(cli.ROOT / 'launch'), *argv, '--help'], capture_output=True, text=True).stdout if row['consumes'] else ''
             for x in row['consumes']:                 # the argument exists
                 if x['arg'] is None:
@@ -78,10 +78,10 @@ class DescribeTests(unittest.TestCase):
 
     def test_describe_lists_native_postcal_passive_commands_and_probes(self):
         d = handoff.describe()
-        self.assertEqual((d['contract'], d['contract_revision']), ('vco.tool.contract.v1.6', '1.6'))
+        self.assertEqual((d['contract'], d['contract_revision']), ('vco.tool.contract.v1.7', '1.7'))
         self.assertIn('dirty', d)
-        for name in ('native_export', 'native_netlist_post', 'postcal', 'passive_handoff', 'passive_import_snp',
-                     'passive_adopt', 'passive_fit', 'to_layout', 'schematic_cdl', 'schematic_packaged'):
+        for name in ('native export', 'native netlist-post', 'postcal', 'passive handoff', 'passive import-snp',
+                     'passive adopt', 'passive fit', 'to-layout', 'schematic cdl', 'schematic packaged'):
             self.assertIn(name, d['commands'])
             self.assertIn('inputs', d['commands'][name])
             self.assertIn('outputs', d['commands'][name])
@@ -91,7 +91,7 @@ class DescribeTests(unittest.TestCase):
         flow = [s for s in d['stages'] if s['command'] == 'run']
         self.assertEqual([s['id'] for s in flow], ['prepare', 'tank', 'core', 'qualify', 'harmonic', 'review', 'deliver', 'learn'])
         self.assertTrue(all(s['kind'] == 'sim' and s['steps'] for s in flow))
-        for name in ('run', 'step_run', 'autosize'):
+        for name in ('run', 'step run', 'autosize'):
             self.assertTrue(d['commands'][name]['status'], name)
             self.assertTrue(any(o.endswith('status.json') or 'status.json' in o for o in d['commands'][name]['outputs']), name)
         tools = d['requires']['optional_tools']
@@ -104,20 +104,20 @@ class DescribeTests(unittest.TestCase):
             self.assertIs(entry['external_eda'], bool(entry['resources']), name)
             self.assertIs(entry['eda'], entry['external_eda'], name)
             self.assertTrue(set(entry['resources']) <= {'spectre', 'virtuoso'}, name)
-        for name in ('simulate', 'flow_measure', 'autosize', 'postcal'):
+        for name in ('simulate', 'flow-measure', 'autosize', 'postcal'):
             self.assertEqual(d['commands'][name]['resources'], ['spectre'], name)
-        for name in ('native_export', 'native_netlist_post'):
+        for name in ('native export', 'native netlist-post'):
             self.assertEqual(d['commands'][name]['resources'], ['virtuoso'], name)
         self.assertEqual(d['commands']['generate']['resources'], [])
         self.assertEqual(d['commands']['simulate']['wrapped_by'], 'caller')      # never locks by itself
         # the lock is not reentrant: a command that locks each solver process must not be wrapped again
-        self.assertEqual({k: d['commands'][k]['wrapped_by'] for k in ('cm_test', 'flow_measure', 'flow_sweep', 'flow_converge',
-                                                                      'flow_calibrate')},
-                         {'cm_test': 'caller', 'flow_measure': 'tool', 'flow_sweep': 'tool', 'flow_converge': 'tool',
-                          'flow_calibrate': 'tool'})
-        self.assertEqual(d['commands']['native_export']['wrapped_by'], 'tool')
-        self.assertEqual(sorted(d['capabilities']['status_file']), ['autosize', 'native_export', 'native_netlist_post', 'postcal', 'run',
-                                                                    'step_run'])
+        self.assertEqual({k: d['commands'][k]['wrapped_by'] for k in ('cm-test', 'flow-measure', 'flow-sweep', 'flow-converge',
+                                                                      'flow-calibrate')},
+                         {'cm-test': 'caller', 'flow-measure': 'tool', 'flow-sweep': 'tool', 'flow-converge': 'tool',
+                          'flow-calibrate': 'tool'})
+        self.assertEqual(d['commands']['native export']['wrapped_by'], 'tool')
+        self.assertEqual(sorted(d['capabilities']['status_file']), ['autosize', 'native export', 'native netlist-post', 'postcal', 'run',
+                                                                    'step run'])
         self.assertEqual(d['command_wrapper']['env'], 'VCO_COMMAND_WRAPPER')
 
     def test_describe_survives_a_failing_probe(self):
@@ -181,7 +181,7 @@ class StatusFileTests(unittest.TestCase):
         self.root = Path(folder.name)
 
     def test_run_states(self):
-        with toolstatus.Run(self.root / 'a', 'demo', stages=[('s', 'Stage', 'sim')]) as run:
+        with toolstatus.Run(self.root / 'a', 'demo', stages=[('s', 'Stage', 'sim', 'measure')]) as run:
             first = json.loads((self.root / 'a' / 'status.json').read_text())
             run.stage('s', 'running')
             run.stage('s', 'done')
@@ -190,7 +190,7 @@ class StatusFileTests(unittest.TestCase):
         self.assertEqual(doc['schema'], 'vco.tool.status.v1')
         self.assertEqual(doc['pid'], os.getpid())
         with self.assertRaises(KeyboardInterrupt):
-            with toolstatus.Run(self.root / 'b', 'demo', stages=[('s', 'Stage', 'sim')]) as run:
+            with toolstatus.Run(self.root / 'b', 'demo', stages=[('s', 'Stage', 'sim', 'measure')]) as run:
                 run.stage('s', 'running')
                 raise KeyboardInterrupt('SIGTERM')
         doc = json.loads((self.root / 'b' / 'status.json').read_text())
@@ -352,9 +352,9 @@ class ToLayoutLaunchTests(unittest.TestCase):
         import argparse
         args = argparse.Namespace(command='to-layout', design='D', out_root=None, profile_out=None, run_root=None,
                                   layout_variant=None, interface=None, cell='VCO_DUT', force=False, no_emx=False,
-                                  page='flow', no_launch=False)
+                                  page='flow', launch=True, no_launch=False)
         profile = {'run': {'root': '/r'}, 'structure': {}, 'emx': {'f_max_hz': None, 'f_max_source': None},
-                   'freeze': None, 'passive': {}, 'design': {'generated_dir': 'D'}}
+                   'freeze': None, 'passive': {}, 'design': {'generated_dir': 'D'}, 'partitions': [], 'layout': {'drc': True, 'leg_caps': True}}
         with patch.object(handoff, 'write_profile', return_value=(Path('/p/profile.json'), profile)), \
                 patch.object(handoff, 'handoff_notes', return_value=[]), \
                 patch.object(handoff, 'record_profile', return_value=(None, None)), \

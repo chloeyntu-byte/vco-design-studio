@@ -47,7 +47,7 @@ class Commands(unittest.TestCase):
         result = U.run(['schematic', 'packaged', str(self.tmp / 'g'), '--out', str(self.tmp / 'p.json')], threading.Event(), print)
         self.assertEqual(result['exit_code'], 0)
         self.assertTrue((self.tmp / 'p.json').is_file())
-        argv = U.arguments('schematic_cdl', {'': str(self.tmp / 'g'), '--out': str(self.tmp / 'a.cdl')})
+        argv = U.arguments('schematic cdl', {'': str(self.tmp / 'g'), '--out': str(self.tmp / 'a.cdl')})
         with self.assertRaisesRegex(RuntimeError, 'has no cdl mapping'):          # the test PDK has none
             U.run(argv, threading.Event(), lambda text: None)
 
@@ -85,7 +85,7 @@ class Commands(unittest.TestCase):
             form = U.CommandForm(app, command, remembered)
             root.update()
             form.top.destroy()
-        form = U.CommandForm(app, 'schematic_cdl', remembered)
+        form = U.CommandForm(app, 'schematic cdl', remembered)
         self.assertEqual(form.vars[''].get(), str(self.tmp / 'g'))
         form.vars['--decap-from'].set(str(self.tmp / 'absent.json'))
         form.run()

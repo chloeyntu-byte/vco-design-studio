@@ -1,0 +1,22 @@
+{
+ "schema": "vco.shared.workflow.v1",
+ "description": "Fixed words of the run profile and of status.json (tool contract v1.7).",
+ "stage_role": {
+  "draw": "plans or draws the layout",
+  "passive": "draws or solves the magnets",
+  "assemble": "puts the partitions together",
+  "verify": "LVS, DRC and other checks",
+  "export": "writes a design or layout for another tool",
+  "extract": "parasitic extraction and its annotation",
+  "netlist": "writes a netlist",
+  "measure": "simulates and measures",
+  "tune": "searches sizes",
+  "report": "summaries and comparisons"
+ },
+ "capability": {
+  "leg_caps": "capacitance between the coil legs and the devices under them",
+  "wire_check": "resistance and capacitance limits of named wires",
+  "module_order": "modules can change places",
+  "core_tune": "sizes of a core can be searched against its layout targets"
+ }
+}

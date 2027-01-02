@@ -75,6 +75,7 @@ FAILURE_CLASSES = ('solver_crash', 'timeout', 'infrastructure', 'no_oscillation'
 BACKENDS = ('spectre', 'maestro', 'tsl')
 VIEWS = ('schematic', 'extracted')
 FIDELITIES = ('design', 'delivery', 'converge')
+SMOKE = 'smoke'                                 # of the rows of a smoke plan, whatever they were solved with
 # role of a supply or source (manifest ``supply_roles``); the roles that make up ``power``
 SUPPLY_ROLES = {'core': 'supply of the oscillator', 'array_logic': 'separate supply of the array drivers',
                 'bias': 'bias or control source', 'register_bit': 'ideal bit outputs of a register'}
@@ -419,7 +420,7 @@ def row(**fields):
         raise ResultsError('status must be one of ' + ', '.join(STATUSES))
     out['kind'] = out['kind'] or ('attachment' if out['attachment'] or metric in CURVES
                                   else 'verdict' if metric in VERDICTS else 'scalar')
-    for key, known in (('backend', BACKENDS), ('view', VIEWS), ('fidelity', FIDELITIES), ('kind', KINDS),
+    for key, known in (('backend', BACKENDS), ('view', VIEWS), ('fidelity', FIDELITIES + (SMOKE,)), ('kind', KINDS),
                        ('failure_class', FAILURE_CLASSES)):
         if out[key] not in (None, '') and out[key] not in known:
             raise ResultsError('%s must be one of %s' % (key, ', '.join(known)))

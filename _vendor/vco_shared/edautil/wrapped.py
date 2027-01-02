@@ -23,7 +23,7 @@ import time
 CARRY = 'VCO_CHILD_ENV'                 # {key: value, or null for unset}: how the command's environment differs
 QUEUE_TIMEOUT = 24 * 3600.0
 _POLL = 0.1
-SHARED = ('cdsXvnc',)                  # Cadence's display of the whole account: never stopped with one command
+SHARED = ('cdsXvnc', 'cdsNameServer')   # one per account, used by every Cadence tool of it: never stopped with one command
 
 
 class QueueTimeout(RuntimeError):

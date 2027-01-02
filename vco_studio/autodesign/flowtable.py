@@ -38,15 +38,15 @@ RETURN, NEXT, END = '@return', '@next', '@end'
 CALL = 'call:'
 
 STAGES = (
-    {'id': 'prepare', 'zh': '准备', 'en': 'Prepare', 'does': 'spec check, structure, PDK binding, starting design'},
-    {'id': 'tank', 'zh': '阵列与谐振腔', 'en': 'Bank and tank', 'does': 'capacitor array pre-tune, tank scan presize'},
-    {'id': 'core', 'zh': '起振与中心', 'en': 'Start-up and centering', 'does': 'mid-code HB, per-code bias, three-code evaluation'},
-    {'id': 'qualify', 'zh': '约束达标', 'en': 'Constraints', 'does': 'startup gain, PVT design points, gain recovery'},
-    {'id': 'harmonic', 'zh': '谐波与噪声', 'en': 'Harmonics and noise', 'does': 'the structure 2f step'},
-    {'id': 'review', 'zh': '复核与选择', 'en': 'Review and choice', 'does': 'multi-start review, base candidates, variants'},
-    {'id': 'deliver', 'zh': '交付', 'en': 'Delivery', 'does': 'all-code regression, code table, convergence, freeze, '
+    {'id': 'prepare', 'role': 'tune', 'zh': '准备', 'en': 'Prepare', 'does': 'spec check, structure, PDK binding, starting design'},
+    {'id': 'tank', 'role': 'tune', 'zh': '阵列与谐振腔', 'en': 'Bank and tank', 'does': 'capacitor array pre-tune, tank scan presize'},
+    {'id': 'core', 'role': 'tune', 'zh': '起振与中心', 'en': 'Start-up and centering', 'does': 'mid-code HB, per-code bias, three-code evaluation'},
+    {'id': 'qualify', 'role': 'measure', 'zh': '约束达标', 'en': 'Constraints', 'does': 'startup gain, PVT design points, gain recovery'},
+    {'id': 'harmonic', 'role': 'tune', 'zh': '谐波与噪声', 'en': 'Harmonics and noise', 'does': 'the structure 2f step'},
+    {'id': 'review', 'role': 'tune', 'zh': '复核与选择', 'en': 'Review and choice', 'does': 'multi-start review, base candidates, variants'},
+    {'id': 'deliver', 'role': 'measure', 'zh': '交付', 'en': 'Delivery', 'does': 'all-code regression, code table, convergence, freeze, '
                                                                'schematic, testbench, Maestro, PVT grid, package'},
-    {'id': 'learn', 'zh': '沉淀', 'en': 'Learning', 'does': 'evidence digest, lookup / knowledge-base records'},
+    {'id': 'learn', 'role': 'report', 'zh': '沉淀', 'en': 'Learning', 'does': 'evidence digest, lookup / knowledge-base records'},
 )
 SIDE_STAGE = {'id': 'side', 'zh': '旁路', 'en': 'Side steps', 'does': 'outside the policy order (managed)'}
 
@@ -241,7 +241,7 @@ def check_skip(names):
 
 
 def stages(chain='full'):
-    """[{id, zh, en, does, steps: [step ids of the chain in execution order]}] of a chain (stages without a step of the
+    """[{id, role, zh, en, does, steps: [step ids of the chain in execution order]}] of a chain (stages without a step of the
     chain are left out)."""
     seq = CHAINS[chain]
     out = []
@@ -262,7 +262,7 @@ def describe(step):
 
 def listing(chain='full'):
     """The table for `launch step list`: stages with their steps, the execution order, the routes."""
-    return {'stages': [dict({k: s[k] for k in ('id', 'zh', 'en', 'does')}, steps=[describe(n) for n in s['steps']])
+    return {'stages': [dict({k: s[k] for k in ('id', 'role', 'zh', 'en', 'does')}, steps=[describe(n) for n in s['steps']])
                        for s in stages(chain)],
             'order': list(CHAINS[chain]), 'side_steps': [describe(n) for n in SIDE_STEPS],
             'targets': {RETURN: 'back to the step that called (return stack)', NEXT: 'the next step of the task chain',

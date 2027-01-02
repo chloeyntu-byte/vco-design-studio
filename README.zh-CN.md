@@ -73,7 +73,7 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 
 ```sh
 ./launch project class_b --variant nmos --binding demo_a --output ../example-project.json
-./launch generate ../example-project.json --output ../example-generated
+./launch generate --project ../example-project.json --out ../example-generated
 ./launch pack verify class_b
 ```
 
@@ -108,7 +108,7 @@ export VCO_STUDIO_PYTHON="$(command -v python3.11)"
 ./launch pack verify hegazi                 # "status": "ok"，含自检
 ./launch pack verify hegazi.autodesign
 ./launch project hegazi --variant tail --binding demo_a --output ../hegazi.json
-./launch generate ../hegazi.json --output ../hegazi-generated
+./launch generate --project ../hegazi.json --out ../hegazi-generated
 ```
 
 包里只有数据，没有 Python 代码，不需要 `--trust-code`。默认装进程序目录的 `packs/`。如果希望换新版本程序目录后不用重装，就装到
@@ -137,7 +137,7 @@ fe48e236b86c4c75a8b85806b2320b11dd6fe91e1e495eeeeeec7246aa8d8aca  ds-pack-guo-1.
 
 ## 与 Flux Studio、VCO TB Generator 配合
 
-三个工具各自安装，之间用文件交接。本版本与 Flux Studio v1.5.0、VCO TB Generator v1.10.0 配套。
+三个工具各自安装，之间用文件交接。本版本与 Flux Studio v1.5.1、VCO TB Generator v1.10.0 配套。
 
 | 步骤 | 工具 | 做什么 |
 |---|---|---|
@@ -153,7 +153,8 @@ Flux 也有自己的结构包：公开版 Flux 只自带差分电感，含变压
 ## 界面导览
 
 窗口由页眉（全局操作 **Structure packs**、**Passive structures…**、**Open project**、**Save project**）、结构家族按钮行、
-左侧设置面板和右侧四个页面组成，详见 [docs/UI.md](docs/UI.md)。界面文字为英文。
+左侧设置面板和右侧四个页面组成，详见 [docs/UI.md](docs/UI.md)。界面文字缺省为英文，在站点配置里写
+`"ui": {"language": "zh"}` 就是中文。下面按英文界面写按钮名。
 
 - **左侧 Design 页**：拓扑变体、设计频率、调谐码、调谐阵列单元（每个器件变化的参数、真实参数名和当前值）、理想无源配置（L、Q）和输出目标。**Generate** 生成电路文件，并在已选工作库且 Virtuoso 可用时构建原生 cell。
 - **左侧 Device binding 页**：库与 PDK 识别（工作库、已注册 PDK、器件发现）收在 **Library and PDK detection** 按钮里，
@@ -186,6 +187,7 @@ Studio 会自己找工作区的库定义文件：在 Studio 文件夹所在的�
 或 `cds_<x>.lib`，找不到才需要手动选。被 INCLUDE 的库定义文件如果不存在或没有读权限（比如同事的），会跳过并给出提示，
 只要你选的那个库能访问即可。加载库定义后会在后台登记新发现的工艺库。选择工作库后，Studio 自动识别并锁定 PDK，
 Virtuoso 可用时首次使用该 PDK 会读取端子和 CDF。找不到模型时会打开文件选择窗口。
+从 v1.5.0 起，没有选定工作库时窗口不会自动启动 Virtuoso 读器件值，需要时按 **Read device values from the PDK**。
 
 器件**按电路模块**选择：gm 核心（nmos、pmos）、主电容阵列（开关、电容、偏置电阻）、辅助电容阵列（默认与主阵列相同，
 勾选后可单独选）、电感 / 变压器（固定为 analogLib 的理想电感，结构在 **Passive structures…** 里选）；理想电容、理想电阻
@@ -252,7 +254,7 @@ FinFET 器件的**每 finger 的 fin 数**（`nfin`）和 **finger 数**（`nf`�
 ./launch worklib libs ../example-workspace
 ./launch worklib set ../example-project.json --cds-lib ../example-workspace --library MY_VCO_LIB --no-probe --output ../example-project-wl.json
 ./launch worklib show ../example-project-wl.json
-./launch generate ../example-project-wl.json --output ../example-generated-wl
+./launch generate --project ../example-project-wl.json --out ../example-generated-wl
 ./launch native export ../example-generated-wl --cell MYVCO --output ../native-wl
 ```
 
@@ -267,7 +269,7 @@ mkdir -p ../ws && touch ../ws/cds.lib
 
 ```sh
 ./launch passive import-snp ../example-project.json ../L_TANK.s3p --magnet L_TANK --ports P,N,CT --reference stack_bottom --accept --enable
-./launch generate ../example-project.json --output ../example-generated-em
+./launch generate --project ../example-project.json --out ../example-generated-em
 ./launch native export ../example-generated-em --library MYLIB --cell MYVCO --workspace ../ws --output ../native-nport --magnet-views nport
 ```
 
@@ -313,12 +315,14 @@ Flux Studio、磁件拟合工具、Tank Scan Lab、Cap Array Lab 和 **external 
 
 原生导出支持 Active_TOP、Passive_TOP 和连接两者的顶层。
 可使用逻辑分离生成 SKILL，也可通过外部 `vco.interface.v1` 文件读取版图连接点与 Passive 模型。
-版图生成器是独立工具，通过文件与 Studio 交接。详见[原生导出](docs/NATIVE.md)、[交接契约](docs/INTERFACE_V1.md)和[手动串联各工具](docs/MANUAL_FLOW.md)。
+版图侧是独立工具，通过文件与 Studio 交接；与本版本配套的是 [VCO Layout Generator](https://github.com/chloeyntu-byte/vco-layout-gen) v2.1.0、[rc-annot](https://github.com/chloeyntu-byte/rc-annot) v2.6.0 和 [Layout RCopt](https://github.com/chloeyntu-byte/layout-rcopt) v1.2.0。要从交接页直接打开 Layout RCopt，在站点配置的 `tools.lrcopt.root` 写它的目录（见 [examples/site.example.json](examples/site.example.json)）。
+从 v1.5.0 起，`launch to-layout` 只写文件，要同时打开 Layout RCopt 请加 `--launch`；交接缺省要求跑 DRC，有磁件时还抽取线圈腿下的电容，用 `--no-drc`、`--no-leg-caps` 或交接页的两个勾选项关闭。
+详见[原生导出](docs/NATIVE.md)、[交接契约](docs/INTERFACE_V1.md)和[手动串联各工具](docs/MANUAL_FLOW.md)。
 示例工艺仅供离线验证。真实工艺规则、模型和工具配置由用户提供。
 
 ## 内置共用库（Vendored libraries）
 
-`_vendor/vco_shared` 是 **vco-shared 0.3.12** 的原样拷贝：`vco.interface.v1` 的哈希规则与分离命名（`vcoif`）、
+`_vendor/vco_shared` 是 **vco-shared 0.3.14** 的原样拷贝：`vco.interface.v1` 的哈希规则与分离命名（`vcoif`）、
 cds.lib 解析（`edautil.cdslib`）、Touchstone 无源性判据（`touchstone`）、包规则（`packkit`）和界面主题（`uikit`），与版图工具、Flux 等共用。DS 经
 `vco_studio/kernel/vendored.py` 导入（只把 `_vendor` 加入一次 `sys.path`，拒绝其他来源的副本）。金标向量不随仓库发布；
 设置 `VCO_SHARED_GOLDEN` 指向 vco-shared 的 `golden/` 后 `tests/test_vendored.py` 会逐条核对，否则跳过。

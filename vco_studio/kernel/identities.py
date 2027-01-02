@@ -244,6 +244,9 @@ def physical_hash(project, graph, binding, circuit, model_files, passive=None, *
                   else portable_view(binding_view(binding, graph))}
     if table:
         conditions['bias_table'] = table
+    if project.get('register_rules'):
+        # a register that follows another in a way the structure does not say itself (generator.RULES)
+        conditions['register_rules'] = project['register_rules']
     if passive:
         conditions['passive_touchstone_sha256'] = passive['sha256']
     if passive_model:

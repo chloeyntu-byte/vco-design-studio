@@ -102,8 +102,11 @@ class Task:
 
     @classmethod
     def open(cls, path):
-        """The task a directory belongs to: a task directory, its ``design`` folder, or the output of autosize."""
+        """The task a path belongs to: a task directory, its ``design`` folder, the output of autosize, or a file in one of
+        them (the freeze record, the delivery)."""
         p = Path(path).expanduser().resolve()
+        if p.is_file():
+            p = next((d for d in list(p.parents)[:4] if (d / 'task.json').is_file()), p.parent)
         for d in (p, p.parent) if p.name in ('design', 'cell') else (p,):
             if str(get(read(d / 'task.json'), 'schema') or '').startswith('vco.task.'):
                 return cls('task', d)
@@ -313,7 +316,7 @@ def stage_state(stage):
     return 'cancelled' if s == 'failed' and any(x.get('state') == 'cancelled' for x in stage.get('steps') or []) else s
 
 
-def structures(packs):
+def structures(packs, language='zh'):
     """The structures the flow can design, from ``pack list``: (family, variant, name, note, pack id and version) of every
     recipe of the installed ``<family>.autodesign`` packs whose variant the schematic pack has."""
     rows = [r for r in packs.get('packs') or [] if not r.get('errors')]
@@ -327,9 +330,16 @@ def structures(packs):
         for x in get(r, 'provides', 'recipes') or []:
             if x['variant'] in names:
                 n = names[x['variant']]
-                out.append((r['family'], x['variant'], b.get('name') or r['family'], n.get('zh') or n.get('en') or '',
+                out.append((r['family'], x['variant'], b.get('name') or r['family'], n.get(language) or n.get('en') or '',
                             '%s %s' % (r['id'], r['version'])))
     return out
+
+
+def names(listing, language):
+    """{Chinese name: name in ``language``} of the stages and steps of ``step list``."""
+    stages = listing.get('stages') or []
+    steps = [x['label'] for s in stages for x in s['steps']] + [x['label'] for x in listing.get('steps') or []]
+    return {x['zh']: x.get(language) or x['zh'] for x in [*stages, *steps] if x.get('zh')}
 
 
 def empty_stages(listing):

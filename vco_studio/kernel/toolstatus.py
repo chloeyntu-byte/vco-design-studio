@@ -1,4 +1,4 @@
-"""Run status of a long Studio command (tool contract v1.5, schema ``vco.tool.status.v1``).
+"""Run status of a long Studio command (tool contract v1.7, schema ``vco.tool.status.v1``).
 
 ``native export`` and ``postcal`` keep ``<output>/status.json`` while they run: the state, a heartbeat refreshed every
 few seconds, the stages and the outputs. A caller cancels the run by sending SIGTERM to the process group (``pgid``)
@@ -45,10 +45,18 @@ def cancelled(exc):
     return isinstance(exc, (KeyboardInterrupt, SolverInterrupted))
 
 
+def _stage(sid, label, kind, role):
+    from .vendored import workflow
+    if role not in workflow.STAGE_ROLES:
+        raise ValueError('stage %s: role %r is not one of %s' % (sid, role, ', '.join(workflow.STAGE_ROLES)))
+    return {'id': sid, 'label': label, 'kind': kind, 'role': role, 'state': 'pending'}
+
+
 class Run:
     """``with Run(run_dir, 'postcal', stages=[...]) as run:`` writes status.json, keeps its heartbeat and watches the
     cancel file. Leaving the block normally marks the run done (or the state set by :meth:`finish`); a cancellation
-    marks it cancelled and any other exception failed. Exceptions are never swallowed."""
+    marks it cancelled and any other exception failed. Exceptions are never swallowed.
+    ``stages``: rows (id, label, kind, role), the role a word of ``workflow.STAGE_ROLES``."""
 
     def __init__(self, run_dir, command, stages=(), message='', poll_s=HEARTBEAT_S, tool='ds', tool_version=None):
         from .site import version
@@ -70,8 +78,7 @@ class Run:
                     'run_id': uuid.uuid4().hex[:12], 'run_dir': str(self.dir), 'profile': None,
                     'state': 'running', 'pid': os.getpid(), 'pgid': pgid, 'started': now, 'updated': now,
                     'heartbeat': now, 'progress': 0.0, 'message': message,
-                    'stages': [{'id': sid, 'label': label, 'kind': kind, 'state': 'pending'}
-                               for sid, label, kind in stages],
+                    'stages': [_stage(*row) for row in stages],
                     'outputs': {}, 'error': None, 'exit_code': None,
                     'cancel': {'signal': 'SIGTERM', 'file': str(self.cancel_path)}}
 
@@ -85,7 +92,7 @@ class Run:
 
     def plan(self, stages):
         """Set the stages of a run that learns them only after it started (rows as for the constructor)."""
-        self.update(stages=[{'id': sid, 'label': label, 'kind': kind, 'state': 'pending'} for sid, label, kind in stages])
+        self.update(stages=[_stage(*row) for row in stages])
 
     def update(self, **fields):
         with self._lock:

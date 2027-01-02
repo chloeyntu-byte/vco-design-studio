@@ -1,4 +1,4 @@
-"""Who the measure layer is: ``./measure describe --json`` (tool contract v1.6), its version and what it needs
+"""Who the measure layer is: ``./measure describe --json`` (tool contract v1.7), its version and what it needs
 (``./measure check``).  Imports the kernel only: it answers without the other parts of Design Studio."""
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from .elements import SCHEMA
 from .scan import TSL_CONTROL
 from .tb import TBGEN_OVERSAMPLE, TBGEN_POST
 
-CONTRACT = 'vco.tool.contract.v1.6'
+CONTRACT = 'vco.tool.contract.v1.7'
 STATUS_SCHEMA = 'vco.tool.status.v1'
 NEEDS = {'tbgen': TBGEN_OVERSAMPLE, 'caplab': TSL_CONTROL}
 
@@ -44,7 +44,7 @@ def _cmd(usage, purpose, consumes=(), produces=(), resources=(), status=False):
 COMMANDS = {
     'run': _cmd('run --plan P --design GEN [--post DIR] --out O [--view V] [--bias FILE] [--dry-run]',
                 'carry out a measurement plan on a design, with --post on its post-layout netlist as well',
-                [_in(plan.SCHEMA, '--plan', 'autodesign', 'measure', 'user', required=True),
+                [_in(plan.SCHEMA, '--plan', 'ds', 'autodesign', 'measure', 'user', required=True),
                  _in('ds.generated', '--design', 'ds', required=True, note='generated design directory'),
                  _in(postnet.SCHEMA, '--post', 'ds', 'lrcopt', note='the folder post_netlist of native netlist-post'),
                  _in(bias.SCHEMA, '--bias', 'measure', note='bias of an earlier run on the design')],
@@ -68,10 +68,12 @@ COMMANDS = {
                             _out('ic.artifacts.v1', '<folder of --output>/artifacts.json', 'icx'),
                             _out(STATUS_SCHEMA, '<folder of --output>/status.json', 'user', 'console')],
                            status=True),
-    'plan': _cmd('plan --task T [--code-table LUT] [-o FILE]', 'the standard plan of a frozen task',
-                 [_in('vco.task.v2', '--task', 'ds', required=True, note='with freeze.json'),
+    'plan': _cmd('plan (--task T [--code-table LUT] | --smoke --design GEN) [-o FILE]',
+                 'the standard plan of a frozen task, or the cheapest one that tells whether a netlist of a design works',
+                 [_in('vco.task.v2', '--task', 'ds', note='with freeze.json; or --smoke with --design'),
+                  _in('ds.generated', '--design', 'ds', note='generated design directory, with --smoke'),
                   _in(plan.TABLE_SCHEMA, '--code-table', 'autodesign', 'ds', note='default T/delivery/lut.json')],
-                 [_out(plan.SCHEMA, '--output', 'measure', 'user')]),
+                 [_out(plan.SCHEMA, '--output', 'measure', 'lrcopt', 'user', note='the rows of a smoke plan have the fidelity smoke')]),
     'check': _cmd('check', 'are the tools, their versions and the site ready to measure?'),
     'describe': _cmd('describe --json', 'this description'),
 }
@@ -134,9 +136,9 @@ def describe():
     who = producer()
     wrapper = os.environ.get(COMMAND_WRAPPER_ENV)
     return {'tool': 'measure', 'name': 'VCO measurement entry', 'version': version(), 'commit': who.get('commit'), 'dirty': who.get('dirty'),
-            'contract': CONTRACT, 'contract_revision': '1.6', 'blocks': _blocks(), 'kinds': [], 'depends': _depends(who.get('commit')),
-            'commands': COMMANDS, 'stages': [{'id': 'measure', 'label': 'Measurements of a plan', 'kind': 'sim', 'command': 'run'}],
-            'pages': [], 'requires': {'profile_fields': []},
+            'contract': CONTRACT, 'contract_revision': '1.7', 'blocks': _blocks(), 'kinds': [], 'depends': _depends(who.get('commit')),
+            'commands': COMMANDS, 'stages': [{'id': 'measure', 'label': 'Measurements of a plan', 'kind': 'sim', 'role': 'measure', 'command': 'run'}],
+            'pages': [], 'open': [], 'requires': {'profile_fields': []},
             'capabilities': {'backends': ['spectre'], 'tests': list(plan.TESTS), 'post_layout_tests': list(postnet.TESTS),
                              'vocabulary': results.VOCABULARY, 'request_builder': optional('studio.tb_launch') is not None, 'status_file': ['run', 'layout-context']},
             'exit_codes': {'0': 'every point measured (whether the design is good enough is not judged)', '1': 'a point failed',

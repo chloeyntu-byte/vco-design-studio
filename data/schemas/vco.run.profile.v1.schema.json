@@ -49,10 +49,20 @@
                                        "additionalProperties": {"type": "array", "items": {"type": "string"}}},
                      "control_bit_aliases": {"type": "object", "description": "DS Spectre control net to OA/CDL member name",
                                              "additionalProperties": {"type": "string"}},
+                     "smoke_plan": {"type": ["string", "null"], "description": "ic.measure.plan.v1 with purpose smoke beside the profile: the cheapest measurement that tells whether a netlist of the design works"},
                      "packaged": {"type": ["object", "null"], "description": "ds.packaged.v1 file written beside the profile: {path, sha256, split, interface} or {error}",
                                   "properties": {"path": {"type": "string"}, "sha256": {"type": "string"},
                                                  "split": {"enum": ["ok", "unsupported", "error"]},
                                                  "interface": {"type": "boolean"}, "error": {"type": "string"}}}}
+    },
+    "partitions": {
+      "type": "array",
+      "minItems": 1,
+      "description": "the parts of the design that are drawn, as in ic.block.v1; exactly one is supported so far",
+      "items": {"type": "object", "required": ["id", "cell", "chain", "magnets"],
+                "properties": {"id": {"type": "string"}, "cell": {"type": "string"},
+                               "chain": {"enum": ["split", "core"], "description": "split: Active_TOP and Passive_TOP of one cell; core: one drawn cell without magnets"},
+                               "magnets": {"type": "array", "items": {"type": "string"}, "description": "roles of its magnets (words of vco_shared.roles), each once"}}}
     },
     "layout": {
       "type": "object",
@@ -65,8 +75,8 @@
         "options": {"type": ["string", "null"]},
         "cell": {"type": "string"},
         "hierarchy": {"enum": ["split", "flat"], "description": "run policy: written by Layout RCopt, not by DS to-layout"},
-        "drc": {"type": "boolean", "description": "DRC in the layout flow; DS writes true when the user asks for it, else Layout RCopt decides"},
-        "leg_caps": {"type": ["boolean", "string"], "description": "capacitance between the coil legs and the devices under them: true (same rule as drc), or a finished leg_over_active.json"}
+        "drc": {"type": "boolean", "description": "DRC in the layout flow; DS writes true unless it was switched off. Absent: Layout RCopt decides"},
+        "leg_caps": {"type": ["boolean", "string"], "description": "capacitance between the coil legs and the devices under them: DS writes true for a design with magnets unless it was switched off; or a finished leg_over_active.json. Absent: Layout RCopt decides"}
       }
     },
     "passive": {

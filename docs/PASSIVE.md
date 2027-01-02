@@ -114,7 +114,7 @@ launch passive show class_b --variant nmos [--project P]    # magnets, class, st
 launch passive check P                                      # offline Flux check of P's selection (exit 2 on an error)
 launch project class_b --variant nmos --binding demo_a --output P \
     --set magnetics.L_TANK.structure=octagonal_inductor --set magnetics.L_TANK.pgs.enabled=false
-launch project-edit P --output P2 --set magnetics.L_TANK=null          # back to the stock magnet
+launch project-edit --project P --out P2 --set magnetics.L_TANK=null          # back to the stock magnet
 ```
 
 `--set` keys: `magnetics.<M>.structure`, `magnetics.<M>.legs.layout`, `magnetics.<M>.pgs.enabled | connect_ring`,
@@ -226,7 +226,7 @@ launch passive import-snp P RESULT.s3p --magnet L_TANK [--ports CT,N,P] --refere
 launch passive model em P --magnet L_TANK --accept
 launch passive adopt P --magnet L_TANK --from c00001-candidate.json
 launch passive fit P --magnet L_TANK [--accept] [--enable]
-launch project-edit P --output P2 --set simulation.passive_model.magnets.L_TANK.kind=em
+launch project-edit --project P --out P2 --set simulation.passive_model.magnets.L_TANK.kind=em
 ```
 
 ## File interface with Flux
@@ -284,8 +284,8 @@ Generator** hands that view over: it is preset under **DUT views** there. It rep
 To simulate the schematic with it from the command line, before there is an extracted layout:
 
 ```bash
-./launch project-edit PROJECT.json --passive-nport INTERFACE.json --output PROJECT-nport.json
-./launch generate PROJECT-nport.json --output DESIGN
+./launch project-edit --project PROJECT.json --passive-nport INTERFACE.json --out PROJECT-nport.json
+./launch generate --project PROJECT-nport.json --out DESIGN
 ./measure run --plan PLAN.json --design DESIGN --out RUN --parallel 3
 ```
 

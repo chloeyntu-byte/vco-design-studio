@@ -15,7 +15,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, font as tkfont, ttk
 
-from ...kernel import site
+from ...kernel import site, uilang
 from ...kernel.vendored import fieldwork_tk as fw
 from . import commands, jobs, model as M
 
@@ -110,6 +110,7 @@ class Follow:
 class App:
     def __init__(self, root, task=None, page=None):
         self.root = root
+        self.words = uilang.apply(root, 'autodesign')
         root.title('VCO 自动设计')
         apply_theme(root)
         w, h = root.winfo_screenwidth(), root.winfo_screenheight()
@@ -219,9 +220,10 @@ class App:
         if tree:
             t.heading('#0', text=tree[0], anchor='w')
             t.column('#0', width=tree[1], minwidth=60, stretch=False)
+        font = tkfont.Font(t, ttk.Style(t).lookup('Treeview.Heading', 'font') or 'TkHeadingFont')
         for i, (key, title, width) in enumerate(cols):
             t.heading(key, text=title, anchor='w')
-            t.column(key, width=width, minwidth=40, stretch=i == len(cols) - 1, anchor='w')
+            t.column(key, width=max(width, font.measure(t.heading(key, 'text')) + 18), minwidth=40, stretch=i == len(cols) - 1, anchor='w')
         bar = ttk.Scrollbar(box, orient='vertical', command=t.yview)
         t.configure(yscrollcommand=bar.set)
         bar.pack(side='right', fill='y')
@@ -312,7 +314,7 @@ class App:
         """describe and pack list arrived: the structures, the PDKs, and which parts are not installed."""
         self.about, self.packs = docs
         self.t_struct.delete(*self.t_struct.get_children())
-        for family, variant, name, note, pack in M.structures(self.packs):
+        for family, variant, name, note, pack in M.structures(self.packs, uilang.language('autodesign')):
             self.t_struct.insert('', 'end', iid='%s/%s' % (family, variant), text=name, values=(variant, note, pack))
         pdks = sorted({p for b in self.about.get('blocks') or [] for p in b.get('pdks') or []})
         self.entries['pdk'].configure(values=pdks)
@@ -504,6 +506,7 @@ class App:
     def use_listing(self, doc):
         """The choices of the run page from the flow table; the current values are those of the design state."""
         self.listing, self.seen = doc, None
+        self.words.add(M.names(doc, uilang.language('autodesign')))
         self.base = self.kept_settings()
         for w in self.options.winfo_children():
             w.destroy()
@@ -518,15 +521,15 @@ class App:
         if slots:
             ttk.Label(self.options, text='策略', style='Section.TLabel').grid(row=half + 1, column=0, columnspan=2, sticky='w', pady=(10, 2))
         for i, (slot, s) in enumerate(slots.items()):
-            default = DEFAULT if slot in self.base[1] else '%s (%s)' % (DEFAULT, s['name'])
+            default = self.words(DEFAULT) if slot in self.base[1] else '%s (%s)' % (self.words(DEFAULT), s['name'])
             self.use_vars[slot] = v = tk.StringVar(value=self.base[1].get(slot) or default)
             ttk.Label(self.options, text=SLOT_ZH.get(slot, slot), style='Panel.TLabel').grid(row=half + 2 + i, column=0, sticky='w', pady=2)
             ttk.Combobox(self.options, textvariable=v, values=[default] + s['registered'], width=24, state='readonly').grid(
                 row=half + 2 + i, column=1, sticky='w', pady=2)
-        labels = {x['step']: x['label']['zh'] for x in doc.get('steps') or []}
-        rows = [(None, '不停，做到最后')] + [(s, '%s (%s)' % (labels[s], s)) for s in doc.get('order') or [] if s in labels]
+        labels = {x['step']: self.words(x['label']['zh']) for x in doc.get('steps') or []}
+        rows = [(None, self.words('不停，做到最后'))] + [(s, '%s (%s)' % (labels[s], s)) for s in doc.get('order') or [] if s in labels]
         if self.task.kind == 'task' and UNTIL_DESIGN in labels:
-            rows.insert(0, (UNTIL_DESIGN, '设计做完，不进入交付'))
+            rows.insert(0, (UNTIL_DESIGN, self.words('设计做完，不进入交付')))
         self.until_ids = [r[0] for r in rows]
         self.c_until.configure(values=[r[1] for r in rows])
         self.c_until.current(0)
@@ -538,7 +541,7 @@ class App:
 
     def chosen_settings(self):
         """(skip, use) as chosen; a slot at the structure's default is left out."""
-        use = {k: v.get() for k, v in self.use_vars.items() if not v.get().startswith(DEFAULT)}
+        use = {k: v.get() for k, v in self.use_vars.items() if not v.get().startswith(self.words(DEFAULT))}
         return [k for k, v in self.skip_vars.items() if v.get()], use
 
     def waiting_for_run(self):
@@ -697,16 +700,16 @@ class App:
                 if new and x.get('state') == 'running':
                     tree.after_idle(tree.see, iid)
 
-    @staticmethod
-    def put(tree, parent, iid, text, values, state):
+    def put(self, tree, parent, iid, text, values, state):
         tags = {'running': ('now',), 'failed': (M.BAD,), 'cancelled': (M.WARN,), 'pending': ('dim',), 'skipped': ('dim',)}.get(state, ())
         values = tuple(map(str, values))
         if not tree.exists(iid):
             tree.insert(parent, 'end', iid=iid, text=text, values=values, tags=tags, open=state != 'pending')
             return
         old = tuple(tree.item(iid, 'tags') or ())
-        if tuple(map(str, tree.item(iid, 'values') or ())) != values or old != tags:
-            tree.item(iid, values=values, tags=tags)
+        if tuple(map(str, tree.item(iid, 'values') or ())) != tuple(map(self.words, values)) or old != tags \
+                or tree.item(iid, 'text') != self.words(text):
+            tree.item(iid, text=text, values=values, tags=tags)
             if tags == ('now',) and old != tags:
                 tree.item(iid, open=True)              # a stage that starts opens once
                 tree.see(iid)
@@ -779,7 +782,7 @@ class App:
         box.grid(row=0, column=0, sticky='ew')
         self.d_buttons, self.d_state = {}, {}
         for i, (key, until) in enumerate(commands.DELIVERY):
-            self.d_buttons[key] = b = ttk.Button(box, text=DELIVERY_ZH[key][0], width=14, command=lambda u=until: self.start(u))
+            self.d_buttons[key] = b = ttk.Button(box, text=DELIVERY_ZH[key][0], width=max(14, len(self.words(DELIVERY_ZH[key][0]))), command=lambda u=until: self.start(u))
             b.grid(row=i, column=0, sticky='w', pady=3)
             ttk.Label(box, text=DELIVERY_ZH[key][1], style='Dim.TLabel').grid(row=i, column=1, sticky='w', padx=12)
             self.d_state[key] = ttk.Label(box)
